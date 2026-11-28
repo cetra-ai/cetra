@@ -3330,8 +3330,7 @@ mod tests {
         // Also 3 scores across 5 user_id-equivalent groups (`name` field on Scores) for F64 Sum/Min/Max:
         // g_a (3 rows), g_b (2 rows), g_c (1 row), g_d (1 row), g_e (1 row).
         let mut scores = Vec::new();
-        let mut sid = 1u128;
-        for (name, val) in [
+        for (sid, (name, val)) in (1u128..).zip([
             ("s1", 1.0),
             ("s1", 1.0),
             ("s1", 1.0),
@@ -3340,7 +3339,7 @@ mod tests {
             ("s3", 0.25),
             ("s4", 0.5),
             ("s5", 1.25),
-        ] {
+        ]) {
             let mut sc = score_row(
                 sid,
                 1,
@@ -3352,7 +3351,6 @@ mod tests {
             );
             sc.value = ScoreValue::Numeric(val);
             scores.push(sc);
-            sid += 1;
         }
 
         storage

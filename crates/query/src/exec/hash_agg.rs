@@ -5102,10 +5102,21 @@ impl HashAgg {
                             break;
                         }
                         Err(ColumnError::MemoryLimit { .. }) => {
+                            let dst_moves_unsp =
+                                combined.global_states.as_ref().is_some_and(|cs| {
+                                    match &cs[agg_idx] {
+                                        AccState::Percentile(v) => v.is_empty(),
+                                        AccState::ArrayAgg { values, .. } => values.is_empty(),
+                                        _ => false,
+                                    }
+                                });
                             let self_keep_sp =
                                 remaining_sp.saturating_add(other_state.spillable_heap_bytes());
-                            let self_keep_unsp =
-                                remaining_unsp.saturating_add(other_state.unspillable_heap_bytes());
+                            let self_keep_unsp = if dst_moves_unsp {
+                                remaining_unsp
+                            } else {
+                                remaining_unsp.saturating_add(other_state.unspillable_heap_bytes())
+                            };
                             if self.res.size() > self_keep_sp {
                                 self.res.shrink(self.res.size() - self_keep_sp);
                             }
@@ -5204,26 +5215,38 @@ impl HashAgg {
                     .clear_and_free(&mut self.res, &mut self.unspillable_res);
                 return Ok(());
             }
+            self.table.slots = Vec::new();
+            let hashes = std::mem::take(&mut self.table.hashes);
+            let mut keys: Vec<Option<Vec<KeyAtom>>> = std::mem::take(&mut self.table.keys)
+                .into_iter()
+                .map(Some)
+                .collect();
+            let mut states: Vec<Option<Vec<AccState>>> = std::mem::take(&mut self.table.states)
+                .into_iter()
+                .map(Some)
+                .collect();
+            self.table.spillable_bytes = 0;
+            self.table.unspillable_bytes = 0;
+            shrink_res_to_remaining(&keys, &states, &mut self.res, &mut self.unspillable_res);
+
             combined.ensure_partition_writers();
-            let frame_cap = target_spill_frame_bytes(&self.ctx);
             let layout = AggLayout {
                 group_types: &self.group_types,
                 acc_kinds: &self.acc_kinds,
                 partial_schema: &self.partial_schema,
                 output_schema: &self.output_schema,
             };
-            let mut group_state = GroupTableState {
-                table: &mut self.table,
-                res: &mut self.res,
-                unspillable_res: &mut self.unspillable_res,
-            };
-            drain_group_table_to_writers(
+            drain_remaining_groups_to_writers(
                 &layout,
-                &mut group_state,
+                &hashes,
+                &mut keys,
+                &mut states,
                 0,
-                frame_cap,
+                &mut self.res,
+                &mut self.unspillable_res,
                 &self.ctx,
                 &mut combined.partition_writers,
+                &mut combined.distinct_spills,
             )?;
             self.res.free();
             self.unspillable_res.free();
@@ -5233,6 +5256,15 @@ impl HashAgg {
         if self.table.num_groups() == 0 {
             self.table
                 .clear_and_free(&mut self.res, &mut self.unspillable_res);
+            return Ok(());
+        }
+
+        if combined.table.num_groups() == 0 {
+            std::mem::swap(&mut combined.table, &mut self.table);
+            std::mem::swap(&mut combined.res, &mut self.res);
+            std::mem::swap(&mut combined.unspillable_res, &mut self.unspillable_res);
+            self.res.free();
+            self.unspillable_res.free();
             return Ok(());
         }
 
@@ -5261,12 +5293,15 @@ impl HashAgg {
         let quantum = RESERVATION_QUANTUM.min(self.ctx.pool.spill_share() / 8);
         let mut distinct_scratch = self.ctx.pool.register("distinct_merge_spill", false);
         let len = keys.len();
+        let mut any_distinct_spilled = combined.any_distinct_spilled();
 
         for gi in 0..len {
             if (gi & CANCEL_CHECK_MASK) == 0 && self.ctx.eval.cancel.is_cancelled() {
                 return Err(QueryError::Cancelled);
             }
-            if let (Some(k), Some(row_states)) = (keys[gi].as_ref(), states[gi].as_mut()) {
+            if any_distinct_spilled
+                && let (Some(k), Some(row_states)) = (keys[gi].as_ref(), states[gi].as_mut())
+            {
                 for (agg_idx, slot_opt) in combined.distinct_spills.iter_mut().enumerate() {
                     if let Some(slot) = slot_opt.as_mut()
                         && slot.has_spilled()
@@ -5368,12 +5403,32 @@ impl HashAgg {
                 match sp_res.and(unsp_res) {
                     Ok(()) => break,
                     Err(ColumnError::MemoryLimit { .. }) => {
-                        if self.res.size() > self_sp_rem {
-                            self.res.shrink(self.res.size() - self_sp_rem);
+                        let (self_sp_target, self_unsp_target) = if existing.is_none() {
+                            if let (Some(k), Some(row_states)) =
+                                (keys[gi].as_ref(), states[gi].as_ref())
+                            {
+                                let (gi_sp, gi_unsp) = group_owned_bytes(
+                                    k.capacity(),
+                                    k,
+                                    row_states.capacity(),
+                                    row_states,
+                                );
+                                (
+                                    self_sp_rem.saturating_sub(gi_sp),
+                                    self_unsp_rem.saturating_sub(gi_unsp),
+                                )
+                            } else {
+                                (self_sp_rem, self_unsp_rem)
+                            }
+                        } else {
+                            (self_sp_rem, self_unsp_rem)
+                        };
+                        if self.res.size() > self_sp_target {
+                            self.res.shrink(self.res.size() - self_sp_target);
                         }
-                        if self.unspillable_res.size() > self_unsp_rem {
+                        if self.unspillable_res.size() > self_unsp_target {
                             self.unspillable_res
-                                .shrink(self.unspillable_res.size() - self_unsp_rem);
+                                .shrink(self.unspillable_res.size() - self_unsp_target);
                         }
                         if combined.res.size() > combined.table.spillable_bytes {
                             combined
@@ -5397,6 +5452,9 @@ impl HashAgg {
                                 &mut combined.res,
                                 &self.ctx,
                             )?;
+                            if flushed_dst {
+                                any_distinct_spilled = true;
+                            }
                             let mut flushed_src = false;
                             for (agg_idx, slot_opt) in
                                 combined.distinct_spills.iter_mut().enumerate()
@@ -5430,6 +5488,7 @@ impl HashAgg {
                                             )?;
                                             slot.spilled = true;
                                             flushed_src = true;
+                                            any_distinct_spilled = true;
                                         }
                                     }
                                 }
@@ -12248,6 +12307,349 @@ mod tests {
         gl_sink.finish().unwrap();
         assert_eq!(gl_sink.res.size(), actual_gl_sp);
         let _ = gl_sink.into_batches().unwrap();
+        assert_eq!(ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_drain_into_empty_combined_above_half_cap_no_spurious_too_large() {
+        // Grouped: empty combined + >50%-cap self (unspillable ArrayAgg) and non-empty combined + >50%-cap new group.
+        // `cap = 7/4 * unsp_bytes` so `unsp_bytes > cap / 2` (~57% > 50%, double-counting would exceed cap)
+        // while still leaving room for global `build_output_batch` alongside `unspillable_res`.
+        let unsp_bytes = 1024 * size_of::<KeyAtom>();
+        let cap = unsp_bytes * 7 / 4;
+        let (ctx, _dir) = test_ctx(cap);
+
+        let g_schema = Schema::try_new_arc(vec![
+            Field::new("grp", DataType::Utf8, false),
+            Field::new("val", DataType::I64, false),
+        ])
+        .unwrap();
+        let g_spec = HashAggSpec {
+            group_by: vec![("grp".to_owned(), col_ref(0, "grp", DataType::Utf8))],
+            aggs: vec![AggExpr {
+                func: AggFunc::ArrayAgg {
+                    expr: col_ref(1, "val", DataType::I64),
+                    distinct: false,
+                },
+                filter: None,
+                output_name: "arr".to_owned(),
+            }],
+        };
+
+        let make_grouped_big = |grp_name: &str| -> HashAgg {
+            let mut sink =
+                HashAgg::new(g_spec.clone(), Arc::clone(&g_schema), ctx.clone()).unwrap();
+            for chunk in 0..10i64 {
+                let n = 100usize;
+                let grps: Vec<&str> = vec![grp_name; n];
+                let vals: Vec<i64> = (chunk * 100..(chunk + 1) * 100).collect();
+                let batch = Batch::try_new_all(
+                    Arc::clone(&g_schema),
+                    vec![
+                        Column::Flat(
+                            FlatColumn::try_new(
+                                FlatData::Utf8(Utf8Data::try_from_slices(grps).unwrap()),
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                        Column::Flat(FlatColumn::try_new(FlatData::I64(vals), None).unwrap()),
+                    ],
+                    n,
+                )
+                .unwrap();
+                let mut bres = ctx.pool.register("in", false);
+                sink.consume(batch, &mut bres).unwrap();
+                bres.free();
+            }
+            sink.finish().unwrap();
+            assert!(!sink.spilled);
+            assert!(sink.unspillable_res.size() > cap / 2);
+            sink
+        };
+
+        let expected_list = ScalarValue::List {
+            item_type: DataType::I64,
+            values: (0..1000i64).map(ScalarValue::I64).collect(),
+        };
+
+        // 1a) Grouped empty `combined` + >50%-cap `self` (`in_mem.pop()` pops the last element as `combined`).
+        let full_g = make_grouped_big("g_big");
+        let mut empty_g = HashAgg::new(g_spec.clone(), Arc::clone(&g_schema), ctx.clone()).unwrap();
+        empty_g.finish().unwrap();
+        let out_g = HashAgg::merge_sinks(vec![full_g, empty_g], &g_spec, &g_schema, &ctx).unwrap();
+        assert_eq!(out_g.len(), 1);
+        assert_eq!(out_g[0].num_rows(), 1);
+        assert_eq!(
+            out_g[0].column(0).unwrap().get_scalar(0).unwrap(),
+            ScalarValue::Utf8("g_big".to_owned())
+        );
+        assert_eq!(
+            out_g[0].column(1).unwrap().get_scalar(0).unwrap(),
+            expected_list
+        );
+        assert_eq!(ctx.spill.spilled_bytes(), 0);
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        // 1b) Grouped non-empty `combined` + >50%-cap new group in `self`.
+        let mut small_combined =
+            HashAgg::new(g_spec.clone(), Arc::clone(&g_schema), ctx.clone()).unwrap();
+        let small_batch = Batch::try_new_all(
+            Arc::clone(&g_schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices(["g_small"]).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(FlatColumn::try_new(FlatData::I64(vec![42]), None).unwrap()),
+            ],
+            1,
+        )
+        .unwrap();
+        let mut bres = ctx.pool.register("small_in", false);
+        small_combined.consume(small_batch, &mut bres).unwrap();
+        bres.free();
+        small_combined.finish().unwrap();
+
+        let big_self = make_grouped_big("g_big");
+        big_self.drain_in_memory_into(&mut small_combined).unwrap();
+        let out_g2 = small_combined.into_batches().unwrap();
+        let mut g_map = std::collections::BTreeMap::new();
+        for b in &out_g2 {
+            for r in 0..b.num_rows() {
+                let ScalarValue::Utf8(k) = b.column(0).unwrap().get_scalar(r).unwrap() else {
+                    panic!("expected Utf8");
+                };
+                let v = b.column(1).unwrap().get_scalar(r).unwrap();
+                g_map.insert(k, v);
+            }
+        }
+        assert_eq!(g_map.len(), 2);
+        assert_eq!(
+            g_map.get("g_small"),
+            Some(&ScalarValue::List {
+                item_type: DataType::I64,
+                values: vec![ScalarValue::I64(42)],
+            })
+        );
+        assert_eq!(g_map.get("g_big"), Some(&expected_list));
+        assert_eq!(ctx.spill.spilled_bytes(), 0);
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        // 2) Global unspillable `ArrayAgg`: empty `combined` + >50%-cap `self`.
+        let arr_schema =
+            Schema::try_new_arc(vec![Field::new("val", DataType::I64, false)]).unwrap();
+        let arr_spec = HashAggSpec {
+            group_by: vec![],
+            aggs: vec![AggExpr {
+                func: AggFunc::ArrayAgg {
+                    expr: col_ref(0, "val", DataType::I64),
+                    distinct: false,
+                },
+                filter: None,
+                output_name: "arr".to_owned(),
+            }],
+        };
+        let mut full_arr =
+            HashAgg::new(arr_spec.clone(), Arc::clone(&arr_schema), ctx.clone()).unwrap();
+        for chunk in 0..10i64 {
+            let vals: Vec<i64> = (chunk * 100..(chunk + 1) * 100).collect();
+            let batch = Batch::try_new_all(
+                Arc::clone(&arr_schema),
+                vec![Column::Flat(
+                    FlatColumn::try_new(FlatData::I64(vals), None).unwrap(),
+                )],
+                100,
+            )
+            .unwrap();
+            let mut bres = ctx.pool.register("arr_in", false);
+            full_arr.consume(batch, &mut bres).unwrap();
+            bres.free();
+        }
+        full_arr.finish().unwrap();
+        assert!(full_arr.unspillable_res.size() > cap / 2);
+
+        let mut empty_arr =
+            HashAgg::new(arr_spec.clone(), Arc::clone(&arr_schema), ctx.clone()).unwrap();
+        empty_arr.finish().unwrap();
+        let out_arr =
+            HashAgg::merge_sinks(vec![full_arr, empty_arr], &arr_spec, &arr_schema, &ctx).unwrap();
+        assert_eq!(out_arr.len(), 1);
+        assert_eq!(
+            out_arr[0].column(0).unwrap().get_scalar(0).unwrap(),
+            expected_list
+        );
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        // 3) Global unspillable `PercentileCont`: empty `combined` + >50%-cap `self`.
+        let pct_cap = 96 * 1024;
+        let (pct_ctx, _pct_dir) = test_ctx(pct_cap);
+        let pct_schema = Schema::try_new_arc(vec![Field::new("v", DataType::F64, false)]).unwrap();
+        let pct_spec = HashAggSpec {
+            group_by: vec![],
+            aggs: vec![AggExpr {
+                func: AggFunc::PercentileCont {
+                    expr: col_ref(0, "v", DataType::F64),
+                    quantile: 0.5,
+                },
+                filter: None,
+                output_name: "p50".to_owned(),
+            }],
+        };
+        let mut full_pct =
+            HashAgg::new(pct_spec.clone(), Arc::clone(&pct_schema), pct_ctx.clone()).unwrap();
+        for chunk in 0..15usize {
+            let vals: Vec<f64> = (chunk * 500..(chunk + 1) * 500).map(|i| i as f64).collect();
+            let batch = Batch::try_new_all(
+                Arc::clone(&pct_schema),
+                vec![Column::Flat(
+                    FlatColumn::try_new(FlatData::F64(vals), None).unwrap(),
+                )],
+                500,
+            )
+            .unwrap();
+            let mut bres = pct_ctx.pool.register("pct_in", false);
+            full_pct.consume(batch, &mut bres).unwrap();
+            bres.free();
+        }
+        full_pct.finish().unwrap();
+        assert!(full_pct.unspillable_res.size() > pct_cap / 2);
+
+        let mut empty_pct =
+            HashAgg::new(pct_spec.clone(), Arc::clone(&pct_schema), pct_ctx.clone()).unwrap();
+        empty_pct.finish().unwrap();
+        let out_pct =
+            HashAgg::merge_sinks(vec![full_pct, empty_pct], &pct_spec, &pct_schema, &pct_ctx)
+                .unwrap();
+        assert_eq!(out_pct.len(), 1);
+        assert_eq!(
+            out_pct[0].column(0).unwrap().get_scalar(0).unwrap(),
+            ScalarValue::F64(3749.5)
+        );
+        assert_eq!(pct_ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_drain_into_spilled_combined_flushes_large_unspilled_distinct_slot() {
+        let cap = 64 * 1024;
+        let (ctx, _dir) = test_ctx(cap);
+        let schema = Schema::try_new_arc(vec![
+            Field::new("grp", DataType::Utf8, false),
+            Field::new("tid", DataType::FixedBytes16, true),
+        ])
+        .unwrap();
+        let spec = HashAggSpec {
+            group_by: vec![("grp".to_owned(), col_ref(0, "grp", DataType::Utf8))],
+            aggs: vec![AggExpr {
+                func: AggFunc::CountDistinct(col_ref(1, "tid", DataType::FixedBytes16)),
+                filter: None,
+                output_name: "cd".to_owned(),
+            }],
+        };
+
+        // Build the in-memory sink FIRST while it is the sole spillable consumer (full 64 KiB
+        // `spill_share`), holding 1650 unique FixedBytes16 values (~43 KiB) without spilling.
+        // Then `build_partial_batch` (~26.4 KiB) exceeds the 64 KiB cap unless flushed to distinct_spills.
+        let mut in_mem = HashAgg::new(spec.clone(), Arc::clone(&schema), ctx.clone()).unwrap();
+        let mut idx = 0usize;
+        while idx < 1650 {
+            let n = (1650 - idx).min(100);
+            let grps = vec!["big"; n];
+            let tids: Vec<[u8; 16]> = (idx..idx + n)
+                .map(|v| {
+                    let mut b = [0u8; 16];
+                    b[..8].copy_from_slice(&(v as u64).to_le_bytes());
+                    b
+                })
+                .collect();
+            let batch = Batch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::Utf8(Utf8Data::try_from_slices(grps).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                ],
+                n,
+            )
+            .unwrap();
+            let mut bres = ctx.pool.register("in_mem_in", false);
+            in_mem.consume(batch, &mut bres).unwrap();
+            bres.free();
+            idx += n;
+        }
+        in_mem.finish().unwrap();
+        assert!(!in_mem.spilled);
+        assert!(!in_mem.any_distinct_spilled());
+        assert!(in_mem.res.size() > cap / 2);
+
+        // Spill `combined` using 800 groups with NULL `tid`s so `combined.spilled == true`
+        // while `combined.distinct_spills[0]` remains unspilled.
+        let mut combined = HashAgg::new(spec, Arc::clone(&schema), ctx.clone()).unwrap();
+        for chunk in 0..8usize {
+            let n = 100usize;
+            let grps: Vec<String> = (chunk * 100..(chunk + 1) * 100)
+                .map(|r| format!("c_{r:04}"))
+                .collect();
+            let batch = Batch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::Utf8(
+                                Utf8Data::try_from_slices(grps.iter().map(String::as_str)).unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(vec![[0u8; 16]; n]),
+                            Some(Bitmap::new_zeroed(n)),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                n,
+            )
+            .unwrap();
+            let mut bres = ctx.pool.register("comb_in", false);
+            combined.consume(batch, &mut bres).unwrap();
+            bres.free();
+        }
+        combined.finish().unwrap();
+        assert!(combined.spilled);
+        assert!(!combined.any_distinct_spilled());
+
+        in_mem.drain_in_memory_into(&mut combined).unwrap();
+        assert!(combined.any_distinct_spilled());
+
+        let out = combined.into_batches().unwrap();
+        let mut map = std::collections::BTreeMap::new();
+        for b in &out {
+            for r in 0..b.num_rows() {
+                let ScalarValue::Utf8(g) = b.column(0).unwrap().get_scalar(r).unwrap() else {
+                    panic!("expected Utf8");
+                };
+                let ScalarValue::I64(cd) = b.column(1).unwrap().get_scalar(r).unwrap() else {
+                    panic!("expected I64");
+                };
+                assert!(map.insert(g, cd).is_none(), "duplicate group");
+            }
+        }
+        assert_eq!(map.len(), 801);
+        assert_eq!(map.get("big"), Some(&1650));
+        for r in 0..800 {
+            assert_eq!(map.get(&format!("c_{r:04}")), Some(&0));
+        }
         assert_eq!(ctx.pool.reserved(), 0);
     }
 }

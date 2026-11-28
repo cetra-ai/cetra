@@ -1678,7 +1678,9 @@ fn encode_hex_fixed<const N: usize>(
     pool: &mut Option<&mut Reservation>,
     before: usize,
 ) -> Result<Column, QueryError> {
+    const { assert!(N <= 16) };
     let hex_width = N * 2;
+    let mut buf = [0u8; 32];
     if active.is_none() && val_nulls.is_none() {
         let total_bytes = len.checked_mul(hex_width).ok_or(QueryError::TooLarge)?;
         let _ = u32::try_from(total_bytes).map_err(|_| ColumnError::Overflow {
@@ -1698,12 +1700,11 @@ fn encode_hex_fixed<const N: usize>(
             if (row & CANCEL_CHECK_MASK) == 0 {
                 check_cancel(ctx, pool, before)?;
             }
-            for &b in item {
-                bytes.extend_from_slice(&[
-                    HEX_LOWER[(b >> 4) as usize],
-                    HEX_LOWER[(b & 0x0f) as usize],
-                ]);
+            for (i, &b) in item.iter().enumerate() {
+                buf[i * 2] = HEX_LOWER[(b >> 4) as usize];
+                buf[i * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
             }
+            bytes.extend_from_slice(&buf[..hex_width]);
             offsets.push(bytes.len() as u32);
         }
 
@@ -1748,12 +1749,11 @@ fn encode_hex_fixed<const N: usize>(
             check_cancel(ctx, pool, before)?;
         }
         if is_active(active, row) && val_nulls.is_none_or(|bm| bm.get(row)) {
-            for &b in item {
-                bytes.extend_from_slice(&[
-                    HEX_LOWER[(b >> 4) as usize],
-                    HEX_LOWER[(b & 0x0f) as usize],
-                ]);
+            for (i, &b) in item.iter().enumerate() {
+                buf[i * 2] = HEX_LOWER[(b >> 4) as usize];
+                buf[i * 2 + 1] = HEX_LOWER[(b & 0x0f) as usize];
             }
+            bytes.extend_from_slice(&buf[..hex_width]);
             if let Some(bm) = out_nulls.as_mut() {
                 let _ = bm.set(row, true);
             }

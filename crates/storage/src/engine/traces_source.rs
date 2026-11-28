@@ -6006,7 +6006,7 @@ mod tests {
         );
         let spec_with_meta = ScanSpec {
             projection: Some(vec![trace_id_idx, meta_idx]),
-            filters: vec![exp_is_null.clone()],
+            filters: vec![exp_is_null],
             ..Default::default()
         };
         assert_eq!(
