@@ -217,7 +217,7 @@ it("explains a seat limit on a role change and offers an upgrade", async () => {
   await changeRoleTo(user, form, "Admin");
 
   expect(await within(form).findByText("Your plan allows 1 seat.")).toBeInTheDocument();
-  expect(await within(form).findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await within(form).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -517,7 +517,7 @@ it("explains a seat limit on invite and offers an upgrade", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Send invitation" }));
 
   expect(await within(dialog).findByText("Your plan allows 1 seat.")).toBeInTheDocument();
-  expect(await within(dialog).findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -662,4 +662,32 @@ it("offers an admin only roles up to admin when inviting", async () => {
 
   const names = (await screen.findAllByRole("option")).map((option) => option.textContent);
   expect(names).toEqual(["Admin", "Member", "Viewer"]);
+});
+
+it("names the Free plan and its seat limit on invite", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "free", name: "Free" },
+        limits: { ...entitlementsFixture.limits, max_seats: 1 },
+      }),
+    ),
+    http.post("/api/v1/orgs/:org/invites", () =>
+      problemResponse(403, "plan_limit", { detail: "Your plan allows 1 seat." }),
+    ),
+  );
+
+  const { user } = await renderApp(MEMBERS);
+  await screen.findByRole("grid", { name: "Members" });
+  await user.click(screen.getByRole("button", { name: "Invite member" }));
+  const dialog = await screen.findByRole("dialog", { name: "Invite member" });
+  await user.type(within(dialog).getByLabelText("Email"), "guest@example.com");
+  await user.click(within(dialog).getByRole("button", { name: "Send invitation" }));
+
+  expect(await within(dialog).findByText("Free includes 1 seat.")).toBeInTheDocument();
+  expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
 });

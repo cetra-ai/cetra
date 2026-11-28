@@ -8,8 +8,7 @@ import type { Schema } from "@/api/types";
 import { FormError } from "@/components/form/form-error";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -93,8 +92,7 @@ function NewProjectForm({
   const [slugError, setSlugError] = useState<string | undefined>();
   const [retentionError, setRetentionError] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
-  const planLimited = problemOf(create.error)?.code === "plan_limit";
+    const planLimited = problemOf(create.error)?.code === "plan_limit";
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -198,8 +196,15 @@ function NewProjectForm({
         disabled={create.isPending}
         onChange={setRetention}
       />
-      <FormError message={error} />
-      {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+      {planLimited ? (
+        <PlanLimitPrompt
+          org={org}
+          limit="max_projects"
+          detail={problemMessage(create.error, "Your plan does not allow another project.")}
+        />
+      ) : (
+        <FormError message={error} />
+      )}
       <DialogFooter>
         <Button type="button" variant="outline" disabled={create.isPending} onClick={onDone}>
           Cancel
