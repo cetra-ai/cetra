@@ -424,6 +424,7 @@ pub(crate) async fn capture_spans_until<T>(
     .expect("capture subscriber");
     crate::test_support::ensure_global_subscriber();
     let dispatch = tracing::Dispatch::new(subscriber);
+    crate::test_support::forward_threads_to(&dispatch);
     let value = {
         let _guard = tracing::dispatcher::set_default(&dispatch);
         let value = future.await;
@@ -1226,6 +1227,25 @@ mod tests {
         assert_eq!(int_attribute(&span.attributes, "a"), Some(1));
         assert_eq!(span.kind, SpanKind::Internal as i32);
         assert!(span.parent_span_id.is_empty());
+    }
+
+    /// What sqlx's SQLite worker does with the `Span::current()` each command carries: it drops
+    /// the last reference to a captured span on a thread with no default subscriber, after the
+    /// span's parent was dropped elsewhere. The parent must close in the capture, not panic.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_child_dropped_last_on_a_thread_without_a_subscriber_closes_its_parent() {
+        let ((), captured) = capture_spans(async {
+            let parent = tracing::info_span!("test.parent");
+            let child = tracing::info_span!(parent: &parent, "test.child");
+            drop(parent);
+            std::thread::spawn(move || drop(child))
+                .join()
+                .expect("dropping the child does not panic");
+        })
+        .await;
+        let parent = only(&captured, "test.parent");
+        let child = only(&captured, "test.child");
+        assert_eq!(child.parent_span_id, parent.span_id);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

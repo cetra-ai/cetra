@@ -1622,16 +1622,93 @@ pub(crate) async fn assert_logs_clean<T>(needles: &[&str], future: impl Future<O
     value
 }
 
-/// Installs, once per test binary, a global subscriber that is interested in every callsite
-/// and discards everything. Without one, a callsite first registered while no capturing
-/// subscriber is the default on any thread caches the interest `never`, and a later capture
-/// on another test's thread misses its events (empty logs, flaky asserts).
+/// Installs, once per test binary, a global subscriber that is interested in every callsite:
+/// a [`Forward`], which discards everything until [`forward_threads_to`] names a dispatch.
+/// Without one, a callsite first registered while no capturing subscriber is the default on
+/// any thread caches the interest `never`, and a later capture on another test's thread misses
+/// its events (empty logs, flaky asserts).
 pub(crate) fn ensure_global_subscriber() {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     INSTALLED.call_once(|| {
         // An error means a global subscriber already exists, which serves as well.
-        let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
+        let _ = tracing::subscriber::set_global_default(Forward {
+            fallback: tracing::Dispatch::new(tracing_subscriber::registry()),
+        });
     });
+}
+
+/// The dispatch that [`Forward`] sends to; `None` until a span capture names one.
+static FORWARD_TO: std::sync::RwLock<Option<tracing::Dispatch>> = std::sync::RwLock::new(None);
+
+/// Makes threads that have no default subscriber of their own (sqlx's SQLite workers, tokio's
+/// blocking pool) use `dispatch` from now on, until the next call. A span capture needs it: a
+/// registry closes a span's parent through the thread's default dispatcher
+/// (`tracing_subscriber::registry::sharded`), so a captured span whose last reference is
+/// dropped on such a thread would otherwise close its parent in the global registry, which
+/// panics ("no such span exists") and leaves the parent open and unexported.
+pub(crate) fn forward_threads_to(dispatch: &tracing::Dispatch) {
+    *FORWARD_TO.write().unwrap_or_else(|p| p.into_inner()) = Some(dispatch.clone());
+}
+
+/// The global test subscriber: every call goes to the dispatch [`forward_threads_to`] named,
+/// or to a plain registry before that. One test binary runs one test under nextest, so one
+/// target at a time is enough.
+struct Forward {
+    fallback: tracing::Dispatch,
+}
+
+impl Forward {
+    fn target(&self) -> tracing::Dispatch {
+        // Cloned out so no lock is held while the target runs (it may log, and reach here again).
+        let target = FORWARD_TO.read().unwrap_or_else(|p| p.into_inner()).clone();
+        target.unwrap_or_else(|| self.fallback.clone())
+    }
+}
+
+impl tracing::Subscriber for Forward {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        // The target changes, so no callsite's interest may be cached.
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        self.target().enabled(metadata)
+    }
+
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        self.target().new_span(attributes)
+    }
+
+    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        self.target().record(span, values);
+    }
+
+    fn record_follows_from(&self, span: &tracing::span::Id, follows: &tracing::span::Id) {
+        self.target().record_follows_from(span, follows);
+    }
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        self.target().event(event);
+    }
+
+    fn enter(&self, span: &tracing::span::Id) {
+        self.target().enter(span);
+    }
+
+    fn exit(&self, span: &tracing::span::Id) {
+        self.target().exit(span);
+    }
+
+    fn clone_span(&self, id: &tracing::span::Id) -> tracing::span::Id {
+        self.target().clone_span(id)
+    }
+
+    fn try_close(&self, id: tracing::span::Id) -> bool {
+        self.target().try_close(id)
+    }
 }
 
 /// The formatted tracing output produced while `future` is polled.
