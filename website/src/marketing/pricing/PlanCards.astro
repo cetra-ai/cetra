@@ -23,11 +23,10 @@ import Price from "./Price.astro";
           <Price amount={formatMoney(plan.priceMonthly)} suffix="/ month" />
           <p>{plan.blurb}</p>
           <div class="actions">
-            <Button href={CLOUD.signup} variant={plan.id === "pro" ? "primary" : "secondary"} external>
+            <Button href={`${CLOUD.signup}${plan.signupQuery}`} variant={plan.id === "pro" ? "primary" : "secondary"} external>
               {plan.cta}
             </Button>
           </div>
-          {plan.ctaNote && <p class="small muted cta-note">{plan.ctaNote}</p>}
           <ul class="points bullets">
             <li>{formatUnits(plan.includedUnits)} spans and scores a month</li>
             {plan.overage ? (
@@ -61,7 +60,9 @@ import Price from "./Price.astro";
       {TEAMS_ADDON.features.map((feature) => <li>{feature}</li>)}
     </ul>
     <div class="actions">
-      <Button href={`mailto:${CONTACT_EMAIL}`} variant="secondary">Talk to us</Button>
+      <Button href={`${CLOUD.signup}${TEAMS_ADDON.signupQuery}`} variant="secondary" external>
+        {TEAMS_ADDON.cta}
+      </Button>
     </div>
   </Card>
   <Card title={ENTERPRISE.name}>
@@ -107,9 +108,6 @@ import Price from "./Price.astro";
   }
   .actions {
     margin-top: var(--space-5);
-  }
-  .cta-note {
-    margin: var(--space-2) 0 0;
   }
   .points {
     margin: var(--space-5) 0 0;
