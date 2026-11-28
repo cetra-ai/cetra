@@ -64,9 +64,9 @@ const INGEST_NS: i64 = 0;
 const MIN_MEMORY_DEFAULTS: u64 = 10_752 * MIB;
 /// The small profile's measured minimum on the Statam engine, with margin: on a 10-core aarch64 VM
 /// (2026-11-28, mimalloc) `minimum_memory` was killed at 1.25 GiB and passed at 1.375 GiB (peak
-/// RSS 1.26 GB) and 1.5 GiB (peak RSS 1.59 GB). The peak grows with the core count, so this is the 1.5 GiB that the
-/// self-hosting guide's smallest machine (2 GiB) leaves to cetra.
-const MIN_MEMORY_SMALL: u64 = 1_536 * MIB;
+/// RSS 1.26 GB), while 1.5 GiB passed once and was killed once. Unlimited (at 2 GiB) its peak RSS
+/// is 1.59 GB, so the minimum is that peak plus about 15 %. The peak grows with the core count.
+const MIN_MEMORY_SMALL: u64 = 1_792 * MIB;
 
 /// What the child configures. `Probe` only reports the limit it sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
