@@ -10,19 +10,41 @@
 # and, for a Linux target, the Docker build context of that architecture,
 # target/dist/image/linux-<amd64|arm64>/ (image-context.sh, D-N-3).
 #
-# Usage: dist.sh <target>, one of x86_64-unknown-linux-musl, aarch64-unknown-linux-musl,
-# aarch64-apple-darwin. Run it on a host of the same OS and architecture: the binary is
-# executed to check that the UI is embedded. Linux targets need musl-gcc (Ubuntu: musl-tools).
+# Usage: dist.sh <target> [release|debug], target one of x86_64-unknown-linux-musl,
+# aarch64-unknown-linux-musl, aarch64-apple-darwin. Run it on a host of the same OS and
+# architecture: the binary is executed to check that the UI is embedded. Linux targets need
+# musl-gcc (Ubuntu: musl-tools).
+#
+# `debug` builds the dev profile instead (D-N-39): a debug build trusts the public `dev-1` key
+# (D-P-6), so it is only for test stacks. Its archive is cetra-<version>-<target>-debug.tar.gz and
+# is never released; commit-images.yml publishes its image only under a `-debug` tag.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: dist.sh <target>" >&2
+if [[ $# -lt 1 || $# -gt 2 ]]; then
+  echo "usage: dist.sh <target> [release|debug]" >&2
   exit 2
 fi
 target="$1"
+profile="${2:-release}"
+case "$profile" in
+  release)
+    cargo_profile=release
+    profile_dir=release
+    suffix=""
+    ;;
+  debug)
+    cargo_profile=dev
+    profile_dir=debug
+    suffix="-debug"
+    ;;
+  *)
+    echo "dist.sh: the profile is release or debug, not $profile" >&2
+    exit 2
+    ;;
+esac
 case "$target" in
   x86_64-unknown-linux-musl)
     arch=amd64
@@ -49,12 +71,12 @@ for file in LICENSE crates/server/src/ee/LICENSE; do
 done
 
 version="$(tools/packaging/version.sh)"
-name="cetra-${version}-${target}"
+name="cetra-${version}-${target}${suffix}"
 
 rustup target add "$target"
 pnpm --dir web run build
-cargo auditable build --release --locked --target "$target" -p cetra-cli
-bin="target/${target}/release/cetra"
+cargo auditable build --profile "$cargo_profile" --locked --target "$target" -p cetra-cli
+bin="target/${target}/${profile_dir}/cetra"
 
 # The binary must run here and embed the UI (D-G-37).
 "$bin" version | grep -qx 'ui: embedded'
