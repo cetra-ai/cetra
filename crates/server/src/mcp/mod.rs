@@ -430,7 +430,7 @@ mod tests {
     use crate::meta::prompts::{self as store, NewPrompt, NewVersion, PromptType};
     use crate::meta::users::{self, NewUser, insert_user};
     use crate::observability::otlp::receiver::{Captured, string_attribute};
-    use crate::observability::subscriber::capture_spans;
+    use crate::observability::subscriber::{capture_spans, capture_spans_until};
     use crate::test_support::TestApp;
     use cetra_core::ids::{OrgId, ProjectId};
     use opentelemetry_proto::tonic::trace::v1::Span as ProtoSpan;
@@ -1771,19 +1771,14 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn a_tool_call_runs_in_a_query_span_under_its_request() {
         let (app, _, tok) = app_with_token().await;
-        let ((is_error, _), captured) = capture_spans(async {
-            let before = app.state.handle_count();
-            let outcome = call(&app, &tok, "list_projects", &json!({})).await;
-            // rmcp answers from a spawned task it does not await. That task holds an
-            // `McpServer`, which holds its copy of the request span (`McpServer::request_span`)
-            // and a clone of `AppState`. Wait until it drops them, so `http.request` closes
-            // before the capture flushes. Stops after 5 s; the assertions below then report it.
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while app.state.handle_count() > before && tokio::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            outcome
-        })
+        // Waits for rmcp's late-closing request span: rmcp answers from a spawned task it does
+        // not await, and that task holds the request span (`McpServer::request_span`) open.
+        let ((is_error, _), captured) = capture_spans_until(
+            async { call(&app, &tok, "list_projects", &json!({})).await },
+            |captured| {
+                captured.named("http.request").len() == 1 && captured.named("query").len() == 1
+            },
+        )
         .await;
         assert!(!is_error);
 

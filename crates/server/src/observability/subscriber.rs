@@ -94,6 +94,14 @@ impl Observability {
         &self.ring
     }
 
+    /// Exports the spans closed so far (test only; the span export keeps running).
+    #[cfg(test)]
+    pub(crate) async fn flush_spans(&self) {
+        if let Some(pipeline) = &self.traces {
+            pipeline.force_flush().await;
+        }
+    }
+
     /// Flushes and stops both exports in parallel on blocking threads, waiting at most
     /// [`FLUSH_TIMEOUT`] (plus 500 ms for the hand-off). Never fails: a flush that errs or
     /// times out writes one `warn` line under [`EXPORT_FAILURE_TARGET`] (stdout only).
@@ -375,6 +383,53 @@ pub(crate) async fn capture_spans<T>(future: impl Future<Output = T>) -> (T, Cap
     let value = {
         let _guard = tracing::dispatcher::set_default(&dispatch);
         future.await
+    };
+    observability.shutdown().await;
+    (
+        value,
+        Captured {
+            requests: receiver.trace_requests(),
+        },
+    )
+}
+
+/// Like [`capture_spans`], then flushes spans until `done` holds for what the receiver got
+/// (at most 5 s): a span closed by a task the test does not await is exported late.
+#[cfg(test)]
+pub(crate) async fn capture_spans_until<T>(
+    future: impl Future<Output = T>,
+    done: impl Fn(&Captured) -> bool,
+) -> (T, Captured) {
+    let receiver = Receiver::start(axum::http::StatusCode::OK, Duration::ZERO).await;
+    let toml = format!(
+        "[self_monitoring]\notlp_endpoint = \"{}\"\nlogs = false\ntrace_sample_ratio = 1.0\nlevel = \"info\"\n",
+        receiver.base
+    );
+    let config = crate::config::load_from(Some(&toml), &[]).expect("capture config");
+    let (subscriber, observability) = build(
+        &config,
+        LogFormat::Json,
+        BoxMakeWriter::new(std::io::sink),
+        Handle::current(),
+    )
+    .expect("capture subscriber");
+    crate::test_support::ensure_global_subscriber();
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let value = {
+        let _guard = tracing::dispatcher::set_default(&dispatch);
+        let value = future.await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            observability.flush_spans().await;
+            if done(&Captured {
+                requests: receiver.trace_requests(),
+            }) || tokio::time::Instant::now() >= deadline
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        value
     };
     observability.shutdown().await;
     (

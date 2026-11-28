@@ -520,6 +520,14 @@ impl SpanPipeline {
     pub(crate) fn shutdown(&self, timeout: Duration) -> OTelSdkResult {
         self.provider.shutdown_with_timeout(timeout)
     }
+
+    /// Exports the spans that have closed so far, and waits for the export. The flush blocks,
+    /// so it runs on a blocking thread: a current-thread runtime keeps driving the receiver.
+    #[cfg(test)]
+    pub(crate) async fn force_flush(&self) {
+        let provider = self.provider.clone();
+        let _ = tokio::task::spawn_blocking(move || provider.force_flush()).await;
+    }
 }
 
 impl fmt::Debug for SpanPipeline {
