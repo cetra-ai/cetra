@@ -6,8 +6,7 @@ import { onlineRuleKey, onlineRuleStatsKey, onlineRulesKey } from "@/api/queries
 import type { Schema } from "@/api/types";
 import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { Switch } from "@/components/ui/switch";
 
@@ -19,7 +18,6 @@ export const CANNOT_MANAGE_RULES = "Only members can manage online rules";
 export function EnabledSwitch({ rule, canManage }: { rule: Rule; canManage: boolean }) {
   const { org, project } = useProject();
   const queryClient = useQueryClient();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const update = $api.useMutation("patch", "/api/v1/projects/{project}/online-rules/{id}");
   const problem = problemOf(update.error);
   const planLimited = problem?.status === 403 && problem.code === "plan_limit";
@@ -54,11 +52,16 @@ export function EnabledSwitch({ rule, canManage }: { rule: Rule; canManage: bool
       </DisabledReason>
       {update.error ? (
         <>
-          <FormError message={problemMessage(update.error, "Could not update the rule.")} />
           {planLimited ? (
-            <p className="text-caption">Upgrade your plan or disable another rule.</p>
-          ) : null}
-          {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+            <PlanLimitPrompt
+              org={org}
+              limit="max_active_online_rules"
+              detail={problemMessage(update.error, "Could not update the rule.")}
+              hint="Disable another rule."
+            />
+          ) : (
+            <FormError message={problemMessage(update.error, "Could not update the rule.")} />
+          )}
         </>
       ) : null}
     </div>

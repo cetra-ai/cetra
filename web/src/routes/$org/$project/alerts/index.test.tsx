@@ -494,7 +494,7 @@ it("shows the plan limit under the row switch", async () => {
   await user.click(within(table).getByRole("switch", { name: "Enable Daily cost" }));
 
   expect(
-    await within(table).findByText("Upgrade your plan or disable another rule."),
+    await within(table).findByText("Disable another rule."),
   ).toBeInTheDocument();
 });
 
@@ -806,8 +806,8 @@ it("shows the plan limit when enabling from the panel", async () => {
   expect(
     await within(panel).findByText("Your plan allows 1 enabled alert rule."),
   ).toBeInTheDocument();
-  expect(within(panel).getByText("Upgrade your plan or disable another rule.")).toBeInTheDocument();
-  expect(within(panel).getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(within(panel).getByText("Disable another rule.")).toBeInTheDocument();
+  expect(within(panel).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );

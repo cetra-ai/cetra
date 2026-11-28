@@ -18,8 +18,7 @@ import { RulePreview } from "@/components/alerts/rule-preview";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText, type TimeTextStyle } from "@/components/time-text";
 import { Badge } from "@/components/ui/badge";
@@ -58,7 +57,6 @@ export function RuleDetail({
   const queryClient = useQueryClient();
   const canEdit = canManageAlerts(data.role);
   const channels = useQuery(channelsQuery(org, project));
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const zone = useTimeZone();
   const events = $api.useInfiniteQuery(
     "get",
@@ -117,11 +115,16 @@ export function RuleDetail({
           </p>
           {update.error ? (
             <>
-              <FormError message={problemMessage(update.error, "Could not update the rule.")} />
               {planLimited ? (
-                <p className="text-caption">Upgrade your plan or disable another rule.</p>
-              ) : null}
-              {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+                <PlanLimitPrompt
+                  org={org}
+                  limit="max_alert_rules"
+                  detail={problemMessage(update.error, "Could not update the rule.")}
+                  hint="Disable another rule."
+                />
+              ) : (
+                <FormError message={problemMessage(update.error, "Could not update the rule.")} />
+              )}
             </>
           ) : null}
         </div>

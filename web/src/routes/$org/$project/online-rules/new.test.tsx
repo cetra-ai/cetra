@@ -193,6 +193,38 @@ it("shows an invalid filter with its position", async () => {
   expect(await screen.findByText("unknown column statusx (line 1, column 8)")).toBeInTheDocument();
 });
 
+it("names the Free plan and its limit", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "free", name: "Free" },
+        limits: { ...entitlementsFixture.limits, max_active_online_rules: 1 },
+      }),
+    ),
+  );
+  captureCreate(() =>
+    problemResponse(403, "plan_limit", {
+      detail: "Your plan allows 1 active online rule.",
+    }),
+  );
+  const { user } = await renderApp("/acme/support-bot/online-rules/new");
+  await screen.findByLabelText("Name");
+
+  await user.type(screen.getByLabelText("Name"), "Relevance");
+  await choose(user, "Evaluator", RELEVANCE_OPTION);
+  await user.click(screen.getByRole("button", { name: "Create rule" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(
+    await within(alert).findByText("Free includes 1 active online evaluation rule."),
+  ).toBeInTheDocument();
+  expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+});
+
 it("shows the plan limit with its hint and an Upgrade link", async () => {
   captureCreate(() =>
     problemResponse(403, "plan_limit", {
@@ -213,7 +245,7 @@ it("shows the plan limit with its hint and an Upgrade link", async () => {
       "A paused rule still counts as active: disable or delete a rule to free the slot.",
     ),
   ).toBeInTheDocument();
-  expect(await within(alert).findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );

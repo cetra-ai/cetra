@@ -152,9 +152,35 @@ it("shows the plan limit with the upgrade line", async () => {
 
   expect(await screen.findByText("Your plan allows 1 enabled alert rule.")).toBeInTheDocument();
   expect(
-    screen.getByText("Upgrade your plan, disable another rule, or save this one disabled."),
+    screen.getByText("Disable another rule, or save this one disabled."),
   ).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(screen.getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+});
+
+it("names the Free plan and its limit", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "free", name: "Free" },
+        limits: { ...entitlementsFixture.limits, max_alert_rules: 1 },
+      }),
+    ),
+    http.post(RULES, () =>
+      problemResponse(403, "plan_limit", { detail: "Your plan allows 1 enabled alert rule." }),
+    ),
+  );
+
+  const { user } = await renderApp(PAGE);
+  await user.type(await screen.findByRole("textbox", { name: "Name" }), "Errors");
+  await user.click(screen.getByRole("button", { name: "Create rule" }));
+
+  expect(await screen.findByText("Free includes 1 enabled alert rule.")).toBeInTheDocument();
+  expect(screen.getByText("Disable another rule, or save this one disabled.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -171,7 +197,7 @@ it("clears the plan limit hint once a later submit fails client validation", asy
   await user.type(await screen.findByRole("textbox", { name: "Name" }), "Errors");
   await user.click(screen.getByRole("button", { name: "Create rule" }));
   expect(
-    await screen.findByText("Upgrade your plan, disable another rule, or save this one disabled."),
+    await screen.findByText("Disable another rule, or save this one disabled."),
   ).toBeInTheDocument();
 
   const threshold = screen.getByRole("textbox", { name: "Threshold" });
@@ -180,7 +206,7 @@ it("clears the plan limit hint once a later submit fails client validation", asy
 
   expect(await screen.findByText("Enter a number.")).toBeInTheDocument();
   expect(
-    screen.queryByText("Upgrade your plan, disable another rule, or save this one disabled."),
+    screen.queryByText("Disable another rule, or save this one disabled."),
   ).toBeNull();
 });
 

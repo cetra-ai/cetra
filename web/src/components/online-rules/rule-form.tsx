@@ -18,8 +18,7 @@ import {
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
 import { MatchCounter } from "@/components/online-rules/match-counter";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -320,7 +319,6 @@ export function RuleForm({
   const [values, setValues] = useState<FormValues>(() => initialValues(rule ?? initialDraft));
   const [errors, setErrors] = useState<Errors>({});
   const [formError, setFormError] = useState<FormProblem | undefined>();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const evaluators = useEvaluatorPages(org, project);
   const evaluatorItems = evaluators.data?.pages.flatMap((page) => page.data);
   // A saved rule's or a draft's evaluator may be past the first page of the list: fetch it by id.
@@ -672,15 +670,17 @@ export function RuleForm({
           <Label htmlFor="rule-enabled">Enabled</Label>
         </div>
 
-        {formError ? (
+        {formError?.upgrade ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_active_online_rules"
+            detail={formError.message}
+            hint={formError.hint}
+          />
+        ) : formError ? (
           <div role="alert" className="flex flex-col gap-1 text-body text-destructive">
             <p>{formError.message}</p>
             {formError.hint ? <p>{formError.hint}</p> : null}
-            {formError.upgrade ? (
-              <div>
-                <UpgradeButton url={upgradeUrl} />
-              </div>
-            ) : null}
           </div>
         ) : null}
         <div className="flex items-center justify-end gap-2">
