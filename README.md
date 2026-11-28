@@ -64,6 +64,10 @@ Open the setup link it logs, and create the first admin, organization and projec
 on port 8080 for the UI, the API and OTLP/HTTP, and on 4317 for OTLP/gRPC. Docker, Kubernetes,
 S3 and backups: see the [self-hosting guide](https://cetra.sh/docs/self-hosting/).
 
+A release build sends one anonymous heartbeat a day: the version, the platform, bucketed counts
+and which features are in use. Set `CETRA_TELEMETRY=off` to turn it off; every field is listed
+in [Telemetry](https://cetra.sh/docs/self-hosting/telemetry/).
+
 ### Send a trace
 
 ```bash
