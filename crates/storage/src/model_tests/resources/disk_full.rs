@@ -16,7 +16,7 @@ use super::super::check::check_full;
 use super::super::harness::{Harness, HarnessOptions, memory_store};
 use super::super::ops::{Op, new_model};
 use super::super::shape::{HOUR_NS, P, day, midnight};
-use super::fill::{Text, append_filler, filler, filler_batch, filler_rows};
+use super::fill::{append_filler, filler, filler_batch, filler_rows};
 use super::small_fs::{
     Ballast, FreeSampler, InodeBallast, SMALL_FS_BYTES, SmallFs, free_bytes, on_small_fs,
     temp_files,
@@ -121,7 +121,7 @@ fn appends_stop_at_min_free_before_the_disk_fills() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::from_millis(100),
             |outcome| outcome.is_err(),
@@ -158,7 +158,7 @@ fn appends_stop_at_min_free_before_the_disk_fills() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(first_number + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(first_number + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| true,
@@ -202,7 +202,7 @@ fn a_full_disk_fails_the_wal_and_a_restart_recovers() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |outcome| outcome.is_err(),
@@ -226,7 +226,7 @@ fn a_full_disk_fails_the_wal_and_a_restart_recovers() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| false,
@@ -392,7 +392,7 @@ fn running_out_of_inodes_is_an_error_not_a_panic() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 32, 4 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 32, 4 * 1024, 0, clock)
             },
             Duration::from_millis(20),
             |outcome| outcome.is_err(),
@@ -502,7 +502,7 @@ fn count_query(h: &Harness, sql: &str) -> Result<u64, RunError> {
     })
 }
 
-/// Appends `batches` filler batches of `input_bytes` and `text` (numbered from `first`) and then
+/// Appends `batches` filler batches of `input_bytes` (numbered from `first`) and then
 /// restarts, so each call leaves one flushed file of project C. Returns the rows accepted.
 fn filler_file(
     h: &mut Harness,
@@ -511,13 +511,12 @@ fn filler_file(
     batches: u16,
     spans: u8,
     input_bytes: usize,
-    text: Text,
 ) -> u64 {
     let outcomes = append_filler(
         h,
         |batch| {
             *clock += MICRO_NS;
-            filler_batch(first + batch, spans, input_bytes, text, 0, *clock)
+            filler_batch(first + batch, spans, input_bytes, 0, *clock)
         },
         Duration::ZERO,
         |outcome| outcome.is_err(),
@@ -554,7 +553,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |outcome| {
@@ -575,7 +574,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(next_batch + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(next_batch + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| false,
@@ -667,8 +666,8 @@ fn a_compaction_that_does_not_fit_is_deferred_until_it_does() {
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
         // Two L0 files of the filler on day 0, a clean restart after each.
-        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024, Text::Words);
-        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024, Text::Words);
+        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024);
+        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024);
         let day0 = filler_day0_files(&h);
         assert_eq!(
             day0.len(),
@@ -745,8 +744,8 @@ fn a_compaction_that_meets_enospc_fails_cleanly_and_runs_later() {
         let mut clock = clock_start();
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
-        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024, Text::Words);
-        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024, Text::Words);
+        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024);
+        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024);
         assert_eq!(
             filler_day0_files(&h).len(),
             2,
@@ -882,7 +881,7 @@ fn a_spilling_query_stops_at_min_free() {
                 &h,
                 |batch| {
                     clock += MICRO_NS;
-                    filler_batch(first + batch, 200, 2048, Text::Words, 0, clock)
+                    filler_batch(first + batch, 200, 2048, 0, clock)
                 },
                 Duration::ZERO,
                 |outcome| outcome.is_err(),
@@ -969,7 +968,7 @@ fn a_spilling_query_stops_at_min_free() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(sent + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(sent + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| true,
@@ -1038,7 +1037,7 @@ fn the_read_cache_never_fills_the_disk() {
                 &h,
                 |batch| {
                     clock += MICRO_NS;
-                    filler_batch(first + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                    filler_batch(first + batch, 64, 16 * 1024, 0, clock)
                 },
                 Duration::ZERO,
                 |outcome| outcome.is_err(),

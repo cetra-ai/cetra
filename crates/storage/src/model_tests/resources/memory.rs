@@ -21,7 +21,7 @@ use super::super::harness::{Harness, HarnessOptions};
 use super::super::ops::new_model;
 use super::super::shape::{HOUR_NS, P, day, midnight};
 use super::disk_full::SPILL_SQL;
-use super::fill::{Text, filler, filler_batch};
+use super::fill::{filler, filler_batch};
 use super::{model_steps, seed_ops};
 use crate::config::{
     CompactionConfig, FlushConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig, WalConfig,
@@ -391,14 +391,7 @@ fn next_batch(counter: &AtomicU32, days: u32) -> Batch {
     let number = counter.fetch_add(1, Ordering::SeqCst);
     let batch = u16::try_from(number % 60_000).expect("a batch number below 60 000 fits in u16");
     let day_offset = u8::try_from(number % days).expect("a day offset below 60 fits in u8");
-    filler_batch(
-        batch,
-        BATCH_SPANS,
-        BATCH_INPUT_BYTES,
-        Text::Words,
-        day_offset,
-        INGEST_NS,
-    )
+    filler_batch(batch, BATCH_SPANS, BATCH_INPUT_BYTES, day_offset, INGEST_NS)
 }
 
 /// Appends filler batches until `stop`. A `Backpressure` ends the loop when `stop_at_backpressure`

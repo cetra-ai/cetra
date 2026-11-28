@@ -23,21 +23,8 @@ pub(super) fn filler() -> ProjectId {
         .expect("the filler project id constant parses")
 }
 
-/// What a filler span's `input` holds.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Text {
-    /// Words from a 512-word vocabulary, chosen by a xorshift64 seeded with (batch, span):
-    /// compresses like the benchmarks' payloads.
-    Words,
-    /// A 16-byte prefix unique per (batch, span), then one 64-byte pattern repeated: tiny once
-    /// compressed, full size in Arrow (and in spill files).
-    Repeated,
-}
-
 const VOCABULARY_SIZE: usize = 512;
 const VOCABULARY_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
-const PATTERN: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
-const PREFIX_BYTES: usize = 16;
 
 fn xorshift(state: &mut u64) -> u64 {
     *state ^= *state << 13;
@@ -82,28 +69,13 @@ fn words_input(batch: u16, span: u8, input_bytes: usize) -> String {
     text
 }
 
-fn repeated_input(batch: u16, span: u8, input_bytes: usize) -> String {
-    let prefix = format!("{:016x}", (u64::from(batch) << 8) | u64::from(span));
-    let prefix = prefix.as_bytes();
-    (0..input_bytes)
-        .map(|index| {
-            if index < PREFIX_BYTES {
-                char::from(prefix[index])
-            } else {
-                char::from(PATTERN[(index - PREFIX_BYTES) % PATTERN.len()])
-            }
-        })
-        .collect()
-}
-
 /// One trace `1000 + batch` of project C: `spans` spans (1..=200) with an `input` of
-/// `input_bytes` bytes (at least 16). Span `s` starts at `midnight(day(day_offset)) + 9 h + s
+/// `input_bytes` bytes of words. Span `s` starts at `midnight(day(day_offset)) + 9 h + s
 /// seconds`; every row has `ingest_time = ingest`.
 pub(super) fn filler_batch(
     batch: u16,
     spans: u8,
     input_bytes: usize,
-    text: Text,
     day_offset: u8,
     ingest: i64,
 ) -> Batch {
@@ -115,10 +87,6 @@ pub(super) fn filler_batch(
         (1..=200).contains(&spans),
         "a filler batch has 1 to 200 spans"
     );
-    assert!(
-        input_bytes >= PREFIX_BYTES,
-        "a filler input holds at least its {PREFIX_BYTES}-byte prefix"
-    );
     let trace = 1000 + batch;
     let start = midnight(day(day_offset)) + 9 * HOUR_NS;
     let rows: Vec<Span> = (0..spans)
@@ -126,10 +94,7 @@ pub(super) fn filler_batch(
             let mut row = span_row(trace, span, start + i64::from(span) * SECOND_NS, ingest);
             row.project_id = filler();
             row.name = "filler".to_owned();
-            row.input = Some(match text {
-                Text::Words => words_input(batch, span, input_bytes),
-                Text::Repeated => repeated_input(batch, span, input_bytes),
-            });
+            row.input = Some(words_input(batch, span, input_bytes));
             row
         })
         .collect();
