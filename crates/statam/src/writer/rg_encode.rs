@@ -74,11 +74,14 @@ pub(super) fn core_column_plan(
     core_layout: &[CoreLayoutItem],
     fields: &[Field],
     logical_locality: &[LocalityGroup],
+    logical_to_shredded: &HashMap<usize, usize>,
 ) -> Vec<CoreWriteStep> {
     let mut steps = Vec::with_capacity(fields.len() + 2);
     if core_layout.is_empty() {
         for (cidx, _) in fields.iter().enumerate() {
-            if logical_locality[cidx] == LocalityGroup::Core {
+            if logical_locality[cidx] == LocalityGroup::Core
+                && !logical_to_shredded.contains_key(&cidx)
+            {
                 steps.push(CoreWriteStep::Col(cidx));
             }
         }
@@ -100,6 +103,7 @@ pub(super) fn core_column_plan(
             CoreLayoutItem::Column(name) => {
                 if let Some(&cidx) = name_to_idx.get(name.as_str())
                     && logical_locality[cidx] == LocalityGroup::Core
+                    && !logical_to_shredded.contains_key(&cidx)
                     && !emitted_core[cidx]
                 {
                     emitted_core[cidx] = true;
@@ -124,7 +128,10 @@ pub(super) fn core_column_plan(
     }
 
     for (cidx, &was_emitted) in emitted_core.iter().enumerate() {
-        if logical_locality[cidx] == LocalityGroup::Core && !was_emitted {
+        if logical_locality[cidx] == LocalityGroup::Core
+            && !logical_to_shredded.contains_key(&cidx)
+            && !was_emitted
+        {
             steps.push(CoreWriteStep::Col(cidx));
         }
     }
@@ -283,7 +290,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut deferred_wide_residuals: Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)> =
                 Vec::new();
             let mut emitted_shredded = vec![false; self.shredded_maps.len()];
-            let plan = core_column_plan(&self.options.core_layout, fields, &self.logical_locality);
+            let plan = core_column_plan(
+                &self.options.core_layout,
+                fields,
+                &self.logical_locality,
+                &self.logical_to_shredded,
+            );
             for step in plan {
                 match step {
                     CoreWriteStep::Col(cidx) => {
@@ -549,7 +561,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             }
         }
         for (cidx, col) in rg_cols.iter().enumerate().take(num_logical) {
-            if self.logical_locality[cidx] == LocalityGroup::Core {
+            if self.logical_locality[cidx] == LocalityGroup::Core
+                && !self.logical_to_shredded.contains_key(&cidx)
+            {
                 tasks.push(RgEncodeTask::ScalarOrNested {
                     cidx,
                     col: Arc::clone(col),
@@ -665,7 +679,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut emitted_shredded = vec![false; num_shredded];
         let mut emitted_shredded_order = Vec::with_capacity(num_shredded);
 
-        for step in core_column_plan(&self.options.core_layout, fields, &self.logical_locality) {
+        for step in core_column_plan(
+            &self.options.core_layout,
+            fields,
+            &self.logical_locality,
+            &self.logical_to_shredded,
+        ) {
             match step {
                 CoreWriteStep::Col(cidx) => {
                     commit_core_col(
@@ -889,10 +908,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let schema = Arc::clone(&self.schema);
         let fields = schema.fields();
 
-        // 1. Shredded maps in L1Compact.
+        // 1. Shredded maps in L1Compact (only WideRow MapUtf8; Core-pinned maps stay unshredded).
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type != DataType::MapUtf8 {
+                if field.data_type != DataType::MapUtf8
+                    || self.logical_locality[cidx] != LocalityGroup::WideRow
+                {
                     continue;
                 }
                 let promoted = extract_rg0_shredded_keys(&rg_cols[cidx], base_row_off, rg_rows)?;
@@ -1017,7 +1038,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut tasks = Vec::new();
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type == DataType::MapUtf8 {
+                if field.data_type == DataType::MapUtf8
+                    && self.logical_locality[cidx] == LocalityGroup::WideRow
+                {
                     tasks.push(Rg0InitTask::ShreddedMap(cidx, Arc::clone(&rg_cols[cidx])));
                 }
             }

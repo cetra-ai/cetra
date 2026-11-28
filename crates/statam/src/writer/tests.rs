@@ -2997,3 +2997,131 @@ fn m1_plural_hot_bloom_cols_priority_and_spill_order() {
         assert_eq!(rows, 1, "IdLookup failed for {col_name}");
     }
 }
+
+#[test]
+fn m1_map_utf8_pinned_to_core_roundtrips_serial_and_parallel() {
+    use statam_column::{Bitmap, MapData};
+
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("m", DataType::MapUtf8, true),
+    ])
+    .unwrap();
+
+    // Exceed MIN_PARALLEL_RG_ROWS so write_threads = 2 exercises init_rg0_parallel & parallel RG encode.
+    let n = MIN_PARALLEL_RG_ROWS + 8;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let mut map_offsets = Vec::with_capacity(n + 1);
+    map_offsets.push(0u32);
+    let mut map_keys: Vec<String> = Vec::new();
+    let mut map_vals: Vec<String> = Vec::new();
+    let mut map_val_valid: Vec<bool> = Vec::new();
+    let mut map_row_valid: Vec<bool> = Vec::with_capacity(n);
+
+    for r in 0..n {
+        if r % 11 == 0 {
+            map_row_valid.push(false);
+            map_offsets.push(*map_offsets.last().unwrap());
+        } else {
+            map_row_valid.push(true);
+            // Constant hot keys that L1Compact would normally shred if MapUtf8 were WideRow.
+            map_keys.push("env".to_owned());
+            map_vals.push(if r % 2 == 0 {
+                "prod".to_owned()
+            } else {
+                "staging".to_owned()
+            });
+            map_val_valid.push(true);
+
+            map_keys.push("region".to_owned());
+            if r % 5 == 0 {
+                map_vals.push(String::new());
+                map_val_valid.push(false);
+            } else {
+                map_vals.push(format!("us-east-{}", r % 3));
+                map_val_valid.push(true);
+            }
+            map_offsets.push(*map_offsets.last().unwrap() + 2);
+        }
+    }
+
+    let map_data = MapData::try_new(
+        map_offsets,
+        Utf8Data::try_from_slices(map_keys.iter().map(String::as_str)).unwrap(),
+        Utf8Data::try_from_slices(map_vals.iter().map(String::as_str)).unwrap(),
+        Some(Bitmap::from_bools(&map_val_valid)),
+    )
+    .unwrap();
+    let expected_map_col = Column::Flat(
+        FlatColumn::try_new(
+            FlatData::MapUtf8(Box::new(map_data)),
+            Some(Bitmap::from_bools(&map_row_valid)),
+        )
+        .unwrap(),
+    );
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids.clone()), None).unwrap()),
+            expected_map_col.clone(),
+        ],
+        n,
+    )
+    .unwrap();
+
+    for write_threads in [1usize, 2usize] {
+        let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
+        opts.write_threads = write_threads;
+        opts.row_group_size = n;
+        opts.mini_block_size = 256;
+        opts.locality_overrides
+            .insert("m".to_owned(), LocalityGroup::Core);
+
+        let mut out = Vec::new();
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut out),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        let reader = StatamReader::open(Arc::new(SliceReader::new(out)), None).unwrap();
+        reader.verify_full().unwrap();
+        let meta = reader.meta();
+        assert_eq!(
+            meta.col_dir[1].locality_group,
+            LocalityGroup::Core,
+            "write_threads={write_threads}: MapUtf8 pinned to Core must retain Core locality"
+        );
+        assert!(
+            meta.schema_meta.shredded_maps.is_empty(),
+            "write_threads={write_threads}: MapUtf8 pinned to Core must not be shredded"
+        );
+
+        let scanned = reader.scan(&ScanRequest::default()).unwrap();
+        let mut got_ids = Vec::new();
+        let mut got_row_idx = 0usize;
+        for b in &scanned {
+            let id_flat = b.column(0).unwrap().materialize(None).unwrap();
+            let FlatData::I64(vals) = id_flat.data() else {
+                panic!("expected I64");
+            };
+            got_ids.extend_from_slice(vals);
+
+            let m_col = b.column(1).unwrap();
+            for r in 0..b.num_rows() {
+                assert_eq!(
+                    m_col.get_scalar(r).unwrap(),
+                    expected_map_col.get_scalar(got_row_idx).unwrap(),
+                    "write_threads={write_threads}: mismatch at row {got_row_idx}"
+                );
+                got_row_idx += 1;
+            }
+        }
+        assert_eq!(got_ids, ids);
+        assert_eq!(got_row_idx, n);
+    }
+}

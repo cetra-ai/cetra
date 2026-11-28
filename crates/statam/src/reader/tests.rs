@@ -13772,3 +13772,56 @@ fn m1_multi_rg_rg_relative_first_row_take_stream_and_top_k() {
     }
     assert_eq!(topk_ids, vec![5, 16, 17, 32]);
 }
+
+#[test]
+fn m1_estimated_bytes_accounts_for_kv_metadata() {
+    use std::collections::BTreeMap;
+
+    let write_with_schema = |schema: Arc<Schema>| {
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![Column::Flat(
+                FlatColumn::try_new(FlatData::I64(vec![1, 2, 3]), None).unwrap(),
+            )],
+            3,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut out),
+            schema,
+            WriteOptions::with_profile(WriteProfile::L1Compact),
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+        StatamReader::open(Arc::new(SliceReader::new(out)), None).unwrap()
+    };
+
+    let base_schema = Schema::try_new_arc(vec![Field::new("id", DataType::I64, false)]).unwrap();
+    let base_reader = write_with_schema(base_schema);
+    let base_bytes = base_reader.meta().memory_bytes();
+
+    let mut schema_kv = BTreeMap::new();
+    let schema_val = "s".repeat(32_768);
+    schema_kv.insert("schema.blob".to_owned(), schema_val.clone());
+
+    let field_val = "f".repeat(49_152);
+    let field =
+        Field::new("id", DataType::I64, false).with_metadata_entry("field.blob", field_val.clone());
+    let kv_schema = Schema::try_new_with_metadata_arc(vec![field], schema_kv).unwrap();
+    let kv_reader = write_with_schema(kv_schema);
+    let kv_bytes = kv_reader.meta().memory_bytes();
+
+    let expected_kv_delta = "schema.blob".len()
+        + schema_val.len()
+        + "field.blob".len()
+        + field_val.len()
+        + 4 * size_of::<String>();
+    assert_eq!(
+        kv_bytes,
+        base_bytes + expected_kv_delta,
+        "memory_bytes() must account for schema and field KV metadata"
+    );
+}

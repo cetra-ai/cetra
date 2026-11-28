@@ -113,10 +113,22 @@ impl StatamFileMeta {
                 .len()
                 .saturating_mul(size_of::<crate::format::LocalityGroup>()),
         );
+        for (k, v) in self.schema_meta.schema.metadata() {
+            total = total
+                .saturating_add(k.len())
+                .saturating_add(v.len())
+                .saturating_add(2 * size_of::<String>());
+        }
         for field in self.schema_meta.schema.fields() {
             total = total
                 .saturating_add(size_of::<statam_column::Field>())
                 .saturating_add(field.name.len());
+            for (k, v) in &field.metadata {
+                total = total
+                    .saturating_add(k.len())
+                    .saturating_add(v.len())
+                    .saturating_add(2 * size_of::<String>());
+            }
         }
         for sm in &self.schema_meta.shredded_maps {
             total = total.saturating_add(size_of::<crate::format::ShreddedMapDir>());
@@ -191,18 +203,14 @@ impl StatamFileMeta {
         }
         let hot_tail_start = file_len - hot_tail_u64;
 
-        let header_opt = if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
+        if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
             let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
             if hdr.flags != ps.flags || hdr.required_features != ps.required_features {
                 return Err(StatamError::Corrupt {
                     reason: "file header and postscript flags mismatch",
                 });
             }
-            Some(hdr)
-        } else {
-            None
-        };
-        let _ = header_opt;
+        }
 
         let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
         let owned_body: Bytes;

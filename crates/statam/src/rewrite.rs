@@ -438,6 +438,8 @@ where
     let mut write_opts = match write_options {
         Some(mut opts) => {
             opts.payload_cols = expected_payload_cols;
+            opts.locality_overrides
+                .retain(|_, lg| *lg != LocalityGroup::ExternalPayload);
             opts
         }
         None => derive_write_options_from_meta(meta),
@@ -2362,6 +2364,9 @@ mod tests {
             .file_metadata
             .insert("tenant.kind".to_owned(), "custom_events".to_owned());
         caller_opts.hot_bloom_cols = vec!["custom_key".to_owned()];
+        caller_opts
+            .locality_overrides
+            .insert("custom_key".to_owned(), LocalityGroup::ExternalPayload);
 
         let (new_s_c, new_p_opt, stats) = rewrite_excluding_streaming(
             Arc::new(SliceReader::new(old_s.clone())),
@@ -2407,10 +2412,18 @@ mod tests {
         .unwrap();
         let new_meta = new_sr.meta();
         assert_eq!(
+            new_meta.col_dir[0].locality_group,
+            LocalityGroup::Core,
+            "caller locality_overrides trying to promote non-payload column to ExternalPayload must be stripped"
+        );
+        assert_eq!(
             new_meta.col_dir[3].locality_group,
             LocalityGroup::ExternalPayload,
             "caller write_options missing payload_cols must still preserve ExternalPayload"
         );
+        new_sr
+            .verify_full_with_pack(Some(([0xC2u8; 16], &new_pr)), 6)
+            .unwrap();
         assert_eq!(
             new_meta
                 .schema_meta
