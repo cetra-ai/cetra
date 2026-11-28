@@ -358,43 +358,52 @@ fn ring_target_allowed(target: &str) -> bool {
         || (export_target_allowed(target, Level::ERROR) && !target.starts_with("sqlx"))
 }
 
-/// Runs `future` under a subscriber that exports every span (ratio 1.0, logs off, events at
-/// `info` on spans) to an in-process receiver, then flushes. Returns the future's output and
-/// what arrived. The subscriber is this thread's default while `future` runs: a task spawned
-/// on another worker thread is not captured, so tests whose spans start in a spawned task
-/// (rmcp's tool calls) use a current-thread runtime. Works on both runtime flavours.
+/// Flushes the spans `observability` has closed so far into `receiver`, again and again, until
+/// `done` holds for what arrived and the span count has not changed for 200 ms, or 5 s pass.
+/// It settles because a span closed by a task the test does not await (rmcp's spawned tool
+/// call, the SQL engine's task) is exported only when that task finishes, which can be after
+/// the test's future has returned. Shutting down earlier would drop such a span.
 #[cfg(test)]
-pub(crate) async fn capture_spans<T>(future: impl Future<Output = T>) -> (T, Captured) {
-    let receiver = Receiver::start(axum::http::StatusCode::OK, Duration::ZERO).await;
-    let toml = format!(
-        "[self_monitoring]\notlp_endpoint = \"{}\"\nlogs = false\ntrace_sample_ratio = 1.0\nlevel = \"info\"\n",
-        receiver.base
-    );
-    let config = crate::config::load_from(Some(&toml), &[]).expect("capture config");
-    let (subscriber, observability) = build(
-        &config,
-        LogFormat::Json,
-        BoxMakeWriter::new(std::io::sink),
-        Handle::current(),
-    )
-    .expect("capture subscriber");
-    crate::test_support::ensure_global_subscriber();
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let value = {
-        let _guard = tracing::dispatcher::set_default(&dispatch);
-        future.await
-    };
-    observability.shutdown().await;
-    (
-        value,
-        Captured {
+async fn settle(
+    observability: &Observability,
+    receiver: &Receiver,
+    done: impl Fn(&Captured) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut count = None;
+    let mut changed_at = tokio::time::Instant::now();
+    loop {
+        observability.flush_spans().await;
+        let captured = Captured {
             requests: receiver.trace_requests(),
-        },
-    )
+        };
+        let now = tokio::time::Instant::now();
+        let spans = captured.spans().len();
+        if count != Some(spans) {
+            count = Some(spans);
+            changed_at = now;
+        }
+        let quiet = now.duration_since(changed_at) >= Duration::from_millis(200);
+        if (done(&captured) && quiet) || now >= deadline {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
-/// Like [`capture_spans`], then flushes spans until `done` holds for what the receiver got
-/// (at most 5 s): a span closed by a task the test does not await is exported late.
+/// Runs `future` under a subscriber that exports every span (ratio 1.0, logs off, events at
+/// `info` on spans) to an in-process receiver, then settles (see [`settle`]) and shuts down.
+/// Returns the future's output and what arrived. The subscriber is this thread's default while
+/// `future` runs: a task spawned on another worker thread is not captured, so tests whose spans
+/// start in a spawned task (rmcp's tool calls) use a current-thread runtime. Works on both
+/// runtime flavours.
+#[cfg(test)]
+pub(crate) async fn capture_spans<T>(future: impl Future<Output = T>) -> (T, Captured) {
+    capture_spans_until(future, |_| true).await
+}
+
+/// Like [`capture_spans`], but settles until `done` holds for what the receiver got as well
+/// (at most 5 s): use it when the test knows which span must arrive for its assertions.
 #[cfg(test)]
 pub(crate) async fn capture_spans_until<T>(
     future: impl Future<Output = T>,
@@ -418,17 +427,7 @@ pub(crate) async fn capture_spans_until<T>(
     let value = {
         let _guard = tracing::dispatcher::set_default(&dispatch);
         let value = future.await;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            observability.flush_spans().await;
-            if done(&Captured {
-                requests: receiver.trace_requests(),
-            }) || tokio::time::Instant::now() >= deadline
-            {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        settle(&observability, &receiver, done).await;
         value
     };
     observability.shutdown().await;
