@@ -1,4 +1,4 @@
-//! Columnar mini-block codecs (`L0Fast` & `L1Compact`) for all 16 `cetra-column` types
+//! Columnar mini-block codecs (`L0Fast` & `L1Compact`) for all 16 `statam-column` types
 //! plus sound mini-block zone maps.
 
 pub mod alp;
@@ -11,7 +11,7 @@ pub mod zonemap;
 use std::fmt;
 
 use bytes::Bytes;
-use cetra_column::{
+use statam_column::{
     BinaryData, Bitmap, Column, DataType, FlatColumn, FlatData, RleColumn, ScalarValue, Utf8Data,
 };
 
@@ -92,7 +92,7 @@ pub(crate) struct FastUtf8Ref<'a> {
 impl<'a> FastUtf8Ref<'a> {
     pub(crate) fn new(u: &'a Utf8Data) -> Result<Self, StatamError> {
         let s = std::str::from_utf8(u.bytes())
-            .map_err(|_| StatamError::Column(cetra_column::ColumnError::InvalidUtf8))?;
+            .map_err(|_| StatamError::Column(statam_column::ColumnError::InvalidUtf8))?;
         Ok(Self {
             s,
             offsets: u.offsets(),
@@ -323,7 +323,7 @@ impl EncodedMiniBlock {
     }
 }
 
-/// Encodes one mini-block (`col.len() <= u16::MAX`) for any of the 16 `cetra-column` types.
+/// Encodes one mini-block (`col.len() <= u16::MAX`) for any of the 16 `statam-column` types.
 ///
 /// If `file_dict` is `Some`, attempts dictionary encoding using `file_dict` first
 /// (falling back cleanly to FSST/Plain if any value in `col` is absent from `file_dict`).
@@ -962,12 +962,12 @@ pub(crate) fn decode_mini_block_take(
         u32_indices.push(idx_u32);
     }
     let col = decode_mini_block_selected(raw_body, entry, dt, file_dict, &mask)?;
-    let pool = cetra_column::GlobalPool::standalone(crate::MAX_BATCH_DECODED_BYTES);
+    let pool = statam_column::GlobalPool::standalone(crate::MAX_BATCH_DECODED_BYTES);
     let mut res = pool.register("decode_mini_block_take", false);
     let taken = col
         .take(&u32_indices, Some(&mut res))
         .map_err(|e| match e {
-            cetra_column::ColumnError::MemoryLimit { .. } => StatamError::BoundsExceeded {
+            statam_column::ColumnError::MemoryLimit { .. } => StatamError::BoundsExceeded {
                 reason: "mini-block take exceeds MAX_BATCH_DECODED_BYTES",
             },
             other => StatamError::Column(other),
@@ -1084,7 +1084,7 @@ fn decode_rle_block_selected(
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use statam_column::{
         BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, FlatColumn, FlatData,
         Interval, LinksData, MapData, RleColumn, ScalarValue, Utf8Data,
     };
@@ -2141,7 +2141,7 @@ mod tests {
     }
 
     #[test]
-    fn rle_and_dict_passthrough_emit_encoded_cetra_columns() {
+    fn rle_and_dict_passthrough_emit_encoded_statam_columns() {
         // 1. RleColumn with run-level validity bitmap emits Column::Rle directly.
         let run_vals = FlatColumn::try_new(
             FlatData::I64(vec![100, 0, 200]),

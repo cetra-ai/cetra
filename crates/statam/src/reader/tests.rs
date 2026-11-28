@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cetra_column::{
+use statam_column::{
     BinaryData, EventsData, Field, Interval, LinksData, MapData, RleColumn, Utf8Data,
 };
 
@@ -12,12 +12,15 @@ use crate::format::{
     BLOCK_ENTRY_LEN, BLOCK_FLAG_CONST_EMPTY_COLLECTION, COL_FLAG_BLOOM_IN_HOT_TAIL,
     COLUMN_DIR_ENTRY_LEN, ChunkLoc, Codec, ColumnDirEntry, FLAG_HOT_TAIL_LZ4, LAZY_INDEX_ENTRY_LEN,
     LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, POSTSCRIPT_LEN, Postscript,
-    ROW_GROUP_ENTRY_LEN, TableKind,
+    ROW_GROUP_ENTRY_LEN,
 };
 use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
 use crate::payload::decode_payload_refs_flat;
 use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
-use crate::writer::{L0_PAYLOAD_DIR_MAGIC, StatamWriter, WriteOptions};
+use crate::writer::{
+    L0_PAYLOAD_DIR_MAGIC, StatamWriter, WriteOptions, test_scores_options, test_spans_options,
+    test_traces_options,
+};
 
 fn test_pack_opts() -> PackWriteOptions {
     PackWriteOptions {
@@ -348,7 +351,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
     let expected_spans = Batch::concat(Arc::clone(&spans_schema), &[&b0, &b1], None).unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![2, 0];
         opts.row_group_size = 128;
         opts.mini_block_size = 64;
@@ -480,7 +483,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let opts = WriteOptions::for_table(TableKind::Traces, profile);
+        let opts = test_traces_options(profile);
         let mut buf = Vec::new();
         let mut w = StatamWriter::new(
             std::io::Cursor::new(&mut buf),
@@ -568,7 +571,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let opts = WriteOptions::for_table(TableKind::Scores, profile);
+        let opts = test_scores_options(profile);
         let mut buf = Vec::new();
         let mut w = StatamWriter::new(
             std::io::Cursor::new(&mut buf),
@@ -597,7 +600,7 @@ fn cold_open_is_1_get_and_point_lookup_is_le_2_gets_on_simulated_s3() {
     // Build a > 2 MiB L0Fast file across multiple RGs using incompressible ASCII payloads
     // so byte 0 and the Hot Tail lie in separate 1 MiB S3 ReadCache blocks!
     let schema = make_spans_schema();
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts = test_spans_options(WriteProfile::L0Fast);
     opts.sort_cols = vec![2, 0];
     opts.row_group_size = 512;
     opts.mini_block_size = 256;
@@ -712,7 +715,7 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
         Field::new("input", DataType::Utf8, true),
     ])
     .unwrap();
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts = test_spans_options(WriteProfile::L0Fast);
     opts.payload_cols = vec!["input".to_owned()];
     opts.row_group_size = 4096;
     opts.mini_block_size = 2048;
@@ -848,7 +851,13 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
     let count_batches = reader
         .scan(&ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(1_000_010, 1_000_059),
+            predicates: vec![Predicate::new(
+                "start_time",
+                ZonePred::Between(
+                    ZoneValue::TimestampNs(1_000_010),
+                    ZoneValue::TimestampNs(1_000_059),
+                ),
+            )],
             coalesce_mode: CoalesceMode::Scan,
             ..ScanRequest::default()
         })
@@ -910,7 +919,7 @@ fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     )
     .unwrap();
 
-    let opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let opts = test_spans_options(WriteProfile::L1Compact);
     let mut file_bytes = Vec::new();
     let mut w = StatamWriter::new(
         std::io::Cursor::new(&mut file_bytes),
@@ -934,7 +943,7 @@ fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     let residual_blk = reader.meta().rg_blocks(1, 0)[0];
     let sub_blk = reader.meta().rg_blocks(cust_entry.sub_col_idx as usize, 0)[0];
     assert!(residual_blk.stored_len > 0);
-    assert!(sub_blk.offset < reader.meta().rg_dir[0].wide_offset);
+    assert!(sub_blk.offset < reader.meta().rg_dir[0].wide_offset().unwrap());
 
     s3.reset_counters();
     let res = reader
@@ -992,7 +1001,7 @@ fn substring_search_e2e_inline_pack_boundary_and_spans_name() {
     ])
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.narrow_trigram_cols = vec!["name".to_owned()];
     let pack_id = [0x33u8; 16];
     opts.pack_id = Some(pack_id);
@@ -1159,7 +1168,7 @@ fn empty_file_desc_limit_and_column_encoding_passthrough() {
     assert!(r_empty.scan(&ScanRequest::default()).unwrap().is_empty());
 
     // 2. Multi-RG DESC + LIMIT + Const/Rle/Dict pass-through.
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.sort_cols = vec![0];
     opts.row_group_size = 32;
     opts.mini_block_size = 16;
@@ -1256,7 +1265,7 @@ fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
     ])
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.sort_cols = vec![0];
     opts.row_group_size = 16_384;
 
@@ -1403,7 +1412,7 @@ fn shredded_map_filter_with_full_map_projection_preserves_rare_residual_keys() {
     )
     .unwrap();
 
-    let opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let opts = test_spans_options(WriteProfile::L1Compact);
     let mut file_bytes = Vec::new();
     let mut w = StatamWriter::new(
         std::io::Cursor::new(&mut file_bytes),
@@ -1488,7 +1497,7 @@ fn f64_total_order_nan_semantics_on_flat_and_const_columns() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let opts = WriteOptions::with_profile(profile);
         let mut file_bytes = Vec::new();
         let mut w = StatamWriter::new(
             std::io::Cursor::new(&mut file_bytes),
@@ -1625,7 +1634,7 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
         4,
     )
     .unwrap();
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L0Fast);
     opts.compress_hot_tail_lz4 = false;
     let mut valid_bytes = Vec::new();
     let mut w = StatamWriter::new(
@@ -1665,13 +1674,12 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
         assert!(StatamFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
 
-    // 2. Corrupt rg.wide_offset != rg.core_offset + rg.core_len
+    // 2. Corrupt rg.first_mb_in_col != contiguous MB offset
     {
         let mut body = raw_body.clone();
         let off = ps.rg_dir_off as usize;
         let mut rg = RowGroupEntry::decode(&body[off..off + ROW_GROUP_ENTRY_LEN]).unwrap();
-        rg.wide_offset += 1;
-        rg.wide_len = rg.wide_len.saturating_sub(1);
+        rg.first_mb_in_col += 1;
         body[off..off + ROW_GROUP_ENTRY_LEN].copy_from_slice(&rg.encode());
         let mutated = rebuild_uncompressed_tail(body, ps);
         assert!(StatamFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
@@ -1714,7 +1722,7 @@ fn masked_payload_substring_and_coalesced_stpk_read_chunks() {
     .unwrap();
 
     let pack_id = [0x77u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.payload_cols = vec!["input".to_owned(), "output".to_owned()];
     opts.pack_id = Some(pack_id);
     opts.mini_block_size = 4;
@@ -1857,12 +1865,12 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
     .unwrap();
 
     // 1. Hot-tail BF02 with rgs.len() != num_row_groups rejected by hot_bloom & StatamReader::open.
-    let mut hot_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut hot_opts = test_spans_options(WriteProfile::L0Fast);
     hot_opts.row_group_size = 4;
     hot_opts.mini_block_size = 4;
     hot_opts.compress_hot_tail_lz4 = false;
     hot_opts.bloom_cols = vec!["trace_id".to_owned()];
-    hot_opts.hot_bloom_col = Some("trace_id".to_owned());
+    hot_opts.hot_bloom_cols = vec!["trace_id".to_owned()];
 
     let mut hot_bytes = Vec::new();
     let mut wh = StatamWriter::new(
@@ -1893,12 +1901,12 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
     ));
 
     // 2. Lazy BF02 with rgs.len() != num_row_groups rejected by check_blooms on scan.
-    let mut lazy_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut lazy_opts = test_spans_options(WriteProfile::L0Fast);
     lazy_opts.row_group_size = 4;
     lazy_opts.mini_block_size = 4;
     lazy_opts.compress_hot_tail_lz4 = false;
     lazy_opts.bloom_cols = vec!["trace_id".to_owned()];
-    lazy_opts.hot_bloom_col = None;
+    lazy_opts.hot_bloom_cols.clear();
 
     let mut lazy_bytes = Vec::new();
     let mut wl = StatamWriter::new(
@@ -2149,7 +2157,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.mini_block_size = 512;
         let mut bytes = Vec::new();
         let mut w = StatamWriter::new(
@@ -2214,7 +2222,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
         .unwrap(),
     );
     let pack_id = [0x91u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.payload_cols = vec!["input".to_owned()];
     opts.pack_id = Some(pack_id);
     opts.mini_block_size = 64;
@@ -2401,7 +2409,7 @@ fn parallel_read_threads_matches_single_threaded_on_substring_and_wide_point_loo
     };
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![2, 0];
         opts.row_group_size = 160;
         opts.mini_block_size = 80;
@@ -2559,7 +2567,7 @@ fn take_rows_scattered_matches_full_scan() {
     let b1 = make_spans_batch(&spans_schema, 600, 600);
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![2, 0];
         opts.row_group_size = 300;
         opts.mini_block_size = 100;
@@ -2799,7 +2807,6 @@ fn parallel_miniblock_scan_matches_single_threaded_across_multiple_mbs() {
 
     let opts = WriteOptions {
         profile: WriteProfile::L1Compact,
-        table_kind: TableKind::Spans,
         sort_cols: vec![0],
         mini_block_size: 4096,
         row_group_size: 65_536,
@@ -2884,19 +2891,19 @@ fn parallel_miniblock_scan_matches_single_threaded_across_multiple_mbs() {
         "expected tautology url <> '' unprojected ({unproj_bytes}) < projected ({proj_bytes})"
     );
 
-    // 2. Combined CB_Q24-style `url <> ''` + CB_Q23-style `LIKE` + TimeRange across Scan & Point modes.
-    let tr = TimeRange::new(
-        1_700_000_000_000_000_000i64 + 1_000 * 1_000_000,
-        1_700_000_000_000_000_000i64 + 11_500 * 1_000_000,
-    );
+    // 2. Combined CB_Q24-style `url <> ''` + CB_Q23-style `LIKE` + ts BETWEEN across Scan & Point modes.
+    let ts_lo = 1_700_000_000_000_000_000i64 + 1_000 * 1_000_000;
+    let ts_hi = 1_700_000_000_000_000_000i64 + 11_500 * 1_000_000;
     for mode in [CoalesceMode::Scan, CoalesceMode::Point] {
         let req_1 = ScanRequest {
             projection: None,
-            time_range: tr,
-            predicates: vec![Predicate::new(
-                "url",
-                ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
-            )],
+            predicates: vec![
+                Predicate::new(
+                    "ts",
+                    ZonePred::Between(ZoneValue::TimestampNs(ts_lo), ZoneValue::TimestampNs(ts_hi)),
+                ),
+                Predicate::new("url", ZonePred::Ne(ZoneValue::Bytes(Vec::new()))),
+            ],
             substrings: vec![vec![SubstringQuery::like("title", b"Special Report")]],
             coalesce_mode: mode,
             read_threads: 1,
@@ -3654,7 +3661,7 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
     .unwrap();
 
     for write_threads in [1usize, 4] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         opts.sort_cols = vec![0];
         opts.row_group_size = 2100;
         opts.mini_block_size = 1050;
@@ -3690,7 +3697,7 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
             "high-entropy F64 block should fall back to Codec::None via 12% savings guard"
         );
         assert_eq!(reader.meta.rg_blocks(3, 0)[0].encoding, Encoding::Dict);
-        // Col 4 (`msg`, ~65 B mean <= 128 B in TableKind::Generic) stays Core and uses FSST.
+        // Col 4 (`msg`, ~65 B mean <= 128 B in generic profile) stays Core and uses FSST.
         assert_eq!(reader.meta.col_dir[4].locality_group, LocalityGroup::Core);
         assert_eq!(reader.meta.rg_blocks(4, 0)[0].encoding, Encoding::Fsst);
         assert_eq!(
@@ -3803,7 +3810,7 @@ fn b4_point_mode_mixed_shredded_and_residual_or_is_not_null_map_predicates() {
     let id_col = Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap());
     let batch = Batch::try_new_all(Arc::clone(&schema), vec![id_col, map_col], 32).unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.mini_block_size = 16; // MB 0 has 0 nulls; MB 1 has 1 null (row 31).
     let mut file_bytes = Vec::new();
     let mut w = StatamWriter::new(
@@ -3961,7 +3968,7 @@ fn b7_l0_aliased_chunks_budget_and_streaming_l0_substring_scan() {
         10,
     )
     .unwrap();
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts = test_spans_options(WriteProfile::L0Fast);
     opts.payload_cols = vec!["body".to_owned()];
     let mut file_bytes = Vec::new();
     let mut w = StatamWriter::new(
@@ -4016,7 +4023,7 @@ fn m20_m22_empty_file_validation_id_lookup_date_decimal_and_dict_has_nan() {
     let w = StatamWriter::new(
         std::io::Cursor::new(&mut empty_bytes),
         Arc::clone(&schema),
-        WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast),
+        WriteOptions::with_profile(WriteProfile::L0Fast),
         None,
     )
     .unwrap();
@@ -4070,7 +4077,7 @@ fn m20_m22_empty_file_validation_id_lookup_date_decimal_and_dict_has_nan() {
     let mut w = StatamWriter::new(
         std::io::Cursor::new(&mut file_bytes),
         Arc::clone(&schema),
-        WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact),
+        WriteOptions::with_profile(WriteProfile::L1Compact),
         None,
     )
     .unwrap();
@@ -4096,7 +4103,7 @@ fn m20_m22_empty_file_validation_id_lookup_date_decimal_and_dict_has_nan() {
 
     // 3. m20: eval_dict_pred propagates has_nan so F64 DictColumn containing NaN evaluates accurately.
     let dict_vals = FlatColumn::try_new(FlatData::F64(vec![1.0, f64::NAN, 5.0]), None).unwrap();
-    let dict_col = cetra_column::DictColumn::try_new(dict_vals, vec![0, 1, 2, 1], None).unwrap();
+    let dict_col = statam_column::DictColumn::try_new(dict_vals, vec![0, 1, 2, 1], None).unwrap();
     let bm_eq_nan =
         eval_dict_pred(&dict_col, &ZonePred::Eq(ZoneValue::F64(f64::NAN)), true).unwrap();
     assert_eq!(bm_eq_nan.iter_ones().collect::<Vec<_>>(), vec![1, 3]);
@@ -4126,7 +4133,7 @@ fn m20_m22_empty_file_validation_id_lookup_date_decimal_and_dict_has_nan() {
     let mut w2 = StatamWriter::new(
         std::io::Cursor::new(&mut dict_file),
         Arc::clone(&str_schema),
-        WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact),
+        test_spans_options(WriteProfile::L1Compact),
         None,
     )
     .unwrap();
@@ -4172,7 +4179,7 @@ fn m2_runtime_scan_and_take_reject_block_entry_header_mismatch() {
     let mut w = StatamWriter::new(
         std::io::Cursor::new(&mut file_bytes),
         Arc::clone(&schema),
-        WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast),
+        WriteOptions::with_profile(WriteProfile::L0Fast),
         None,
     )
     .unwrap();
@@ -4273,7 +4280,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
     )
     .unwrap();
 
-    let mut unsorted_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut unsorted_opts = WriteOptions::with_profile(WriteProfile::L0Fast);
     unsorted_opts.sort_cols = vec![0]; // Declared sorted, but actual MB zone maps are non-monotonic!
     unsorted_opts.mini_block_size = 4;
     unsorted_opts.row_group_size = 8;
@@ -4379,7 +4386,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
             ..test_pack_opts()
         },
     );
-    let mut sorted_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut sorted_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     sorted_opts.sort_cols = vec![0];
     sorted_opts.payload_cols = vec!["body".to_owned()];
     sorted_opts.pack_id = Some(pack_id);
@@ -4519,8 +4526,8 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
 #[test]
 fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
     use crate::format::{BLOB_MAX_CHUNK_BYTES, Codec};
-    use crate::gdpr::{GdprFileInput, gdpr_rewrite_day};
-    use cetra_column::BinaryData;
+    use crate::rewrite::rewrite_excluding_streaming;
+    use statam_column::BinaryData;
 
     let schema = Arc::new(
         Schema::try_new(vec![
@@ -4531,9 +4538,9 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
         .unwrap(),
     );
 
-    // 1. Validate StatamWriter::new rejects payload_cols overlapping sort_cols / bloom_cols / hot_bloom_col.
+    // 1. Validate StatamWriter::new rejects payload_cols overlapping sort_cols / bloom_cols / hot_bloom_cols.
     {
-        let mut bad_sort = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut bad_sort = WriteOptions::with_profile(WriteProfile::L1Compact);
         bad_sort.payload_cols = vec!["blob".to_owned()];
         bad_sort.sort_cols = vec![2];
         let mut buf = Vec::new();
@@ -4547,7 +4554,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
             Err(StatamError::SchemaMismatch { .. })
         ));
 
-        let mut bad_bloom = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut bad_bloom = WriteOptions::with_profile(WriteProfile::L1Compact);
         bad_bloom.payload_cols = vec!["blob".to_owned()];
         bad_bloom.bloom_cols = vec!["blob".to_owned()];
         assert!(matches!(
@@ -4560,9 +4567,9 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
             Err(StatamError::SchemaMismatch { .. })
         ));
 
-        let mut bad_hot = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut bad_hot = WriteOptions::with_profile(WriteProfile::L1Compact);
         bad_hot.payload_cols = vec!["blob".to_owned()];
-        bad_hot.hot_bloom_col = Some("blob".to_owned());
+        bad_hot.hot_bloom_cols = vec!["blob".to_owned()];
         assert!(matches!(
             StatamWriter::new(
                 std::io::Cursor::new(&mut buf),
@@ -4674,7 +4681,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
 
     // 2. L0Fast write & read parity (1T == 4T bit-exact).
     let write_l0 = |threads: usize| -> Vec<u8> {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        let mut opts = WriteOptions::with_profile(WriteProfile::L0Fast);
         opts.payload_cols = vec!["blob".to_owned()];
         opts.write_threads = threads;
         let mut buf = Vec::new();
@@ -4713,7 +4720,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
             ..PackWriteOptions::default()
         };
         let mut pb = ChunkPackBuilder::new(pack_id, pack_opts);
-        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         opts.payload_cols = vec!["blob".to_owned()];
         opts.pack_id = Some(pack_id);
         opts.write_threads = threads;
@@ -4867,38 +4874,51 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
         }
     }
 
-    // 8. GDPR rewrite: erases u_erase (row 5 = 256 KiB PDF frame), copies all 4 surviving frames verbatim!
-    let inputs = vec![GdprFileInput {
-        file_id: "blobs_file".to_owned(),
-        reader: Arc::new(SliceReader::new(l1_1t)),
-        write_options: None,
-    }];
-    let mut packs_map: HashMap<[u8; 16], Arc<dyn RangeReader>> = HashMap::new();
-    packs_map.insert(pack_id, Arc::new(SliceReader::new(pack_1t)));
-    let gdpr_res = gdpr_rewrite_day(&inputs, &packs_map, &|b, r| {
-        matches!(
-            b.column_by_name("user_id").unwrap().get_scalar(r).unwrap(),
-            ScalarValue::Utf8(s) if s == "u_erase"
-        )
-    })
+    // 8. Exclusion rewrite: erases u_erase (row 5 = 256 KiB PDF frame), copies all 4 surviving frames verbatim!
+    let new_pack_id = [0xC2u8; 16];
+    let mut should_exclude = |b: &Batch| -> Result<Bitmap, StatamError> {
+        let mut bits = Vec::with_capacity(b.num_rows());
+        let col = b.column_by_name("user_id").unwrap();
+        for r in 0..b.num_rows() {
+            bits.push(matches!(
+                col.get_scalar(r).unwrap(),
+                ScalarValue::Utf8(s) if s == "u_erase"
+            ));
+        }
+        Ok(Bitmap::from_bools(&bits))
+    };
+    let mut on_surviving = |_b: &Batch| Ok(());
+    let (statam_out, pack_out, rewrite_stats) = rewrite_excluding_streaming(
+        Arc::new(SliceReader::new(l1_1t)),
+        Some((
+            pack_id,
+            Arc::new(SliceReader::new(pack_1t)) as Arc<dyn RangeReader>,
+        )),
+        new_pack_id,
+        None,
+        std::io::Cursor::new(Vec::new()),
+        Some(std::io::Cursor::new(Vec::new())),
+        None,
+        &mut should_exclude,
+        &mut on_surviving,
+    )
     .unwrap();
-    assert_eq!(gdpr_res.stats.frames_dropped, 1);
-    assert_eq!(gdpr_res.stats.frames_copied_verbatim, 4);
-    assert_eq!(gdpr_res.stats.frames_rewritten, 0);
-    assert_eq!(gdpr_res.new_packs.len(), 1);
-    let new_pack = &gdpr_res.new_packs[0];
-    let new_pack_r = Arc::new(
-        ChunkPackReader::open(Arc::new(SliceReader::new(new_pack.bytes.clone()))).unwrap(),
-    );
+    assert_eq!(rewrite_stats.frames_dropped, 1);
+    assert_eq!(rewrite_stats.frames_copied_verbatim, 4);
+    assert_eq!(rewrite_stats.frames_rewritten, 0);
+    let actual_new_pack_id = rewrite_stats.new_pack_id.unwrap();
+    let new_pack_bytes = pack_out.unwrap().into_inner();
+    let new_pack_r =
+        Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(new_pack_bytes))).unwrap());
     // Surviving PNG frame (frame 1 in new pack) retains Codec::None and 1-blob-per-frame.
     assert_eq!(new_pack_r.toc().frames[1].codec, Codec::None);
     assert_eq!(new_pack_r.toc().frames[1].chunk_count, 1);
     assert_eq!(new_pack_r.postscript().edge_table_len, 0);
 
     let mut new_resolver = InMemoryPackResolver::new();
-    new_resolver.insert(new_pack.new_pack_id, new_pack_r);
+    new_resolver.insert(actual_new_pack_id, new_pack_r);
     let new_reader = StatamReader::open(
-        Arc::new(SliceReader::new(gdpr_res.rewritten_files[0].bytes.clone())),
+        Arc::new(SliceReader::new(statam_out.into_inner())),
         Some(Arc::new(new_resolver)),
     )
     .unwrap();
@@ -4932,7 +4952,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
 
 #[test]
 fn binary_external_payload_wave_bounded_full_scan_splits_1rg_above_256_mib() {
-    use cetra_column::BinaryData;
+    use statam_column::BinaryData;
 
     // 1 RG, 1 MB with 540 rows x 512 KiB compressible binary blobs = 270 MiB (> 256 MiB MAX_BATCH_DECODED_BYTES).
     // Full scan must succeed via wave-bounded Phase-2 execution (<= 128 MiB per wave) without BoundsExceeded!
@@ -4980,7 +5000,7 @@ fn binary_external_payload_wave_bounded_full_scan_splits_1rg_above_256_mib() {
         ..PackWriteOptions::default()
     };
     let mut pb = ChunkPackBuilder::new(pack_id, pack_opts);
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.payload_cols = vec!["blob".to_owned()];
     opts.pack_id = Some(pack_id);
     let mut file_buf = Vec::new();
@@ -5162,7 +5182,7 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
     .unwrap();
 
     let write_with = |profile: WriteProfile| -> Vec<u8> {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::with_profile(profile);
         opts.sort_cols = vec![0];
         let mut buf = Vec::new();
         let mut w = StatamWriter::new(
@@ -5355,7 +5375,7 @@ fn take_rows_coalescing_single_batch_empty_proj_and_64mib_cap() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = 200;
     opts.mini_block_size = 64;
     let mut file_buf = Vec::new();
@@ -5443,7 +5463,7 @@ fn take_rows_coalescing_single_batch_empty_proj_and_64mib_cap() {
                 ..PackWriteOptions::default()
             },
         );
-        let mut b_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut b_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         b_opts.payload_cols = vec!["blob".to_owned()];
         b_opts.pack_id = Some(pack_id);
         b_opts.mini_block_size = 1; // 5 separate MBs -> triggers coalescing across MBs
@@ -5565,7 +5585,7 @@ fn l0_external_payload_is_not_null_filter_and_project_fetches_l0_region() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L0Fast);
     opts.payload_cols = vec!["blob".to_owned(), "body".to_owned()];
     let mut file_buf = Vec::new();
     {
@@ -5651,7 +5671,7 @@ fn l0_external_payload_is_not_null_filter_and_project_fetches_l0_region() {
 
 #[test]
 fn estimate_column_bytes_is_conservative_for_const_dict_and_rle() {
-    use cetra_column::{DictColumn, RleColumn};
+    use statam_column::{DictColumn, RleColumn};
 
     let big = vec![0xABu8; 1024 * 1024]; // 1 MiB
     let const_col = Column::try_new_const(ScalarValue::Binary(big.clone()), 100).unwrap();
@@ -5743,7 +5763,7 @@ fn pass13a_multi_rg_take_rows_and_scans_collapse_waves() {
     .unwrap();
 
     let pack_id = [0xD1u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = 512;
     opts.mini_block_size = 256;
     opts.payload_cols = vec!["payload".to_owned()];
@@ -5904,7 +5924,7 @@ fn pass13a_inline_lazy_index_slicing_from_statam_tail() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = 5_000;
     opts.mini_block_size = 2_500;
     let mut file_bytes = Vec::new();
@@ -6037,7 +6057,7 @@ fn pass13a_phase1_to_phase2_stpk_chunk_reuse_avoids_reread() {
     .unwrap();
 
     let pack_id = [0xD2u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = 128;
     opts.mini_block_size = 128;
     opts.payload_cols = vec!["input".to_owned()];
@@ -6210,7 +6230,7 @@ fn pass13_fix_b1_unicode_ilike_mid_codepoint_chunk_with_projection() {
 
     let pack_id = [0xB1; 16];
     let mut pack_builder = ChunkPackBuilder::new(pack_id, test_pack_opts());
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = 16;
     opts.mini_block_size = 16;
     opts.pack_id = Some(pack_id);
@@ -6311,7 +6331,7 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
     let mut pack_opts = test_pack_opts();
     pack_opts.target_frame_raw_bytes = 12 * 1024;
     let mut pack_builder = ChunkPackBuilder::new(pack_id, pack_opts);
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = 8;
     opts.mini_block_size = 8;
     opts.pack_id = Some(pack_id);
@@ -6396,7 +6416,7 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
     let mut big_pack_opts = test_pack_opts();
     big_pack_opts.target_frame_raw_bytes = 4 * 1024 * 1024;
     let mut big_pack_builder = ChunkPackBuilder::new(big_pack_id, big_pack_opts);
-    let mut big_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut big_opts = test_spans_options(WriteProfile::L1Compact);
     big_opts.row_group_size = 18;
     big_opts.mini_block_size = 9;
     big_opts.pack_id = Some(big_pack_id);
@@ -6463,8 +6483,6 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
             &mbs,
             &[0, 1],
             &HashMap::new(),
-            None,
-            TimeRange::ALL,
             &[],
             &[],
             &[],
@@ -6483,8 +6501,6 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
                 &mbs,
                 &plan,
                 &[0, 1],
-                None,
-                TimeRange::ALL,
                 &[],
                 &[],
                 &[],
@@ -6573,7 +6589,7 @@ fn pass13_fix_m1_duplicate_lazy_index_entry_uses_matching_inline_slice() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = 5_000;
     opts.mini_block_size = 2_500;
     let mut file_bytes = Vec::new();
@@ -6701,7 +6717,7 @@ fn pass13_fix_m3_take_rows_large_l0_payload_splits_waves() {
         .map(|i| format!("L0_ROW_{i:04}_{payload_body}"))
         .collect();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts = test_spans_options(WriteProfile::L0Fast);
     opts.row_group_size = 256;
     opts.mini_block_size = 256;
     opts.max_row_group_bytes = MAX_BATCH_DECODED_BYTES / 2;
@@ -6770,7 +6786,7 @@ fn pass13_fix_m3_take_rows_large_l0_payload_splits_waves() {
     // Multi-RG L0 fallback sub-wave flush: 2 RGs × 80 MiB L0 payloads = 160 MiB > 128 MiB
     // target -> exercises `flush_sub_rgs` sub-wave boundary split on L0 bytes.
     let n_multi = 100usize; // 2 RGs × 50 rows × 1.6 MiB = 80 MiB per RG -> 160 MiB total
-    let mut multi_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut multi_opts = test_spans_options(WriteProfile::L0Fast);
     multi_opts.row_group_size = 50;
     multi_opts.mini_block_size = 50;
     let mut multi_bytes = Vec::new();
@@ -6830,7 +6846,7 @@ fn pass13_fix_m3_filtered_p1_raw_bytes_and_unfiltered_multi_wave_splits() {
     let n_rgs = 6usize;
     let rows_per_rg = 1_500usize;
     let filler = vec![b'A'; 16 * 1024];
-    let mut opts_raw = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut opts_raw = WriteOptions::with_profile(WriteProfile::L0Fast);
     opts_raw.row_group_size = rows_per_rg;
     opts_raw.mini_block_size = rows_per_rg;
     let mut raw_file_bytes = Vec::new();
@@ -6949,7 +6965,7 @@ fn pass13_fix_m3_filtered_p1_raw_bytes_and_unfiltered_multi_wave_splits() {
 
     let n_unfilt_rgs = 3usize;
     let rows_per_unfilt_rg = 96usize; // 96 × 256 KiB = 24 MiB/RG -> 72 MiB stored > 64 MiB!
-    let mut opts_u = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut opts_u = WriteOptions::with_profile(WriteProfile::L0Fast);
     opts_u.row_group_size = rows_per_unfilt_rg;
     opts_u.mini_block_size = rows_per_unfilt_rg;
     let mut unfilt_file_bytes = Vec::new();
@@ -7076,7 +7092,7 @@ fn pass13_fix_n1_overlapping_lazy_index_entries_cap_inline_bytes() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = 4_000;
     opts.mini_block_size = 2_000;
     let mut file_bytes = Vec::new();
@@ -7188,7 +7204,7 @@ fn pass13_fix_n2_take_rows_cdc_dedup_over_128_mib_splits_waves() {
     }
     one_mb.truncate(1024 * 1024);
     let n_rows = 160usize; // 160 MiB logical (> 128 MiB wave target), < 4 MiB physical
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = n_rows;
     opts.mini_block_size = n_rows;
 
@@ -7308,7 +7324,7 @@ fn pass13_single_flight_pack_open_trigram_and_edge_table_under_parallel_scan() {
         })
         .collect();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = n_rows;
     opts.mini_block_size = 64;
     let pack_id = [0x93u8; 16];
@@ -7431,7 +7447,7 @@ fn pass18_tail_cache_zero_post_open_gets_on_small_statam_and_stpk_and_followup_s
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = n;
     opts.mini_block_size = 32;
     let pack_id = [0xA1u8; 16];
@@ -7659,7 +7675,7 @@ fn pass18_remote_single_wave_folding_normal_l0_and_shredded_map() {
     )
     .unwrap();
 
-    let mut opts_l0 = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts_l0 = test_spans_options(WriteProfile::L0Fast);
     opts_l0.row_group_size = n;
     opts_l0.mini_block_size = 500;
     let mut file_l0 = Vec::new();
@@ -7829,7 +7845,7 @@ fn pass18_remote_single_wave_folding_normal_l0_and_shredded_map() {
         n_map,
     )
     .unwrap();
-    let mut opts_map = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts_map = test_spans_options(WriteProfile::L1Compact);
     opts_map.row_group_size = n_map;
     opts_map.mini_block_size = n_map;
     let mut file_map = Vec::new();
@@ -7941,7 +7957,7 @@ fn pass18_remote_single_wave_folding_budget_fallback_and_dict_dedup() {
 
     let n_rgs = 2usize;
     let rows_per_rg = 20_000usize;
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = rows_per_rg;
     opts.mini_block_size = rows_per_rg;
     let mut file_bytes = Vec::new();
@@ -8199,7 +8215,7 @@ fn pass18_remote_stpk_open_only_prefetch_and_all_guards() {
         },
     );
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = rows_per_rg;
     opts.mini_block_size = rows_per_rg;
     opts.pack_id = Some(pack_id);
@@ -8675,7 +8691,7 @@ fn pass19_remote_payload_substring_absent_skips_phase2_folding() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = n_rows;
     opts.mini_block_size = n_rows;
     opts.pack_id = Some(pack_id);
@@ -8889,7 +8905,7 @@ fn pass19_remote_cross_mb_batched_stpk_substring_dedup_seam_and_retention() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.row_group_size = n_rows;
     opts.mini_block_size = mb_size;
     opts.pack_id = Some(pack_id);
@@ -9257,7 +9273,7 @@ fn pass20_remote_bounded_block_coalescing_and_single_wave_1536kib() {
         n,
     )
     .unwrap();
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = n;
     opts.mini_block_size = n;
     let mut file_bytes = Vec::new();
@@ -9731,7 +9747,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
     // A. L1Compact file with `.stpk` pack (1 RG, 1 MB so fused single-MB Phase 2 runs!).
     let pack_id = [0xD2u8; 16];
     let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
-    let mut l1_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut l1_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     l1_opts.row_group_size = n;
     l1_opts.mini_block_size = n;
     l1_opts.payload_cols = vec!["input".to_owned(), "blob".to_owned()];
@@ -9889,7 +9905,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
 
     // B. Multi-RG L0Fast file with distinct per-RG L0 local payloads (verifying set_l0/clear_l0
     //    isolation in take_rows and L0Chunks in fused Phase 2).
-    let mut l0_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut l0_opts = WriteOptions::with_profile(WriteProfile::L0Fast);
     l0_opts.row_group_size = 16; // 4 RGs of 16 rows each, each with its own L0 payload region!
     l0_opts.mini_block_size = 16;
     l0_opts.payload_cols = vec!["input".to_owned(), "blob".to_owned()];
@@ -10105,7 +10121,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = n;
     opts.mini_block_size = n;
     opts.payload_cols = vec![
@@ -10356,7 +10372,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     );
 
     // 3. Wave-wide parallel `PayloadRefs` decode in `take_rows`: multi-RG L0Fast + multi-MB + ConstNull MB!
-    let mut l0_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut l0_opts = WriteOptions::with_profile(WriteProfile::L0Fast);
     l0_opts.row_group_size = 64; // 4 RGs * 4 MBs (16 rows/MB) = 16 MBs, last MB (240..256) all-null -> ConstNull!
     l0_opts.mini_block_size = 16;
     l0_opts.payload_cols = vec![
@@ -10503,7 +10519,7 @@ fn pass23_single_pred_projected_always_matches_parity() {
         .unwrap()
     };
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = rg0_mbs * mb_rows;
     opts.mini_block_size = mb_rows;
     let mut file_bytes = Vec::new();
@@ -10798,7 +10814,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = n; // single RG!
     opts.mini_block_size = 64; // 8 MBs!
     opts.payload_cols = vec!["payload_text".to_owned(), "payload_blob".to_owned()];
@@ -11047,7 +11063,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
 
 #[test]
 fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
-    use cetra_column::MapData;
+    use statam_column::MapData;
 
     // ── Part A: WideRow `Utf8` (`input_preview`) >= 64 KiB & > 512 rows sets
     //    `BLOCK_FLAG_FSST_SUBCHUNKED` + `Codec::None`, and exercises parallel sub-chunked
@@ -11133,7 +11149,7 @@ fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
         )
         .unwrap();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_options(WriteProfile::L1Compact);
         opts.row_group_size = n;
         opts.mini_block_size = n;
         let mut file_bytes = Vec::new();
@@ -11398,7 +11414,7 @@ fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
         } else {
             [0x26u8; 16]
         };
-        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         opts.row_group_size = n;
         opts.mini_block_size = mb_size;
         opts.payload_cols = vec!["payload".to_owned()];
@@ -11641,7 +11657,7 @@ fn m35_1_cnf_or_substrings_and_unicode_ilike_ks_parity() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32;
@@ -11844,7 +11860,7 @@ fn m35_2_3vl_filter_expr_and_duplicate_map_key_first_match() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.sort_cols = vec![0];
     opts.row_group_size = n;
     opts.mini_block_size = 32;
@@ -12007,7 +12023,7 @@ fn m35_2_3vl_filter_expr_and_duplicate_map_key_first_match() {
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut m_opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut m_opts = test_spans_options(profile);
         m_opts.sort_cols = vec![0];
         let mut buf = Vec::new();
         let mut mw = StatamWriter::new(
@@ -12130,7 +12146,7 @@ fn m35_3_rg_indices_and_custom_task_executor_dispatch() {
     });
 
     let pack_id = [0x33u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.sort_cols = vec![2]; // start_time
     opts.row_group_size = rg_len;
     opts.mini_block_size = 256;
@@ -12416,7 +12432,7 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
         (WriteProfile::L1Compact, 4usize),
         (WriteProfile::L0Fast, 1usize),
     ] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32;
@@ -12521,14 +12537,14 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
 
 #[test]
 fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
-    use cetra_column::GlobalPool;
+    use statam_column::GlobalPool;
 
     let schema = make_spans_schema();
     let b0 = make_spans_batch(&schema, 0, 128);
     let b1 = make_spans_batch(&schema, 128, 128);
 
     let pack_id = [0x55u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.sort_cols = vec![2];
     opts.row_group_size = 128;
     opts.mini_block_size = 32;
@@ -12690,7 +12706,7 @@ fn m35_m1_multiframe_stpk_search_dispatches_on_task_executor() {
     .unwrap();
 
     let pack_id = [0xD1u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_options(WriteProfile::L1Compact);
     opts.sort_cols = vec![0];
     opts.row_group_size = n;
     opts.mini_block_size = n; // 1 MB so Phase-1 MB loop stays sequential and ONLY .stpk search fans out
@@ -12812,7 +12828,7 @@ fn m35_m1_phase1_map_key_filter_with_phase2_keys_only_projection() {
     .unwrap();
 
     for profile in [WriteProfile::L1Compact, WriteProfile::L0Fast] {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32;
@@ -13032,7 +13048,7 @@ fn pass26_plain_subchunked_end_to_end_scan_substring_nested_and_take() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     opts.row_group_size = n;
     opts.mini_block_size = n;
     let mut buf = Vec::new();
@@ -13204,7 +13220,7 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
                       pack_builder: Option<&mut ChunkPackBuilder>,
                       multi_batch: bool|
      -> Vec<u8> {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.row_group_size = n_rows;
         opts.mini_block_size = 200;
         if pack_builder.is_some() {
@@ -13416,4 +13432,396 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             "L0Fast PayloadRefs blocks must never set BLOCK_FLAG_NO_INLINE_PAYLOADS"
         );
     }
+}
+
+#[test]
+fn predicate_time_range_prunes_rgs_and_mbs_equivalently() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("event_ts", DataType::TimestampNs { utc: true }, false),
+        Field::new("seq", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // > 16 RGs so `candidate_rg_range` exercises binary-search pruning on `sort_cols[0]`.
+    let num_rgs = 20usize;
+    let rg_size = 64usize;
+    let mb_size = 32usize;
+    let total_rows = num_rgs * rg_size;
+    let base_ts = 1_700_000_000_000_000_000i64;
+    let ts_vals: Vec<i64> = (0..total_rows)
+        .map(|i| base_ts + (i as i64) * 1_000)
+        .collect();
+    let seq_vals: Vec<i64> = (0..total_rows as i64).collect();
+    let payloads: Vec<String> = (0..total_rows)
+        .map(|i| format!("row_{i:04}_{}", "P".repeat(256)))
+        .collect();
+    let payload_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::TimestampNs {
+                        values: ts_vals.clone(),
+                        utc: true,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(FlatColumn::try_new(FlatData::I64(seq_vals), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(payload_refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    let opts = WriteOptions {
+        profile: WriteProfile::L0Fast,
+        sort_cols: vec![0],
+        row_group_size: rg_size,
+        mini_block_size: mb_size,
+        ..WriteOptions::default()
+    };
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        file_bytes,
+        SimulatedS3Config::default(),
+    ));
+    let reader = StatamReader::open(Arc::clone(&s3) as Arc<dyn RangeReader>, None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), num_rgs);
+
+    let collect_seqs = |batches: &[Batch]| -> Vec<i64> {
+        let mut out = Vec::new();
+        for b in batches {
+            let c = b.compact(None).unwrap();
+            for r in 0..c.num_rows() {
+                match c.column(0).unwrap().get_scalar(r).unwrap() {
+                    ScalarValue::I64(v) => out.push(v),
+                    other => panic!("expected I64, got {other:?}"),
+                }
+            }
+        }
+        out
+    };
+
+    // 1. `Between` spanning RG 5 mb1 (rows 352..384) and RG 6 mb0 (rows 384..416): rows 360..=394.
+    let rg5 = &reader.meta().rg_dir[5];
+    let rg6 = &reader.meta().rg_dir[6];
+    let max_2rg_bytes = u64::from(rg5.core_len + rg5.wide_len + rg6.core_len + rg6.wide_len);
+    for mode in [CoalesceMode::Scan, CoalesceMode::Point] {
+        s3.reset_counters();
+        let out = reader
+            .scan(&ScanRequest {
+                projection: Some(vec![1]),
+                predicates: vec![Predicate::new(
+                    "event_ts",
+                    ZonePred::Between(
+                        ZoneValue::TimestampNs(ts_vals[360]),
+                        ZoneValue::TimestampNs(ts_vals[394]),
+                    ),
+                )],
+                coalesce_mode: mode,
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(collect_seqs(&out), (360..=394).collect::<Vec<i64>>());
+        assert!(
+            s3.counters().bytes_requested <= max_2rg_bytes,
+            "Between mode={mode:?} wasted RG reads: {} > {}",
+            s3.counters().bytes_requested,
+            max_2rg_bytes
+        );
+    }
+
+    // 2. Equivalent `FilterExpr::And([Ge, Le])` yields identical rows and 0 wasted RG reads.
+    s3.reset_counters();
+    let out_expr = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            filter_exprs: vec![FilterExpr::And(vec![
+                FilterExpr::Pred(Predicate::new(
+                    "event_ts",
+                    ZonePred::Ge(ZoneValue::TimestampNs(ts_vals[360])),
+                )),
+                FilterExpr::Pred(Predicate::new(
+                    "event_ts",
+                    ZonePred::Le(ZoneValue::TimestampNs(ts_vals[394])),
+                )),
+            ])],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_expr), (360..=394).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_2rg_bytes,
+        "And(Ge, Le) wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_2rg_bytes
+    );
+
+    // 3. `Ge` targeting RG 19 mb1 (rows 1256..1280).
+    let rg19 = &reader.meta().rg_dir[19];
+    let max_rg19_bytes = u64::from(rg19.core_len + rg19.wide_len);
+    s3.reset_counters();
+    let out_ge = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Ge(ZoneValue::TimestampNs(ts_vals[1256])),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_ge), (1256..1280).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_rg19_bytes,
+        "Ge wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_rg19_bytes
+    );
+
+    // 4. `Le` targeting RG 0 mb0 (rows 0..=20).
+    let rg0 = &reader.meta().rg_dir[0];
+    let max_rg0_bytes = u64::from(rg0.core_len + rg0.wide_len);
+    s3.reset_counters();
+    let out_le = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Le(ZoneValue::TimestampNs(ts_vals[20])),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_le), (0..=20).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_rg0_bytes,
+        "Le wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_rg0_bytes
+    );
+
+    // 5. Inverted `Between(hi, lo)` prunes all RGs with 0 bytes read.
+    s3.reset_counters();
+    let out_empty = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Between(
+                    ZoneValue::TimestampNs(ts_vals[400]),
+                    ZoneValue::TimestampNs(ts_vals[300]),
+                ),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert!(out_empty.is_empty());
+    assert_eq!(s3.counters().bytes_requested, 0);
+}
+
+#[test]
+fn m1_multi_rg_rg_relative_first_row_take_stream_and_top_k() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("score", DataType::I64, false),
+        Field::new("tag", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    let n = 48usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    // Tied minimum score = 100 at global rows 5 (RG0), 16 & 17 (RG1), 32 & 33 (RG2).
+    // Top-4 ASC must tie-break on global row index: [5, 16, 17, 32].
+    let scores: Vec<i64> = (0..n)
+        .map(|i| {
+            if matches!(i, 5 | 16 | 17 | 32 | 33) {
+                100
+            } else {
+                200 + i as i64
+            }
+        })
+        .collect();
+    let tags: Vec<&str> = (0..n)
+        .map(|i| if i % 2 == 0 { "even" } else { "odd" })
+        .collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(FlatColumn::try_new(FlatData::I64(scores), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(tags).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::with_profile(WriteProfile::L1Compact);
+    opts.row_group_size = 16;
+    opts.mini_block_size = 6;
+
+    let mut bytes = Vec::new();
+    let mut w = StatamWriter::new(
+        std::io::Cursor::new(&mut bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    w.finish().unwrap();
+
+    let reader = Arc::new(StatamReader::open(Arc::new(SliceReader::new(bytes)), None).unwrap());
+    let meta = reader.meta();
+    assert_eq!(meta.rg_dir.len(), 3);
+    assert_eq!(meta.rg_dir[0].first_row, 0);
+    assert_eq!(meta.rg_dir[0].first_mb_in_col, 0);
+    assert_eq!(meta.rg_dir[1].first_row, 16);
+    assert_eq!(meta.rg_dir[1].first_mb_in_col, 3);
+    assert_eq!(meta.rg_dir[2].first_row, 32);
+    assert_eq!(meta.rg_dir[2].first_mb_in_col, 6);
+
+    // O(1) rg_blocks and RG-relative BlockEntry::first_row resets to 0 at each RG.
+    for pidx in 0..3 {
+        for rg_idx in 0..3 {
+            let blks = meta.rg_blocks(pidx, rg_idx);
+            let firsts: Vec<u32> = blks.iter().map(|b| b.first_row).collect();
+            let counts: Vec<u16> = blks.iter().map(|b| b.row_count).collect();
+            assert_eq!(firsts, vec![0, 6, 12]);
+            assert_eq!(counts, vec![6, 6, 4]);
+        }
+    }
+    assert!(meta.rg_blocks(99, 0).is_empty());
+    assert!(meta.rg_blocks(0, 99).is_empty());
+
+    // take_rows across RG0, RG1, RG2 boundaries.
+    let taken_targets = [0u64, 5, 15, 16, 17, 31, 32, 47];
+    let taken_batches = reader.take_rows(&taken_targets, Some(&[0]), 1).unwrap();
+    let mut taken_ids = Vec::new();
+    for b in taken_batches {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        taken_ids.extend_from_slice(vals);
+    }
+    assert_eq!(taken_ids, vec![0, 5, 15, 16, 17, 31, 32, 47]);
+
+    // scan_iter with row_ids yields exact global row IDs 0..48 across all 3 RGs.
+    let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
+    let mut stream_ids = Vec::new();
+    let mut stream_row_ids = Vec::new();
+    while let Some((b, rids)) = iter.next_batch_with_row_ids(None, None).unwrap() {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        stream_ids.extend_from_slice(vals);
+        stream_row_ids.extend_from_slice(&rids);
+    }
+    assert_eq!(stream_ids, (0..n as i64).collect::<Vec<_>>());
+    assert_eq!(stream_row_ids, (0..n as u64).collect::<Vec<_>>());
+
+    // TopKSpec tie-breaking across RG boundaries returns exact global rows [5, 16, 17, 32].
+    let topk_batches = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0, 1]),
+            top_k: Some(TopKSpec::asc(1, 4)),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let mut topk_ids = Vec::new();
+    for b in topk_batches {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        topk_ids.extend_from_slice(vals);
+    }
+    assert_eq!(topk_ids, vec![5, 16, 17, 32]);
+}
+
+#[test]
+fn m1_estimated_bytes_accounts_for_kv_metadata() {
+    use std::collections::BTreeMap;
+
+    let write_with_schema = |schema: Arc<Schema>| {
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![Column::Flat(
+                FlatColumn::try_new(FlatData::I64(vec![1, 2, 3]), None).unwrap(),
+            )],
+            3,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut out),
+            schema,
+            WriteOptions::with_profile(WriteProfile::L1Compact),
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+        StatamReader::open(Arc::new(SliceReader::new(out)), None).unwrap()
+    };
+
+    let base_schema = Schema::try_new_arc(vec![Field::new("id", DataType::I64, false)]).unwrap();
+    let base_reader = write_with_schema(base_schema);
+    let base_bytes = base_reader.meta().memory_bytes();
+
+    let mut schema_kv = BTreeMap::new();
+    let schema_val = "s".repeat(32_768);
+    schema_kv.insert("schema.blob".to_owned(), schema_val.clone());
+
+    let field_val = "f".repeat(49_152);
+    let field =
+        Field::new("id", DataType::I64, false).with_metadata_entry("field.blob", field_val.clone());
+    let kv_schema = Schema::try_new_with_metadata_arc(vec![field], schema_kv).unwrap();
+    let kv_reader = write_with_schema(kv_schema);
+    let kv_bytes = kv_reader.meta().memory_bytes();
+
+    let expected_kv_delta = "schema.blob".len()
+        + schema_val.len()
+        + "field.blob".len()
+        + field_val.len()
+        + 4 * size_of::<String>();
+    assert_eq!(
+        kv_bytes,
+        base_bytes + expected_kv_delta,
+        "memory_bytes() must account for schema and field KV metadata"
+    );
 }

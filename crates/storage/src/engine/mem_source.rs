@@ -3,11 +3,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{Batch, CancelToken, Reservation, Schema};
 use cetra_core::ids::ProjectId;
 use cetra_query::exec::{ExecContext, PartitionStream, ScanSource, ScanSpec};
 use cetra_query::{EvalContext, Expr, QueryError, covered_predicate};
 use chrono::NaiveDate;
+use statam_column::{Batch, CancelToken, Reservation, Schema};
 
 use crate::catalog::FileTable;
 use crate::deletion::{PendingDeletion, ProjectMemSnapshot, applicable};
@@ -316,10 +316,10 @@ fn batch_overlaps(batch: &MemBatch, min_ns: Option<i64>, max_ns: Option<i64>) ->
 mod tests {
     use std::collections::HashSet;
 
-    use cetra_column::{DataType, GlobalPool, ScalarValue};
     use cetra_core::schema::spans;
     use cetra_query::BinaryOp;
     use cetra_query::exec::{ExecMetrics, SpillManager, TimeRangeHint, WorkerPool};
+    use statam_column::{DataType, GlobalPool, ScalarValue};
     use uuid::Uuid;
 
     use super::*;

@@ -10,7 +10,7 @@ pub(crate) mod task;
 pub(crate) mod verify_pass;
 
 /// Cancels an in-flight `WorkerPool` pull when the owning compaction future is dropped.
-pub(super) struct CancelOnDrop(pub(super) cetra_column::CancelToken);
+pub(super) struct CancelOnDrop(pub(super) statam_column::CancelToken);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

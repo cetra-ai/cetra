@@ -5,7 +5,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{Batch, DataType, Field, Reservation, ScalarValue, Schema};
 use cetra_core::enums::{ScoreDataType, ScoreSource};
 use cetra_core::schema::{scores, traces};
 use cetra_query::exec::hash_agg::execute_hash_agg_streams;
@@ -20,6 +19,7 @@ use cetra_query::exec::{
 use cetra_query::{
     BinaryOp, CastMode, CompiledFilter, Expr, FilterView, QueryError, ScalarFn, UnaryOp,
 };
+use statam_column::{Batch, DataType, Field, Reservation, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::context::{

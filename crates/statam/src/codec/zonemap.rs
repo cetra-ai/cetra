@@ -14,7 +14,7 @@
 
 use std::fmt;
 
-use cetra_column::{Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue};
+use statam_column::{Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue};
 
 use crate::codec::dict::FileDict;
 use crate::format::{
@@ -1306,7 +1306,7 @@ fn eval_exact_bytes_always_matches(min_b: &[u8], max_b: &[u8], pred: &ZonePred) 
 mod tests {
     use super::*;
     use crate::format::{Codec, Encoding};
-    use cetra_column::{Bitmap, Utf8Data};
+    use statam_column::{Bitmap, Utf8Data};
 
     fn make_entry(encoding: Encoding, zm: ZoneMapSummary, row_count: u16) -> BlockEntry {
         BlockEntry {
@@ -1545,7 +1545,7 @@ mod tests {
 
     #[test]
     fn pass17d_zone_map_from_flat_masked_dense_sparse_mixed_and_active_parity() {
-        use cetra_column::BinaryData;
+        use statam_column::BinaryData;
 
         // Simple scalar reference matching pre-Pass-17 behavior line-for-line.
         let ref_zone_map = |flat: &FlatColumn,

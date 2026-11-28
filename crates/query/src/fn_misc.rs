@@ -4,12 +4,12 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cetra_column::{
+use serde_json::Value as JsonValue;
+use serde_json_path::JsonPath;
+use statam_column::{
     Bitmap, Column, ColumnError, DataType, FlatColumn, FlatData, MAX_NESTING_DEPTH, Reservation,
     ScalarValue, Utf8Data,
 };
-use serde_json::Value as JsonValue;
-use serde_json_path::JsonPath;
 
 use crate::error::QueryError;
 use crate::eval::{
@@ -2548,7 +2548,7 @@ fn compare_elems(a: ElemRef<'_>, b: ElemRef<'_>) -> Result<Ordering, QueryError>
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{CancelToken, DictColumn, GlobalPool, MapData, RleColumn};
+    use statam_column::{CancelToken, DictColumn, GlobalPool, MapData, RleColumn};
 
     use super::*;
 
@@ -3722,12 +3722,12 @@ mod tests {
             ScalarValue::List {
                 item_type: DataType::Interval,
                 values: vec![
-                    ScalarValue::Interval(cetra_column::Interval {
+                    ScalarValue::Interval(statam_column::Interval {
                         months: 1,
                         days: 0,
                         nanos: 0,
                     }),
-                    ScalarValue::Interval(cetra_column::Interval {
+                    ScalarValue::Interval(statam_column::Interval {
                         months: 0,
                         days: 30,
                         nanos: 0,
@@ -3753,7 +3753,7 @@ mod tests {
         let bin_elems = Column::Flat(
             FlatColumn::try_new(
                 FlatData::Binary(
-                    cetra_column::BinaryData::try_from_slices([blob.as_slice()]).unwrap(),
+                    statam_column::BinaryData::try_from_slices([blob.as_slice()]).unwrap(),
                 ),
                 None,
             )

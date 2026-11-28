@@ -1092,7 +1092,7 @@ fn decode_batch_inner(
     let schema = Schema::try_new_arc(fields)?;
 
     if let Some(expected) = expected_schema
-        && schema.as_ref() != expected
+        && !schema.structural_eq(expected)
     {
         return Err(ColumnError::InvalidFrame {
             reason: "decoded schema does not match expected schema",

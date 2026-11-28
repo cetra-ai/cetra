@@ -105,7 +105,7 @@ fn config(
     }
 }
 
-fn spans(rows: usize, payload: usize) -> cetra_column::Batch {
+fn spans(rows: usize, payload: usize) -> statam_column::Batch {
     let project_id = project();
     let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736"
         .parse::<TraceId>()
@@ -203,7 +203,7 @@ async fn span_count(query: &ProjectQuery) -> usize {
         .await
         .unwrap()
         .iter()
-        .map(cetra_column::Batch::num_rows)
+        .map(statam_column::Batch::num_rows)
         .sum()
 }
 

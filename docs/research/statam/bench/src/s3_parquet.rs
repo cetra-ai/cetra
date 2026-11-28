@@ -5,7 +5,6 @@ use std::sync::Arc;
 use arrow::array::{
     Array, BooleanArray, FixedSizeBinaryArray, RecordBatch, StringArray, TimestampNanosecondArray,
 };
-use cetra_statam::{RangeReader, S3_CACHE_BLOCK_BYTES};
 use futures::stream::TryStreamExt;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -20,6 +19,7 @@ use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::reader::{ChunkReader, Length};
 use parquet::file::statistics::Statistics;
 use parquet::schema::types::{SchemaDescPtr, SchemaDescriptor};
+use statam::{RangeReader, S3_CACHE_BLOCK_BYTES};
 
 use crate::real_s3::{BenchS3ParquetAsyncReader, BenchS3Reader, RealS3Mode};
 use crate::schema::BenchResult;
@@ -65,8 +65,10 @@ impl Read for SimS3Read {
             return Ok(0);
         }
         if self.buf_pos >= self.buf.len() {
-            let wanted_end =
-                if !matches!(self.inner.mode(), RealS3Mode::Direct | RealS3Mode::SimDirect) {
+            let wanted_end = if !matches!(
+                self.inner.mode(),
+                RealS3Mode::Direct | RealS3Mode::SimDirect
+            ) {
                 let block_end = ((self.pos / S3_CACHE_BLOCK_BYTES) + 1) * S3_CACHE_BLOCK_BYTES;
                 self.pos
                     .saturating_add(dst.len() as u64)

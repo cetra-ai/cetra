@@ -8,26 +8,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{
-    Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
-    ScalarValue, Schema, Selection,
-};
 use cetra_core::schema::traces;
 use cetra_query::exec::source::collect_expr_map_projections;
 use cetra_query::exec::{
     ExecContext, IdLookupHint, MapProjection, PartitionStream, ScanSource, ScanSpec,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, ScalarFn, UnaryOp, covered_predicate};
-use cetra_statam::codec::dict::FileDict;
-use cetra_statam::format::BLOCK_FLAG_HAS_NAN;
-use cetra_statam::simd::bloom::BloomIndex;
-use cetra_statam::{
-    BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
-    PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
-    StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
-    statam_bloom_hash, zone_map_may_match,
-};
 use chrono::NaiveDate;
+use statam::codec::dict::FileDict;
+use statam::format::BLOCK_FLAG_HAS_NAN;
+use statam::simd::bloom::BloomIndex;
+use statam::{
+    ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode, PackResolver,
+    PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader, StatamScanIter,
+    SubstringQuery, TaskExecutor, ZonePred, ZoneValue, statam_bloom_hash, zone_map_may_match,
+};
+use statam_column::{
+    Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
+    ScalarValue, Schema, Selection,
+};
 
 use crate::catalog::{FileId, FileMeta, FileTable, PackMeta};
 use crate::deletion::{PendingDeletion, applicable};
@@ -810,7 +809,8 @@ struct CompiledScanSpec {
     flat_filters: Vec<Expr>,
     /// Output-only map projections (projected `MapUtf8` columns; absent means `Full`).
     output_map_projections: BTreeMap<String, MapProjection>,
-    time_range: TimeRange,
+    time_min_ns: i64,
+    time_max_ns: i64,
     id_lookups: Vec<IdLookup>,
     /// Pushdown-safe CNF substring clauses from `spec.substrings` (every disjunct targets `Utf8`
     /// and every `case_insensitive` needle is ASCII).
@@ -878,10 +878,8 @@ impl CompiledScanSpec {
         }
 
         // Time range hint.
-        let time_range = TimeRange {
-            min_ns: spec.time_range.min_ns.unwrap_or(i64::MIN),
-            max_ns: spec.time_range.max_ns.unwrap_or(i64::MAX),
-        };
+        let time_min_ns = spec.time_range.min_ns.unwrap_or(i64::MIN);
+        let time_max_ns = spec.time_range.max_ns.unwrap_or(i64::MAX);
 
         // ID lookups (schema-validated; ExternalPayload columns filtered per-file).
         let mut id_lookups = Vec::with_capacity(spec.id_lookups.len());
@@ -956,7 +954,8 @@ impl CompiledScanSpec {
             raw_filters: spec.filters.clone(),
             flat_filters,
             output_map_projections,
-            time_range,
+            time_min_ns,
+            time_max_ns,
             id_lookups,
             substrings,
             has_unpushed_substrings,
@@ -1715,19 +1714,6 @@ fn classify_file_filters(
     })
 }
 
-/// Returns the `BlockEntry` slice belonging to Row Group `rg_idx` for physical column `pidx`.
-fn rg_blocks_in_meta(meta: &StatamFileMeta, pidx: usize, rg_idx: usize) -> &[BlockEntry] {
-    let cd = &meta.col_dir[pidx];
-    let rg = &meta.rg_dir[rg_idx];
-    let col_blocks =
-        &meta.block_dir[cd.first_block_idx as usize..(cd.first_block_idx + cd.num_blocks) as usize];
-    let rg_start = rg.first_row;
-    let rg_end = rg.first_row + rg.row_count;
-    let lo = col_blocks.partition_point(|b| b.first_row < rg_start);
-    let hi = col_blocks.partition_point(|b| b.first_row < rg_end);
-    &col_blocks[lo..hi]
-}
-
 fn id_lookup_zone_pred_in_meta(dt: &DataType, values: &[Vec<u8>]) -> Option<ZonePred> {
     let to_zval = |b: &[u8]| -> Option<ZoneValue> {
         match dt {
@@ -1778,7 +1764,7 @@ fn filter_expr_may_be_true_in_meta(
             let Some(cidx) = schema.index_of(&pred.column) else {
                 return true;
             };
-            let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
             zone_map_may_match(
                 blk,
@@ -1819,7 +1805,7 @@ fn filter_expr_may_be_false_in_meta(
             let Some(cidx) = schema.index_of(&pred.column) else {
                 return true;
             };
-            let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
             if matches!(dt, DataType::F64) && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 {
                 return true;
@@ -1844,8 +1830,8 @@ fn filter_expr_may_be_false_in_meta(
     }
 }
 
-/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
-/// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
+/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_min_ns`/`time_max_ns`,
+/// Hot blooms, Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
 fn pre_prune_rgs_in_memory(
     meta: &StatamFileMeta,
     table: FileTable,
@@ -1853,7 +1839,7 @@ fn pre_prune_rgs_in_memory(
     plan: &CompiledScanSpec,
 ) -> Result<Vec<usize>, StatamError> {
     let num_rgs = meta.rg_dir.len();
-    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_range.is_empty() {
+    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_min_ns > plan.time_max_ns {
         return Ok(Vec::new());
     }
     let file_schema = &meta.schema_meta.schema;
@@ -1929,14 +1915,14 @@ fn pre_prune_rgs_in_memory(
         try_load_hot_dict(cidx)?;
     }
 
-    let time_col_idx = if plan.time_range.is_all() {
+    let time_col_idx = if plan.time_min_ns == i64::MIN && plan.time_max_ns == i64::MAX {
         None
     } else {
         file_schema.index_of(time_column(table))
     };
     let time_zpred = ZonePred::Between(
-        ZoneValue::TimestampNs(plan.time_range.min_ns),
-        ZoneValue::TimestampNs(plan.time_range.max_ns),
+        ZoneValue::TimestampNs(plan.time_min_ns),
+        ZoneValue::TimestampNs(plan.time_max_ns),
     );
 
     let mut surviving_rgs = Vec::with_capacity(num_rgs);
@@ -1948,14 +1934,14 @@ fn pre_prune_rgs_in_memory(
                 continue 'rg;
             }
         }
-        let mb_count = rg_blocks_in_meta(meta, 0, rg_idx).len();
+        let mb_count = meta.rg_blocks(0, rg_idx).len();
         if mb_count == 0 {
             continue;
         }
         let mut any_mb_survives = false;
         'mb: for mb_idx in 0..mb_count {
             if let Some(tc) = time_col_idx {
-                let blk = &rg_blocks_in_meta(meta, tc, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(tc, rg_idx)[mb_idx];
                 if !zone_map_may_match(
                     blk,
                     &fields[tc].data_type,
@@ -1967,7 +1953,7 @@ fn pre_prune_rgs_in_memory(
                 }
             }
             for (cidx, zp) in &lookup_zpreds {
-                let blk = &rg_blocks_in_meta(meta, *cidx, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(*cidx, rg_idx)[mb_idx];
                 if !zone_map_may_match(
                     blk,
                     &fields[*cidx].data_type,
@@ -1983,7 +1969,7 @@ fn pre_prune_rgs_in_memory(
                     continue;
                 }
                 if let Some(cidx) = file_schema.index_of(&p.column) {
-                    let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+                    let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
                     if !zone_map_may_match(
                         blk,
                         &fields[cidx].data_type,
@@ -2039,8 +2025,8 @@ fn can_zero_io_count(
         return false;
     }
     if file.min_time > file.max_time
-        || file.min_time < plan.time_range.min_ns
-        || file.max_time > plan.time_range.max_ns
+        || file.min_time < plan.time_min_ns
+        || file.max_time > plan.time_max_ns
     {
         return false;
     }
@@ -2339,6 +2325,9 @@ impl StatamPartitionStream {
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<ActiveFileScan>, QueryError> {
+        if self.plan.time_min_ns > self.plan.time_max_ns {
+            return Ok(None);
+        }
         'next_file: while let Some(work) = self.files.pop_front() {
             if cancel.is_cancelled() {
                 return Err(QueryError::Cancelled);
@@ -2622,7 +2611,7 @@ impl StatamPartitionStream {
             let cursor = if use_take_rows {
                 let mut ranges = VecDeque::new();
                 for rg in &meta.rg_dir {
-                    let start = u64::from(rg.first_row);
+                    let start = rg.first_row;
                     let end = start.saturating_add(u64::from(rg.row_count));
                     if start < end {
                         ranges.push_back((start, end));
@@ -2636,12 +2625,28 @@ impl StatamPartitionStream {
                     batch_size: self.batch_size,
                 }
             } else {
+                let mut predicates = classified.predicates;
+                if (self.plan.time_min_ns > i64::MIN || self.plan.time_max_ns < i64::MAX)
+                    && file_schema.index_of(time_column(self.table)).is_some()
+                {
+                    let zp = if self.plan.time_min_ns > i64::MIN && self.plan.time_max_ns < i64::MAX
+                    {
+                        ZonePred::Between(
+                            ZoneValue::TimestampNs(self.plan.time_min_ns),
+                            ZoneValue::TimestampNs(self.plan.time_max_ns),
+                        )
+                    } else if self.plan.time_min_ns > i64::MIN {
+                        ZonePred::Ge(ZoneValue::TimestampNs(self.plan.time_min_ns))
+                    } else {
+                        ZonePred::Le(ZoneValue::TimestampNs(self.plan.time_max_ns))
+                    };
+                    predicates.push(Predicate::new(time_column(self.table), zp));
+                }
                 let req = ScanRequest {
                     projection: req_projection,
                     map_projections,
-                    time_range: self.plan.time_range,
                     id_lookups: classified.id_lookups,
-                    predicates: classified.predicates,
+                    predicates,
                     filter_exprs: classified.filter_exprs,
                     substrings: classified.substrings,
                     sort_desc_hint,
@@ -2906,7 +2911,6 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use cetra_column::{Batch, CancelToken, DataType, GlobalPool, ScalarValue, Schema};
     use cetra_core::ids::ProjectId;
     use cetra_core::schema::{scores, spans, traces};
     use cetra_query::exec::{
@@ -2914,13 +2918,14 @@ pub(crate) mod tests {
         SpillManager, SubstringHint, TimeRangeHint, WorkerPool,
     };
     use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, ScalarFn};
-    use cetra_statam::{
-        ChunkPackBuilder, InMemoryPackResolver, PackWriteOptions, SliceReader, StatamReader,
-    };
     use chrono::NaiveDate;
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+    use statam::{
+        ChunkPackBuilder, InMemoryPackResolver, PackWriteOptions, SliceReader, StatamReader,
+    };
+    use statam_column::{Batch, CancelToken, DataType, GlobalPool, ScalarValue, Schema};
     use uuid::Uuid;
 
     use super::*;
@@ -4167,20 +4172,16 @@ pub(crate) mod tests {
         let schema = FileTable::Spans.column_schema();
 
         // Write a 4-RG Statam file (`row_group_size = 16`, `mini_block_size = 8`, 64 rows -> 4 RGs).
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
-            Cursor::new(Vec::new()),
-            Arc::clone(&schema),
-            opts,
-            None,
-        )
-        .unwrap();
+        let mut writer =
+            statam::StatamWriter::new(Cursor::new(Vec::new()), Arc::clone(&schema), opts, None)
+                .unwrap();
         writer.write_batch(&batch).unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
@@ -4596,20 +4597,16 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
-            Cursor::new(Vec::new()),
-            Arc::clone(&schema),
-            opts,
-            None,
-        )
-        .unwrap();
+        let mut writer =
+            statam::StatamWriter::new(Cursor::new(Vec::new()), Arc::clone(&schema), opts, None)
+                .unwrap();
         writer.write_batch(&batch).unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
@@ -4746,14 +4743,14 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let base_schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
+        let mut writer = statam::StatamWriter::new(
             Cursor::new(Vec::new()),
             Arc::clone(&base_schema),
             opts,

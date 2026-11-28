@@ -15,7 +15,6 @@ use arrow_array_58::{
     TimestampNanosecondArray as TimestampNanosecondArray58, UInt32Array as UInt32Array58,
 };
 use bytes::Bytes;
-use cetra_statam::{RangeReader, SimulatedS3Config};
 use futures::stream::{BoxStream, StreamExt, TryStreamExt};
 use lance_core::cache::LanceCache;
 use lance_core::datatypes::Schema as LanceSchema;
@@ -34,6 +33,7 @@ use object_store_14::{
     MultipartUpload, ObjectMeta, ObjectStore as ObjectStore14, ObjectStoreExt as ObjectStoreExt14,
     PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
+use statam::{RangeReader, SimulatedS3Config};
 
 use crate::queries::{contains_ascii_ci, push_topk};
 use crate::real_s3::{BenchS3Reader, run_s3_adaptive};

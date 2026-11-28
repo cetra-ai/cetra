@@ -243,13 +243,13 @@ pub(crate) fn applicable(
         .collect()
 }
 
-/// The rows of `batch` not covered by `predicate`, materialized via [`cetra_column::Batch::compact`].
+/// The rows of `batch` not covered by `predicate`, materialized via [`statam_column::Batch::compact`].
 pub(crate) fn drop_covered_batch(
-    batch: &cetra_column::Batch,
+    batch: &statam_column::Batch,
     predicate: &cetra_query::Expr,
-) -> Result<cetra_column::Batch, cetra_query::QueryError> {
+) -> Result<statam_column::Batch, cetra_query::QueryError> {
     let ctx =
-        cetra_query::EvalContext::new(crate::catalog::now_ns(), cetra_column::CancelToken::new());
+        cetra_query::EvalContext::new(crate::catalog::now_ns(), statam_column::CancelToken::new());
     let filtered = cetra_query::tombstone::filter_uncovered(batch, predicate, &ctx, None)?;
     Ok(filtered.compact(None)?)
 }
@@ -351,13 +351,13 @@ pub(crate) fn project_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{Batch, CancelToken, Column, ScalarValue, Selection};
     use cetra_core::schema::{
         scores_schema as core_scores_schema, spans_schema as core_spans_schema,
         traces_schema as core_traces_schema,
     };
     use cetra_core::score::ScoreTarget;
     use cetra_query::{EvalContext, Expr, TombstoneTable, covered_predicate, eval_expr};
+    use statam_column::{Batch, CancelToken, Column, ScalarValue, Selection};
 
     use super::*;
     use crate::test_support::{score_row, score_rows, span_row, span_rows, trace_batch};

@@ -6,10 +6,6 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cetra_column::{
-    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FlatColumn, FlatData, MapData,
-    Reservation, ScalarValue, Schema, Selection, Utf8Data,
-};
 use cetra_core::enums::SpanStatus;
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::traces;
@@ -21,6 +17,10 @@ use cetra_query::exec::{
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, eval_filter};
 use chrono::NaiveDate;
+use statam_column::{
+    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FlatColumn, FlatData, MapData,
+    Reservation, ScalarValue, Schema, Selection, Utf8Data,
+};
 
 use crate::catalog::{FileMeta, FileTable};
 use crate::deletion::{PendingDeletion, ProjectMemSnapshot, applicable};
@@ -1162,7 +1162,7 @@ struct CollectedWithRes {
 }
 
 impl CollectedWithRes {
-    fn new(pool: &Arc<cetra_column::ScopedPool>) -> Self {
+    fn new(pool: &Arc<statam_column::ScopedPool>) -> Self {
         Self {
             batches: Vec::new(),
             res: pool.register("two_phase_collect", false),
@@ -2168,7 +2168,7 @@ impl NativeTraceMerger {
         Ok(())
     }
 
-    /// Finalizes all accumulated traces into a compacted `cetra_column::Batch`.
+    /// Finalizes all accumulated traces into a compacted `statam_column::Batch`.
     pub(crate) fn finish(self) -> Result<Batch, QueryError> {
         let row_count = self.traces.len();
         if row_count == 0 {
@@ -3095,7 +3095,7 @@ fn read_str_map_at(col: &Column, row: usize) -> Option<Vec<(String, String)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cetra_column::GlobalPool;
+    use statam_column::GlobalPool;
 
     struct VecBatchesStream {
         batches: VecDeque<Batch>,
@@ -3160,14 +3160,14 @@ mod tests {
     #[test]
     fn pass26_native_trace_merge_stream_batched_reconcile_parity_and_tight_oom() {
         let full_schema = Schema::try_new_arc(vec![
-            cetra_column::Field::new(traces::TRACE_ID, DataType::FixedBytes16, false),
-            cetra_column::Field::new(
+            statam_column::Field::new(traces::TRACE_ID, DataType::FixedBytes16, false),
+            statam_column::Field::new(
                 traces::START_TIME,
                 DataType::TimestampNs { utc: true },
                 false,
             ),
-            cetra_column::Field::new(traces::HAS_ROOT, DataType::Bool, false),
-            cetra_column::Field::new(traces::ROOT_SPAN_ID, DataType::FixedBytes8, true),
+            statam_column::Field::new(traces::HAS_ROOT, DataType::Bool, false),
+            statam_column::Field::new(traces::ROOT_SPAN_ID, DataType::FixedBytes8, true),
         ])
         .unwrap();
         let merge_columns = MergeColumns::new(&[traces::TRACE_ID, traces::START_TIME]);

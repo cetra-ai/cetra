@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use cetra_column::{Batch, Column, FlatColumn, FlatData, Utf8Data};
+use statam_column::{Batch, Column, FlatColumn, FlatData, Utf8Data};
 
 use crate::error::QueryError;
 use crate::exec::hash_agg::{AggExpr, AggFunc};
@@ -396,7 +396,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
-    use cetra_column::{DataType, Field, ScalarValue, Schema};
+    use statam_column::{DataType, Field, ScalarValue, Schema};
 
     use super::*;
     use crate::eval::read_str;

@@ -1109,7 +1109,7 @@ pub(crate) async fn raw_span_count(storage: &Storage, project: ProjectId) -> u64
         .collect_raw_spans()
         .await
         .expect("collect raw spans");
-    let count: usize = batches.iter().map(cetra_column::Batch::num_rows).sum();
+    let count: usize = batches.iter().map(statam_column::Batch::num_rows).sum();
     u64::try_from(count).unwrap_or(0)
 }
 

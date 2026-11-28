@@ -28,6 +28,7 @@ pub use filter::{
     parse_filter_ast,
 };
 pub use ir::{BinaryOp, CastMode, EvalCache, EvalContext, Expr, ScalarFn, UnaryOp};
+pub use sql::logical::{DataTypeDisplayExt, data_type_display_name};
 pub use text::{
     DENIED_FUNCTIONS, FILTER_LIMITS, PARSER_RECURSION_LIMIT, SQL_LIMITS, TextKind, TextLimits,
 };

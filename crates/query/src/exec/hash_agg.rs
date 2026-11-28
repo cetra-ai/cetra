@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, CancelToken, Column, ColumnError,
     DataType, Field, FlatColumn, FlatData, Interval, MAX_NESTING_DEPTH, Reservation, ScalarValue,
     Schema, Selection,
@@ -3198,7 +3198,7 @@ impl HashAgg {
         ctx: &ExecContext,
     ) -> Result<Self, QueryError> {
         for sink in &sinks {
-            if sink.input_schema.as_ref() != input_schema {
+            if !sink.input_schema.structural_eq(input_schema) {
                 return Err(ColumnError::InvalidBatch {
                     reason: "HashAgg sink input schema does not match",
                 }
@@ -4327,7 +4327,7 @@ impl PushSink for HashAgg {
         if self.ctx.eval.cancel.is_cancelled() {
             return Err(QueryError::Cancelled);
         }
-        if batch.schema().as_ref() != self.input_schema.as_ref() {
+        if !batch.schema().structural_eq(&self.input_schema) {
             return Err(ColumnError::InvalidBatch {
                 reason: "batch schema does not match HashAgg input schema",
             }
@@ -5049,7 +5049,7 @@ fn fold_grouped_row_with_spill(
             && ctx.pool.reserved().saturating_add(other_workers_headroom) > ctx.pool.cap()
         {
             Err(ColumnError::MemoryLimit {
-                kind: cetra_column::MemoryLimitKind::QueryCap,
+                kind: statam_column::MemoryLimitKind::QueryCap,
                 requested: ctx.pool.reserved().saturating_add(other_workers_headroom),
                 limit: ctx.pool.cap(),
             })
@@ -7273,7 +7273,7 @@ mod tests {
     use super::*;
     use crate::exec::{BatchSource, ExecMetrics, SpillManager, WorkerPool};
     use crate::ir::BinaryOp;
-    use cetra_column::{BinaryData, CancelToken, FlatColumn, FlatData, GlobalPool, Utf8Data};
+    use statam_column::{BinaryData, CancelToken, FlatColumn, FlatData, GlobalPool, Utf8Data};
 
     fn test_ctx(cap: usize) -> (ExecContext, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -8050,7 +8050,7 @@ mod tests {
 
     #[test]
     fn hash_cols_row_matches_hash_atoms_every_datatype() {
-        use cetra_column::{DictColumn, EventItem, LinkItem, RleColumn};
+        use statam_column::{DictColumn, EventItem, LinkItem, RleColumn};
         let (ctx, _dir) = test_ctx(4 * 1024 * 1024);
         let mut res = ctx.pool.register("hash_parity", false);
 
@@ -8416,7 +8416,7 @@ mod tests {
 
     #[test]
     fn filter_where_computed_expr_no_fault_and_dict_rle_const_encodings() {
-        use cetra_column::{DictColumn, RleColumn};
+        use statam_column::{DictColumn, RleColumn};
 
         // FILTER (WHERE denom != 0) with SUM(100 / denom) must not fault on denom == 0 rows
         // and must work cleanly with zero batch.clone() under a tight pool.

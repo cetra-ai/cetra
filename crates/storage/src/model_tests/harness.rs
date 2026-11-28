@@ -529,7 +529,7 @@ pub(super) fn visible_span_rows(harness: &Harness, project: ProjectId) -> usize 
             .collect_raw_spans()
             .await
             .expect("run spans read of the project");
-        batches.iter().map(cetra_column::Batch::num_rows).sum()
+        batches.iter().map(statam_column::Batch::num_rows).sum()
     })
 }
 

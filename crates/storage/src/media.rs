@@ -13,9 +13,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use cetra_column::{
-    Batch, CancelToken, Column, DataType, FlatData, GlobalPool, Reservation, ScalarValue, Selection,
-};
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::spans;
 use cetra_query::exec::streaming::UnionSource;
@@ -25,6 +22,9 @@ use cetra_query::exec::{
 };
 use cetra_query::{EvalContext, QueryError};
 use chrono::NaiveDate;
+use statam_column::{
+    Batch, CancelToken, Column, DataType, FlatData, GlobalPool, Reservation, ScalarValue, Selection,
+};
 
 use crate::catalog::{Committer, FileMeta, FileTable, now_ns};
 use crate::engine::mem_source::MemtableSource;
@@ -1347,7 +1347,7 @@ mod tests {
     fn insert_media_refs_handles_all_encodings_and_selections() {
         use std::collections::HashSet;
 
-        use cetra_column::{
+        use statam_column::{
             Batch, Bitmap, Column, DataType, DictColumn, Field, FlatColumn, FlatData, RleColumn,
             ScalarValue, Schema, Selection, Utf8Data,
         };

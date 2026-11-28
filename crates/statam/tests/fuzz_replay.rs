@@ -5,11 +5,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cetra_statam::format::{
+use statam::format::{
     BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_PLAIN_SUBCHUNKED, Codec, Encoding, PACK_FLAG_HAS_DICT,
 };
-use cetra_statam::fuzz_entry::fuzz_statam_file;
-use cetra_statam::{ChunkPackReader, InMemoryPackResolver, ScanRequest, SliceReader, StatamReader};
+use statam::fuzz_entry::fuzz_statam_file;
+use statam::{ChunkPackReader, InMemoryPackResolver, ScanRequest, SliceReader, StatamReader};
 
 fn sorted_files(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else {

@@ -347,12 +347,12 @@ mod tests {
     use axum::http::{Method, StatusCode};
     use bytes::Bytes;
     use bytesize::ByteSize;
-    use cetra_column::Batch;
     use cetra_otel::{IngestContext, PriceTable, builtin_price_rows, decode_json, normalize};
     use cetra_storage::{QueryContext, SqlRequest};
     use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceResponse;
     use prost::Message;
     use serde_json::{Map, Value};
+    use statam_column::Batch;
 
     use super::*;
     use crate::api::common::ProblemCode;

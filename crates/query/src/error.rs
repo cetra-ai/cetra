@@ -1,6 +1,6 @@
 //! Error types and message capping for `cetra-query`.
 
-use cetra_column::ColumnError;
+use statam_column::ColumnError;
 use thiserror::Error;
 
 /// Maximum UTF-8 byte length of caller-facing query error messages (D94).
@@ -139,7 +139,7 @@ mod tests {
         let mem = QueryError::from(ColumnError::MemoryLimit {
             requested: 100,
             limit: 10,
-            kind: cetra_column::MemoryLimitKind::QueryCap,
+            kind: statam_column::MemoryLimitKind::QueryCap,
         });
         assert!(matches!(mem, QueryError::TooLarge));
 

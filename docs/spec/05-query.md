@@ -15,13 +15,13 @@ Structured reads (`cetra-storage::reads`) compile directly to `cetra-query` push
 
 Cost totals of `sessions`, of the user list, and of the dashboard and alert queries (§ Dashboard queries; spec 07) are summed as `Decimal128(38, 18)`, so they do not depend on the partitioning (D-A2-4).
 
-Each view exposes the stored columns of its table in spec 01 order, without `project_id`. `traces` also drops `last_ingest_time` and `partial_count`. Binary IDs (`trace_id`, `span_id`, `parent_span_id`, `root_span_id`) are lowercase hex `Utf8`. `duration_ms` follows `duration_ns`: on `spans`, `duration_ns` is stored; on `traces` and `sessions`, `duration_ns = end_time − start_time` in nanoseconds, placed after `end_time`, and `duration_ms = duration_ns / 1e6`. `events` and `links` keep their typed `cetra-column` `Events` and `Links` column types (D-QE-11) and are listed as `json` in `GET /schema` and `POST /sql` because clients receive them as JSON (D-QE-15).
+Each view exposes the stored columns of its table in spec 01 order, without `project_id`. `traces` also drops `last_ingest_time` and `partial_count`. Binary IDs (`trace_id`, `span_id`, `parent_span_id`, `root_span_id`) are lowercase hex `Utf8`. `duration_ms` follows `duration_ns`: on `spans`, `duration_ns` is stored; on `traces` and `sessions`, `duration_ns = end_time − start_time` in nanoseconds, placed after `end_time`, and `duration_ms = duration_ns / 1e6`. `events` and `links` keep their typed `statam-column` `Events` and `Links` column types (D-QE-11) and are listed as `json` in `GET /schema` and `POST /sql` because clients receive them as JSON (D-QE-15).
 
 `sessions` columns, in order: `session_id, start_time, end_time, duration_ns, duration_ms, trace_count, error_count, total_tokens, cost_total, user_id, tags`. `user_id` is the first non-null `user_id` of the session's traces ordered by `(start_time, trace_id)`. `tags` is the sorted distinct union of the traces' tags.
 
 An optimizer rule rewrites `id = '<hex>'`, `id <> '<hex>'`, `id IN ('<hex>', …)` and `id NOT IN (…)` on these ID columns into comparisons on the stored binary bytes (`FixedBytes16` / `FixedBytes8`), so `ScanSpec` and `StatamSource` can prune with Hot/Lazy SBBF bloom filters (`id_lookups`) and mini-block zone maps. The literal must be exactly twice the ID's byte width and contain only hex digits, in either case. Otherwise the comparison stays on the hex string, which never matches an invalid ID. A comparison between two ID columns of the same plan node compares bytes. Joins between two views on an ID compare the hex strings: correct, but not pruned.
 
-Column reference for each view is generated from the `cetra-column` view schemas and served at `GET /api/v1/projects/{p}/schema` (used by the UI autocomplete, the docs and the MCP `get_schema` tool).
+Column reference for each view is generated from the `statam-column` view schemas and served at `GET /api/v1/projects/{p}/schema` (used by the UI autocomplete, the docs and the MCP `get_schema` tool).
 
 ### Scan pushdown (`StatamSource`)
 

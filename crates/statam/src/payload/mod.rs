@@ -7,7 +7,7 @@ pub mod search;
 use std::collections::VecDeque;
 use std::fmt;
 
-use cetra_column::Bitmap;
+use statam_column::Bitmap;
 
 use crate::StatamError;
 use crate::codec::WriteProfile;
@@ -2820,7 +2820,7 @@ mod tests {
         assert_eq!(decoded, rows);
 
         let long = "Z".repeat(300);
-        let u = cetra_column::Utf8Data::try_from_slices(["tiny", "", long.as_str(), "also short"])
+        let u = statam_column::Utf8Data::try_from_slices(["tiny", "", long.as_str(), "also short"])
             .unwrap();
         let nulls = Bitmap::from_bools(&[true, false, true, true]);
         let mut streamed = Vec::new();

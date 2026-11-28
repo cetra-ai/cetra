@@ -7,7 +7,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
-use cetra_column::{Batch, FlatData};
 use cetra_core::batch::{scores_to_batch, spans_to_batch};
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::TraceId;
@@ -15,6 +14,7 @@ use cetra_core::schema::{scores_schema, spans_schema, traces_schema};
 use cetra_core::score::Score;
 use cetra_core::span::Span;
 use serde_json::{Map, Value};
+use statam_column::{Batch, FlatData};
 
 use crate::catalog::Catalog;
 use crate::config::StorageConfig;
@@ -77,15 +77,18 @@ pub(crate) fn object_rows(dir: &Path, file: &crate::catalog::FileMeta) -> Batch 
 
 /// The rows of one Statam object (and optional sibling `.stpk` pack), given its bytes.
 pub(crate) fn statam_rows(bytes: Bytes, pack: Option<([u8; 16], Bytes)>) -> Batch {
-    let meta = cetra_statam::StatamFileMeta::read_from(
-        &cetra_statam::SliceReader::new(bytes.clone()),
-        None,
-    )
-    .unwrap();
-    let schema = match meta.schema_meta.table_kind {
-        cetra_statam::TableKind::Traces => traces_schema(),
-        cetra_statam::TableKind::Scores => scores_schema(),
-        cetra_statam::TableKind::Spans | cetra_statam::TableKind::Generic => spans_schema(),
+    let meta =
+        statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes.clone()), None).unwrap();
+    let schema = match meta
+        .schema_meta
+        .schema
+        .metadata()
+        .get("cetra.table")
+        .map(String::as_str)
+    {
+        Some("traces") => traces_schema(),
+        Some("scores") => scores_schema(),
+        Some("spans") | None | Some(_) => spans_schema(),
     };
     crate::engine::statam_source::tests::read_stored_statam(bytes, pack, schema)
 }

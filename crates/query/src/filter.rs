@@ -4,12 +4,12 @@
 //! `TRY_CAST` rewrite, `references_environment`, and `score()`/`score_label()`/`has_score()`
 //! metadata (`MAX_SCORE_NAMES = 8`).
 
-use cetra_column::{DataType, Field, Schema};
 use sqlparser::ast::{
     AccessExpr, BinaryOperator, CastKind, DataType as SqlDataType, ExactNumberInfo, Expr, Function,
     FunctionArg, FunctionArgExpr, FunctionArguments, Ident, InTarget, Interval, ObjectNamePart,
     Spanned, Subscript, TimezoneInfo, UnaryOperator, Value,
 };
+use statam_column::{DataType, Field, Schema};
 
 use crate::text::{
     FILTER_LIMITS, TextKind, expect_end, parse_failure, parser, position_of, tokenize,
@@ -915,17 +915,24 @@ mod tests {
             assert_eq!(parsed.scores, vec!["q", "tone", "ok"]);
             let planning = filter_planning_schema(&schema, &parsed.scores).unwrap();
             assert_eq!(planning.len(), schema.len() + 9);
-            assert_eq!(
-                planning.fields()[schema.len()],
-                Field::new("__score_0_num", DataType::F64, true)
+            assert!(planning.fields()[schema.len()].structural_eq(&Field::new(
+                "__score_0_num",
+                DataType::F64,
+                true
+            )));
+            assert!(
+                planning.fields()[schema.len() + 1].structural_eq(&Field::new(
+                    "__score_0_str",
+                    DataType::Utf8,
+                    true
+                ))
             );
-            assert_eq!(
-                planning.fields()[schema.len() + 1],
-                Field::new("__score_0_str", DataType::Utf8, true)
-            );
-            assert_eq!(
-                planning.fields()[schema.len() + 2],
-                Field::new("__score_0_present", DataType::Bool, true)
+            assert!(
+                planning.fields()[schema.len() + 2].structural_eq(&Field::new(
+                    "__score_0_present",
+                    DataType::Bool,
+                    true
+                ))
             );
         }
 

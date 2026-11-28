@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use cetra_column::{BinaryData, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data};
+use statam_column::{BinaryData, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data};
 
 use crate::StatamError;
 
@@ -557,7 +557,7 @@ fn sample_delta_offsets(
 
 fn sample_fixed_slice<T>(
     vals: &[T],
-    nulls: Option<&cetra_column::Bitmap>,
+    nulls: Option<&statam_column::Bitmap>,
     offset: usize,
     len: usize,
     elem_width: usize,
@@ -625,8 +625,8 @@ fn sample_fixed_slice<T>(
 }
 
 fn sample_bool_slice(
-    b: &cetra_column::Bitmap,
-    nulls: Option<&cetra_column::Bitmap>,
+    b: &statam_column::Bitmap,
+    nulls: Option<&statam_column::Bitmap>,
     offset: usize,
     len: usize,
     scratch: &mut StoredProbeScratch,
@@ -729,7 +729,7 @@ fn sample_byte_buffer(
 }
 
 fn is_fully_inspected_all_null(
-    nulls: Option<&cetra_column::Bitmap>,
+    nulls: Option<&statam_column::Bitmap>,
     offset: usize,
     len: usize,
 ) -> bool {
@@ -1065,7 +1065,7 @@ pub(crate) fn concat_flat_columns(
 
     let has_nulls = parts.iter().any(|p| p.has_nulls());
     let nulls = if has_nulls {
-        let mut bm = cetra_column::Bitmap::new_ones(total_rows);
+        let mut bm = statam_column::Bitmap::new_ones(total_rows);
         let mut pos = 0usize;
         for p in parts {
             if let Some(p_nulls) = p.nulls() {
@@ -1085,7 +1085,7 @@ pub(crate) fn concat_flat_columns(
     let data = match dt {
         DataType::Null => FlatData::Null(total_rows),
         DataType::Bool => {
-            let mut bm = cetra_column::Bitmap::new_zeroed(total_rows);
+            let mut bm = statam_column::Bitmap::new_zeroed(total_rows);
             let mut pos = 0usize;
             for p in parts {
                 if let FlatData::Bool(src) = p.data() {
@@ -1316,7 +1316,7 @@ pub(crate) fn concat_flat_columns(
                 }),
                 total_entries,
             );
-            FlatData::MapUtf8(Box::new(cetra_column::MapData::try_new(
+            FlatData::MapUtf8(Box::new(statam_column::MapData::try_new(
                 offsets, keys, values, val_nulls,
             )?))
         }
@@ -1357,7 +1357,7 @@ pub(crate) fn concat_flat_columns(
                 }),
                 total_events,
             );
-            FlatData::Events(Box::new(cetra_column::EventsData::try_new(
+            FlatData::Events(Box::new(statam_column::EventsData::try_new(
                 offsets, times, names, attributes, attr_nulls,
             )?))
         }
@@ -1397,7 +1397,7 @@ pub(crate) fn concat_flat_columns(
                 }),
                 total_links,
             );
-            FlatData::Links(Box::new(cetra_column::LinksData::try_new(
+            FlatData::Links(Box::new(statam_column::LinksData::try_new(
                 offsets, trace_ids, span_ids, attributes, attr_nulls,
             )?))
         }
@@ -1435,14 +1435,14 @@ fn concat_utf8_data(parts: &[&Utf8Data]) -> Result<Utf8Data, StatamError> {
 }
 
 fn concat_entry_bitmaps<'a>(
-    parts: impl Iterator<Item = (usize, Option<&'a cetra_column::Bitmap>)> + Clone,
+    parts: impl Iterator<Item = (usize, Option<&'a statam_column::Bitmap>)> + Clone,
     total_len: usize,
-) -> Option<cetra_column::Bitmap> {
+) -> Option<statam_column::Bitmap> {
     let any_nulls = parts.clone().any(|(_, bm)| bm.is_some());
     if !any_nulls {
         return None;
     }
-    let mut out = cetra_column::Bitmap::new_ones(total_len);
+    let mut out = statam_column::Bitmap::new_ones(total_len);
     let mut pos = 0usize;
     for (len, bm) in parts {
         if let Some(b) = bm {

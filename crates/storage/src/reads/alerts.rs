@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{Batch, DataType, ScalarValue, Schema};
 use cetra_core::enums::{ScoreDataType, ScoreTargetKind, SpanKind};
 use cetra_core::schema::{scores, spans, traces};
 use cetra_query::exec::streaming::ProjectOp;
@@ -12,6 +11,7 @@ use cetra_query::exec::{
     TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError, UnaryOp};
+use statam_column::{Batch, DataType, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::columns::{decimal_to_f64_at, f64_at, i64_at, internal, require_col};

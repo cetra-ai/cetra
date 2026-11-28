@@ -6,13 +6,13 @@ use std::time::{Instant, SystemTime};
 
 use arrow::array::RecordBatch;
 use bytes::Bytes;
-use cetra_statam::{RangeReader, SimulatedS3Config, SliceReader};
 use futures::stream::{BoxStream, StreamExt};
 use object_store::path::Path as ObjectPath;
 use object_store::{
     Attributes, CopyOptions, GetOptions, GetResult, GetResultPayload, ListResult, MultipartUpload,
     ObjectMeta, ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
+use statam::{RangeReader, SimulatedS3Config, SliceReader};
 use strata::{
     CmpOp, Config as StrataConfig, Lit, Predicate, ScanKind, ScanRequest, StrataFile, StrataWriter,
 };

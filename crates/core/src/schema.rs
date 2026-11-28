@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{DataType, Field, Schema};
 
 macro_rules! columns {
     ($table:literal, $($name:ident => $value:literal),+ $(,)?) => {

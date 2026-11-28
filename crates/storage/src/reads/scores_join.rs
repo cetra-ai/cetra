@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use cetra_column::{DataType, Field, ScalarValue, Schema};
 use cetra_core::enums::ScoreTargetKind;
 use cetra_core::schema::scores;
 use cetra_query::exec::hash_agg::execute_hash_agg_streams;
@@ -13,6 +12,7 @@ use cetra_query::exec::{
     AggExpr, AggFunc, ExecContext, PartitionStream, ScanSource, ScanSpec, SortKey, TimeRangeHint,
 };
 use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError, ScalarFn, UnaryOp};
+use statam_column::{DataType, Field, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::context::{

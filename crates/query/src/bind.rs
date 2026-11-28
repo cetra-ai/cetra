@@ -3,18 +3,20 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use cetra_column::{DataType, MAX_DECIMAL_PRECISION, MAX_NESTING_DEPTH, ScalarValue, Schema};
 use sqlparser::ast::{
     AccessExpr, BinaryOperator, CastKind, CeilFloorKind, DataType as SqlDataType, DateTimeField,
     ExactNumberInfo, Expr as SqlExpr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
     Ident, InTarget, Interval, JsonPathElem, ObjectNamePart, Spanned, Subscript, TimezoneInfo,
     TrimWhereField, TypedString, UnaryOperator, Value,
 };
+use statam_column::{DataType, MAX_DECIMAL_PRECISION, MAX_NESTING_DEPTH, ScalarValue, Schema};
 
 use crate::filter::{FilterView, filter_planning_schema, parse_filter_ast};
 use crate::fn_time::{extract_return_type, parse_date_days, parse_interval, parse_timestamp_ns};
 use crate::text::{DENIED_FUNCTIONS, position_of};
-use crate::{BinaryOp, CastMode, Expr, InvalidQuery, Position, ScalarFn, UnaryOp};
+use crate::{
+    BinaryOp, CastMode, DataTypeDisplayExt, Expr, InvalidQuery, Position, ScalarFn, UnaryOp,
+};
 
 /// Maximum AST nesting depth accepted by [`bind_expr`] (left-deep binary spines are flattened iteratively).
 const MAX_BIND_DEPTH: usize = 64;
@@ -2970,7 +2972,7 @@ fn at_location(line: u64, column: u64) -> Option<Position> {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::Field;
+    use statam_column::Field;
 
     use super::*;
     use crate::text::{SQL_LIMITS, TextKind, expect_end, parse_failure, parser, tokenize};
@@ -3252,7 +3254,7 @@ mod tests {
     fn list_coercion_literals_make_array_and_column_restrictions() {
         use std::sync::Arc;
 
-        use cetra_column::{Batch, CancelToken, Column, FlatColumn, FlatData, Selection};
+        use statam_column::{Batch, CancelToken, Column, FlatColumn, FlatData, Selection};
 
         use crate::{EvalContext, eval_expr};
 
@@ -3427,7 +3429,7 @@ mod tests {
         let neg_day = parse_and_bind("INTERVAL -1 DAY", &schema).unwrap();
         assert_eq!(
             neg_day,
-            Expr::Literal(ScalarValue::Interval(cetra_column::Interval {
+            Expr::Literal(ScalarValue::Interval(statam_column::Interval {
                 months: 0,
                 days: -1,
                 nanos: 0,
@@ -3436,7 +3438,7 @@ mod tests {
         let pos_hour = parse_and_bind("INTERVAL +1 HOUR", &schema).unwrap();
         assert_eq!(
             pos_hour,
-            Expr::Literal(ScalarValue::Interval(cetra_column::Interval {
+            Expr::Literal(ScalarValue::Interval(statam_column::Interval {
                 months: 0,
                 days: 0,
                 nanos: 3_600_000_000_000,
@@ -3686,12 +3688,12 @@ mod tests {
 
         // Verify evaluation succeeds without decimal overflow cast error.
         let dec_scale_mul = 10_i128.pow(20);
-        let eval_batch = cetra_column::Batch::try_new_all(
+        let eval_batch = statam_column::Batch::try_new_all(
             std::sync::Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![500],
                             precision: 10,
                             scale: 2,
@@ -3700,9 +3702,9 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![10000],
                             precision: 12,
                             scale: 4,
@@ -3711,9 +3713,9 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![5 * dec_scale_mul],
                             precision: 30,
                             scale: 20,
@@ -3722,13 +3724,13 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(vec![1]), None)
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(statam_column::FlatData::I64(vec![1]), None)
                         .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::TimestampNs {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::TimestampNs {
                             values: vec![1_000_000_000],
                             utc: true,
                         },
@@ -3736,13 +3738,16 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::Date(vec![1]), None)
-                        .unwrap(),
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Date(vec![1]),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Interval(vec![cetra_column::Interval::default()]),
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Interval(vec![statam_column::Interval::default()]),
                         None,
                     )
                     .unwrap(),
@@ -3751,7 +3756,7 @@ mod tests {
             1,
         )
         .unwrap();
-        let ctx = crate::EvalContext::new(0, cetra_column::CancelToken::new());
+        let ctx = crate::EvalContext::new(0, statam_column::CancelToken::new());
         assert_eq!(
             crate::eval_expr(&between_wide, &eval_batch, &ctx, None)
                 .unwrap()
@@ -3916,12 +3921,12 @@ mod tests {
         );
 
         // End-to-end bind + eval for Mul and Div with mismatched operand scales.
-        let batch = cetra_column::Batch::try_new_all(
+        let batch = statam_column::Batch::try_new_all(
             std::sync::Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![150], // 1.50
                             precision: 10,
                             scale: 2,
@@ -3930,9 +3935,9 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![20_000], // 2.0000
                             precision: 12,
                             scale: 4,
@@ -3941,9 +3946,9 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Decimal128 {
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(
+                        statam_column::FlatData::Decimal128 {
                             values: vec![500_000_000_000_000_000], // 0.5
                             precision: 38,
                             scale: 18,
@@ -3952,15 +3957,15 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(vec![4]), None)
+                statam_column::Column::Flat(
+                    statam_column::FlatColumn::try_new(statam_column::FlatData::I64(vec![4]), None)
                         .unwrap(),
                 ),
             ],
             1,
         )
         .unwrap();
-        let ctx = crate::EvalContext::new(0, cetra_column::CancelToken::new());
+        let ctx = crate::EvalContext::new(0, statam_column::CancelToken::new());
         assert_eq!(
             crate::eval_expr(&mul, &batch, &ctx, None)
                 .unwrap()

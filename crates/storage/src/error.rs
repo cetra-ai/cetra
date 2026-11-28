@@ -7,7 +7,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use cetra_column::ColumnError;
+use statam_column::ColumnError;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,14 +108,14 @@ impl EngineError {
         Self { kind }
     }
 
-    pub(crate) fn from_statam(err: &cetra_statam::StatamError) -> Self {
+    pub(crate) fn from_statam(err: &statam::StatamError) -> Self {
         let kind = if err.is_store_error() {
             EngineErrorKind::ObjectStore
         } else if err.is_corrupt() {
             EngineErrorKind::Statam
-        } else if matches!(err, cetra_statam::StatamError::MemoryExceeded) {
+        } else if matches!(err, statam::StatamError::MemoryExceeded) {
             EngineErrorKind::ResourcesExhausted
-        } else if matches!(err, cetra_statam::StatamError::Column(_)) {
+        } else if matches!(err, statam::StatamError::Column(_)) {
             EngineErrorKind::Column
         } else {
             EngineErrorKind::Internal
@@ -834,7 +834,7 @@ pub enum FileWriteError {
     Statam {
         /// The Statam error.
         #[source]
-        source: Box<cetra_statam::StatamError>,
+        source: Box<statam::StatamError>,
     },
 }
 
@@ -852,7 +852,7 @@ pub enum AnchorError {
     Batch(#[from] ColumnError),
     /// Reading a `traces` Statam file during the startup rebuild failed.
     #[error("anchor rebuild: {0}")]
-    Statam(#[source] Box<cetra_statam::StatamError>),
+    Statam(#[source] Box<statam::StatamError>),
 }
 
 impl AnchorError {
@@ -860,7 +860,7 @@ impl AnchorError {
         Self::Column { name }
     }
 
-    pub(crate) fn statam(source: cetra_statam::StatamError) -> Self {
+    pub(crate) fn statam(source: statam::StatamError) -> Self {
         Self::Statam(Box::new(source))
     }
 
@@ -1151,11 +1151,11 @@ mod tests {
         assert!(!may_be_corrupt(&string_only));
         assert_eq!(string_only.kind_label(), "internal");
 
-        let anchor_store = AnchorError::statam(cetra_statam::StatamError::Store {
+        let anchor_store = AnchorError::statam(statam::StatamError::Store {
             reason: "object store read failed",
         });
         assert!(anchor_store.is_store_error());
-        let anchor_missing = AnchorError::statam(cetra_statam::StatamError::Corrupt {
+        let anchor_missing = AnchorError::statam(statam::StatamError::Corrupt {
             reason: "missing or truncated object",
         });
         assert!(!anchor_missing.is_store_error());
@@ -1254,7 +1254,7 @@ impl FileWriteError {
         Self::Invalid { reason }
     }
 
-    pub(crate) fn statam(source: cetra_statam::StatamError) -> Self {
+    pub(crate) fn statam(source: statam::StatamError) -> Self {
         Self::Statam {
             source: Box::new(source),
         }

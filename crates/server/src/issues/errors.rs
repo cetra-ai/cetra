@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use cetra_column::Batch;
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::schema::spans;
 use cetra_core::score::{ScoreTarget, ScoreValue};
@@ -11,6 +10,7 @@ use cetra_eval::issue::fingerprint::{ErrorFields, fingerprint_hex, normalize_mes
 use cetra_storage::{ErrorSpansRequest, QueryContext, RunError, error_spans};
 use serde_json::Value;
 use sqlx::SqliteConnection;
+use statam_column::Batch;
 use uuid::Uuid;
 
 use crate::api::convert::{

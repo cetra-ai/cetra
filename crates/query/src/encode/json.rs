@@ -3,8 +3,8 @@
 use std::fmt;
 use std::ops::Range;
 
-use cetra_column::{Batch, Reservation, Schema};
 use serde_json::{Map, Value};
+use statam_column::{Batch, Reservation, Schema};
 
 use crate::error::QueryError;
 use crate::sql::{SqlColumn, columns_from_schema};
@@ -184,7 +184,7 @@ fn rollback(res: &mut Reservation, before: usize) {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, Schema, Selection,
         Utf8Data,
     };

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use cetra_column::{Batch, CancelToken, DataType, Reservation, ScalarValue, Schema};
 use cetra_core::enums::ScoreDataType;
 use cetra_core::names::metadata_key;
 use cetra_core::schema::{scores, traces};
@@ -16,6 +15,7 @@ use cetra_query::exec::{
     TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, Expr, QueryError};
+use statam_column::{Batch, CancelToken, DataType, Reservation, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::columns::{
@@ -855,7 +855,7 @@ mod tests {
 
     #[test]
     fn experiment_sinks_check_cap_before_skipping_null_trace_id_and_enforce_pool_limit() {
-        use cetra_column::{Bitmap, Column, Field, FlatColumn, FlatData, GlobalPool, Utf8Data};
+        use statam_column::{Bitmap, Column, Field, FlatColumn, FlatData, GlobalPool, Utf8Data};
 
         // 3 score rows where ALL have `trace_id IS NULL`: cap=2 must still fail with InvalidRequest.
         let score_schema = Schema::try_new_arc(vec![

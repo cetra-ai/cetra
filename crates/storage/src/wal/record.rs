@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use cetra_column::{Batch, Column, FlatData};
+use statam_column::{Batch, Column, FlatData};
 
 use crate::error::WalError;
 use crate::wal::Table;
@@ -54,7 +54,7 @@ pub(crate) enum Decoded {
 /// and payload are appended. A payload over [`MAX_PAYLOAD`], or a batch whose
 /// decoded size exceeds `MAX_DECODED_BYTES`, is rejected and `out` is unchanged.
 pub(crate) fn encode(seq: u64, batch: &Batch, out: &mut Vec<u8>) -> Result<(), WalError> {
-    encode_within(seq, batch, out, cetra_column::frame::MAX_DECODED_BYTES)
+    encode_within(seq, batch, out, statam_column::frame::MAX_DECODED_BYTES)
 }
 
 /// [`encode`] with the decoded-size cap as a parameter, so a test can use a small one.
@@ -70,7 +70,7 @@ fn encode_within(
         });
     }
     let mut payload = Vec::new();
-    cetra_column::frame::encode_batch_with_limit(batch, &mut payload, None, max_decoded)
+    statam_column::frame::encode_batch_with_limit(batch, &mut payload, None, max_decoded)
         .map_err(|err| WalError::from_column(&err))?;
     let Ok(len) = u32::try_from(payload.len()) else {
         return Err(WalError::InvalidPayload {
@@ -160,7 +160,7 @@ pub(crate) fn read_batch(payload: &[u8], table: Table) -> Result<Batch, WalError
             reason: "payload exceeds 256MiB",
         });
     }
-    let batch = cetra_column::frame::decode_batch(payload, Some(&table.column_schema()), None)
+    let batch = statam_column::frame::decode_batch(payload, Some(&table.column_schema()), None)
         .map_err(|err| WalError::from_column(&err))?;
     if !batch.columns().iter().all(|c| is_all_flat(c)) {
         return Err(WalError::InvalidPayload {
@@ -218,9 +218,6 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use cetra_column::{
-        DataType, DictColumn, Field, FlatColumn, FlatData, RleColumn, ScalarValue, Schema,
-    };
     use cetra_core::batch::{scores_to_batch, spans_to_batch};
     use cetra_core::enums::{ScoreSource, SpanKind, SpanStatus};
     use cetra_core::ids::{ProjectId, SpanId, TraceId};
@@ -228,6 +225,9 @@ mod tests {
     use cetra_core::score::{Score, ScoreTarget, ScoreValue};
     use cetra_core::span::{Span, SpanEvent};
     use proptest::prelude::*;
+    use statam_column::{
+        DataType, DictColumn, Field, FlatColumn, FlatData, RleColumn, ScalarValue, Schema,
+    };
 
     use crate::wal::{sample_span_batch, segment_name};
 
@@ -553,7 +553,7 @@ mod tests {
         let col = Column::Flat(FlatColumn::try_new(FlatData::I64(vec![1]), None).unwrap());
         let wrong = Batch::try_new_all(schema, vec![col], 1).unwrap();
         let mut wrong_payload = Vec::new();
-        cetra_column::frame::encode_batch(&wrong, &mut wrong_payload, None).unwrap();
+        statam_column::frame::encode_batch(&wrong, &mut wrong_payload, None).unwrap();
         assert!(is_invalid_payload(&read_batch(
             &wrong_payload,
             Table::Spans
@@ -584,8 +584,8 @@ mod tests {
 
     fn decode_frame_body(frame: &[u8]) -> Vec<u8> {
         let flags = frame[5];
-        let payload = &frame[cetra_column::frame::FRAME_HEADER_LEN..];
-        if flags & cetra_column::frame::FLAG_LZ4 != 0 {
+        let payload = &frame[statam_column::frame::FRAME_HEADER_LEN..];
+        if flags & statam_column::frame::FLAG_LZ4 != 0 {
             let mut decoder = lz4_flex::frame::FrameDecoder::new(payload);
             let mut body = Vec::new();
             std::io::Read::read_to_end(&mut decoder, &mut body).unwrap();
@@ -596,10 +596,10 @@ mod tests {
     }
 
     fn wrap_uncompressed_frame(body: &[u8]) -> Vec<u8> {
-        let mut out = Vec::with_capacity(cetra_column::frame::FRAME_HEADER_LEN + body.len());
-        let mut hdr = [0u8; cetra_column::frame::FRAME_HEADER_LEN];
-        hdr[0..4].copy_from_slice(&cetra_column::frame::FRAME_MAGIC);
-        hdr[4] = cetra_column::frame::FRAME_VERSION;
+        let mut out = Vec::with_capacity(statam_column::frame::FRAME_HEADER_LEN + body.len());
+        let mut hdr = [0u8; statam_column::frame::FRAME_HEADER_LEN];
+        hdr[0..4].copy_from_slice(&statam_column::frame::FRAME_MAGIC);
+        hdr[4] = statam_column::frame::FRAME_VERSION;
         hdr[5] = 0;
         let len_bytes = (body.len() as u32).to_le_bytes();
         hdr[8..12].copy_from_slice(&len_bytes);
@@ -627,11 +627,11 @@ mod tests {
             Batch::try_new_all(Arc::clone(&schema), const_cols, u32::MAX as usize).unwrap();
         let mut top_enc = Vec::new();
         let err_enc_top =
-            cetra_column::frame::encode_batch(&top_bomb, &mut top_enc, None).unwrap_err();
+            statam_column::frame::encode_batch(&top_bomb, &mut top_enc, None).unwrap_err();
         assert!(
             matches!(
                 err_enc_top,
-                cetra_column::ColumnError::InvalidFrame {
+                statam_column::ColumnError::InvalidFrame {
                     reason: "batch raw_len exceeds max_decoded"
                 }
             ),
@@ -662,16 +662,16 @@ mod tests {
             Arc::clone(&schema),
             nested_cols,
             1,
-            cetra_column::Selection::All,
+            statam_column::Selection::All,
         )
         .unwrap();
         let mut nested_enc = Vec::new();
         let err_enc_nested =
-            cetra_column::frame::encode_batch(&nested_bomb, &mut nested_enc, None).unwrap_err();
+            statam_column::frame::encode_batch(&nested_bomb, &mut nested_enc, None).unwrap_err();
         assert!(
             matches!(
                 err_enc_nested,
-                cetra_column::ColumnError::InvalidFrame {
+                statam_column::ColumnError::InvalidFrame {
                     reason: "list child length exceeds max_decoded"
                 }
             ),
@@ -689,7 +689,7 @@ mod tests {
         let small_const_batch =
             Batch::try_new_all(Arc::clone(&schema), small_const_cols, 1).unwrap();
         let mut small_const_payload = Vec::new();
-        cetra_column::frame::encode_batch(&small_const_batch, &mut small_const_payload, None)
+        statam_column::frame::encode_batch(&small_const_batch, &mut small_const_payload, None)
             .unwrap();
         let err = read_batch(&small_const_payload, Table::Spans).unwrap_err();
         assert!(
@@ -727,11 +727,11 @@ mod tests {
             Arc::clone(&schema),
             small_nested_cols,
             1,
-            cetra_column::Selection::All,
+            statam_column::Selection::All,
         )
         .unwrap();
         let mut small_nested_payload = Vec::new();
-        cetra_column::frame::encode_batch(&small_nested_batch, &mut small_nested_payload, None)
+        statam_column::frame::encode_batch(&small_nested_batch, &mut small_nested_payload, None)
             .unwrap();
         let err = read_batch(&small_nested_payload, Table::Spans).unwrap_err();
         assert!(
@@ -770,7 +770,7 @@ mod tests {
         let name_idx = schema.index_of(span_cols::NAME).unwrap();
         let mut dict_cols = base.columns().to_vec();
         let dict_vals = FlatColumn::try_new(
-            FlatData::Utf8(cetra_column::Utf8Data::try_from_slices(["root"]).unwrap()),
+            FlatData::Utf8(statam_column::Utf8Data::try_from_slices(["root"]).unwrap()),
             None,
         )
         .unwrap();
@@ -781,24 +781,24 @@ mod tests {
             Arc::clone(&schema),
             dict_cols,
             1,
-            cetra_column::Selection::All,
+            statam_column::Selection::All,
         )
         .unwrap();
         let mut dict_payload = Vec::new();
-        cetra_column::frame::encode_batch(&dict_batch, &mut dict_payload, None).unwrap();
+        statam_column::frame::encode_batch(&dict_batch, &mut dict_payload, None).unwrap();
         assert!(is_invalid_payload(&read_batch(&dict_payload, Table::Spans)));
 
         let mut rle_cols = base.columns().to_vec();
         let rle_vals = FlatColumn::try_new(
-            FlatData::Utf8(cetra_column::Utf8Data::try_from_slices(["root"]).unwrap()),
+            FlatData::Utf8(statam_column::Utf8Data::try_from_slices(["root"]).unwrap()),
             None,
         )
         .unwrap();
         rle_cols[name_idx] = Arc::new(Column::Rle(RleColumn::try_new(rle_vals, vec![1]).unwrap()));
         let rle_batch =
-            Batch::try_new_shared(schema, rle_cols, 1, cetra_column::Selection::All).unwrap();
+            Batch::try_new_shared(schema, rle_cols, 1, statam_column::Selection::All).unwrap();
         let mut rle_payload = Vec::new();
-        cetra_column::frame::encode_batch(&rle_batch, &mut rle_payload, None).unwrap();
+        statam_column::frame::encode_batch(&rle_batch, &mut rle_payload, None).unwrap();
         assert!(is_invalid_payload(&read_batch(&rle_payload, Table::Spans)));
     }
 
@@ -818,7 +818,7 @@ mod tests {
             Arc::clone(&schema),
             cols,
             raw_len,
-            cetra_column::Selection::All,
+            statam_column::Selection::All,
         )
         .unwrap();
         let mut out = Vec::new();
@@ -847,7 +847,7 @@ mod tests {
             .unwrap(),
         ));
         let nested_batch =
-            Batch::try_new_shared(schema, nested_cols, raw_len, cetra_column::Selection::All)
+            Batch::try_new_shared(schema, nested_cols, raw_len, statam_column::Selection::All)
                 .unwrap();
         let err_nested = encode(2, &nested_batch, &mut out);
         assert!(

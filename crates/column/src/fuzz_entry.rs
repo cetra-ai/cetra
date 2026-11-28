@@ -1,4 +1,4 @@
-//! Fuzz entry point for `cetra-column` binary framing (D-QE-7). Must never panic.
+//! Fuzz entry point for `statam-column` binary framing (D-QE-7). Must never panic.
 #![allow(clippy::expect_used, clippy::unwrap_used)] // harness setup, not input-dependent
 
 /// Decodes arbitrary bytes as a single frame, a multi-frame stream, and CRC-repaired / wrapped

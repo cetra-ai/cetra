@@ -59,21 +59,23 @@ Single tokio runtime for I/O. CPU-heavy work (Parquet encode, compaction, `cetra
 
 ## Crate layout (monorepo)
 
-D52 initially folded query into `cetra-storage`; Track QE (`D-QE-1`, `D-QE-2`, `D-QE-10`) replaced Apache DataFusion and Arrow with dedicated `cetra-column` and `cetra-query` crates. Evaluator execution is `cetra-eval` (D155); the binary is `cetra-cli`; `web/` is embedded into the binary by `cetra-ui` (D-G-18, D-G-35).
+D52 initially folded query into `cetra-storage`; Track QE (`D-QE-1`, `D-QE-2`, `D-QE-10`) replaced Apache DataFusion and Arrow with dedicated `statam-column` (originally `cetra-column`, `D-ST-5`) and `cetra-query` crates, and Track ST (`D-ST-1`, `D-ST-5`) replaced Parquet with `statam`. Evaluator execution is `cetra-eval` (D155); the binary is `cetra-cli`; `web/` is embedded into the binary by `cetra-ui` (D-G-18, D-G-35).
 
 ```
 crates/
-  column/    cetra-column   pure-Rust columnar in-memory batches, encodings, memory pool,
-                             and binary framing                                       (Track QE)
+  column/    statam-column  pure-Rust columnar in-memory batches, encodings, memory pool,
+                             and binary framing                                       (Track QE, D-ST-5)
   core/      cetra-core     shared contracts: IDs, enums, names, messages, Span/Score,
-                             cetra-column schemas + batch conversion, OpenAPI schemas,
+                             statam-column schemas + batch conversion, OpenAPI schemas,
                              no config (D59)                                          (spec 01)
   otel/      cetra-otel     OTLP decode, normalization, media, truncation, cost      (spec 02)
   eval/      cetra-eval     evaluator execution: checks, mapping, templates, judges,
                              webhooks, judge traces                                   (spec 06)
   query/     cetra-query    pure-Rust vectorized expressions, Filter DSL, Shape B SQL
                              planner, and push-pipeline executor                      (spec 05)
-  storage/   cetra-storage  WAL, memtable, Parquet, catalog, compaction, deletion,
+  statam/    statam         Statam v1 native columnar storage format (.statam + .stpk),
+                             chunk packs, and range-I/O engine                        (spec 03, D-ST-1, D-ST-5)
+  storage/   cetra-storage  WAL, memtable, Statam I/O, catalog, compaction, deletion,
                              ScanSource adapters, product reads, SQL execution        (specs 03, 05)
   token/     cetra-token    signed licence, org and control-plane tokens              (Elastic-2.0)
   saml/      cetra-saml     SAML 2.0 SP: IdP metadata, AuthnRequest, validation       (Elastic-2.0)
@@ -91,13 +93,14 @@ docs/                        decisions, specs, plans, research
 
 Dependency direction:
 
-- `column` depends on no workspace crate.
-- `core` depends only on `column`.
-- `query` depends only on `column`.
-- `otel` depends only on `core`; `storage` depends on `core`, `column` and `query`. They never depend on each other, so they can be built in parallel; `server` connects them.
+- `statam-column` (`crates/column`) depends on no workspace crate.
+- `core` depends only on `statam-column`.
+- `query` depends only on `statam-column`.
+- `statam` (`crates/statam`) depends only on `statam-column`.
+- `otel` depends only on `core`; `storage` depends on `core`, `statam-column`, `statam` and `query`. They never depend on each other, so they can be built in parallel; `server` connects them.
 - `eval` depends on `core` and `otel`.
 - `token`, `saml` and `ui` depend on no workspace crate.
-- `server` depends on `core`, `column`, `otel`, `storage`, `eval`, `token` and `saml`; `cli` depends on `server`, `core` and `ui`.
+- `server` depends on `core`, `statam-column`, `otel`, `storage`, `eval`, `token` and `saml`; `cli` depends on `server`, `core` and `ui`.
 
 ## Spec-level choices (reviewed and accepted)
 
@@ -126,8 +129,8 @@ These were made while writing the spec and approved afterwards; S3, S4 and S7 we
 | Topic | Convention |
 |---|---|
 | IDs of entities | UUIDv7, serialized as lowercase hyphenated strings. Public-facing short prefix in API where useful (`org_`, `prj_`… not stored). |
-| Trace / span IDs | OTel: 16-byte trace ID, 8-byte span ID; hex in JSON (lowercase on output, either case accepted on input); `FixedBytes16` / `FixedBytes8` in `cetra-column` (`FixedSizeBinary` in Parquet). |
-| Time | Nanoseconds since Unix epoch, UTC. `cetra-column` `TimestampNs { utc: true }` (`TIMESTAMP(NANOS, UTC)` in Parquet). JSON: RFC 3339 with ns precision. |
+| Trace / span IDs | OTel: 16-byte trace ID, 8-byte span ID; hex in JSON (lowercase on output, either case accepted on input); `FixedBytes16` / `FixedBytes8` in `statam-column` (`FixedSizeBinary` in Parquet). |
+| Time | Nanoseconds since Unix epoch, UTC. `statam-column` `TimestampNs { utc: true }` (`TIMESTAMP(NANOS, UTC)` in Parquet). JSON: RFC 3339 with ns precision. |
 | Money | USD as `f64`. Price table stores USD per 1M units. |
 | JSON in columns | UTF-8 strings containing JSON (`input`, `output`, attribute values). |
 | Errors | RFC 7807 `application/problem+json`. |

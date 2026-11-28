@@ -4,7 +4,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::ops::Range;
 
-use cetra_column::{
+use statam_column::{
     Batch, Column, EventItem, EventsData, FlatColumn, FlatData, LinkItem, LinksData, MapData,
     Reservation, ScalarValue, Schema, Selection,
 };
@@ -744,7 +744,7 @@ pub fn export_piece_ranges(
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, DictColumn, Field, FlatColumn, FlatData, GlobalPool, Interval,
         RleColumn, Schema, Selection, Utf8Data,
     };

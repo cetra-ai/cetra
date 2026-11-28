@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{DataType, Field, Schema};
 
 use crate::error::QueryError;
 use crate::exec::source::{BatchSource, ScanSource};
@@ -1141,7 +1141,7 @@ pub fn function_catalog() -> &'static [FunctionInfo] {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::Field;
+    use statam_column::Field;
 
     use super::*;
     use crate::ir::ScalarFn;

@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{DataType, Schema};
+use statam_column::{DataType, Schema};
 
 use crate::StatamError;
 use crate::codec::dict::FileDict;
@@ -113,10 +113,22 @@ impl StatamFileMeta {
                 .len()
                 .saturating_mul(size_of::<crate::format::LocalityGroup>()),
         );
+        for (k, v) in self.schema_meta.schema.metadata() {
+            total = total
+                .saturating_add(k.len())
+                .saturating_add(v.len())
+                .saturating_add(2 * size_of::<String>());
+        }
         for field in self.schema_meta.schema.fields() {
             total = total
-                .saturating_add(size_of::<cetra_column::Field>())
+                .saturating_add(size_of::<statam_column::Field>())
                 .saturating_add(field.name.len());
+            for (k, v) in &field.metadata {
+                total = total
+                    .saturating_add(k.len())
+                    .saturating_add(v.len())
+                    .saturating_add(2 * size_of::<String>());
+            }
         }
         for sm in &self.schema_meta.shredded_maps {
             total = total.saturating_add(size_of::<crate::format::ShreddedMapDir>());
@@ -191,17 +203,14 @@ impl StatamFileMeta {
         }
         let hot_tail_start = file_len - hot_tail_u64;
 
-        let header_opt = if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
+        if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
             let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
             if hdr.flags != ps.flags || hdr.required_features != ps.required_features {
                 return Err(StatamError::Corrupt {
                     reason: "file header and postscript flags mismatch",
                 });
             }
-            Some(hdr)
-        } else {
-            None
-        };
+        }
 
         let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
         let owned_body: Bytes;
@@ -243,13 +252,6 @@ impl StatamFileMeta {
         if schema_meta.schema.len() != ps.num_logical_cols as usize {
             return Err(StatamError::Corrupt {
                 reason: "schema logical field count mismatch with postscript",
-            });
-        }
-        if let Some(hdr) = header_opt
-            && hdr.table_kind != schema_meta.table_kind
-        {
-            return Err(StatamError::Corrupt {
-                reason: "file header and schema table_kind mismatch",
             });
         }
 
@@ -320,7 +322,7 @@ impl StatamFileMeta {
         for idx in 0..num_row_groups {
             let off = ps.rg_dir_off as usize + idx * ROW_GROUP_ENTRY_LEN;
             let rg = RowGroupEntry::decode(&raw_body[off..off + ROW_GROUP_ENTRY_LEN])?;
-            if u64::from(rg.first_row) != expected_first_row {
+            if rg.first_row != expected_first_row {
                 return Err(StatamError::Corrupt {
                     reason: "row group first_row not contiguous",
                 });
@@ -366,24 +368,30 @@ impl StatamFileMeta {
         }
 
         // Validate every physical column's blocks partition each RG's exact row range
-        // with identical mini-block count and identical (first_row, row_count), and every
-        // non-inline block lies within its owning RG's [core_offset .. wide_offset + wide_len].
+        // with identical mini-block count and identical RG-relative (first_row, row_count),
+        // contiguous `first_mb_in_col`, and every non-inline block within `[core_offset .. wide_offset + wide_len]`.
         let mut cursors = vec![0usize; num_phys_cols];
         for rg in &rg_dir {
-            let rg_start = u64::from(rg.first_row);
-            let rg_end = rg_start.checked_add(u64::from(rg.row_count)).ok_or(
-                StatamError::BoundsExceeded {
-                    reason: "row group row end overflow",
-                },
-            )?;
-            let rg_wide_end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
-                StatamError::BoundsExceeded {
+            let rg_rows = u64::from(rg.row_count);
+            let rg_wide_end = rg
+                .wide_offset()?
+                .checked_add(u64::from(rg.wide_len))
+                .ok_or(StatamError::BoundsExceeded {
                     reason: "row group wide end overflow",
-                },
-            )?;
+                })?;
 
             if num_phys_cols == 0 {
+                if rg.first_mb_in_col != 0 {
+                    return Err(StatamError::Corrupt {
+                        reason: "non-zero first_mb_in_col with zero physical columns",
+                    });
+                }
                 continue;
+            }
+            if rg.first_mb_in_col as usize != cursors[0] {
+                return Err(StatamError::Corrupt {
+                    reason: "row group first_mb_in_col not contiguous",
+                });
             }
 
             let mut expected_mbs: Vec<(u32, u16)> = Vec::new();
@@ -392,8 +400,8 @@ impl StatamFileMeta {
                 let col0_start = cd0.first_block_idx as usize;
                 let col0_end = col0_start + cd0.num_blocks as usize;
                 let mut cursor = col0_start + cursors[0];
-                let mut expected_row = rg_start;
-                while expected_row < rg_end {
+                let mut expected_row = 0u64;
+                while expected_row < rg_rows {
                     if cursor >= col0_end {
                         return Err(StatamError::Corrupt {
                             reason: "column 0 blocks do not cover row group row range",
@@ -411,7 +419,7 @@ impl StatamFileMeta {
                         });
                     }
                     let next_row = expected_row + u64::from(blk.row_count);
-                    if next_row > rg_end {
+                    if next_row > rg_rows {
                         return Err(StatamError::Corrupt {
                             reason: "mini-block extends past row group row range",
                         });
@@ -473,10 +481,14 @@ impl StatamFileMeta {
         for idx in 0..lazy_count {
             let off = ps.lazy_dir_off as usize + idx * LAZY_INDEX_ENTRY_LEN;
             let entry = LazyIndexEntry::decode(&raw_body[off..off + LAZY_INDEX_ENTRY_LEN])?;
-            if (entry.phys_col_id as usize) >= num_phys_cols {
-                return Err(StatamError::Corrupt {
-                    reason: "lazy index phys_col_id out of bounds",
-                });
+            match entry.kind {
+                LazyIndexKind::Bloom | LazyIndexKind::Dict | LazyIndexKind::NarrowTrigram => {
+                    if (entry.phys_col_id as usize) >= num_phys_cols {
+                        return Err(StatamError::Corrupt {
+                            reason: "lazy index phys_col_id out of bounds",
+                        });
+                    }
+                }
             }
             let end = entry.offset.checked_add(u64::from(entry.len)).ok_or(
                 StatamError::BoundsExceeded {
@@ -628,17 +640,28 @@ impl StatamFileMeta {
         Ok(Some(dict))
     }
 
-    /// Returns the `BlockEntry` slice belonging to Row Group `rg_idx` for physical column `pidx`.
-    pub(crate) fn rg_blocks(&self, pidx: usize, rg_idx: usize) -> &[BlockEntry] {
-        let cd = &self.col_dir[pidx];
-        let rg = &self.rg_dir[rg_idx];
-        let col_blocks = &self.block_dir
-            [cd.first_block_idx as usize..(cd.first_block_idx + cd.num_blocks) as usize];
-        let rg_start = rg.first_row;
-        let rg_end = rg.first_row + rg.row_count;
-        let lo = col_blocks.partition_point(|b| b.first_row < rg_start);
-        let hi = col_blocks.partition_point(|b| b.first_row < rg_end);
-        &col_blocks[lo..hi]
+    /// Returns all mini-block entries for physical column `pidx`.
+    pub fn col_blocks(&self, pidx: usize) -> &[BlockEntry] {
+        let Some(cd) = self.col_dir.get(pidx) else {
+            return &[];
+        };
+        let start = cd.first_block_idx as usize;
+        let end = start.saturating_add(cd.num_blocks as usize);
+        self.block_dir.get(start..end).unwrap_or(&[])
+    }
+
+    /// Returns the mini-block slice for physical column `pidx` inside row group `rg_idx` in O(1).
+    pub fn rg_blocks(&self, pidx: usize, rg_idx: usize) -> &[BlockEntry] {
+        let col_blocks = self.col_blocks(pidx);
+        let Some(rg) = self.rg_dir.get(rg_idx) else {
+            return &[];
+        };
+        let start = rg.first_mb_in_col as usize;
+        let end = self
+            .rg_dir
+            .get(rg_idx + 1)
+            .map_or(col_blocks.len(), |next| next.first_mb_in_col as usize);
+        col_blocks.get(start..end).unwrap_or(&[])
     }
 }
 
@@ -656,19 +679,9 @@ fn validate_rg_bounds(rg: &RowGroupEntry, hot_tail_start: u64) -> Result<(), Sta
             reason: "row group core_offset overlaps file header",
         });
     }
-    let core_end =
-        rg.core_offset
-            .checked_add(u64::from(rg.core_len))
-            .ok_or(StatamError::BoundsExceeded {
-                reason: "row group core_end overflow",
-            })?;
-    if rg.wide_offset != core_end {
-        return Err(StatamError::Corrupt {
-            reason: "row group wide_offset not contiguous with core_offset + core_len",
-        });
-    }
+    let core_end = rg.wide_offset()?;
     let wide_end =
-        rg.wide_offset
+        core_end
             .checked_add(u64::from(rg.wide_len))
             .ok_or(StatamError::BoundsExceeded {
                 reason: "row group wide end overflow",

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use cetra_statam::{PackToc, StatamFileMeta};
+use statam::{PackToc, StatamFileMeta};
 
 use crate::catalog::FileId;
 
@@ -201,11 +201,11 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
-    use cetra_statam::{
+    use statam::{
         ChunkPackBuilder, PackToc, PackWriteOptions, SliceReader, StatamFileMeta, StatamWriter,
-        TableKind, WriteOptions, WriteProfile,
+        WriteOptions, WriteProfile,
     };
+    use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
     use uuid::Uuid;
 
     use super::*;
@@ -227,7 +227,7 @@ mod tests {
         )
         .unwrap();
         let mut buf = Cursor::new(Vec::new());
-        let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        let opts = WriteOptions::with_profile(WriteProfile::L0Fast);
         let mut w = StatamWriter::new(&mut buf, schema, opts, None).unwrap();
         w.write_batch(&batch).unwrap();
         w.finish().unwrap();

@@ -5,7 +5,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::sync::Arc;
 
-use cetra_column::{Batch, DataType, Field, ScalarValue, Schema};
 use cetra_core::enums::{ScoreSource, ScoreTargetKind};
 use cetra_core::schema::{scores, spans, traces};
 use cetra_query::exec::streaming::{FilterOp, ProjectOp, UnnestOp};
@@ -15,6 +14,7 @@ use cetra_query::exec::{
     run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError, UnaryOp};
+use statam_column::{Batch, DataType, Field, ScalarValue, Schema};
 
 use crate::query_error::{InvalidQuery, RunError};
 use crate::reads::buckets::{BUCKET, Bucket, BucketWidth, bucket_expr, resolve as resolve_bucket};

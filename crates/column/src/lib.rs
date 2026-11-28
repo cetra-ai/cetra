@@ -30,5 +30,6 @@ pub use memory::{GlobalPool, Reservation, ScopedPool};
 pub use selection::Selection;
 pub use types::{
     COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, DataType, EventItem, Field, Interval, LinkItem,
-    MAX_DECIMAL_PRECISION, MAX_NESTING_DEPTH, ScalarValue, Schema,
+    MAX_DECIMAL_PRECISION, MAX_METADATA_ENTRIES, MAX_METADATA_KEY_BYTES, MAX_METADATA_VALUE_BYTES,
+    MAX_NESTING_DEPTH, MAX_TOTAL_METADATA_BYTES, ScalarValue, Schema,
 };

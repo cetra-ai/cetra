@@ -75,10 +75,10 @@ pub(crate) async fn time_values(
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::Batch;
     use object_store::ObjectStore;
     use object_store::ObjectStoreExt;
     use object_store::memory::InMemory;
+    use statam_column::Batch;
 
     use super::{Slice, slice_count, slices, time_values};
     use crate::catalog::{FileMeta, FileTable};

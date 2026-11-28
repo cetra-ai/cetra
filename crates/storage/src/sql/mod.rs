@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
-use cetra_column::{CancelToken, Schema, ScopedPool};
 pub use cetra_query::encode::{
     EXPORT_MAX_CHUNK_BYTES, EXPORT_MAX_ROWS, SQL_MAX_RESULT_BYTES, SQL_MAX_ROWS,
 };
@@ -28,6 +27,7 @@ use cetra_query::sql::{
 use cetra_query::{EvalContext, QueryError};
 use futures::stream::{BoxStream, StreamExt};
 use serde_json::{Map, Value};
+use statam_column::{CancelToken, Schema, ScopedPool};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::engine::admission::AsyncAdmissionPool;
@@ -977,9 +977,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
     use cetra_core::ids::ProjectId;
     use object_store::memory::InMemory;
+    use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
 
     use super::*;
     use crate::deletion::ProjectMemSnapshot;
@@ -1064,7 +1064,7 @@ mod tests {
         let col = Column::Flat(
             FlatColumn::try_new(
                 FlatData::Utf8(
-                    cetra_column::Utf8Data::try_from_slices(["top-secret-row-payload"]).unwrap(),
+                    statam_column::Utf8Data::try_from_slices(["top-secret-row-payload"]).unwrap(),
                 ),
                 None,
             )
@@ -1283,7 +1283,7 @@ mod tests {
             fn next_batch(
                 &mut self,
                 _cancel: &CancelToken,
-                _res: Option<&mut cetra_column::Reservation>,
+                _res: Option<&mut statam_column::Reservation>,
             ) -> Result<Option<Batch>, QueryError> {
                 if let Some(batch) = self.first.take() {
                     Ok(Some(batch))
@@ -1319,17 +1319,19 @@ mod tests {
                     .iter()
                     .map(|f| match &f.data_type {
                         DataType::Utf8 => Column::try_new_const(
-                            cetra_column::ScalarValue::Utf8("row".to_owned()),
+                            statam_column::ScalarValue::Utf8("row".to_owned()),
                             2,
                         ),
                         DataType::TimestampNs { utc } => Column::try_new_const(
-                            cetra_column::ScalarValue::TimestampNs {
+                            statam_column::ScalarValue::TimestampNs {
                                 value: 1_700_000_000_000_000_000,
                                 utc: *utc,
                             },
                             2,
                         ),
-                        dt => Column::try_new_const(cetra_column::ScalarValue::Null(dt.clone()), 2),
+                        dt => {
+                            Column::try_new_const(statam_column::ScalarValue::Null(dt.clone()), 2)
+                        }
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let first = Batch::try_new_all(proj_schema, cols, 2)?;

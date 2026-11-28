@@ -1,4 +1,4 @@
-//! Native query-engine (`cetra-query` + `cetra-column`) implementations of the
+//! Native query-engine (`cetra-query` + `statam-column`) implementations of the
 //! 10 `traces` and `spans` read entry points.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -7,9 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use cetra_column::{
-    Batch, CancelToken, Column, DataType, Field, Reservation, ScalarValue, Schema, Selection,
-};
 use cetra_core::enums::SpanStatus;
 use cetra_core::schema::{spans, traces};
 use cetra_query::exec::hash_agg::{AggExpr, AggFunc, HashAgg, HashAggSpec};
@@ -21,6 +18,9 @@ use cetra_query::exec::{
     ScanSource, ScanSpec, SortKey, TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError};
+use statam_column::{
+    Batch, CancelToken, Column, DataType, Field, Reservation, ScalarValue, Schema, Selection,
+};
 
 use crate::engine::statam_source::{ROW_COORD_FILE_COL, ROW_COORD_ROW_COL};
 use crate::engine::traces_source::TraceListMode;

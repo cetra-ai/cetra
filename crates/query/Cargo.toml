@@ -11,7 +11,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-cetra-column.workspace = true
+statam-column.workspace = true
 chrono.workspace = true
 hex.workspace = true
 regex.workspace = true

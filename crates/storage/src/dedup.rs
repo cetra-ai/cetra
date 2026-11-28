@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use cetra_column::{Batch, Column, DataType, FlatData, ScalarValue, Selection};
+use statam_column::{Batch, Column, DataType, FlatData, ScalarValue, Selection};
 
 use crate::error::DedupError;
 
@@ -158,7 +158,7 @@ fn for_each_active(
     Ok(())
 }
 
-fn resolve_flat_row(col: &Column, row: usize) -> Option<(&cetra_column::FlatColumn, usize)> {
+fn resolve_flat_row(col: &Column, row: usize) -> Option<(&statam_column::FlatColumn, usize)> {
     match col {
         Column::Flat(flat) => {
             if flat.is_null(row) {
@@ -267,11 +267,11 @@ fn read_bool(col: &Column, row: usize) -> Option<bool> {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use cetra_core::schema::{scores, spans};
+    use statam_column::{
         Batch, Bitmap, Column, DictColumn, Field, FlatColumn, FlatData, RleColumn, ScalarValue,
         Schema, Selection, Utf8Data,
     };
-    use cetra_core::schema::{scores, spans};
 
     use super::{latest_scores_batch, latest_spans_batch};
     use crate::wal::spans_keyed;

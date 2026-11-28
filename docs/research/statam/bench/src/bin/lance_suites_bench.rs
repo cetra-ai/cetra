@@ -41,13 +41,6 @@ use arrow_array_60::{
 };
 use arrow_schema_60::{DataType as DataType60, Field as Field60};
 use bytes::Bytes;
-use cetra_column::{Batch, FlatData};
-use cetra_statam::{
-    ChunkPackBuilder, CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, PackWriteOptions,
-    Predicate as StatamPred, RangeReader, ScanRequest, SimulatedS3Config, SliceReader,
-    StatamReader, StatamWriter, SubstringQuery, TableKind, WriteOptions, WriteProfile, ZonePred,
-    ZoneValue,
-};
 use futures::stream::TryStreamExt;
 use lance_file::reader::FileReader as LanceFileReader;
 use object_store::ObjectStore;
@@ -67,6 +60,12 @@ use parquet::file::statistics::Statistics;
 use parquet::schema::types::SchemaDescriptor;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
+use statam::{
+    ChunkPackBuilder, CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, PackWriteOptions,
+    Predicate as StatamPred, RangeReader, ScanRequest, SimulatedS3Config, SliceReader,
+    StatamReader, StatamWriter, SubstringQuery, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+};
+use statam_column::{Batch, FlatData};
 use strata::{
     CmpOp, Config as StrataConfig, Lit, Predicate as StrataPred, ScanKind,
     ScanRequest as StrataScanRequest, StrataFile, StrataWriter,
@@ -449,10 +448,10 @@ fn write_generic_statam(
     }
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+    let mut opts = WriteOptions::with_profile(profile);
     opts.sort_cols = sort_cols.to_vec();
     opts.bloom_cols = bloom_cols.iter().map(|&s| s.to_owned()).collect();
-    opts.hot_bloom_col = hot_bloom_col.map(str::to_owned);
+    opts.hot_bloom_cols = hot_bloom_col.into_iter().map(str::to_owned).collect();
     opts.payload_cols = payload_cols.iter().map(|&s| s.to_owned()).collect();
     opts.narrow_trigram_cols = if profile == WriteProfile::L1Compact {
         narrow_trigram_cols.iter().map(|&s| s.to_owned()).collect()

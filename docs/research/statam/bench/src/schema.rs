@@ -12,16 +12,16 @@ use arrow::datatypes::{
     DataType as ArrowType, Field as ArrowField, Fields as ArrowFields, Schema as ArrowSchema,
     SchemaRef, TimeUnit,
 };
-use cetra_column::{
-    Batch, BinaryData, Bitmap, Column, DataType as ColType, EventItem, EventsData,
-    Field as ColField, FlatColumn, FlatData, LinkItem, LinksData, MapData, Schema as ColSchema,
-    Utf8Data,
-};
 use parquet::arrow::ArrowSchemaConverter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::SortingColumn;
 use parquet::file::properties::{EnabledStatistics, WriterProperties, WriterVersion};
 use parquet::schema::types::{ColumnPath, SchemaDescriptor};
+use statam_column::{
+    Batch, BinaryData, Bitmap, Column, DataType as ColType, EventItem, EventsData,
+    Field as ColField, FlatColumn, FlatData, LinkItem, LinksData, MapData, Schema as ColSchema,
+    Utf8Data,
+};
 
 pub type BenchResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -736,7 +736,7 @@ fn array_null_bitmap(arr: &dyn Array) -> Option<Bitmap> {
     Some(Bitmap::from_bools(&valid))
 }
 
-fn arrow_array_to_cetra_column(
+fn arrow_array_to_statam_column(
     field_name: &str,
     arr: &dyn Array,
 ) -> BenchResult<(ColType, Column)> {
@@ -896,7 +896,7 @@ fn arrow_array_to_cetra_column(
             }
             let child_slice = la.values().slice(base, end - base);
             let (item_type, child_col) =
-                arrow_array_to_cetra_column(field_name, child_slice.as_ref())?;
+                arrow_array_to_statam_column(field_name, child_slice.as_ref())?;
             Ok((
                 ColType::List(Box::new(item_type.clone())),
                 Column::Flat(FlatColumn::try_new(
@@ -974,7 +974,7 @@ pub fn arrow_to_cetra_batch(batch: &RecordBatch) -> BenchResult<Batch> {
     let mut cols = Vec::with_capacity(batch.num_columns());
 
     for (field, arr) in schema.fields().iter().zip(batch.columns()) {
-        let (col_dt, col) = arrow_array_to_cetra_column(field.name(), arr.as_ref())?;
+        let (col_dt, col) = arrow_array_to_statam_column(field.name(), arr.as_ref())?;
         col_fields.push(ColField::new(field.name(), col_dt, field.is_nullable()));
         cols.push(col);
     }

@@ -8,10 +8,6 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
-use cetra_column::{
-    Batch, Column, EventsData, FlatColumn, FlatData, Interval, LinksData, MapData, ScalarValue,
-    Selection,
-};
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::{event_field, link_field, scores, spans, traces};
 use chrono::{DateTime, NaiveDate, SecondsFormat};
@@ -19,6 +15,10 @@ use serde_json::{Map, Number, Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteRow};
 use sqlx::{Connection, Row, SqliteConnection};
+use statam_column::{
+    Batch, Column, EventsData, FlatColumn, FlatData, Interval, LinksData, MapData, ScalarValue,
+    Selection,
+};
 
 use super::{
     CACHE_LOCATION, CACHE_NAME, CACHE_SIZE, DELETION_TRACE, DELETION_USER, GENERATOR, MEDIA, P1,
@@ -961,12 +961,12 @@ pub(super) fn expected_of(dir: &Path) -> Value {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use serde_json::{Value, json};
+    use statam_column::{
         Batch, BinaryData, Bitmap, Column, DataType as ColDataType, DictColumn, EventsData,
         Field as ColField, FlatColumn, FlatData, Interval, LinksData, MapData, RleColumn,
         ScalarValue, Schema as ColSchema, Selection, Utf8Data,
     };
-    use serde_json::{Value, json};
 
     use super::{batch_rows, rows};
 

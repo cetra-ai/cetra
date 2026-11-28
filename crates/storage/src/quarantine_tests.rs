@@ -43,11 +43,9 @@ fn corrupt(data_dir: &Path, file: &FileMeta, how: Corruption) {
     let mut bytes = std::fs::read(&path).unwrap();
     match how {
         Corruption::Page => {
-            let meta = cetra_statam::StatamFileMeta::read_from(
-                &cetra_statam::SliceReader::new(bytes.clone()),
-                None,
-            )
-            .unwrap();
+            let meta =
+                statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes.clone()), None)
+                    .unwrap();
             // Pick a stored mini-block of a column projected by SQL `SELECT *`
             // (`project_id` at col 0 is omitted by views, and short 1-row columns may be inline Const).
             let block = ["span_id", "name", "start_time", "score_id"]

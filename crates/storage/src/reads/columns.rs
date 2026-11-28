@@ -1,7 +1,10 @@
-//! Typed readers for `cetra_column::Batch` across all four `Column` encodings
+//! Typed readers for `statam_column::Batch` across all four `Column` encodings
 //! (`Flat`, `Const`, `Dict`, `Rle`) and `Selection` variants.
 
-use cetra_column::{Batch, Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue, Selection};
+use cetra_query::DataTypeDisplayExt;
+use statam_column::{
+    Batch, Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue, Selection,
+};
 
 use crate::error::EngineError;
 use crate::query_error::RunError;
@@ -439,7 +442,7 @@ fn check_finite(value: f64) -> Result<f64, RunError> {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DictColumn, Field, FlatColumn, FlatData, RleColumn, ScalarValue, Schema,
         Selection, Utf8Data,
     };

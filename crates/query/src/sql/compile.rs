@@ -6,7 +6,7 @@ use std::fmt::{self, Write as _};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use cetra_column::{Batch, CancelToken, Column, Reservation, Schema, Selection};
+use statam_column::{Batch, CancelToken, Column, Reservation, Schema, Selection};
 
 use crate::error::QueryError;
 use crate::eval::{build_flat_from_sources, eval_expr};
@@ -786,7 +786,7 @@ impl PartitionStream for RetagStream {
         let Some(batch) = self.inner.next_batch(cancel, res.as_deref_mut())? else {
             return Ok(None);
         };
-        if batch.schema().as_ref() == self.target_schema.as_ref() {
+        if batch.schema().structural_eq(&self.target_schema) {
             return Ok(Some(batch));
         }
         let (_old_schema, columns, raw_len, selection) = batch.into_parts();
@@ -1373,7 +1373,7 @@ fn fmt_physical_node(plan: &LogicalPlan, sources: &SqlSources, depth: usize, out
 mod tests {
     use std::collections::BTreeMap;
 
-    use cetra_column::{
+    use statam_column::{
         DataType, Field, FlatColumn, FlatData, GlobalPool, ScalarValue, Schema, Utf8Data,
     };
 

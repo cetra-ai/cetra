@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use cetra_column::{Batch, CancelToken, DataType, Field, Reservation, ScalarValue, Schema};
 use cetra_core::ids::TraceId;
 use cetra_core::names::{environment, metadata_key};
 use cetra_core::schema::{spans, traces};
@@ -18,6 +17,7 @@ use cetra_query::exec::{
     ScanSource, ScanSpec, TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, Expr, FilterView, QueryError, UnaryOp};
+use statam_column::{Batch, CancelToken, DataType, Field, Reservation, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::columns::{active_rows, raw_string_at, raw_time_at, require_col};
@@ -1063,7 +1063,7 @@ mod tests {
 
     #[test]
     fn deletion_sinks_enforce_pool_memory_limit_and_check_cancel() {
-        use cetra_column::{Column, FlatColumn, FlatData, GlobalPool, Utf8Data};
+        use statam_column::{Column, FlatColumn, FlatData, GlobalPool, Utf8Data};
 
         let tids: Vec<[u8; 16]> = (1..=16_u8).map(|i| [i; 16]).collect();
         let sids: Vec<String> = (1..=16_u8)

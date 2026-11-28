@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, Column, DataType, Schema};
+use statam_column::{Bitmap, Column, DataType};
 
 use crate::StatamError;
 use crate::codec::dict::FileDict;
@@ -24,7 +24,7 @@ use crate::simd::trigram::extract_trigram_hashes;
 use super::eval::id_lookup_zone_pred;
 use super::{
     FilterExpr, IdLookup, MapReadMode, Predicate, REMOTE_SCAN_COALESCE_MAX_GAP,
-    SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_SPAN, StatamReader, SubstringQuery, TimeRange,
+    SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_SPAN, StatamReader, SubstringQuery,
 };
 
 #[derive(Clone)]
@@ -344,8 +344,6 @@ impl StatamReader {
 
     pub(super) fn candidate_rg_range(
         &self,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
     ) -> Vec<usize> {
@@ -370,10 +368,6 @@ impl StatamReader {
 
         let mut lo_bound = i64::MIN;
         let mut hi_bound = i64::MAX;
-        if time_col_idx == Some(sc0_idx) {
-            lo_bound = lo_bound.max(time_range.min_ns);
-            hi_bound = hi_bound.min(time_range.max_ns);
-        }
         let mut tighten = |cidx: usize, p: &Predicate| {
             if cidx == sc0_idx && p.map_key.is_none() {
                 match &p.pred {
@@ -477,8 +471,6 @@ impl StatamReader {
         &self,
         rg_idx: usize,
         mb_count: usize,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -492,42 +484,22 @@ impl StatamReader {
         for mb_idx in 0..mb_count {
             let mut keep = true;
 
-            if let Some(tc_idx) = time_col_idx {
-                let blk = &self.meta.rg_blocks(tc_idx, rg_idx)[mb_idx];
-                let zp = ZonePred::Between(
-                    ZoneValue::TimestampNs(time_range.min_ns),
-                    ZoneValue::TimestampNs(time_range.max_ns),
-                );
-                if !zone_map_may_match(
-                    blk,
-                    &fields[tc_idx].data_type,
-                    self.meta.col_dir[tc_idx].col_flags,
-                    &zp,
-                    caches.dicts.get(&tc_idx).map(Arc::as_ref),
-                ) {
+            for &(cidx, lk) in lookups {
+                let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
+                let zp = id_lookup_zone_pred(&fields[cidx].data_type, &lk.values);
+                if let Some(pred) = zp
+                    && !zone_map_may_match(
+                        blk,
+                        &fields[cidx].data_type,
+                        self.meta.col_dir[cidx].col_flags,
+                        &pred,
+                        caches.dicts.get(&cidx).map(Arc::as_ref),
+                    )
+                {
                     keep = false;
+                    break;
                 }
             }
-
-            if keep {
-                for &(cidx, lk) in lookups {
-                    let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                    let zp = id_lookup_zone_pred(&fields[cidx].data_type, &lk.values);
-                    if let Some(pred) = zp
-                        && !zone_map_may_match(
-                            blk,
-                            &fields[cidx].data_type,
-                            self.meta.col_dir[cidx].col_flags,
-                            &pred,
-                            caches.dicts.get(&cidx).map(Arc::as_ref),
-                        )
-                    {
-                        keep = false;
-                        break;
-                    }
-                }
-            }
-
             if keep {
                 for &(cidx, pred) in preds {
                     if pred.map_key.is_some() {
@@ -636,13 +608,8 @@ impl StatamReader {
         Ok(surviving)
     }
 
-    pub(super) fn global_mb_idx(&self, pidx: usize, rg_idx: usize, mb_in_rg: usize) -> usize {
-        let cd = &self.meta.col_dir[pidx];
-        let rg = &self.meta.rg_dir[rg_idx];
-        let col_blocks = &self.meta.block_dir
-            [cd.first_block_idx as usize..(cd.first_block_idx + cd.num_blocks) as usize];
-        let lo = col_blocks.partition_point(|b| b.first_row < rg.first_row);
-        lo + mb_in_rg
+    pub(super) fn global_mb_idx(&self, _pidx: usize, rg_idx: usize, mb_in_rg: usize) -> usize {
+        self.meta.rg_dir[rg_idx].first_mb_in_col as usize + mb_in_rg
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -652,8 +619,6 @@ impl StatamReader {
         surviving_mbs: &[usize],
         proj_indices: &[usize],
         map_proj_by_col: &HashMap<usize, MapReadMode>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -667,20 +632,6 @@ impl StatamReader {
         let mut phase2_map_fast_path = HashSet::new();
         let mut phase2_skip_subcols = HashSet::new();
 
-        if let Some(tc) = time_col_idx {
-            let time_pred = ZonePred::Between(
-                ZoneValue::TimestampNs(time_range.min_ns),
-                ZoneValue::TimestampNs(time_range.max_ns),
-            );
-            let blks = self.meta.rg_blocks(tc, rg_idx);
-            let dt = &fields[tc].data_type;
-            if surviving_mbs
-                .iter()
-                .any(|&mb| !zone_map_always_matches(&blks[mb], dt, &time_pred))
-            {
-                phase1_set.insert(tc);
-            }
-        }
         for &(cidx, _) in lookups {
             phase1_set.insert(cidx);
         }
@@ -857,7 +808,7 @@ impl StatamReader {
         &self,
         logical_col: usize,
         key: &str,
-    ) -> Option<(usize, u32)> {
+    ) -> Option<(usize, u64)> {
         find_shredded_subcol_in_meta(&self.meta, logical_col, key)
     }
 }
@@ -866,7 +817,7 @@ pub(super) fn find_shredded_subcol_in_meta(
     meta: &super::StatamFileMeta,
     logical_col: usize,
     key: &str,
-) -> Option<(usize, u32)> {
+) -> Option<(usize, u64)> {
     let sm = meta
         .schema_meta
         .shredded_maps
@@ -1074,16 +1025,4 @@ pub(super) fn fetch_coalesced_blocks(
         }
     }
     Ok(map)
-}
-
-pub(super) fn find_time_column(schema: &Schema) -> Option<usize> {
-    schema
-        .index_of("start_time")
-        .or_else(|| schema.index_of("timestamp"))
-        .or_else(|| {
-            schema
-                .fields()
-                .iter()
-                .position(|f| matches!(f.data_type, DataType::TimestampNs { .. }))
-        })
 }

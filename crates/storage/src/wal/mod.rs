@@ -39,7 +39,7 @@ impl Table {
     }
 
     /// Stored columnar schema, delegating to [`crate::catalog::FileTable::column_schema`].
-    pub(crate) fn column_schema(self) -> std::sync::Arc<cetra_column::Schema> {
+    pub(crate) fn column_schema(self) -> std::sync::Arc<statam_column::Schema> {
         crate::catalog::FileTable::from(self).column_schema()
     }
 
@@ -129,19 +129,19 @@ fn list_segment_files(dir: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
 
 /// One span, for segment and replay tests.
 #[cfg(test)]
-pub(crate) fn sample_span_batch() -> cetra_column::Batch {
+pub(crate) fn sample_span_batch() -> statam_column::Batch {
     spans_at(&[1_700_000_000_000_000_000])
 }
 
 /// One span per start time, for memtable tests.
 #[cfg(test)]
-pub(crate) fn spans_at(starts: &[i64]) -> cetra_column::Batch {
+pub(crate) fn spans_at(starts: &[i64]) -> statam_column::Batch {
     spans_named(starts, "root")
 }
 
 /// [`spans_at`] with a chosen span name.
 #[cfg(test)]
-pub(crate) fn spans_named(starts: &[i64], name: &str) -> cetra_column::Batch {
+pub(crate) fn spans_named(starts: &[i64], name: &str) -> statam_column::Batch {
     spans_keyed(starts, name, 1)
 }
 
@@ -149,7 +149,7 @@ pub(crate) fn spans_named(starts: &[i64], name: &str) -> cetra_column::Batch {
 /// that use the same ids share their `(trace_id, span_id)` keys, and a flush
 /// keeps only one row per key.
 #[cfg(test)]
-pub(crate) fn spans_keyed(starts: &[i64], name: &str, first_span_id: u8) -> cetra_column::Batch {
+pub(crate) fn spans_keyed(starts: &[i64], name: &str, first_span_id: u8) -> statam_column::Batch {
     use std::collections::BTreeMap;
 
     use cetra_core::batch::spans_to_batch;

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, CancelToken, DataType, GlobalPool, Reservation, ScalarValue, Schema, ScopedPool,
 };
 
@@ -3641,6 +3641,7 @@ fn prune_node(
                         .iter()
                         .chain(right_schema.fields().iter())
                         .cloned()
+                        .map(|f| f.with_field_id(0))
                         .collect(),
                 )?;
                 let mut combined_maps = BTreeMap::new();
@@ -3752,7 +3753,7 @@ fn prune_node(
                             name: field.name.clone(),
                             data_type: field.data_type.clone(),
                         });
-                        fields.push(field.clone());
+                        fields.push(field.clone().with_field_id(0));
                     }
                     let proj_schema = Arc::new(Schema::try_new(fields)?);
                     LogicalPlan::Project {
@@ -4825,7 +4826,7 @@ mod tests {
         raw_scores_schema, raw_spans_schema, raw_traces_schema, scores_view_schema,
         spans_view_schema, traces_view_schema,
     };
-    use cetra_column::{Field, Schema};
+    use statam_column::{Field, Schema};
 
     fn col_expr(schema: &Schema, name: &str) -> Expr {
         let idx = schema.index_of(name).expect("column in schema");

@@ -8,11 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use cetra_column::{Batch, ScalarValue, Selection};
 use cetra_core::ids::{ProjectId, TraceId};
 use cetra_core::schema::traces;
 use cetra_storage::{Storage, trace_detail};
 use chrono::{DateTime, NaiveDate};
+use statam_column::{Batch, ScalarValue, Selection};
 
 use super::driver::context;
 use super::failures::{FailureKind, Failures};

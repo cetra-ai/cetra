@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{DataType, Field, Schema};
 
 use crate::error::InvalidQuery;
 use crate::exec::hash_agg::AggExpr;
@@ -15,7 +15,39 @@ use crate::ir::Expr;
 
 use super::catalog::SqlViewKind;
 
-/// One output column of a Shape B SQL query (`name` + `cetra_column::DataType`).
+/// Unified cetra `columns[].type` display name (D-QE-15).
+pub fn data_type_display_name(dt: &DataType) -> &'static str {
+    match dt {
+        DataType::Null => "null",
+        DataType::Bool => "boolean",
+        DataType::I64 => "integer",
+        DataType::F64 => "float",
+        DataType::Decimal128 { .. } => "decimal",
+        DataType::TimestampNs { .. } => "timestamp",
+        DataType::Date => "date",
+        DataType::Interval => "interval",
+        DataType::Utf8 => "string",
+        DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16 => "binary",
+        DataType::List(inner) if matches!(inner.as_ref(), DataType::Utf8) => "string_list",
+        DataType::List(_) => "list",
+        DataType::MapUtf8 => "string_map",
+        DataType::Events | DataType::Links => "json",
+    }
+}
+
+/// Extension trait providing Cetra's D-QE-15 display name on [`DataType`].
+pub trait DataTypeDisplayExt {
+    /// Returns the D-QE-15 display name string.
+    fn display_name(&self) -> &'static str;
+}
+
+impl DataTypeDisplayExt for DataType {
+    fn display_name(&self) -> &'static str {
+        data_type_display_name(self)
+    }
+}
+
+/// One output column of a Shape B SQL query (`name` + `statam_column::DataType`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlColumn {
     /// Output column name.
@@ -493,7 +525,7 @@ impl fmt::Debug for LogicalPlan {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::ScalarValue;
+    use statam_column::ScalarValue;
 
     use super::*;
 
@@ -587,5 +619,42 @@ mod tests {
         };
         assert_eq!(joined.node_count(), 103);
         assert_eq!(joined.depth(), 102);
+    }
+
+    #[test]
+    fn display_names_match_d_qe_15() {
+        assert_eq!(DataType::Null.display_name(), "null");
+        assert_eq!(DataType::Bool.display_name(), "boolean");
+        assert_eq!(DataType::I64.display_name(), "integer");
+        assert_eq!(DataType::F64.display_name(), "float");
+        assert_eq!(
+            DataType::Decimal128 {
+                precision: 10,
+                scale: 2
+            }
+            .display_name(),
+            "decimal"
+        );
+        assert_eq!(
+            DataType::TimestampNs { utc: true }.display_name(),
+            "timestamp"
+        );
+        assert_eq!(DataType::Date.display_name(), "date");
+        assert_eq!(DataType::Interval.display_name(), "interval");
+        assert_eq!(DataType::Utf8.display_name(), "string");
+        assert_eq!(DataType::Binary.display_name(), "binary");
+        assert_eq!(DataType::FixedBytes8.display_name(), "binary");
+        assert_eq!(DataType::FixedBytes16.display_name(), "binary");
+        assert_eq!(
+            DataType::List(Box::new(DataType::Utf8)).display_name(),
+            "string_list"
+        );
+        assert_eq!(
+            DataType::List(Box::new(DataType::I64)).display_name(),
+            "list"
+        );
+        assert_eq!(DataType::MapUtf8.display_name(), "string_map");
+        assert_eq!(DataType::Events.display_name(), "json");
+        assert_eq!(DataType::Links.display_name(), "json");
     }
 }

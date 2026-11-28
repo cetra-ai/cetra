@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use cetra_column::{
+use regex::{Regex, RegexBuilder};
+use statam_column::{
     Bitmap, Column, ColumnError, DataType, FlatColumn, FlatData, Reservation, ScalarValue, Utf8Data,
 };
-use regex::{Regex, RegexBuilder};
 
 use crate::error::QueryError;
 use crate::eval::{
@@ -1785,7 +1785,7 @@ fn eval_encode(
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{BinaryData, CancelToken, DictColumn, GlobalPool, RleColumn};
+    use statam_column::{BinaryData, CancelToken, DictColumn, GlobalPool, RleColumn};
 
     use super::*;
 

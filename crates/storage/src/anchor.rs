@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Instant;
 
-use cetra_column::{Batch, Column, ColumnError, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::{ProjectId, TraceId};
 use cetra_core::schema::{spans, traces};
 use chrono::{Datelike, NaiveDate};
+use statam_column::{Batch, Column, ColumnError, DataType, FlatData, ScalarValue, Selection};
 
 use crate::catalog::{Catalog, FileMeta, FileTable, now_ns};
 use crate::error::AnchorError;

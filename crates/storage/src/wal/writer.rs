@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cetra_column::Batch;
 use cetra_core::ids::ProjectId;
+use statam_column::Batch;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -875,7 +875,7 @@ fn insert_all(
             .unwrap_or_else(PoisonError::into_inner);
         for item in prepared {
             let batch = item.batch.take().ok_or_else(|| {
-                crate::error::MemtableError::from_column(cetra_column::ColumnError::InvalidBatch {
+                crate::error::MemtableError::from_column(statam_column::ColumnError::InvalidBatch {
                     reason: "prepared WAL batch already consumed",
                 })
             })?;
@@ -961,9 +961,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use cetra_column::{Column, FlatData};
     use cetra_core::ids::ProjectId;
     use cetra_core::schema::spans::START_TIME;
+    use statam_column::{Column, FlatData};
 
     use super::*;
     use crate::config::WalSync;

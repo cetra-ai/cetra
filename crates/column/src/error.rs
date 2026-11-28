@@ -1,4 +1,4 @@
-//! Error types for `cetra-column`.
+//! Error types for `statam-column`.
 
 use thiserror::Error;
 
@@ -13,7 +13,7 @@ pub enum MemoryLimitKind {
     GlobalPool,
 }
 
-/// Errors produced by `cetra-column`. Never carries payload values.
+/// Errors produced by `statam-column`. Never carries payload values.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ColumnError {
     /// Memory reservation exceeded its limit.

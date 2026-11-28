@@ -6,13 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use cetra_column::{
-    Batch, Bitmap, Column as Col, DataType as ColType, FlatColumn, FlatData, MapData, ScalarValue,
-    Selection, Utf8Data,
-};
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::TraceId;
 use cetra_core::schema::{spans, traces};
+use statam_column::{
+    Batch, Bitmap, Column as Col, DataType as ColType, FlatColumn, FlatData, MapData, ScalarValue,
+    Selection, Utf8Data,
+};
 
 use crate::error::PartialsError;
 
@@ -1051,7 +1051,7 @@ fn build_col_column(column: Column, traces: &[(TraceId, TraceAcc)]) -> Result<Co
                     }
                 }
                 let end = u32::try_from(items.len()).map_err(|_| {
-                    PartialsError::from_column(cetra_column::ColumnError::Overflow {
+                    PartialsError::from_column(statam_column::ColumnError::Overflow {
                         reason: "list items exceed u32::MAX",
                     })
                 })?;
@@ -1087,7 +1087,7 @@ fn build_col_column(column: Column, traces: &[(TraceId, TraceAcc)]) -> Result<Co
                     }
                 }
                 let end = u32::try_from(keys.len()).map_err(|_| {
-                    PartialsError::from_column(cetra_column::ColumnError::Overflow {
+                    PartialsError::from_column(statam_column::ColumnError::Overflow {
                         reason: "map entries exceed u32::MAX",
                     })
                 })?;
@@ -1180,16 +1180,16 @@ mod tests {
     use std::mem::size_of;
     use std::sync::Arc;
 
-    use cetra_column::{
-        Batch, Bitmap, Column as Col, DictColumn, FlatColumn, FlatData, RleColumn, ScalarValue,
-        Selection, Utf8Data,
-    };
     use cetra_core::batch::spans_to_batch;
     use cetra_core::enums::{SpanKind, SpanStatus};
     use cetra_core::ids::{ProjectId, SpanId, TraceId};
     use cetra_core::schema::{spans, traces, traces_schema};
     use cetra_core::span::Span;
     use proptest::prelude::*;
+    use statam_column::{
+        Batch, Bitmap, Column as Col, DictColumn, FlatColumn, FlatData, RleColumn, ScalarValue,
+        Selection, Utf8Data,
+    };
 
     use super::{Column, MergeColumns, partials_from_spans_batch};
     use crate::engine::traces_source::NativeTraceMerger;
@@ -1744,7 +1744,7 @@ mod tests {
                     ScalarValue::Utf8("a@1".to_owned()),
                     ScalarValue::Utf8("b@2".to_owned()),
                 ],
-                item_type: cetra_column::DataType::Utf8,
+                item_type: statam_column::DataType::Utf8,
             }
         );
     }
@@ -1871,9 +1871,9 @@ mod tests {
         let mut wrong_cols = Vec::with_capacity(names.len());
         for name in names {
             if name == traces::HAS_ROOT {
-                wrong_fields.push(cetra_column::Field::new(
+                wrong_fields.push(statam_column::Field::new(
                     name,
-                    cetra_column::DataType::I64,
+                    statam_column::DataType::I64,
                     true,
                 ));
                 wrong_cols.push(Arc::new(Col::Flat(
@@ -1887,7 +1887,7 @@ mod tests {
             }
         }
         let wrong = Batch::try_new_shared(
-            cetra_column::Schema::try_new_arc(wrong_fields).unwrap(),
+            statam_column::Schema::try_new_arc(wrong_fields).unwrap(),
             wrong_cols,
             partials.num_rows(),
             Selection::All,
@@ -1904,12 +1904,12 @@ mod tests {
         let mut fields = good.schema().fields().to_vec();
         let mut columns = good.columns().to_vec();
         fields[idx] =
-            cetra_column::Field::new(spans::START_TIME, cetra_column::DataType::I64, false);
+            statam_column::Field::new(spans::START_TIME, statam_column::DataType::I64, false);
         columns[idx] = Arc::new(Col::Flat(
             FlatColumn::try_new(FlatData::I64(vec![10_i64]), None).unwrap(),
         ));
         let wrong = Batch::try_new_shared(
-            cetra_column::Schema::try_new_arc(fields).unwrap(),
+            statam_column::Schema::try_new_arc(fields).unwrap(),
             columns,
             1,
             Selection::All,

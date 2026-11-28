@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use cetra_column::{Batch, CancelToken, ColumnError, Reservation, ScopedPool};
+use statam_column::{Batch, CancelToken, ColumnError, Reservation, ScopedPool};
 
 use crate::error::QueryError;
 use crate::ir::EvalContext;
@@ -466,7 +466,7 @@ impl PushSink for CollectSink {
 mod tests {
     use super::*;
     use crate::exec::{BatchSource, ScanSource, ScanSpec};
-    use cetra_column::{
+    use statam_column::{
         CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, Schema,
     };
 

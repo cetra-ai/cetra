@@ -1,10 +1,10 @@
 //! Calendar-aware time, interval, truncation, binning, and extraction functions.
 
-use cetra_column::{
-    Bitmap, Column, ColumnError, DataType, FlatColumn, FlatData, Interval, Reservation, ScalarValue,
-};
 use chrono::{
     DateTime, Datelike, FixedOffset, Months, NaiveDate, NaiveTime, TimeZone, Timelike, Utc,
+};
+use statam_column::{
+    Bitmap, Column, ColumnError, DataType, FlatColumn, FlatData, Interval, Reservation, ScalarValue,
 };
 
 use crate::error::QueryError;
@@ -1318,7 +1318,7 @@ fn eval_to_timestamp(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cetra_column::{CancelToken, DictColumn, GlobalPool, RleColumn, Utf8Data};
+    use statam_column::{CancelToken, DictColumn, GlobalPool, RleColumn, Utf8Data};
 
     fn ctx_at(now_ns: i64) -> EvalContext {
         EvalContext::new(now_ns, CancelToken::new())

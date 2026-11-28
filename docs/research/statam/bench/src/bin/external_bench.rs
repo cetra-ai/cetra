@@ -34,16 +34,6 @@ use arrow_array_60::Array as Array60;
 use arrow_array_60::cast::AsArray as AsArray60;
 use arrow_array_60::{ListArray as ListArray60, MapArray as MapArray60};
 use bytes::Bytes;
-use cetra_column::{
-    Batch, Bitmap, Column, DataType as ColType, Field as ColField, FlatColumn, FlatData, MapData,
-    Schema as ColSchema, Utf8Data,
-};
-use cetra_statam::{
-    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
-    PackResolver, PackWriteOptions, Predicate as StatamPred, RangeReader, ScanRequest,
-    SimulatedS3Config, SliceReader, StatamReader, StatamWriter, SubstringQuery, TableKind,
-    WriteOptions, WriteProfile, ZonePred, ZoneValue,
-};
 use flate2::read::GzDecoder;
 use futures::stream::TryStreamExt;
 use lance_file::reader::FileReader as LanceFileReader;
@@ -65,6 +55,16 @@ use parquet::schema::types::SchemaDescriptor;
 use rand::rngs::SmallRng;
 use rand::{RngExt, SeedableRng};
 use serde_json::Value;
+use statam::{
+    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
+    PackResolver, PackWriteOptions, Predicate as StatamPred, RangeReader, ScanRequest,
+    SimulatedS3Config, SliceReader, StatamReader, StatamWriter, SubstringQuery, WriteOptions,
+    WriteProfile, ZonePred, ZoneValue,
+};
+use statam_column::{
+    Batch, Bitmap, Column, DataType as ColType, Field as ColField, FlatColumn, FlatData, MapData,
+    Schema as ColSchema, Utf8Data,
+};
 use strata::{
     CmpOp, Config as StrataConfig, Lit, Predicate as StrataPred, ScanKind,
     ScanRequest as StrataScanRequest, StrataFile, StrataWriter,
@@ -416,10 +416,10 @@ fn write_generic_statam(
     }
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+    let mut opts = WriteOptions::with_profile(profile);
     opts.sort_cols = sort_cols.to_vec();
     opts.bloom_cols = bloom_cols.iter().map(|&s| s.to_owned()).collect();
-    opts.hot_bloom_col = hot_bloom_col.map(str::to_owned);
+    opts.hot_bloom_cols = hot_bloom_col.into_iter().map(str::to_owned).collect();
     opts.payload_cols = payload_cols.iter().map(|&s| s.to_owned()).collect();
     opts.narrow_trigram_cols = if profile == WriteProfile::L1Compact {
         narrow_trigram_cols.iter().map(|&s| s.to_owned()).collect()
@@ -470,7 +470,7 @@ fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> Be
             .schema_meta
             .schema
             .fields()
-            .get(usize::from(c.logical_col_id))
+            .get(c.logical_col_id as usize)
             .map_or_else(|| format!("phys_{}", c.phys_col_id), |f| f.name.clone());
         let start = c.first_block_idx as usize;
         let end = start + c.num_blocks as usize;

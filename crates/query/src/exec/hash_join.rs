@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem::size_of;
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, CancelToken, Column, ColumnError, DataType, Field, Reservation, ScalarValue,
     Schema,
 };
@@ -3034,7 +3034,7 @@ mod tests {
     use crate::eval::{read_i64, read_str};
     use crate::exec::{BatchSource, ExecMetrics, ScanSource, ScanSpec, SpillManager, WorkerPool};
     use crate::ir::BinaryOp;
-    use cetra_column::{FlatColumn, FlatData, GlobalPool, Utf8Data};
+    use statam_column::{FlatColumn, FlatData, GlobalPool, Utf8Data};
 
     fn make_ctx(cap: usize, spill_cap: u64) -> (ExecContext, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -3761,7 +3761,7 @@ mod tests {
                     Arc::clone(&right_schema),
                     vec![Arc::new(k), Arc::clone(&b.columns()[1])],
                     n,
-                    cetra_column::Selection::All,
+                    statam_column::Selection::All,
                 )
                 .unwrap()
             })
@@ -3988,7 +3988,7 @@ mod tests {
 
     #[test]
     fn repartition_emit_unmatched_probe_cleanup_validation_and_encodings() {
-        use cetra_column::{DictColumn, RleColumn};
+        use statam_column::{DictColumn, RleColumn};
 
         let left_schema = Schema::try_new_arc(vec![
             Field::new("k", DataType::I64, true),
@@ -4428,7 +4428,7 @@ mod tests {
 
     #[test]
     fn hash_join_canonical_interval_matches_1_day_and_24_hours() {
-        use cetra_column::Interval;
+        use statam_column::Interval;
 
         let (ctx, _dir) = make_ctx(1024 * 1024, 1024 * 1024);
         let l_schema = Schema::try_new_arc(vec![

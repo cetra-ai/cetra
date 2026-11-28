@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 aes-gcm.workspace = true
-cetra-column.workspace = true
+statam-column.workspace = true
 cetra-core.workspace = true
 cetra-eval.workspace = true
 cetra-otel.workspace = true

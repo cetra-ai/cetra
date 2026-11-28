@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Batch, Bitmap, CancelToken, DataType, Reservation, Schema, Selection};
+use statam_column::{Batch, Bitmap, CancelToken, DataType, Reservation, Schema, Selection};
 
 use crate::StatamError;
 use crate::format::{
@@ -18,13 +18,10 @@ use crate::simd::bloom::statam_bloom_hash;
 
 use super::eval::{is_always_false_pred, is_supported_id_lookup_type, trim_bitmap_mask};
 use super::payload::{ParsedL0Payload, PayloadWavePlan, ResolvedChunks, clone_decoded_p1_for_wave};
-use super::plan::{
-    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan,
-    find_time_column,
-};
+use super::plan::{ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan};
 use super::{
     CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, P2CandidateFetch, Predicate,
-    REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, StatamReader, SubstringQuery, TimeRange,
+    REMOTE_SINGLE_WAVE_P2_MAX_BYTES, ScanRequest, StatamReader, SubstringQuery,
     truncate_batch_selection, truncate_batch_selection_tail,
 };
 
@@ -76,8 +73,6 @@ pub struct StatamScanIter {
     proj_payload_cols: Vec<usize>,
     has_payload_proj: bool,
     map_proj_by_col: Arc<HashMap<usize, MapReadMode>>,
-    time_col_idx: Option<usize>,
-    time_range: TimeRange,
     resolved_lookups: Vec<(usize, IdLookup)>,
     resolved_preds: Vec<(usize, Predicate)>,
     resolved_filter_exprs: Vec<ResolvedFilterExpr>,
@@ -136,15 +131,7 @@ impl StatamReader {
         };
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
 
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            find_time_column(schema)
-        };
-
-        let mut early_empty = req.time_range.is_empty()
-            || self.meta.postscript.row_count == 0
-            || req.limit == Some(0);
+        let mut early_empty = self.meta.postscript.row_count == 0 || req.limit == Some(0);
         if let Some(spec) = req.top_k {
             self.validate_top_k_spec(spec)?;
             if spec.limit == 0 {
@@ -275,12 +262,7 @@ impl StatamReader {
 
         let pred_refs: Vec<(usize, &Predicate)> =
             resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
-        let mut rg_vec = self.candidate_rg_range(
-            time_col_idx,
-            req.time_range,
-            &pred_refs,
-            &resolved_filter_exprs,
-        );
+        let mut rg_vec = self.candidate_rg_range(&pred_refs, &resolved_filter_exprs);
         if let Some(allowed_rgs) = req.rg_indices {
             let allowed: HashSet<usize> = allowed_rgs.into_iter().collect();
             rg_vec.retain(|rg_idx| allowed.contains(rg_idx));
@@ -323,9 +305,6 @@ impl StatamReader {
         sub_cols_with_trigram.dedup();
 
         let mut preload_dict_cols = Vec::new();
-        if let Some(tc) = time_col_idx {
-            preload_dict_cols.push(tc);
-        }
         for (cidx, _) in &resolved_lookups {
             preload_dict_cols.push(*cidx);
         }
@@ -346,8 +325,7 @@ impl StatamReader {
             }
         }
 
-        let has_filters = time_col_idx.is_some()
-            || !resolved_lookups.is_empty()
+        let has_filters = !resolved_lookups.is_empty()
             || !resolved_preds.is_empty()
             || !resolved_filter_exprs.is_empty()
             || !resolved_subs.is_empty();
@@ -361,8 +339,6 @@ impl StatamReader {
             proj_payload_cols,
             has_payload_proj,
             map_proj_by_col,
-            time_col_idx,
-            time_range: req.time_range,
             resolved_lookups,
             resolved_preds,
             resolved_filter_exprs,
@@ -466,8 +442,6 @@ impl StatamScanIter {
                 &self.proj_indices,
                 &self.proj_schema,
                 &self.map_proj_by_col,
-                self.time_col_idx,
-                self.time_range,
                 &lookup_refs,
                 &self.lookup_hashes,
                 &pred_refs,
@@ -598,8 +572,6 @@ impl StatamScanIter {
                 let mut surviving_mbs = self.reader.prune_rg_mini_blocks(
                     rg_idx,
                     mb_count,
-                    self.time_col_idx,
-                    self.time_range,
                     &lookup_refs,
                     &pred_refs,
                     &self.resolved_filter_exprs,
@@ -611,7 +583,6 @@ impl StatamScanIter {
                 }
                 let allow_pre_wave1_pack_open = self.resolved_preds.is_empty()
                     && self.resolved_filter_exprs.is_empty()
-                    && self.time_col_idx.is_none()
                     && self.resolved_lookups.is_empty();
                 if self.reader.rg_pruned_by_external_packs(
                     rg_idx,
@@ -646,8 +617,6 @@ impl StatamScanIter {
                     &surviving_mbs,
                     &self.proj_indices,
                     &self.map_proj_by_col,
-                    self.time_col_idx,
-                    self.time_range,
                     &lookup_refs,
                     &pred_refs,
                     &self.resolved_filter_exprs,
@@ -1082,7 +1051,6 @@ impl StatamScanIter {
         let eligible_for_pack_prefetch = has_payload_sub
             && self.resolved_preds.is_empty()
             && self.resolved_filter_exprs.is_empty()
-            && self.time_col_idx.is_none()
             && self.resolved_lookups.is_empty()
             && self.resolved_subs.iter().any(|cl| {
                 cl.iter().any(|(cidx, _)| {
@@ -1145,8 +1113,6 @@ impl StatamScanIter {
                         surviving_mbs,
                         &plan,
                         &self.proj_indices,
-                        self.time_col_idx,
-                        self.time_range,
                         &lookup_refs,
                         &pred_refs,
                         &self.resolved_filter_exprs,
@@ -1169,8 +1135,6 @@ impl StatamScanIter {
                         mb_idx,
                         &plan,
                         &self.proj_indices,
-                        self.time_col_idx,
-                        self.time_range,
                         &lookup_refs,
                         &pred_refs,
                         &self.resolved_filter_exprs,
@@ -1288,8 +1252,8 @@ impl StatamScanIter {
                 && let Some(sub_mask) = pw.sub_masks.pop_front()
             {
                 let mb_idx = pw.mb_idx;
-                let first_row =
-                    u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+                let first_row = self.reader.meta.rg_dir[cur.rg_idx].first_row
+                    + u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
                 let (decoded_p1, local_retained) = if pw.sub_masks.is_empty() {
                     (pw.decoded_p1, pw.local_retained)
                 } else {
@@ -1340,8 +1304,6 @@ impl StatamScanIter {
                             mb_idx,
                             &cur.plan,
                             &self.proj_indices,
-                            self.time_col_idx,
-                            self.time_range,
                             &lookup_refs,
                             &pred_refs,
                             &self.resolved_filter_exprs,
@@ -1377,7 +1339,8 @@ impl StatamScanIter {
                 return Ok(None);
             };
             let mb_idx = mb.0;
-            let first_row = u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+            let first_row = self.reader.meta.rg_dir[cur.rg_idx].first_row
+                + u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
 
             check_cancel(cancel)?;
             if !self.has_payload_proj {
@@ -1465,21 +1428,21 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         Batch, CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, MapData,
         ScalarValue, Schema, Utf8Data,
     };
 
     use crate::StatamError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
-    use crate::format::{DEFAULT_TAIL_HINT, TableKind};
+    use crate::format::DEFAULT_TAIL_HINT;
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions};
     use crate::reader::{
         CoalesceMode, IdLookup, InMemoryPackResolver, Predicate, ScanRequest, StatamFileMeta,
-        StatamReader, SubstringQuery, TimeRange,
+        StatamReader, SubstringQuery,
     };
-    use crate::writer::{StatamWriter, WriteOptions};
+    use crate::writer::{StatamWriter, test_spans_options};
 
     fn test_schema() -> Arc<Schema> {
         Schema::try_new_arc(vec![
@@ -1581,7 +1544,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = 96;
         opts.mini_block_size = 32;
@@ -1662,11 +1625,16 @@ mod tests {
                 // 3. Narrow predicate + time range + map_keys shredded projection
                 ScanRequest {
                     projection: Some(vec![0, 2, 4]),
-                    time_range: TimeRange::new(15_000, 35_000),
-                    predicates: vec![Predicate::new(
-                        "status",
-                        ZonePred::Eq(ZoneValue::Bytes(b"ERROR".to_vec())),
-                    )],
+                    predicates: vec![
+                        Predicate::new(
+                            "start_time",
+                            ZonePred::Between(
+                                ZoneValue::TimestampNs(15_000),
+                                ZoneValue::TimestampNs(35_000),
+                            ),
+                        ),
+                        Predicate::new("status", ZonePred::Eq(ZoneValue::Bytes(b"ERROR".to_vec()))),
+                    ],
                     ..ScanRequest::default()
                 }
                 .with_map_keys("metadata", vec!["env".to_owned()]),
@@ -2032,7 +2000,7 @@ mod tests {
         .unwrap();
 
         let pack_id = [0x99u8; 16];
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_options(WriteProfile::L1Compact);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32; // 6 mini-blocks in 1 RG

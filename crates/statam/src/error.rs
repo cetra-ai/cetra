@@ -1,10 +1,10 @@
-//! Privacy-safe error types for `cetra-statam`.
+//! Privacy-safe error types for `statam`.
 
 use std::fmt;
 
 use thiserror::Error;
 
-/// Errors produced by `cetra-statam`.
+/// Errors produced by `statam`.
 ///
 /// `Display` and `Debug` intentionally never include payload text, user/session
 /// IDs, or map values.
@@ -69,9 +69,9 @@ pub enum StatamError {
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// Error propagated from `cetra-column`.
+    /// Error propagated from `statam-column`.
     #[error("column error: {0}")]
-    Column(#[from] cetra_column::ColumnError),
+    Column(#[from] statam_column::ColumnError),
 
     /// Transient object-store or transport error (privacy-safe static reason only).
     #[error("store error: {reason}")]
@@ -158,7 +158,7 @@ mod tests {
         assert!(!enc.is_store_error());
         assert!(!enc.is_corrupt());
 
-        let col_err = StatamError::Column(cetra_column::ColumnError::InvalidBatch {
+        let col_err = StatamError::Column(statam_column::ColumnError::InvalidBatch {
             reason: "bad batch",
         });
         assert!(!col_err.is_store_error());

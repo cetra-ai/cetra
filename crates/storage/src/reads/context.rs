@@ -6,9 +6,6 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use cetra_column::{
-    Batch, CancelToken, DataType, Field, Reservation, ScalarValue, Schema, ScopedPool,
-};
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::{scores, scores_schema, spans, spans_schema, traces, traces_schema};
 use cetra_query::exec::streaming::{ProjectOp, UnionSource};
@@ -20,6 +17,9 @@ use cetra_query::exec::{
 };
 use cetra_query::{BinaryOp, CastMode, EvalContext, Expr, FilterView, QueryError, ScalarFn};
 use chrono::NaiveDate;
+use statam_column::{
+    Batch, CancelToken, DataType, Field, Reservation, ScalarValue, Schema, ScopedPool,
+};
 
 use crate::catalog::{FileMeta, FileTable};
 use crate::deletion::{self, PendingDeletion, ProjectMemSnapshot};
@@ -127,7 +127,7 @@ impl EngineContext {
         project: ProjectId,
         options: &QueryOptions,
     ) -> Result<Self, RunError> {
-        let pool = cetra_column::GlobalPool::standalone(storage.qe_runtime.query_memory.cap);
+        let pool = statam_column::GlobalPool::standalone(storage.qe_runtime.query_memory.cap);
         Self::build_from_storage(storage, project, options, pool).map_err(RunError::Internal)
     }
 
@@ -166,7 +166,7 @@ impl EngineContext {
         verify: &Arc<crate::verify::VerifyQueue>,
         handle: tokio::runtime::Handle,
     ) -> Result<Self, EngineError> {
-        let pool = cetra_column::GlobalPool::standalone(runtime.query_memory.cap);
+        let pool = statam_column::GlobalPool::standalone(runtime.query_memory.cap);
         Self::build_from_state(
             state,
             crate::objects::StorageIo::from_store(store),
@@ -567,22 +567,22 @@ pub(crate) fn run_err_to_query(err: RunError) -> QueryError {
     }
 }
 
-/// Raw `spans` `cetra_column::Schema` (56 stored columns).
+/// Raw `spans` `statam_column::Schema` (56 stored columns).
 pub(crate) fn spans_raw_schema() -> Result<Arc<Schema>, RunError> {
     Ok(spans_schema())
 }
 
-/// Raw `traces` `cetra_column::Schema` (30 stored columns).
+/// Raw `traces` `statam_column::Schema` (30 stored columns).
 pub(crate) fn traces_raw_schema() -> Result<Arc<Schema>, RunError> {
     Ok(traces_schema())
 }
 
-/// Raw `scores` `cetra_column::Schema` (24 stored columns).
+/// Raw `scores` `statam_column::Schema` (24 stored columns).
 pub(crate) fn scores_raw_schema() -> Result<Arc<Schema>, RunError> {
     Ok(scores_schema())
 }
 
-/// View `spans` `cetra_column::Schema` (56 columns: skips `project_id`, hex IDs, adds `duration_ms`).
+/// View `spans` `statam_column::Schema` (56 columns: skips `project_id`, hex IDs, adds `duration_ms`).
 pub(crate) fn spans_view_schema() -> Result<Arc<Schema>, RunError> {
     static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
     if let Some(s) = SCHEMA.get() {
@@ -612,7 +612,7 @@ pub(crate) fn spans_view_schema() -> Result<Arc<Schema>, RunError> {
     Ok(built)
 }
 
-/// View `traces` `cetra_column::Schema` (29 columns: skips `project_id`, `last_ingest_time`,
+/// View `traces` `statam_column::Schema` (29 columns: skips `project_id`, `last_ingest_time`,
 /// `partial_count`, hex IDs, adds `duration_ns` and `duration_ms`).
 pub(crate) fn traces_view_schema() -> Result<Arc<Schema>, RunError> {
     static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
@@ -649,7 +649,7 @@ pub(crate) fn traces_view_schema() -> Result<Arc<Schema>, RunError> {
     Ok(built)
 }
 
-/// View `scores` `cetra_column::Schema` (23 columns: skips `project_id`, hex `trace_id`/`span_id`).
+/// View `scores` `statam_column::Schema` (23 columns: skips `project_id`, hex `trace_id`/`span_id`).
 pub(crate) fn scores_view_schema() -> Result<Arc<Schema>, RunError> {
     static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
     if let Some(s) = SCHEMA.get() {
@@ -676,7 +676,7 @@ pub(crate) fn scores_view_schema() -> Result<Arc<Schema>, RunError> {
     Ok(built)
 }
 
-/// View `sessions` `cetra_column::Schema` (11 columns).
+/// View `sessions` `statam_column::Schema` (11 columns).
 pub(crate) fn sessions_view_schema() -> Result<Arc<Schema>, RunError> {
     static SCHEMA: OnceLock<Arc<Schema>> = OnceLock::new();
     if let Some(s) = SCHEMA.get() {
@@ -1768,9 +1768,9 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use bytesize::ByteSize;
-    use cetra_column::{Batch, GlobalPool, Reservation};
     use cetra_query::compile_filter;
     use cetra_query::exec::{PartitionStream, ScanSpec};
+    use statam_column::{Batch, GlobalPool, Reservation};
 
     use super::*;
     use crate::config::{

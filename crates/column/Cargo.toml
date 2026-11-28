@@ -1,5 +1,5 @@
 [package]
-name = "cetra-column"
+name = "statam-column"
 description = "Pure-Rust columnar in-memory batches, encodings, memory pool, and binary framing"
 version.workspace = true
 edition.workspace = true

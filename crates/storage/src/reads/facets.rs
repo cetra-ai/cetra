@@ -6,10 +6,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
-use cetra_column::{
-    Batch, Column, DataType, Field, FlatColumn, FlatData, Reservation, ScalarValue, Schema,
-    Selection, Utf8Data,
-};
 use cetra_core::schema::{spans, traces};
 use cetra_query::exec::hash_join::{HashJoinSpec, JoinType, execute_hash_join};
 use cetra_query::exec::{
@@ -18,6 +14,10 @@ use cetra_query::exec::{
     run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{CompiledFilter, Expr, FilterView, QueryError};
+use statam_column::{
+    Batch, Column, DataType, Field, FlatColumn, FlatData, Reservation, ScalarValue, Schema,
+    Selection, Utf8Data,
+};
 
 use std::time::Duration;
 
@@ -2153,7 +2153,7 @@ struct BucketWorkerSpec {
 struct BucketFanoutSink {
     specs: Vec<BucketWorkerSpec>,
     tallies: Vec<[u64; HISTOGRAM_BUCKETS + 1]>,
-    cancel: cetra_column::CancelToken,
+    cancel: statam_column::CancelToken,
 }
 
 impl BucketFanoutSink {
@@ -2161,7 +2161,7 @@ impl BucketFanoutSink {
         view: FacetView,
         pending: &[PendingHistogram],
         schema: &Schema,
-        cancel: cetra_column::CancelToken,
+        cancel: statam_column::CancelToken,
     ) -> Result<Self, QueryError> {
         let mut specs = Vec::with_capacity(pending.len());
         for h in pending {
@@ -2279,10 +2279,10 @@ mod tests {
     use cetra_core::names::{environment, metadata_key};
     use std::time::Duration;
 
-    use cetra_column::GlobalPool;
     use cetra_core::score::{Score, ScoreValue};
     use cetra_core::span::Span;
     use cetra_query::exec::SpillManager;
+    use statam_column::GlobalPool;
 
     use super::*;
     use crate::config::{
@@ -2350,7 +2350,7 @@ mod tests {
     impl PartitionStream for SlowStream {
         fn next_batch(
             &mut self,
-            cancel: &cetra_column::CancelToken,
+            cancel: &statam_column::CancelToken,
             _res: Option<&mut Reservation>,
         ) -> Result<Option<Batch>, QueryError> {
             let start = std::time::Instant::now();
@@ -3071,9 +3071,9 @@ mod tests {
 
     #[test]
     fn chunk_flusher_returns_scratch_to_zero_after_flush() {
-        use cetra_column::CancelToken;
         use cetra_query::EvalContext;
         use cetra_query::exec::{ExecMetrics, WorkerPool};
+        use statam_column::CancelToken;
 
         let utf8_schema = single_utf8_schema().expect("schema");
         let agg_spec = single_utf8_agg_spec(&utf8_schema).expect("agg_spec");
@@ -3440,7 +3440,7 @@ mod tests {
 
     #[test]
     fn dict_column_direct_code_tallying_handles_nulls_query_and_multibatch() {
-        use cetra_column::{Bitmap, DictColumn};
+        use statam_column::{Bitmap, DictColumn};
 
         let schema = Schema::try_new_arc(vec![Field::new("model", DataType::Utf8, true)]).unwrap();
         let dict_vals = FlatColumn::try_new(
@@ -3491,7 +3491,7 @@ mod tests {
         let pool = GlobalPool::standalone(16 * 1024 * 1024);
         let exec_ctx = ExecContext {
             pool: Arc::clone(&pool),
-            eval: cetra_query::EvalContext::new(0, cetra_column::CancelToken::new()),
+            eval: cetra_query::EvalContext::new(0, statam_column::CancelToken::new()),
             spill: Arc::new(SpillManager::with_fixed_cap(std::path::PathBuf::new(), 0)),
             workers: Arc::new(cetra_query::exec::WorkerPool::new(1).unwrap()),
             batch_size: 8192,

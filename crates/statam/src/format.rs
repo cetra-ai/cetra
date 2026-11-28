@@ -1,22 +1,25 @@
-//! Statam v0 binary wire format constants, structs, schema codecs, and framing.
+//! Statam v1 binary wire format constants, structs, schema codecs, and framing.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{
+    DataType, Field, MAX_METADATA_ENTRIES, MAX_METADATA_KEY_BYTES, MAX_METADATA_VALUE_BYTES,
+    MAX_TOTAL_METADATA_BYTES, Schema,
+};
 
 use crate::StatamError;
 
 /// Magic bytes at offset 0 of a `.statam` data file.
-pub const FILE_MAGIC: [u8; 4] = *b"STM0";
+pub const FILE_MAGIC: [u8; 4] = *b"STAM";
 /// Magic bytes at the very end (`[108..112]`) of a `.statam` Postscript.
-pub const POSTSCRIPT_MAGIC: [u8; 4] = *b"0MTS";
+pub const POSTSCRIPT_MAGIC: [u8; 4] = *b"MATS";
 /// Magic bytes at offset 0 of a `.stpk` chunk pack.
-pub const PACK_MAGIC: [u8; 4] = *b"SPK0";
+pub const PACK_MAGIC: [u8; 4] = *b"STPK";
 /// Magic bytes at the very end (`[108..112]`) of a `.stpk` PackPostscript.
-pub const PACK_POSTSCRIPT_MAGIC: [u8; 4] = *b"0KPS";
+pub const PACK_POSTSCRIPT_MAGIC: [u8; 4] = *b"KPTS";
 /// Magic bytes at offset 0 of a framed `.statam` data block.
 pub const BLOCK_MAGIC: [u8; 2] = *b"SB";
 /// Magic bytes at offset 0 of a framed `.stpk` pack frame.
@@ -55,7 +58,7 @@ pub const PACK_HEADER_LEN: usize = 48;
 /// Exact serialized byte length of [`PackPostscript`].
 pub const PACK_POSTSCRIPT_LEN: usize = 112;
 /// Exact serialized byte length of [`ColumnDirEntry`].
-pub const COLUMN_DIR_ENTRY_LEN: usize = 56;
+pub const COLUMN_DIR_ENTRY_LEN: usize = 64;
 /// Exact serialized byte length of [`RowGroupEntry`].
 pub const ROW_GROUP_ENTRY_LEN: usize = 48;
 /// Exact serialized byte length of [`BlockEntry`].
@@ -70,6 +73,11 @@ pub const LAZY_INDEX_ENTRY_LEN: usize = 24;
 pub const BLOCK_FRAME_HEADER_LEN: usize = 16;
 /// Exact serialized byte length of a `.stpk` frame header (`PF`).
 pub const PACK_FRAME_HEADER_LEN: usize = 16;
+
+/// Bitmask of recognized `.statam` `required_features` bits in v1.
+pub const KNOWN_REQUIRED_FEATURES: u32 = 0;
+/// Bitmask of recognized `.stpk` `required_features` bits in v1.
+pub const KNOWN_PACK_REQUIRED_FEATURES: u32 = 0;
 
 // --- File & Postscript flags ---
 
@@ -173,14 +181,16 @@ pub const KNOWN_BLOCK_FLAGS: u8 = BLOCK_FLAG_HAS_NULLS
 
 // --- Hard Untrusted-Input Bounds (spec-v0.md §7) ---
 
-/// Maximum rows allowed in a single `.statam` file.
-pub const MAX_ROWS_PER_FILE: u64 = u32::MAX as u64;
+/// Maximum rows allowed in a single `.statam` file (`MAX_ROW_GROUPS * MAX_ROW_GROUP_SIZE`).
+pub const MAX_ROWS_PER_FILE: u64 = (MAX_ROW_GROUPS as u64) * (MAX_ROW_GROUP_SIZE as u64);
 /// Maximum Hot Tail size (16 MiB). Writers target <= 1 MiB.
 pub const MAX_HOT_TAIL_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum logical or physical columns per file.
+/// Maximum logical columns per file (raised to `16_384` in M5 with Lazy Directory spill).
 pub const MAX_COLUMNS: usize = 1_024;
+/// Maximum physical columns per file (interim `4_096` in M1–M4; raised to `65_536` in M5).
+pub const MAX_PHYS_COLS: usize = 4_096;
 /// Maximum `DataType::List` nesting depth.
-pub const MAX_NESTING_DEPTH: usize = cetra_column::MAX_NESTING_DEPTH;
+pub const MAX_NESTING_DEPTH: usize = statam_column::MAX_NESTING_DEPTH;
 /// Maximum Row Groups per file.
 pub const MAX_ROW_GROUPS: usize = 262_144;
 /// Maximum Mini-Blocks across all columns in a file.
@@ -219,37 +229,8 @@ pub const MAX_BLOOM_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PACK_FRAMES: usize = 4_194_304;
 /// Maximum chunks in a `.stpk` pack.
 pub const MAX_PACK_CHUNKS: usize = 16_777_216;
-/// Maximum pack references in a single `.statam` file.
-pub const MAX_PACK_REFS: usize = 65_535;
-
-/// Table kind stored in a `.statam` file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum TableKind {
-    /// Generic `cetra_column::Schema`.
-    Generic = 0,
-    /// OpenTelemetry spans table.
-    Spans = 1,
-    /// Traces summary table.
-    Traces = 2,
-    /// Evaluation scores table.
-    Scores = 3,
-}
-
-impl TableKind {
-    /// Parses a wire `u8` tag into [`TableKind`].
-    pub fn from_u8(v: u8) -> Result<Self, StatamError> {
-        match v {
-            0 => Ok(Self::Generic),
-            1 => Ok(Self::Spans),
-            2 => Ok(Self::Traces),
-            3 => Ok(Self::Scores),
-            _ => Err(StatamError::Corrupt {
-                reason: "unknown table kind",
-            }),
-        }
-    }
-}
+/// Maximum external pack references (`0..=0xFFFD`; `0xFFFE` reserved for M5 `EMBEDDED_PACK_IDX`, `0xFFFF` = `L0_LOCAL_PACK_IDX`).
+pub const MAX_PACK_REFS: usize = 65_534;
 
 /// Compression codec identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -398,12 +379,10 @@ pub struct FileHeader {
     pub format_version: u16,
     /// File flags (identical to [`Postscript::flags`]).
     pub flags: u16,
-    /// Table kind.
-    pub table_kind: TableKind,
     /// Checksum algorithm (`1 = CRC32C`).
     pub checksum_alg: u8,
-    /// Reserved bytes (`0` in v1).
-    pub reserved0: u16,
+    /// Reserved bytes (`[0; 3]` in v1).
+    pub reserved0: [u8; 3],
     /// Required reader feature bitmask (`0` in v1).
     pub required_features: u32,
     /// Absolute offset of AEAD encryption envelope (`0` if `!ENCRYPTED`).
@@ -419,9 +398,8 @@ impl FileHeader {
         buf[0..4].copy_from_slice(&FILE_MAGIC);
         buf[4..6].copy_from_slice(&self.format_version.to_le_bytes());
         buf[6..8].copy_from_slice(&self.flags.to_le_bytes());
-        buf[8] = self.table_kind as u8;
-        buf[9] = self.checksum_alg;
-        buf[10..12].copy_from_slice(&self.reserved0.to_le_bytes());
+        buf[8] = self.checksum_alg;
+        buf[9..12].copy_from_slice(&self.reserved0);
         buf[12..16].copy_from_slice(&self.required_features.to_le_bytes());
         buf[16..24].copy_from_slice(&self.enc_envelope_offset.to_le_bytes());
         buf[24..28].copy_from_slice(&self.enc_envelope_len.to_le_bytes());
@@ -458,9 +436,10 @@ impl FileHeader {
         }
         let flags = read_u16_le(buf, 6);
         let required_features = read_u32_le(buf, 12);
-        if required_features != 0 {
+        let unknown_features = required_features & !KNOWN_REQUIRED_FEATURES;
+        if unknown_features != 0 {
             return Err(StatamError::UnsupportedFeature {
-                mask: required_features,
+                mask: unknown_features,
             });
         }
         if flags & !KNOWN_FILE_FLAGS != 0 {
@@ -471,15 +450,14 @@ impl FileHeader {
         if flags & FLAG_ENCRYPTED != 0 {
             return Err(StatamError::EncryptionRequired);
         }
-        let table_kind = TableKind::from_u8(buf[8])?;
-        let checksum_alg = buf[9];
+        let checksum_alg = buf[8];
         if checksum_alg != CHECKSUM_ALG_CRC32C {
             return Err(StatamError::Corrupt {
                 reason: "unsupported checksum algorithm",
             });
         }
-        let reserved0 = read_u16_le(buf, 10);
-        if reserved0 != 0 {
+        let reserved0 = [buf[9], buf[10], buf[11]];
+        if reserved0 != [0; 3] {
             return Err(StatamError::Corrupt {
                 reason: "non-zero reserved bytes in file header",
             });
@@ -494,7 +472,6 @@ impl FileHeader {
         Ok(Self {
             format_version,
             flags,
-            table_kind,
             checksum_alg,
             reserved0,
             required_features,
@@ -560,7 +537,7 @@ pub struct Postscript {
 }
 
 impl Postscript {
-    /// Encodes the 112-byte Postscript with its CRC-32C and trailing magic `b"0MTS"`.
+    /// Encodes the 112-byte Postscript with its CRC-32C and trailing magic `b"MATS"`.
     pub fn encode(&self) -> [u8; POSTSCRIPT_LEN] {
         let mut buf = [0u8; POSTSCRIPT_LEN];
         buf[0..4].copy_from_slice(&self.hot_tail_len.to_le_bytes());
@@ -622,9 +599,10 @@ impl Postscript {
         }
         let flags = read_u16_le(buf, 10);
         let required_features = read_u32_le(buf, 12);
-        if required_features != 0 {
+        let unknown_features = required_features & !KNOWN_REQUIRED_FEATURES;
+        if unknown_features != 0 {
             return Err(StatamError::UnsupportedFeature {
-                mask: required_features,
+                mask: unknown_features,
             });
         }
         if flags & !KNOWN_FILE_FLAGS != 0 {
@@ -672,9 +650,14 @@ impl Postscript {
         }
         let num_logical_cols = read_u32_le(buf, 24);
         let num_phys_cols = read_u32_le(buf, 28);
-        if (num_logical_cols as usize) > MAX_COLUMNS || (num_phys_cols as usize) > MAX_COLUMNS {
+        if (num_logical_cols as usize) > MAX_COLUMNS {
             return Err(StatamError::BoundsExceeded {
-                reason: "column count exceeds MAX_COLUMNS",
+                reason: "logical column count exceeds MAX_COLUMNS",
+            });
+        }
+        if (num_phys_cols as usize) > MAX_PHYS_COLS {
+            return Err(StatamError::BoundsExceeded {
+                reason: "physical column count exceeds MAX_PHYS_COLS",
             });
         }
         if num_logical_cols > num_phys_cols {
@@ -874,9 +857,10 @@ impl PackHeader {
         }
         let flags = read_u16_le(buf, 6);
         let required_features = read_u32_le(buf, 8);
-        if required_features != 0 {
+        let unknown_features = required_features & !KNOWN_PACK_REQUIRED_FEATURES;
+        if unknown_features != 0 {
             return Err(StatamError::UnsupportedFeature {
-                mask: required_features,
+                mask: unknown_features,
             });
         }
         if flags & !KNOWN_PACK_FLAGS != 0 {
@@ -963,7 +947,7 @@ pub struct PackPostscript {
 }
 
 impl PackPostscript {
-    /// Encodes the 112-byte PackPostscript with CRC-32C and trailing magic `b"0KPS"`.
+    /// Encodes the 112-byte PackPostscript with CRC-32C and trailing magic `b"KPTS"`.
     pub fn encode(&self) -> [u8; PACK_POSTSCRIPT_LEN] {
         let mut buf = [0u8; PACK_POSTSCRIPT_LEN];
         buf[0..4].copy_from_slice(&self.toc_stored_len.to_le_bytes());
@@ -1019,9 +1003,10 @@ impl PackPostscript {
         }
         let flags = read_u16_le(buf, 10);
         let required_features = read_u32_le(buf, 12);
-        if required_features != 0 {
+        let unknown_features = required_features & !KNOWN_PACK_REQUIRED_FEATURES;
+        if unknown_features != 0 {
             return Err(StatamError::UnsupportedFeature {
-                mask: required_features,
+                mask: unknown_features,
             });
         }
         if flags & !KNOWN_PACK_FLAGS != 0 {
@@ -1182,13 +1167,13 @@ impl PackPostscript {
     }
 }
 
-/// 56-byte Column Directory Entry.
+/// 64-byte Column Directory Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ColumnDirEntry {
     /// Physical column index (`0..num_phys_cols`).
-    pub phys_col_id: u16,
+    pub phys_col_id: u32,
     /// Logical column index (`0..num_logical_cols`).
-    pub logical_col_id: u16,
+    pub logical_col_id: u32,
     /// PAX locality group.
     pub locality_group: LocalityGroup,
     /// Column flags (`COL_FLAG_*`).
@@ -1199,89 +1184,89 @@ pub struct ColumnDirEntry {
     pub num_blocks: u32,
     /// Starting index in the global `BlockEntry` array.
     pub first_block_idx: u32,
-    /// Dictionary offset (Hot-Tail-relative if `COL_FLAG_DICT_IN_HOT_TAIL`, else file-absolute).
-    pub dict_offset: u64,
     /// Dictionary byte length (`0` if none).
     pub dict_len: u32,
+    /// Dictionary offset (Hot-Tail-relative if `COL_FLAG_DICT_IN_HOT_TAIL`, else file-absolute).
+    pub dict_offset: u64,
     /// Number of entries in dictionary.
     pub dict_entry_count: u32,
-    /// Bloom offset (Hot-Tail-relative if `COL_FLAG_BLOOM_IN_HOT_TAIL`, else file-absolute).
-    pub bloom_offset: u64,
     /// Bloom byte length (`0` if none).
     pub bloom_len: u32,
+    /// Bloom offset (Hot-Tail-relative if `COL_FLAG_BLOOM_IN_HOT_TAIL`, else file-absolute).
+    pub bloom_offset: u64,
     /// Total nulls across all row groups in this column.
-    pub null_count_total: u32,
+    pub null_count_total: u64,
     /// File-absolute offset of narrow-column trigram section (`0` if none).
     pub trigram_offset: u64,
 }
 
 impl ColumnDirEntry {
-    /// Encodes a 56-byte [`ColumnDirEntry`].
+    /// Encodes a 64-byte [`ColumnDirEntry`].
     pub fn encode(&self) -> [u8; COLUMN_DIR_ENTRY_LEN] {
         let mut buf = [0u8; COLUMN_DIR_ENTRY_LEN];
-        buf[0..2].copy_from_slice(&self.phys_col_id.to_le_bytes());
-        buf[2..4].copy_from_slice(&self.logical_col_id.to_le_bytes());
-        buf[4] = self.locality_group as u8;
-        buf[5] = self.col_flags;
-        buf[6..8].copy_from_slice(&self.reserved.to_le_bytes());
-        buf[8..12].copy_from_slice(&self.num_blocks.to_le_bytes());
-        buf[12..16].copy_from_slice(&self.first_block_idx.to_le_bytes());
-        buf[16..24].copy_from_slice(&self.dict_offset.to_le_bytes());
-        buf[24..28].copy_from_slice(&self.dict_len.to_le_bytes());
-        buf[28..32].copy_from_slice(&self.dict_entry_count.to_le_bytes());
-        buf[32..40].copy_from_slice(&self.bloom_offset.to_le_bytes());
-        buf[40..44].copy_from_slice(&self.bloom_len.to_le_bytes());
-        buf[44..48].copy_from_slice(&self.null_count_total.to_le_bytes());
-        buf[48..56].copy_from_slice(&self.trigram_offset.to_le_bytes());
+        buf[0..4].copy_from_slice(&self.phys_col_id.to_le_bytes());
+        buf[4..8].copy_from_slice(&self.logical_col_id.to_le_bytes());
+        buf[8] = self.locality_group as u8;
+        buf[9] = self.col_flags;
+        buf[10..12].copy_from_slice(&self.reserved.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.num_blocks.to_le_bytes());
+        buf[16..20].copy_from_slice(&self.first_block_idx.to_le_bytes());
+        buf[20..24].copy_from_slice(&self.dict_len.to_le_bytes());
+        buf[24..32].copy_from_slice(&self.dict_offset.to_le_bytes());
+        buf[32..36].copy_from_slice(&self.dict_entry_count.to_le_bytes());
+        buf[36..40].copy_from_slice(&self.bloom_len.to_le_bytes());
+        buf[40..48].copy_from_slice(&self.bloom_offset.to_le_bytes());
+        buf[48..56].copy_from_slice(&self.null_count_total.to_le_bytes());
+        buf[56..64].copy_from_slice(&self.trigram_offset.to_le_bytes());
         buf
     }
 
-    /// Decodes a 56-byte [`ColumnDirEntry`].
+    /// Decodes a 64-byte [`ColumnDirEntry`].
     pub fn decode(buf: &[u8]) -> Result<Self, StatamError> {
         if buf.len() != COLUMN_DIR_ENTRY_LEN {
             return Err(StatamError::Corrupt {
                 reason: "invalid column directory entry length",
             });
         }
-        let dict_len = read_u32_le(buf, 24);
+        let dict_len = read_u32_le(buf, 20);
         if (dict_len as usize) > MAX_DICT_BYTES {
             return Err(StatamError::BoundsExceeded {
                 reason: "column dict_len exceeds MAX_DICT_BYTES",
             });
         }
-        let bloom_len = read_u32_le(buf, 40);
+        let bloom_len = read_u32_le(buf, 36);
         if (bloom_len as usize) > MAX_BLOOM_BYTES {
             return Err(StatamError::BoundsExceeded {
                 reason: "column bloom_len exceeds MAX_BLOOM_BYTES",
             });
         }
-        let col_flags = buf[5];
+        let col_flags = buf[9];
         if col_flags & !KNOWN_COL_FLAGS != 0 {
             return Err(StatamError::Corrupt {
                 reason: "unknown column directory flags",
             });
         }
-        let reserved = read_u16_le(buf, 6);
+        let reserved = read_u16_le(buf, 10);
         if reserved != 0 {
             return Err(StatamError::Corrupt {
                 reason: "non-zero reserved bytes in column directory entry",
             });
         }
         Ok(Self {
-            phys_col_id: read_u16_le(buf, 0),
-            logical_col_id: read_u16_le(buf, 2),
-            locality_group: LocalityGroup::from_u8(buf[4])?,
+            phys_col_id: read_u32_le(buf, 0),
+            logical_col_id: read_u32_le(buf, 4),
+            locality_group: LocalityGroup::from_u8(buf[8])?,
             col_flags,
             reserved,
-            num_blocks: read_u32_le(buf, 8),
-            first_block_idx: read_u32_le(buf, 12),
-            dict_offset: read_u64_le(buf, 16),
+            num_blocks: read_u32_le(buf, 12),
+            first_block_idx: read_u32_le(buf, 16),
             dict_len,
-            dict_entry_count: read_u32_le(buf, 28),
-            bloom_offset: read_u64_le(buf, 32),
+            dict_offset: read_u64_le(buf, 24),
+            dict_entry_count: read_u32_le(buf, 32),
             bloom_len,
-            null_count_total: read_u32_le(buf, 44),
-            trigram_offset: read_u64_le(buf, 48),
+            bloom_offset: read_u64_le(buf, 40),
+            null_count_total: read_u64_le(buf, 48),
+            trigram_offset: read_u64_le(buf, 56),
         })
     }
 }
@@ -1290,17 +1275,17 @@ impl ColumnDirEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowGroupEntry {
     /// Starting global row index in file.
-    pub first_row: u32,
+    pub first_row: u64,
     /// Number of rows in this row group (`<= MAX_ROW_GROUP_SIZE`).
     pub row_count: u32,
+    /// Starting mini-block index within any physical column's block slice.
+    pub first_mb_in_col: u32,
     /// Absolute offset of Core locality group slice.
     pub core_offset: u64,
     /// Byte length of Core locality group slice.
     pub core_len: u32,
     /// Byte length of WideRow locality group slice.
     pub wide_len: u32,
-    /// Absolute offset of WideRow locality group slice (`== core_offset + core_len`).
-    pub wide_offset: u64,
     /// Absolute offset of local L0 payload frames (`0` in `L1Compact`).
     pub l0_payload_offset: u64,
     /// Byte length of local L0 payload frames (`0` in `L1Compact`).
@@ -1310,15 +1295,24 @@ pub struct RowGroupEntry {
 }
 
 impl RowGroupEntry {
+    /// Contiguous byte offset of the WideRow slice (`core_offset + core_len`).
+    pub fn wide_offset(&self) -> Result<u64, StatamError> {
+        self.core_offset
+            .checked_add(u64::from(self.core_len))
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "row group core_offset + core_len overflow",
+            })
+    }
+
     /// Encodes a 48-byte [`RowGroupEntry`].
     pub fn encode(&self) -> [u8; ROW_GROUP_ENTRY_LEN] {
         let mut buf = [0u8; ROW_GROUP_ENTRY_LEN];
-        buf[0..4].copy_from_slice(&self.first_row.to_le_bytes());
-        buf[4..8].copy_from_slice(&self.row_count.to_le_bytes());
-        buf[8..16].copy_from_slice(&self.core_offset.to_le_bytes());
-        buf[16..20].copy_from_slice(&self.core_len.to_le_bytes());
-        buf[20..24].copy_from_slice(&self.wide_len.to_le_bytes());
-        buf[24..32].copy_from_slice(&self.wide_offset.to_le_bytes());
+        buf[0..8].copy_from_slice(&self.first_row.to_le_bytes());
+        buf[8..12].copy_from_slice(&self.row_count.to_le_bytes());
+        buf[12..16].copy_from_slice(&self.first_mb_in_col.to_le_bytes());
+        buf[16..24].copy_from_slice(&self.core_offset.to_le_bytes());
+        buf[24..28].copy_from_slice(&self.core_len.to_le_bytes());
+        buf[28..32].copy_from_slice(&self.wide_len.to_le_bytes());
         buf[32..40].copy_from_slice(&self.l0_payload_offset.to_le_bytes());
         buf[40..44].copy_from_slice(&self.l0_payload_len.to_le_bytes());
         buf[44..48].copy_from_slice(&self.rg_flags.to_le_bytes());
@@ -1332,27 +1326,20 @@ impl RowGroupEntry {
                 reason: "invalid row group directory entry length",
             });
         }
-        let row_count = read_u32_le(buf, 4);
+        let row_count = read_u32_le(buf, 8);
         if (row_count as usize) > MAX_ROW_GROUP_SIZE {
             return Err(StatamError::BoundsExceeded {
                 reason: "row group row_count exceeds MAX_ROW_GROUP_SIZE",
             });
         }
-        let core_offset = read_u64_le(buf, 8);
-        let core_len = read_u32_le(buf, 16);
-        let wide_len = read_u32_le(buf, 20);
-        let wide_offset = read_u64_le(buf, 24);
-        let expected_wide_offset =
+        let core_offset = read_u64_le(buf, 16);
+        let core_len = read_u32_le(buf, 24);
+        let _ =
             core_offset
                 .checked_add(u64::from(core_len))
                 .ok_or(StatamError::BoundsExceeded {
                     reason: "row group core_offset + core_len overflow",
                 })?;
-        if wide_offset != expected_wide_offset {
-            return Err(StatamError::Corrupt {
-                reason: "row group wide_offset not contiguous with core_offset + core_len",
-            });
-        }
         let rg_flags = read_u32_le(buf, 44);
         if rg_flags != 0 {
             return Err(StatamError::Corrupt {
@@ -1360,12 +1347,12 @@ impl RowGroupEntry {
             });
         }
         Ok(Self {
-            first_row: read_u32_le(buf, 0),
+            first_row: read_u64_le(buf, 0),
             row_count,
+            first_mb_in_col: read_u32_le(buf, 12),
             core_offset,
             core_len,
-            wide_len,
-            wide_offset,
+            wide_len: read_u32_le(buf, 28),
             l0_payload_offset: read_u64_le(buf, 32),
             l0_payload_len: read_u32_le(buf, 40),
             rg_flags,
@@ -1376,7 +1363,7 @@ impl RowGroupEntry {
 /// 64-byte Mini-Block Directory Entry (including inline 16-byte min/max zone map).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct BlockEntry {
-    /// Starting row index relative to the file.
+    /// Starting row index relative to the owning Row Group.
     pub first_row: u32,
     /// Number of rows in this mini-block (`<= MAX_MINI_BLOCK_SIZE`).
     pub row_count: u16,
@@ -1739,9 +1726,9 @@ pub struct ShreddedMapKeyEntry {
     /// Promoted map key name.
     pub key: String,
     /// Physical column index storing this key's sub-column.
-    pub sub_col_idx: u16,
+    pub sub_col_idx: u32,
     /// Number of rows where this key spilled to residual (e.g. duplicate keys or late RG).
-    pub residual_count: u32,
+    pub residual_count: u64,
 }
 
 impl fmt::Debug for ShreddedMapKeyEntry {
@@ -1758,7 +1745,7 @@ impl fmt::Debug for ShreddedMapKeyEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShreddedMapDir {
     /// Logical column index of the `MapUtf8` column.
-    pub logical_col_idx: u16,
+    pub logical_col_idx: u32,
     /// Promoted keys (`<= MAX_SHREDDED_KEYS`).
     pub keys: Vec<ShreddedMapKeyEntry>,
 }
@@ -1766,13 +1753,11 @@ pub struct ShreddedMapDir {
 /// Complete decoded Schema & Table Metadata section (`schema_off..schema_off + schema_len`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSchemaMeta {
-    /// Table kind (`Generic`, `Spans`, `Traces`, `Scores`).
-    pub table_kind: TableKind,
     /// Logical column indices forming the sort key.
     pub sort_cols: Vec<u16>,
     /// External `.stpk` pack IDs referenced by this file.
     pub pack_ids: Vec<[u8; 16]>,
-    /// Logical `cetra-column` schema.
+    /// Logical `statam-column` schema.
     pub schema: Arc<Schema>,
     /// Locality group for each logical field (same length as `schema.fields()`).
     pub locality_groups: Vec<LocalityGroup>,
@@ -1783,7 +1768,6 @@ pub struct FileSchemaMeta {
 impl fmt::Debug for FileSchemaMeta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileSchemaMeta")
-            .field("table_kind", &self.table_kind)
             .field("sort_cols_len", &self.sort_cols.len())
             .field("pack_ids_len", &self.pack_ids.len())
             .field("fields_len", &self.schema.fields().len())
@@ -1791,6 +1775,97 @@ impl fmt::Debug for FileSchemaMeta {
             .field("shredded_maps_len", &self.shredded_maps.len())
             .finish()
     }
+}
+
+fn encode_kv_map(
+    map: &BTreeMap<String, String>,
+    total_bytes: &mut usize,
+    out: &mut Vec<u8>,
+) -> Result<(), StatamError> {
+    Schema::validate_metadata_map(map, total_bytes)?;
+    let count = u16::try_from(map.len()).map_err(|_| StatamError::BoundsExceeded {
+        reason: "metadata entry count exceeds u16::MAX",
+    })?;
+    out.extend_from_slice(&count.to_le_bytes());
+    for (k, v) in map {
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        let klen = u16::try_from(kb.len()).map_err(|_| StatamError::BoundsExceeded {
+            reason: "metadata key exceeds u16::MAX bytes",
+        })?;
+        let vlen = u32::try_from(vb.len()).map_err(|_| StatamError::BoundsExceeded {
+            reason: "metadata value exceeds u32::MAX bytes",
+        })?;
+        out.extend_from_slice(&klen.to_le_bytes());
+        out.extend_from_slice(kb);
+        out.extend_from_slice(&vlen.to_le_bytes());
+        out.extend_from_slice(vb);
+    }
+    Ok(())
+}
+
+fn decode_kv_map(
+    cur: &mut Cursor<'_>,
+    total_bytes: &mut usize,
+) -> Result<BTreeMap<String, String>, StatamError> {
+    let count = cur.read_u16()? as usize;
+    if count > MAX_METADATA_ENTRIES {
+        return Err(StatamError::BoundsExceeded {
+            reason: "metadata entry count exceeds MAX_METADATA_ENTRIES",
+        });
+    }
+    let min_bytes = count.checked_mul(6).ok_or(StatamError::BoundsExceeded {
+        reason: "metadata table size overflow",
+    })?;
+    cur.require_bytes(min_bytes, "truncated schema metadata")?;
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        let key_len = cur.read_u16()? as usize;
+        if key_len > MAX_METADATA_KEY_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "metadata key exceeds MAX_METADATA_KEY_BYTES",
+            });
+        }
+        let key_slice = cur.read_exact(key_len)?;
+        let key = std::str::from_utf8(key_slice)
+            .map_err(|_| StatamError::Corrupt {
+                reason: "invalid utf-8 metadata key in schema",
+            })?
+            .to_owned();
+        let val_len = cur.read_u32()? as usize;
+        if val_len > MAX_METADATA_VALUE_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "metadata value exceeds MAX_METADATA_VALUE_BYTES",
+            });
+        }
+        let val_slice = cur.read_exact(val_len)?;
+        let val = std::str::from_utf8(val_slice)
+            .map_err(|_| StatamError::Corrupt {
+                reason: "invalid utf-8 metadata value in schema",
+            })?
+            .to_owned();
+        let entry_bytes = key_len
+            .checked_add(val_len)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "metadata byte count overflow",
+            })?;
+        *total_bytes = total_bytes
+            .checked_add(entry_bytes)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "metadata byte count overflow",
+            })?;
+        if *total_bytes > MAX_TOTAL_METADATA_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "total metadata bytes exceed MAX_TOTAL_METADATA_BYTES",
+            });
+        }
+        if map.insert(key, val).is_some() {
+            return Err(StatamError::Corrupt {
+                reason: "duplicate metadata key in schema",
+            });
+        }
+    }
+    Ok(map)
 }
 
 /// Encodes [`FileSchemaMeta`] into the Hot Tail Schema section wire format.
@@ -1836,7 +1911,6 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
     }
 
     let mut out = Vec::with_capacity(256);
-    out.push(meta.table_kind as u8);
     out.push(meta.sort_cols.len() as u8);
     for &col in &meta.sort_cols {
         out.extend_from_slice(&col.to_le_bytes());
@@ -1845,9 +1919,19 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
     for pack_id in &meta.pack_ids {
         out.extend_from_slice(pack_id);
     }
+
+    let mut total_meta_bytes = 0usize;
+    encode_kv_map(meta.schema.metadata(), &mut total_meta_bytes, &mut out)?;
+
     out.extend_from_slice(&(fields.len() as u16).to_le_bytes());
     for (field, &lg) in fields.iter().zip(meta.locality_groups.iter()) {
+        if field.field_id == 0 {
+            return Err(StatamError::SchemaMismatch {
+                reason: "field_id must be non-zero",
+            });
+        }
         field.data_type.validate(MAX_NESTING_DEPTH)?;
+        out.extend_from_slice(&field.field_id.to_le_bytes());
         let name_bytes = field.name.as_bytes();
         let name_len =
             u16::try_from(name_bytes.len()).map_err(|_| StatamError::BoundsExceeded {
@@ -1858,6 +1942,7 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
         encode_data_type(&field.data_type, &mut out, MAX_NESTING_DEPTH)?;
         out.push(u8::from(field.nullable));
         out.push(lg as u8);
+        encode_kv_map(&field.metadata, &mut total_meta_bytes, &mut out)?;
     }
 
     out.extend_from_slice(&(meta.shredded_maps.len() as u16).to_le_bytes());
@@ -1916,7 +2001,6 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
 pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     let mut cur = Cursor::new(bytes);
 
-    let table_kind = TableKind::from_u8(cur.read_u8()?)?;
     let sort_col_count = cur.read_u8()? as usize;
     cur.require_bytes(sort_col_count.saturating_mul(2), "truncated sort_cols")?;
     let mut sort_cols = Vec::with_capacity(sort_col_count);
@@ -1943,15 +2027,18 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
         pack_ids.push(id);
     }
 
+    let mut total_meta_bytes = 0usize;
+    let file_metadata = decode_kv_map(&mut cur, &mut total_meta_bytes)?;
+
     let field_count = cur.read_u16()? as usize;
     if field_count > MAX_COLUMNS {
         return Err(StatamError::BoundsExceeded {
             reason: "logical_field_count exceeds MAX_COLUMNS",
         });
     }
-    // Each field occupies at least 6 bytes (name_len:2 + name>=1 + tag:1 + nullable:1 + lg:1).
+    // Each field occupies at least 12 bytes (field_id:4 + name_len:2 + name>=1 + tag:1 + nullable:1 + lg:1 + field_kv_count:2).
     let min_field_bytes = field_count
-        .checked_mul(6)
+        .checked_mul(12)
         .ok_or(StatamError::BoundsExceeded {
             reason: "field table size overflow",
         })?;
@@ -1960,6 +2047,12 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     let mut fields = Vec::with_capacity(field_count);
     let mut locality_groups = Vec::with_capacity(field_count);
     for _ in 0..field_count {
+        let field_id = cur.read_u32()?;
+        if field_id == 0 {
+            return Err(StatamError::Corrupt {
+                reason: "zero field_id in schema",
+            });
+        }
         let name_len = cur.read_u16()? as usize;
         let name_slice = cur.read_exact(name_len)?;
         let name = std::str::from_utf8(name_slice)
@@ -1979,7 +2072,12 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
             }
         };
         let lg = LocalityGroup::from_u8(cur.read_u8()?)?;
-        fields.push(Field::new(name, data_type, nullable));
+        let field_metadata = decode_kv_map(&mut cur, &mut total_meta_bytes)?;
+        fields.push(
+            Field::new(name, data_type, nullable)
+                .with_field_id(field_id)
+                .with_metadata(field_metadata),
+        );
         locality_groups.push(lg);
     }
 
@@ -1997,7 +2095,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
         }
     }
 
-    let schema = Schema::try_new_arc(fields)?;
+    let schema = Schema::try_new_with_metadata_arc(fields, file_metadata)?;
 
     let shredded_map_count = cur.read_u16()? as usize;
     if shredded_map_count > MAX_COLUMNS {
@@ -2005,9 +2103,9 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
             reason: "shredded_map_count exceeds MAX_COLUMNS",
         });
     }
-    // Each shredded map header occupies at least 4 bytes (logical_col_idx:2 + key_count:2).
+    // Each shredded map header occupies at least 6 bytes (logical_col_idx:4 + key_count:2).
     let min_sm_bytes = shredded_map_count
-        .checked_mul(4)
+        .checked_mul(6)
         .ok_or(StatamError::BoundsExceeded {
             reason: "shredded map table size overflow",
         })?;
@@ -2017,7 +2115,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     let mut seen_shredded_cols = HashSet::with_capacity(shredded_map_count);
     let mut seen_sub_cols = HashSet::new();
     for _ in 0..shredded_map_count {
-        let logical_col_idx = cur.read_u16()?;
+        let logical_col_idx = cur.read_u32()?;
         let key_count = cur.read_u16()? as usize;
         if key_count > MAX_SHREDDED_KEYS {
             return Err(StatamError::BoundsExceeded {
@@ -2039,9 +2137,9 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
                 reason: "shredded map logical column is not MapUtf8",
             });
         }
-        // Each key entry is at least 8 bytes (key_len:2 + sub_col_idx:2 + residual_count:4).
+        // Each key entry is at least 14 bytes (key_len:2 + sub_col_idx:4 + residual_count:8).
         let min_key_bytes = key_count
-            .checked_mul(8)
+            .checked_mul(14)
             .ok_or(StatamError::BoundsExceeded {
                 reason: "shredded map key table size overflow",
             })?;
@@ -2062,13 +2160,13 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
                     reason: "duplicate promoted shredded map key in schema",
                 });
             }
-            let sub_col_idx = cur.read_u16()?;
+            let sub_col_idx = cur.read_u32()?;
             if !seen_sub_cols.insert(sub_col_idx) {
                 return Err(StatamError::Corrupt {
                     reason: "duplicate shredded map sub_col_idx in schema",
                 });
             }
-            let residual_count = cur.read_u32()?;
+            let residual_count = cur.read_u64()?;
             keys.push(ShreddedMapKeyEntry {
                 key,
                 sub_col_idx,
@@ -2088,7 +2186,6 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     }
 
     Ok(FileSchemaMeta {
-        table_kind,
         sort_cols,
         pack_ids,
         schema,
@@ -3542,6 +3639,13 @@ impl<'a> Cursor<'a> {
         let s = self.read_exact(4)?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     }
+
+    fn read_u64(&mut self) -> Result<u64, StatamError> {
+        let s = self.read_exact(8)?;
+        Ok(u64::from_le_bytes([
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        ]))
+    }
 }
 
 #[inline]
@@ -3577,9 +3681,8 @@ mod tests {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
             flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4,
-            table_kind: TableKind::Spans,
             checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
+            reserved0: [0; 3],
             required_features: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
@@ -3590,7 +3693,7 @@ mod tests {
 
         let ps = Postscript {
             hot_tail_len: 1024,
-            hot_tail_raw_len: 2048,
+            hot_tail_raw_len: 4096,
             format_version: FORMAT_VERSION,
             flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4,
             required_features: 0,
@@ -3602,13 +3705,13 @@ mod tests {
             schema_off: 0,
             schema_len: 100,
             col_dir_off: 100,
-            rg_dir_off: 100 + 6 * 56,
-            block_dir_off: 100 + 6 * 56 + 48,
+            rg_dir_off: 100 + 6 * 64,
+            block_dir_off: 100 + 6 * 64 + 48,
             hot_bloom_off: 0,
             hot_bloom_len: 0,
             hot_dict_off: 0,
             hot_dict_len: 0,
-            lazy_dir_off: 100 + 6 * 56 + 48 + 24 * 64,
+            lazy_dir_off: 100 + 6 * 64 + 48 + 24 * 64,
             lazy_dir_len: 24,
             enc_envelope_len: 0,
             enc_envelope_offset: 0,
@@ -3674,16 +3777,16 @@ mod tests {
             trigram_offset: 2000,
         };
         let col_dir_bytes = col_dir.encode();
-        assert_eq!(col_dir_bytes.len(), 56);
+        assert_eq!(col_dir_bytes.len(), 64);
         assert_eq!(ColumnDirEntry::decode(&col_dir_bytes).unwrap(), col_dir);
 
         let rg = RowGroupEntry {
             first_row: 0,
             row_count: 16_384,
+            first_mb_in_col: 0,
             core_offset: 32,
             core_len: 4096,
             wide_len: 8192,
-            wide_offset: 32 + 4096,
             l0_payload_offset: 32 + 4096 + 8192,
             l0_payload_len: 1024,
             rg_flags: 0,
@@ -3797,7 +3900,6 @@ mod tests {
             LocalityGroup::WideRow,
         ];
         let meta = FileSchemaMeta {
-            table_kind: TableKind::Spans,
             sort_cols: vec![5, 12],
             pack_ids: vec![[1u8; 16], [2u8; 16]],
             schema,
@@ -3825,16 +3927,18 @@ mod tests {
 
         // Excessively nested List (> MAX_NESTING_DEPTH = 8) must fail cleanly.
         let mut deep_bytes = Vec::new();
-        deep_bytes.push(TableKind::Generic as u8);
         deep_bytes.push(0); // sort_cols
         deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
+        deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
         deep_bytes.extend_from_slice(&1u16.to_le_bytes()); // 1 field
+        deep_bytes.extend_from_slice(&1u32.to_le_bytes()); // field_id = 1
         deep_bytes.extend_from_slice(&1u16.to_le_bytes()); // name_len = 1
         deep_bytes.push(b'x');
         deep_bytes.extend(std::iter::repeat_n(12u8, MAX_NESTING_DEPTH + 1)); // List tags
         deep_bytes.push(8); // Utf8
         deep_bytes.push(1); // nullable
         deep_bytes.push(0); // Core
+        deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // field_kv_count
         deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps
         let err = decode_schema(&deep_bytes).unwrap_err();
         assert!(matches!(err, StatamError::BoundsExceeded { .. }));
@@ -3845,9 +3949,8 @@ mod tests {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
             flags: 0,
-            table_kind: TableKind::Generic,
             checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
+            reserved0: [0; 3],
             required_features: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
@@ -4052,9 +4155,9 @@ mod tests {
 
         // 4. Schema claiming 1000 fields in a 20-byte buffer rejected before Vec::with_capacity.
         let mut fake_schema = Vec::new();
-        fake_schema.push(0); // Generic
         fake_schema.push(0); // sort_cols
         fake_schema.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
+        fake_schema.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
         fake_schema.extend_from_slice(&1000u16.to_le_bytes()); // field_count = 1000
         assert!(matches!(
             decode_schema(&fake_schema).unwrap_err(),
@@ -4161,10 +4264,10 @@ mod tests {
         let overflow_rg = RowGroupEntry {
             first_row: 0,
             row_count: 1,
+            first_mb_in_col: 0,
             core_offset: u64::MAX - 4,
             core_len: 16,
             wide_len: 0,
-            wide_offset: u64::MAX,
             l0_payload_offset: 0,
             l0_payload_len: 0,
             rg_flags: 0,
@@ -4463,7 +4566,6 @@ mod tests {
             .unwrap(),
         );
         let meta = FileSchemaMeta {
-            table_kind: TableKind::Spans,
             sort_cols: vec![0],
             pack_ids: vec![[0xAB; 16]],
             schema,
@@ -4768,7 +4870,6 @@ mod tests {
         ])
         .unwrap();
         let valid_meta = FileSchemaMeta {
-            table_kind: TableKind::Generic,
             sort_cols: vec![0],
             pack_ids: Vec::new(),
             schema: Arc::clone(&schema),
@@ -4881,17 +4982,19 @@ mod tests {
 
         // Craft raw schema bytes with duplicate sort_cols / duplicate shredded entries to verify decode_schema.
         let mut raw_dup_sort = Vec::new();
-        raw_dup_sort.push(TableKind::Generic as u8);
         raw_dup_sort.push(2); // sort_col_count = 2
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes());
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // duplicate
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
+        raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
         raw_dup_sort.extend_from_slice(&1u16.to_le_bytes()); // 1 field
+        raw_dup_sort.extend_from_slice(&1u32.to_le_bytes()); // field_id = 1
         raw_dup_sort.extend_from_slice(&2u16.to_le_bytes());
         raw_dup_sort.extend_from_slice(b"ts");
         raw_dup_sort.push(2); // I64
         raw_dup_sort.push(0); // nullable = false
         raw_dup_sort.push(0); // Core
+        raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // field_kv_count
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps
         assert!(matches!(
             decode_schema(&raw_dup_sort),
@@ -5318,5 +5421,371 @@ mod tests {
             assert!(z_scratch.capacity() < cap_512k);
             assert!(z_scratch.capacity() <= 32 * 1024 + 256 * 1024);
         }
+    }
+
+    #[test]
+    fn m1_v1_wire_widths_and_magic_roundtrip() {
+        assert_eq!(FILE_MAGIC, *b"STAM");
+        assert_eq!(POSTSCRIPT_MAGIC, *b"MATS");
+        assert_eq!(PACK_MAGIC, *b"STPK");
+        assert_eq!(PACK_POSTSCRIPT_MAGIC, *b"KPTS");
+        assert_eq!(COLUMN_DIR_ENTRY_LEN, 64);
+        assert_eq!(ROW_GROUP_ENTRY_LEN, 48);
+        assert_eq!(BLOCK_ENTRY_LEN, 64);
+        assert_eq!(KNOWN_REQUIRED_FEATURES, 0);
+        assert_eq!(KNOWN_PACK_REQUIRED_FEATURES, 0);
+        assert_eq!(MAX_PACK_REFS, 65_534);
+        assert_eq!(MAX_PHYS_COLS, 4_096);
+        assert_eq!(
+            MAX_ROWS_PER_FILE,
+            (MAX_ROW_GROUPS as u64) * (MAX_ROW_GROUP_SIZE as u64)
+        );
+
+        let cd = ColumnDirEntry {
+            phys_col_id: u32::from(u16::MAX) + 7,
+            logical_col_id: u32::from(u16::MAX) + 3,
+            locality_group: LocalityGroup::WideRow,
+            col_flags: COL_FLAG_HAS_FILE_DICT,
+            reserved: 0,
+            num_blocks: 12,
+            first_block_idx: 100,
+            dict_len: 512,
+            dict_offset: 1 << 33,
+            dict_entry_count: 64,
+            bloom_len: 128,
+            bloom_offset: 1 << 34,
+            null_count_total: u64::from(u32::MAX) + 99,
+            trigram_offset: 1 << 35,
+        };
+        let cd_bytes = cd.encode();
+        assert_eq!(cd_bytes.len(), 64);
+        assert_eq!(ColumnDirEntry::decode(&cd_bytes).unwrap(), cd);
+
+        let rg = RowGroupEntry {
+            first_row: 5_000_000_000,
+            row_count: 131_072,
+            first_mb_in_col: 42,
+            core_offset: 1 << 33,
+            core_len: 8192,
+            wide_len: 16384,
+            l0_payload_offset: (1 << 33) + 8192 + 16384,
+            l0_payload_len: 2048,
+            rg_flags: 0,
+        };
+        let rg_bytes = rg.encode();
+        assert_eq!(rg_bytes.len(), 48);
+        let decoded_rg = RowGroupEntry::decode(&rg_bytes).unwrap();
+        assert_eq!(decoded_rg, rg);
+        assert_eq!(decoded_rg.wide_offset().unwrap(), (1 << 33) + 8192);
+
+        // Overflowing core_offset + core_len is rejected on decode and wide_offset().
+        let bad_rg = RowGroupEntry {
+            core_offset: u64::MAX - 10,
+            core_len: 32,
+            ..rg
+        };
+        assert!(matches!(
+            bad_rg.wide_offset(),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            RowGroupEntry::decode(&bad_rg.encode()),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        // MAX_PACK_REFS = 65_534 boundary: 65_534 succeeds, 65_535 fails in both encode and decode.
+        let tiny_schema =
+            Schema::try_new_arc(vec![Field::new("id", DataType::I64, false)]).unwrap();
+        let ok_pack_meta = FileSchemaMeta {
+            sort_cols: Vec::new(),
+            pack_ids: vec![[0x11; 16]; MAX_PACK_REFS],
+            schema: Arc::clone(&tiny_schema),
+            locality_groups: vec![LocalityGroup::Core],
+            shredded_maps: Vec::new(),
+        };
+        let encoded_ok_packs = encode_schema(&ok_pack_meta).unwrap();
+        assert_eq!(
+            decode_schema(&encoded_ok_packs).unwrap().pack_ids.len(),
+            MAX_PACK_REFS
+        );
+
+        let too_many_packs = FileSchemaMeta {
+            pack_ids: vec![[0x22; 16]; MAX_PACK_REFS + 1],
+            ..ok_pack_meta
+        };
+        assert!(matches!(
+            encode_schema(&too_many_packs),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+        let mut raw_too_many_packs = Vec::new();
+        raw_too_many_packs.push(0); // sort_cols
+        raw_too_many_packs.extend_from_slice(&((MAX_PACK_REFS + 1) as u16).to_le_bytes());
+        assert!(matches!(
+            decode_schema(&raw_too_many_packs),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        // Unknown required_features bit rejected on FileHeader, Postscript, PackHeader, PackPostscript.
+        let fh = FileHeader {
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            checksum_alg: CHECKSUM_ALG_CRC32C,
+            reserved0: [0; 3],
+            required_features: 1,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+        };
+        assert!(matches!(
+            FileHeader::decode(&fh.encode()),
+            Err(StatamError::UnsupportedFeature { mask: 1 })
+        ));
+
+        let ph = PackHeader {
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0x0002,
+            pack_id: [0; 16],
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            reserved: 0,
+        };
+        assert!(matches!(
+            PackHeader::decode(&ph.encode()),
+            Err(StatamError::UnsupportedFeature { mask: 0x0002 })
+        ));
+
+        let pps = PackPostscript {
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32,
+            toc_raw_len: 0,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0x0004,
+            pack_id: [0; 16],
+            frame_count: 0,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            reserved: 0,
+            toc_crc32c: 0,
+        };
+        assert!(matches!(
+            PackPostscript::decode(&pps.encode()),
+            Err(StatamError::UnsupportedFeature { mask: 0x0004 })
+        ));
+
+        // Postscript allows num_phys_cols <= MAX_PHYS_COLS and rejects MAX_PHYS_COLS + 1.
+        let ok_raw_len = (MAX_PHYS_COLS * COLUMN_DIR_ENTRY_LEN) as u32;
+        let ok_ps = Postscript {
+            hot_tail_len: POSTSCRIPT_LEN as u32 + ok_raw_len,
+            hot_tail_raw_len: ok_raw_len,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            row_count: 0,
+            num_logical_cols: 1,
+            num_phys_cols: MAX_PHYS_COLS as u32,
+            num_row_groups: 0,
+            total_blocks: 0,
+            schema_off: 0,
+            schema_len: 0,
+            col_dir_off: 0,
+            rg_dir_off: 0,
+            block_dir_off: 0,
+            hot_bloom_off: 0,
+            hot_bloom_len: 0,
+            hot_dict_off: 0,
+            hot_dict_len: 0,
+            lazy_dir_off: 0,
+            lazy_dir_len: 0,
+            enc_envelope_len: 0,
+            enc_envelope_offset: 0,
+            hot_tail_crc32c: 0,
+            reserved: 0,
+        };
+        assert!(Postscript::decode(&ok_ps.encode()).is_ok());
+        let bad_ps = Postscript {
+            num_phys_cols: MAX_PHYS_COLS as u32 + 1,
+            ..ok_ps
+        };
+        assert!(matches!(
+            Postscript::decode(&bad_ps.encode()),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn m1_schema_field_id_and_kv_metadata_roundtrip_and_bounds() {
+        let mut file_meta = BTreeMap::new();
+        file_meta.insert("cetra.table".to_owned(), "spans".to_owned());
+        file_meta.insert("writer.version".to_owned(), "1.0.0".to_owned());
+
+        let fields = vec![
+            Field::new("id", DataType::I64, false)
+                .with_field_id(10)
+                .with_metadata_entry("unit", "ms"),
+            Field::new("attrs", DataType::MapUtf8, true)
+                .with_field_id(25)
+                .with_metadata_entry("encoding", "shredded"),
+        ];
+        let schema = Schema::try_new_with_metadata_arc(fields, file_meta.clone()).unwrap();
+        let meta = FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: Vec::new(),
+            schema,
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::WideRow],
+            shredded_maps: vec![ShreddedMapDir {
+                logical_col_idx: 1,
+                keys: vec![ShreddedMapKeyEntry {
+                    key: "env".to_owned(),
+                    sub_col_idx: u32::from(u16::MAX) + 5,
+                    residual_count: u64::from(u32::MAX) + 17,
+                }],
+            }],
+        };
+
+        let encoded = encode_schema(&meta).unwrap();
+        let decoded = decode_schema(&encoded).unwrap();
+        assert_eq!(decoded, meta);
+        assert_eq!(decoded.schema.metadata(), &file_meta);
+        assert_eq!(decoded.schema.fields()[0].field_id, 10);
+        assert_eq!(decoded.schema.fields()[1].field_id, 25);
+
+        // Reject field_id == 0 on the wire.
+        let mut zero_id = Vec::new();
+        zero_id.push(0); // sort_cols
+        zero_id.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
+        zero_id.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
+        zero_id.extend_from_slice(&1u16.to_le_bytes()); // field_count
+        zero_id.extend_from_slice(&0u32.to_le_bytes()); // field_id = 0 (invalid)
+        zero_id.extend_from_slice(&2u16.to_le_bytes());
+        zero_id.extend_from_slice(b"id");
+        zero_id.push(2); // I64
+        zero_id.push(0);
+        zero_id.push(0);
+        zero_id.extend_from_slice(&0u16.to_le_bytes()); // field_kv_count
+        zero_id.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps
+        assert!(matches!(
+            decode_schema(&zero_id),
+            Err(StatamError::Corrupt {
+                reason: "zero field_id in schema"
+            })
+        ));
+
+        // Reject duplicate keys in file KV and field KV.
+        let mut dup_file_kv = Vec::new();
+        dup_file_kv.push(0);
+        dup_file_kv.extend_from_slice(&0u16.to_le_bytes());
+        dup_file_kv.extend_from_slice(&2u16.to_le_bytes()); // 2 file KV entries
+        for _ in 0..2 {
+            dup_file_kv.extend_from_slice(&1u16.to_le_bytes());
+            dup_file_kv.push(b'k');
+            dup_file_kv.extend_from_slice(&1u32.to_le_bytes());
+            dup_file_kv.push(b'v');
+        }
+        dup_file_kv.extend_from_slice(&0u16.to_le_bytes());
+        dup_file_kv.extend_from_slice(&0u16.to_le_bytes());
+        assert!(matches!(
+            decode_schema(&dup_file_kv),
+            Err(StatamError::Corrupt {
+                reason: "duplicate metadata key in schema"
+            })
+        ));
+
+        let mut dup_field_kv = Vec::new();
+        dup_field_kv.push(0);
+        dup_field_kv.extend_from_slice(&0u16.to_le_bytes());
+        dup_field_kv.extend_from_slice(&0u16.to_le_bytes());
+        dup_field_kv.extend_from_slice(&1u16.to_le_bytes());
+        dup_field_kv.extend_from_slice(&1u32.to_le_bytes());
+        dup_field_kv.extend_from_slice(&2u16.to_le_bytes());
+        dup_field_kv.extend_from_slice(b"id");
+        dup_field_kv.push(2);
+        dup_field_kv.push(0);
+        dup_field_kv.push(0);
+        dup_field_kv.extend_from_slice(&2u16.to_le_bytes());
+        for _ in 0..2 {
+            dup_field_kv.extend_from_slice(&1u16.to_le_bytes());
+            dup_field_kv.push(b'k');
+            dup_field_kv.extend_from_slice(&1u32.to_le_bytes());
+            dup_field_kv.push(b'v');
+        }
+        dup_field_kv.extend_from_slice(&0u16.to_le_bytes());
+        assert!(matches!(
+            decode_schema(&dup_field_kv),
+            Err(StatamError::Corrupt {
+                reason: "duplicate metadata key in schema"
+            })
+        ));
+
+        // Reject oversized KV maps (entry count, key bytes, value bytes, cumulative bytes).
+        let mut over_entries = Vec::new();
+        over_entries.push(0);
+        over_entries.extend_from_slice(&0u16.to_le_bytes());
+        over_entries.extend_from_slice(&((MAX_METADATA_ENTRIES + 1) as u16).to_le_bytes());
+        assert!(matches!(
+            decode_schema(&over_entries),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        let mut over_key = Vec::new();
+        over_key.push(0);
+        over_key.extend_from_slice(&0u16.to_le_bytes());
+        over_key.extend_from_slice(&1u16.to_le_bytes());
+        over_key.extend_from_slice(&((MAX_METADATA_KEY_BYTES + 1) as u16).to_le_bytes());
+        over_key.extend(std::iter::repeat_n(b'k', MAX_METADATA_KEY_BYTES + 1));
+        over_key.extend_from_slice(&0u32.to_le_bytes());
+        assert!(matches!(
+            decode_schema(&over_key),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        let mut over_val = Vec::new();
+        over_val.push(0);
+        over_val.extend_from_slice(&0u16.to_le_bytes());
+        over_val.extend_from_slice(&1u16.to_le_bytes());
+        over_val.extend_from_slice(&1u16.to_le_bytes());
+        over_val.push(b'k');
+        over_val.extend_from_slice(&((MAX_METADATA_VALUE_BYTES + 1) as u32).to_le_bytes());
+        assert!(matches!(
+            decode_schema(&over_val),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        // Cumulative bytes > MAX_TOTAL_METADATA_BYTES across file KV + field KV rejected.
+        let mut over_cum = Vec::new();
+        over_cum.push(0);
+        over_cum.extend_from_slice(&0u16.to_le_bytes());
+        // File KV: 16 entries * (1 + 65535) = 1_048_576 bytes == MAX_TOTAL_METADATA_BYTES
+        over_cum.extend_from_slice(&16u16.to_le_bytes());
+        for i in 0..16u8 {
+            over_cum.extend_from_slice(&1u16.to_le_bytes());
+            over_cum.push(b'a' + i);
+            over_cum.extend_from_slice(&(MAX_METADATA_VALUE_BYTES as u32 - 1).to_le_bytes());
+            over_cum.extend(std::iter::repeat_n(b'v', MAX_METADATA_VALUE_BYTES - 1));
+        }
+        over_cum.extend_from_slice(&1u16.to_le_bytes()); // 1 field
+        over_cum.extend_from_slice(&1u32.to_le_bytes()); // field_id = 1
+        over_cum.extend_from_slice(&2u16.to_le_bytes());
+        over_cum.extend_from_slice(b"id");
+        over_cum.push(2);
+        over_cum.push(0);
+        over_cum.push(0);
+        over_cum.extend_from_slice(&1u16.to_le_bytes()); // 1 field KV entry -> +2 bytes > 1 MiB
+        over_cum.extend_from_slice(&1u16.to_le_bytes());
+        over_cum.push(b'z');
+        over_cum.extend_from_slice(&1u32.to_le_bytes());
+        over_cum.push(b'z');
+        over_cum.extend_from_slice(&0u16.to_le_bytes());
+        assert!(matches!(
+            decode_schema(&over_cum),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
     }
 }

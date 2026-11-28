@@ -8,7 +8,7 @@ Instructions for any agent (Claude, Cursor, Codex, …) working in this reposito
 
 What sets it apart is that it runs as **one binary on one machine**, while staying fast at volume:
 - OTLP ingestion;
-- a custom columnar format (`cetra-column`), storage engine (WAL → memtable → Parquet files), and pure-Rust analytical query engine (`cetra-query`);
+- a custom columnar format (`statam-column`), storage engine (WAL → memtable → Parquet files), and pure-Rust analytical query engine (`cetra-query`);
 - a SQLite metadata DB;
 - a React UI embedded in the binary;
 - Python and TypeScript SDKs built on OpenTelemetry.
@@ -53,7 +53,7 @@ If the code has to deviate from the spec, update the spec **in the same change**
 **Errors.** Each library crate defines its own error enum(s) with `thiserror`. `anyhow` is only allowed in `cetra-cli`.
 
 **Safety and robustness.**
-- `unsafe` is forbidden workspace-wide.
+- `unsafe` is forbidden workspace-wide (`statam-column` uses `#![forbid(unsafe_code)]`), with one audited exception: `crates/statam` sets `unsafe_code = "deny"` at the crate root and confines `#![allow(unsafe_code)]` strictly to `crates/statam/src/simd/` with a portable scalar fallback, verified by Miri and libFuzzer.
 - No `unwrap()` / `expect()` outside tests, unless a comment next to it states the invariant that makes it infallible.
 - Never panic on input coming from the network or from disk; return an error.
 
@@ -103,17 +103,19 @@ If the code has to deviate from the spec, update the spec **in the same change**
 
 ```
 crates/
-  column/    cetra-column   pure-Rust columnar in-memory batches, encodings, memory pool,
+  column/    statam-column  pure-Rust columnar in-memory batches, encodings, memory pool,
                              and binary framing                                       (track QE)
   core/      cetra-core     shared contracts: IDs, enums, names, messages, Span/Score,
-                             cetra-column schemas + batch conversion, OpenAPI schemas,
+                             statam-column schemas + batch conversion, OpenAPI schemas,
                              no config (D59)                                          (spec 01)
   otel/      cetra-otel     OTLP decode, normalization, media, truncation, cost      (spec 02)
   eval/      cetra-eval     evaluator execution: checks, mapping, templates, judges,
                              webhooks, judge traces                                   (spec 06)
   query/     cetra-query    pure-Rust vectorized expressions, Filter DSL, Shape B SQL
                              planner, and push-pipeline executor                      (specs 03, 05)
-  storage/   cetra-storage  WAL, memtable, Parquet, catalog (catalog.db), compaction,
+  statam/    statam         native columnar storage format, chunk packs, and range-I/O
+                             engine                                                   (spec 03)
+  storage/   cetra-storage  WAL, memtable, Statam/Parquet, catalog (catalog.db), compaction,
                              deletion, ScanSource adapters, product reads, SQL execution (specs 03, 05)
   token/     cetra-token    signed licence, org and control-plane tokens (Elastic-2.0, D-P-26)
   saml/      cetra-saml     SAML 2.0 SP: IdP metadata, AuthnRequest, response validation (Elastic-2.0, D-SA-14)
@@ -142,10 +144,11 @@ docs/                        decisions, specs, plans, research
 ```
 
 **Crate dependency graph (enforced):**
-- `column` depends on no workspace crate.
-- `core` depends only on `column`.
-- `query` depends only on `column`.
-- `otel` depends only on `core`; `storage` depends on `core`, `column` and `query`. **They never depend on each other**, so they can be built in parallel; `server` connects them.
+- `column` (`statam-column`) depends on no workspace crate.
+- `statam` (`statam`) depends only on `column` (`statam-column`).
+- `core` depends only on `column` (`statam-column`).
+- `query` (`cetra-query`) depends only on `column` (`statam-column`).
+- `otel` depends only on `core`; `storage` depends on `core`, `column`, `query` and `statam`. **They never depend on each other**, so they can be built in parallel; `server` connects them.
 - `eval` depends on `core` and `otel`.
 - `token` depends on no workspace crate. `server` and `tools/license` use it, and so does the control plane (by git commit).
 - `saml` depends on no workspace crate. `server` uses it from track SA's M2, and so does the control plane (by git commit).
@@ -258,7 +261,7 @@ Updated by hand: `rust-toolchain.toml`, `.node-version`, `packageManager`.
 
 ## Naming
 
-Crates are prefixed `cetra-`. The binary is `cetra`, env vars use the `CETRA_` prefix, and span attributes use the `cetra.*` namespace. API keys are `sk-cetra-…`, `pk-cetra-…`, `pat-cetra-…` and `scim-cetra-…`.
+Crates are prefixed `cetra-`, except standalone-publishable format crates which use the `statam` / `statam-*` prefix (`statam`, `statam-column`). The binary is `cetra`, env vars use the `CETRA_` prefix, and span attributes use the `cetra.*` namespace. API keys are `sk-cetra-…`, `pk-cetra-…`, `pat-cetra-…` and `scim-cetra-…`.
 
 The product was renamed from the working name `llmobs` to `cetra` mechanically (D46). Keep the name in as few places as practical, e.g. one constant for the attribute prefix.
 

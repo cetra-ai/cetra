@@ -1,5 +1,6 @@
-//! Types and schema module for `cetra-column`.
+//! Types and schema module for `statam-column`.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -13,6 +14,14 @@ pub const COST_DECIMAL_SCALE: i8 = 18;
 pub const MAX_DECIMAL_PRECISION: u8 = 38;
 /// Maximum allowed recursive `DataType::List` nesting depth (`Utf8` = 0, `List(Utf8)` = 1).
 pub const MAX_NESTING_DEPTH: usize = 8;
+/// Maximum key-value entries allowed in a single schema or field metadata map.
+pub const MAX_METADATA_ENTRIES: usize = 1_024;
+/// Maximum UTF-8 byte length of a single metadata key.
+pub const MAX_METADATA_KEY_BYTES: usize = 256;
+/// Maximum UTF-8 byte length of a single metadata value.
+pub const MAX_METADATA_VALUE_BYTES: usize = 65_536;
+/// Maximum cumulative UTF-8 bytes across all keys and values in a schema (file + all fields).
+pub const MAX_TOTAL_METADATA_BYTES: usize = 1_048_576;
 
 /// Calendar-aware SQL interval (`months`, `days`, `nanos`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -36,7 +45,7 @@ impl Interval {
     }
 }
 
-/// Concrete data types supported by `cetra-column`.
+/// Concrete data types supported by `statam-column`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DataType {
     /// Untyped SQL `NULL`.
@@ -122,59 +131,150 @@ impl DataType {
         }
         Ok(())
     }
-
-    /// Unified cetra `columns[].type` display name (D-QE-15).
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::Null => "null",
-            Self::Bool => "boolean",
-            Self::I64 => "integer",
-            Self::F64 => "float",
-            Self::Decimal128 { .. } => "decimal",
-            Self::TimestampNs { .. } => "timestamp",
-            Self::Date => "date",
-            Self::Interval => "interval",
-            Self::Utf8 => "string",
-            Self::Binary | Self::FixedBytes8 | Self::FixedBytes16 => "binary",
-            Self::List(inner) if matches!(inner.as_ref(), Self::Utf8) => "string_list",
-            Self::List(_) => "list",
-            Self::MapUtf8 => "string_map",
-            Self::Events | Self::Links => "json",
-        }
-    }
 }
 
 /// One column in a [`Schema`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Field {
+    /// Globally unique, non-zero schema tree identifier (`0` requests auto-assignment in [`Schema::try_new`]).
+    pub field_id: u32,
     /// Column name.
     pub name: String,
     /// Column data type.
     pub data_type: DataType,
     /// Whether rows in this column may be null.
     pub nullable: bool,
+    /// Optional key-value metadata (never printed in `Debug`).
+    pub metadata: BTreeMap<String, String>,
 }
 
-impl Field {
-    /// Creates a new field.
-    pub fn new(name: impl Into<String>, data_type: DataType, nullable: bool) -> Self {
-        Self {
-            name: name.into(),
-            data_type,
-            nullable,
-        }
+impl fmt::Debug for Field {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let meta_bytes: usize = self.metadata.iter().map(|(k, v)| k.len() + v.len()).sum();
+        f.debug_struct("Field")
+            .field("field_id", &self.field_id)
+            .field("name", &self.name)
+            .field("data_type", &self.data_type)
+            .field("nullable", &self.nullable)
+            .field("metadata_entries", &self.metadata.len())
+            .field("metadata_bytes", &meta_bytes)
+            .finish()
     }
 }
 
-/// Ordered list of fields describing a batch.
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Field {
+    /// Creates a new field with `field_id = 0` (auto-assigned by [`Schema::try_new`]) and empty metadata.
+    pub fn new(name: impl Into<String>, data_type: DataType, nullable: bool) -> Self {
+        Self {
+            field_id: 0,
+            name: name.into(),
+            data_type,
+            nullable,
+            metadata: BTreeMap::new(),
+        }
+    }
+
+    /// Sets an explicit non-zero schema tree identifier.
+    pub fn with_field_id(mut self, field_id: u32) -> Self {
+        self.field_id = field_id;
+        self
+    }
+
+    /// Replaces the field's key-value metadata map.
+    pub fn with_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
+        self.metadata = metadata;
+        self
+    }
+
+    /// Inserts one key-value entry into the field's metadata map.
+    pub fn with_metadata_entry(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.metadata.insert(key.into(), value.into());
+        self
+    }
+
+    /// Compares column structure (`name`, `data_type`, `nullable`), ignoring `field_id` and `metadata`.
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.data_type == other.data_type
+            && self.nullable == other.nullable
+    }
+}
+
+/// Ordered list of fields describing a batch, with optional file-level KV metadata.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Schema {
     fields: Vec<Field>,
+    metadata: BTreeMap<String, String>,
+}
+
+impl fmt::Debug for Schema {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let meta_bytes: usize = self.metadata.iter().map(|(k, v)| k.len() + v.len()).sum();
+        f.debug_struct("Schema")
+            .field("fields", &self.fields)
+            .field("metadata_entries", &self.metadata.len())
+            .field("metadata_bytes", &meta_bytes)
+            .finish()
+    }
 }
 
 impl Schema {
-    /// Builds a schema; rejects empty field names or invalid data types.
+    /// Validates one KV metadata map and accumulates UTF-8 byte totals against [`MAX_TOTAL_METADATA_BYTES`].
+    pub fn validate_metadata_map(
+        map: &BTreeMap<String, String>,
+        total_bytes: &mut usize,
+    ) -> Result<(), ColumnError> {
+        if map.len() > MAX_METADATA_ENTRIES {
+            return Err(ColumnError::InvalidBatch {
+                reason: "metadata entry count exceeds MAX_METADATA_ENTRIES",
+            });
+        }
+        for (k, v) in map {
+            if k.len() > MAX_METADATA_KEY_BYTES {
+                return Err(ColumnError::InvalidBatch {
+                    reason: "metadata key exceeds MAX_METADATA_KEY_BYTES",
+                });
+            }
+            if v.len() > MAX_METADATA_VALUE_BYTES {
+                return Err(ColumnError::InvalidBatch {
+                    reason: "metadata value exceeds MAX_METADATA_VALUE_BYTES",
+                });
+            }
+            let entry_bytes = k.len().checked_add(v.len()).ok_or(ColumnError::Overflow {
+                reason: "metadata byte count overflow",
+            })?;
+            *total_bytes = total_bytes
+                .checked_add(entry_bytes)
+                .ok_or(ColumnError::Overflow {
+                    reason: "metadata byte count overflow",
+                })?;
+            if *total_bytes > MAX_TOTAL_METADATA_BYTES {
+                return Err(ColumnError::InvalidBatch {
+                    reason: "total metadata bytes exceed MAX_TOTAL_METADATA_BYTES",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Builds a schema with empty file metadata; auto-assigns `field_id == 0` and rejects empty field names, invalid data types, or duplicate explicit IDs.
     pub fn try_new(fields: Vec<Field>) -> Result<Self, ColumnError> {
+        Self::try_new_with_metadata(fields, BTreeMap::new())
+    }
+
+    /// Builds a schema with empty file metadata wrapped in `Arc`.
+    pub fn try_new_arc(fields: Vec<Field>) -> Result<Arc<Self>, ColumnError> {
+        Ok(Arc::new(Self::try_new(fields)?))
+    }
+
+    /// Builds a schema with file-level KV metadata; validates all bounds and auto-assigns `field_id == 0`.
+    pub fn try_new_with_metadata(
+        mut fields: Vec<Field>,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<Self, ColumnError> {
+        let mut total_bytes = 0usize;
+        Self::validate_metadata_map(&metadata, &mut total_bytes)?;
+        let mut seen_ids = HashSet::with_capacity(fields.len());
         for f in &fields {
             if f.name.is_empty() {
                 return Err(ColumnError::InvalidBatch {
@@ -182,18 +282,64 @@ impl Schema {
                 });
             }
             f.data_type.validate(MAX_NESTING_DEPTH)?;
+            Self::validate_metadata_map(&f.metadata, &mut total_bytes)?;
+            if f.field_id != 0 && !seen_ids.insert(f.field_id) {
+                return Err(ColumnError::InvalidBatch {
+                    reason: "duplicate field_id in schema",
+                });
+            }
         }
-        Ok(Self { fields })
+        let mut next_id: u64 = 1;
+        for f in &mut fields {
+            if f.field_id == 0 {
+                while next_id <= u64::from(u32::MAX) && seen_ids.contains(&(next_id as u32)) {
+                    next_id += 1;
+                }
+                if next_id > u64::from(u32::MAX) {
+                    return Err(ColumnError::Overflow {
+                        reason: "field_id overflow",
+                    });
+                }
+                let id = next_id as u32;
+                f.field_id = id;
+                seen_ids.insert(id);
+                next_id += 1;
+            }
+        }
+        Ok(Self { fields, metadata })
     }
 
-    /// Builds a schema wrapped in `Arc`.
-    pub fn try_new_arc(fields: Vec<Field>) -> Result<Arc<Self>, ColumnError> {
-        Ok(Arc::new(Self::try_new(fields)?))
+    /// Builds a schema with file-level KV metadata wrapped in `Arc`.
+    pub fn try_new_with_metadata_arc(
+        fields: Vec<Field>,
+        metadata: BTreeMap<String, String>,
+    ) -> Result<Arc<Self>, ColumnError> {
+        Ok(Arc::new(Self::try_new_with_metadata(fields, metadata)?))
     }
 
     /// Fields in column order.
     pub fn fields(&self) -> &[Field] {
         &self.fields
+    }
+
+    /// File-level key-value metadata.
+    pub fn metadata(&self) -> &BTreeMap<String, String> {
+        &self.metadata
+    }
+
+    /// Returns a copy of this schema with replaced file-level metadata, validating cumulative byte bounds.
+    pub fn with_metadata(&self, metadata: BTreeMap<String, String>) -> Result<Self, ColumnError> {
+        Self::try_new_with_metadata(self.fields.clone(), metadata)
+    }
+
+    /// Compares schema structure (`name`, `data_type`, `nullable` for each field in order), ignoring `field_id` and all KV metadata.
+    pub fn structural_eq(&self, other: &Self) -> bool {
+        self.fields.len() == other.fields.len()
+            && self
+                .fields
+                .iter()
+                .zip(&other.fields)
+                .all(|(a, b)| a.structural_eq(b))
     }
 
     /// Number of columns.
@@ -211,16 +357,24 @@ impl Schema {
         self.fields.iter().position(|f| f.name == name)
     }
 
-    /// Projects columns by index.
+    /// Projects columns by index, preserving field metadata and file-level metadata.
     pub fn project(&self, indices: &[usize]) -> Result<Self, ColumnError> {
         let mut proj = Vec::with_capacity(indices.len());
+        let mut seen_projected_ids = HashSet::with_capacity(indices.len());
         for &idx in indices {
-            let field = self.fields.get(idx).ok_or(ColumnError::InvalidBatch {
-                reason: "projection index out of bounds",
-            })?;
-            proj.push(field.clone());
+            let mut field = self
+                .fields
+                .get(idx)
+                .ok_or(ColumnError::InvalidBatch {
+                    reason: "projection index out of bounds",
+                })?
+                .clone();
+            if field.field_id != 0 && !seen_projected_ids.insert(field.field_id) {
+                field.field_id = 0;
+            }
+            proj.push(field);
         }
-        Self::try_new(proj)
+        Self::try_new_with_metadata(proj, self.metadata.clone())
     }
 }
 
@@ -510,40 +664,165 @@ mod tests {
     use super::*;
 
     #[test]
-    fn display_names_match_d_qe_15() {
-        assert_eq!(DataType::Null.display_name(), "null");
-        assert_eq!(DataType::Bool.display_name(), "boolean");
-        assert_eq!(DataType::I64.display_name(), "integer");
-        assert_eq!(DataType::F64.display_name(), "float");
+    fn schema_auto_assigns_unique_field_ids_and_rejects_duplicates() {
+        let s = Schema::try_new(vec![
+            Field::new("a", DataType::I64, false),
+            Field::new("b", DataType::Utf8, true),
+        ])
+        .unwrap();
+        assert_eq!(s.fields()[0].field_id, 1);
+        assert_eq!(s.fields()[1].field_id, 2);
+
+        let mixed = Schema::try_new(vec![
+            Field::new("a", DataType::I64, false).with_field_id(2),
+            Field::new("b", DataType::I64, false),
+            Field::new("c", DataType::I64, false).with_field_id(u32::MAX),
+            Field::new("d", DataType::I64, false),
+        ])
+        .unwrap();
+        assert_eq!(mixed.fields()[0].field_id, 2);
+        assert_eq!(mixed.fields()[1].field_id, 1);
+        assert_eq!(mixed.fields()[2].field_id, u32::MAX);
+        assert_eq!(mixed.fields()[3].field_id, 3);
+
+        let dup = Schema::try_new(vec![
+            Field::new("a", DataType::I64, false).with_field_id(7),
+            Field::new("b", DataType::I64, false).with_field_id(7),
+        ]);
         assert_eq!(
-            DataType::Decimal128 {
-                precision: 10,
-                scale: 2
+            dup.unwrap_err(),
+            ColumnError::InvalidBatch {
+                reason: "duplicate field_id in schema",
             }
-            .display_name(),
-            "decimal"
+        );
+
+        let with_meta = Schema::try_new_with_metadata(
+            vec![
+                Field::new("a", DataType::I64, false).with_metadata_entry("k", "v"),
+                Field::new("b", DataType::Utf8, true),
+            ],
+            BTreeMap::from([("file_k".to_owned(), "file_v".to_owned())]),
+        )
+        .unwrap();
+        let proj = with_meta.project(&[0, 0, 1]).unwrap();
+        assert_eq!(proj.fields()[0].field_id, 1);
+        assert_eq!(proj.fields()[1].field_id, 3);
+        assert_eq!(proj.fields()[2].field_id, 2);
+        assert_eq!(
+            proj.fields()[0].metadata.get("k").map(String::as_str),
+            Some("v")
         );
         assert_eq!(
-            DataType::TimestampNs { utc: true }.display_name(),
-            "timestamp"
-        );
-        assert_eq!(DataType::Date.display_name(), "date");
-        assert_eq!(DataType::Interval.display_name(), "interval");
-        assert_eq!(DataType::Utf8.display_name(), "string");
-        assert_eq!(DataType::Binary.display_name(), "binary");
-        assert_eq!(DataType::FixedBytes8.display_name(), "binary");
-        assert_eq!(DataType::FixedBytes16.display_name(), "binary");
-        assert_eq!(
-            DataType::List(Box::new(DataType::Utf8)).display_name(),
-            "string_list"
+            proj.fields()[1].metadata.get("k").map(String::as_str),
+            Some("v")
         );
         assert_eq!(
-            DataType::List(Box::new(DataType::I64)).display_name(),
-            "list"
+            proj.metadata().get("file_k").map(String::as_str),
+            Some("file_v")
         );
-        assert_eq!(DataType::MapUtf8.display_name(), "string_map");
-        assert_eq!(DataType::Events.display_name(), "json");
-        assert_eq!(DataType::Links.display_name(), "json");
+    }
+
+    #[test]
+    fn schema_and_field_metadata_bounds_and_privacy_safe_debug() {
+        let too_many_entries: BTreeMap<String, String> = (0..=MAX_METADATA_ENTRIES)
+            .map(|i| (format!("k{i}"), "v".to_owned()))
+            .collect();
+        assert!(
+            Schema::try_new_with_metadata(
+                vec![Field::new("a", DataType::I64, false)],
+                too_many_entries.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            Schema::try_new(vec![
+                Field::new("a", DataType::I64, false).with_metadata(too_many_entries),
+            ])
+            .is_err()
+        );
+
+        let long_key = "k".repeat(MAX_METADATA_KEY_BYTES + 1);
+        assert!(
+            Schema::try_new_with_metadata(
+                vec![Field::new("a", DataType::I64, false)],
+                BTreeMap::from([(long_key, "v".to_owned())]),
+            )
+            .is_err()
+        );
+
+        let long_val = "v".repeat(MAX_METADATA_VALUE_BYTES + 1);
+        assert!(
+            Schema::try_new(vec![
+                Field::new("a", DataType::I64, false).with_metadata_entry("k", long_val),
+            ])
+            .is_err()
+        );
+
+        // 16 entries * 65_536 B values already reach MAX_TOTAL_METADATA_BYTES (plus keys exceed it).
+        let big_val = "x".repeat(MAX_METADATA_VALUE_BYTES);
+        let half_map: BTreeMap<String, String> = (0..10)
+            .map(|i| (format!("f{i}"), big_val.clone()))
+            .collect();
+        let file_overflow_map: BTreeMap<String, String> =
+            (0..7).map(|i| (format!("s{i}"), big_val.clone())).collect();
+        let base = Schema::try_new(vec![
+            Field::new("a", DataType::I64, false).with_metadata(half_map),
+        ])
+        .unwrap();
+        assert!(base.with_metadata(file_overflow_map).is_err());
+
+        let secret_schema = Schema::try_new_with_metadata(
+            vec![
+                Field::new("a", DataType::I64, false)
+                    .with_metadata_entry("secret_field_key", "secret_field_val"),
+            ],
+            BTreeMap::from([("secret_file_key".to_owned(), "secret_file_val".to_owned())]),
+        )
+        .unwrap();
+        let field_dbg = format!("{:?}", secret_schema.fields()[0]);
+        let schema_dbg = format!("{secret_schema:?}");
+        assert!(!field_dbg.contains("secret"), "leaked in {field_dbg}");
+        assert!(!schema_dbg.contains("secret"), "leaked in {schema_dbg}");
+        assert!(field_dbg.contains("metadata_entries: 1"));
+        assert!(field_dbg.contains("metadata_bytes: 32"));
+        assert!(schema_dbg.contains("metadata_entries: 1"));
+        assert!(schema_dbg.contains("metadata_bytes: 30"));
+    }
+
+    #[test]
+    fn schema_structural_eq_ignores_field_id_and_metadata() {
+        let s1 = Schema::try_new_with_metadata(
+            vec![
+                Field::new("id", DataType::I64, false)
+                    .with_field_id(10)
+                    .with_metadata_entry("k1", "v1"),
+                Field::new("name", DataType::Utf8, true).with_field_id(20),
+            ],
+            BTreeMap::from([("cetra.table".to_owned(), "spans".to_owned())]),
+        )
+        .unwrap();
+        let s2 = Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("name", DataType::Utf8, true),
+        ])
+        .unwrap();
+        assert_ne!(s1, s2);
+        assert!(s1.structural_eq(&s2));
+        assert!(s1.fields()[0].structural_eq(&s2.fields()[0]));
+
+        let s_diff_null = Schema::try_new(vec![
+            Field::new("id", DataType::I64, true),
+            Field::new("name", DataType::Utf8, true),
+        ])
+        .unwrap();
+        assert!(!s1.structural_eq(&s_diff_null));
+
+        let s_diff_name = Schema::try_new(vec![
+            Field::new("id2", DataType::I64, false),
+            Field::new("name", DataType::Utf8, true),
+        ])
+        .unwrap();
+        assert!(!s1.structural_eq(&s_diff_name));
     }
 
     #[test]
