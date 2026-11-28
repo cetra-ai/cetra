@@ -1,49 +1,104 @@
-import { UpgradeButton } from "./upgrade-button";
+import { X } from "lucide-react";
+import { useState } from "react";
+import type { Schema } from "@/api/types";
+import { Button } from "@/components/ui/button";
+import { STORAGE_PREFIX } from "@/product";
+import { hardCapped, onFree, upgradeLabel } from "./plan-kind";
 import { useOrgEntitlements } from "./use-org-entitlements";
+import { day, numbers } from "./usage-meter";
+import { UpgradeButton } from "./upgrade-button";
+
+type Entitlements = Schema<"OrgEntitlements">;
 
 /**
- * This month's usage notice for an org (D-P-38): 80 % of `units_included`, or 100 %. Shown to
- * owners and admins only, by the org layout. Renders nothing at `none` or while loading.
+ * This month's usage notice for an org (D-P-38, wording D-P-76): 80 % of `units_included`, or
+ * 100 %. Names the plan and its included units. Shown to owners and admins only, by the org
+ * layout. Renders nothing at `none` or while loading. Dismissible per browser until the month or
+ * the notice level changes, except at `reached` on a hard-capped plan.
  */
 export function UsageBanner({ org }: { org: string }) {
   const { query, upgradeUrl } = useOrgEntitlements(org);
-  const usage = query.data?.usage;
-  if (usage === undefined || usage.notice === "none") {
+  // Read once per mount; the layout keys the banner by org, so another org re-reads its value.
+  const [dismissed, setDismissed] = useState(() => readDismissed(org));
+  const entitlements = query.data;
+  if (entitlements === undefined || entitlements.usage.notice === "none") {
     return null;
   }
-  const limits = query.data?.limits;
-  const message = usageMessage(
-    usage.notice,
-    usage.resets_at,
-    limits?.units_included,
-    limits?.units_cap,
-  );
+  const { usage, limits, plan } = entitlements;
+  const dismissible = !(usage.notice === "reached" && hardCapped(limits));
+  const stored = `${usage.month}.${usage.notice}`;
+  if (dismissible && dismissed === stored) {
+    return null;
+  }
   return (
     <div
       role="status"
       aria-label="Usage"
       className="flex flex-wrap items-center gap-2 border-b bg-muted px-4 py-2 text-body"
     >
-      <span>{message}</span>
-      <UpgradeButton url={upgradeUrl} />
+      <span>{usageMessage(entitlements)}</span>
+      <UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />
+      {dismissible ? (
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Dismiss"
+          onClick={() => {
+            writeDismissed(org, stored);
+            setDismissed(stored);
+          }}
+        >
+          <X aria-hidden="true" />
+        </Button>
+      ) : null}
     </div>
   );
 }
 
-function usageMessage(
-  notice: "warning" | "reached",
-  resetsAt: string,
-  included: number | undefined,
-  cap: number | undefined,
-): string {
-  if (notice === "warning") {
-    return "This organization has used 80% of its monthly units.";
+function usageMessage(entitlements: Entitlements): string {
+  const { usage, limits, plan } = entitlements;
+  const included = limits.units_included;
+  if (included === undefined) {
+    return usage.notice === "warning"
+      ? "This organization has used 80% of its monthly units."
+      : "This organization used all units included in its plan; additional units are billed as overage.";
   }
-  // Ingest stops only when the cap holds the org below its included units; a cap above them
-  // (or no cap) means the extra units are billed as overage.
-  if (cap === undefined || included === undefined || cap > included) {
-    return "This organization used all units included in its plan; additional units are billed as overage.";
+  const capped = hardCapped(limits);
+  const units = numbers.format(included);
+  if (usage.notice === "warning") {
+    const pct = Math.max(80, Math.min(99, Math.floor((usage.units / included) * 100)));
+    const tail = capped
+      ? onFree(plan)
+        ? "New spans are dropped once you reach them."
+        : "Your spend cap stops new spans once you reach them."
+      : "Additional units are billed as overage.";
+    return `You've used ${pct}% of your ${plan.name} plan's ${units} units this month. ${tail}`;
   }
-  // The RFC 3339 date part; the server writes UTC.
-  return `This organization reached its monthly units; ingest is paused until ${resetsAt.slice(0, 10)} (UTC).`;
+  if (capped && onFree(plan)) {
+    return `You've used all ${units} units of your ${plan.name} plan this month. New spans are being dropped until ${day(usage.resets_at)} (UTC).`;
+  }
+  if (capped) {
+    return `You've reached your spend cap on the ${plan.name} plan this month. New spans are being dropped until ${day(usage.resets_at)} (UTC). Raise your spend cap to keep ingesting.`;
+  }
+  return `You've used all ${units} units included in your ${plan.name} plan this month. Additional units are billed as overage.`;
+}
+
+function dismissalKey(org: string): string {
+  return `${STORAGE_PREFIX}usage-banner.${org}`;
+}
+
+function readDismissed(org: string): string | undefined {
+  try {
+    return localStorage.getItem(dismissalKey(org)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeDismissed(org: string, value: string): void {
+  try {
+    localStorage.setItem(dismissalKey(org), value);
+  } catch {
+    // Private mode or a full quota: the dismissal then lasts for this page only.
+  }
 }

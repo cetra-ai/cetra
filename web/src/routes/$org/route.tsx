@@ -23,7 +23,7 @@ function OrgLayout() {
   return (
     <TopBarLayout>
       <DemoBanner org={org} />
-      {atLeast(role, "admin") ? <UsageBanner org={org} /> : null}
+      {atLeast(role, "admin") ? <UsageBanner key={org} org={org} /> : null}
       <Outlet />
     </TopBarLayout>
   );
