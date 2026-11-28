@@ -1312,17 +1312,16 @@ mod tests {
         // 6. Caller panic recovery: `IN_PARALLEL_SCOPE` unpoisoned & `PoolJob` pruned.
         let sentinel = Arc::new(());
         let weak = Arc::downgrade(&sentinel);
-        let caller_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-            let _ = parallel_map_in_order_static(
-                vec![0usize, 1, 2, 3],
-                4,
-                move |_x| -> Result<usize, _> {
-                    let _keep = &sentinel;
-                    panic!("intentional caller+worker panic");
-                },
-            );
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            parallel_map_in_order_static(vec![0usize, 1, 2, 3], 4, move |_x| -> Result<usize, _> {
+                let _keep = &sentinel;
+                panic!("intentional caller+worker panic");
+            })
         }));
-        assert!(caller_panicked.is_err());
+        // The caller panics when it ran an item itself; when the workers claimed all
+        // four first, their panics come back as an error instead. Either way the call
+        // fails and the scope below is cleared.
+        assert!(matches!(outcome, Err(_) | Ok(Err(_))));
         assert!(
             !in_parallel_scope(),
             "IN_PARALLEL_SCOPE remained poisoned after caller panic"
