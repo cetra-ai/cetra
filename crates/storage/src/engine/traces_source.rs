@@ -16,8 +16,8 @@ use cetra_core::schema::traces;
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::streaming::TopKSink;
 use cetra_query::exec::{
-    ControlFlow, ExecContext, IdLookupHint, PartitionStream, PushSink, ScanSource, ScanSpec,
-    SortKey, TimeRangeHint, run_pipeline,
+    ControlFlow, ExecContext, IdLookupHint, MapProjection, PartitionStream, PushSink, ScanSource,
+    ScanSpec, SortKey, TimeRangeHint, collect_expr_map_projections, run_pipeline,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, eval_filter};
 use chrono::NaiveDate;
@@ -117,6 +117,7 @@ struct RangeScanArgs<'a> {
     around_ns: Option<i64>,
     trace_ids: Option<&'a BTreeSet<[u8; 16]>>,
     merge_columns: &'a MergeColumns,
+    map_projections: &'a BTreeMap<String, MapProjection>,
     post_filters_full: &'a [Expr],
     final_projection: Option<&'a [usize]>,
     limit: Option<usize>,
@@ -227,6 +228,61 @@ impl TracesSource {
         Some((bounds.min.unwrap_or(min), bounds.max.unwrap_or(max)))
     }
 
+    fn compute_map_projections(
+        &self,
+        spec: &ScanSpec,
+        projected_indices: Option<&[usize]>,
+        extra_exprs: &[Expr],
+        output_included: bool,
+    ) -> BTreeMap<String, MapProjection> {
+        let mut out: BTreeMap<String, MapProjection> = BTreeMap::new();
+        let merge_into =
+            |out: &mut BTreeMap<String, MapProjection>, name: &str, proj: MapProjection| {
+                if let Some(existing) = out.get_mut(name) {
+                    existing.merge(proj);
+                } else {
+                    out.insert(name.to_owned(), proj);
+                }
+            };
+        if output_included {
+            match projected_indices {
+                None => {
+                    for f in self.schema.fields() {
+                        if f.data_type == DataType::MapUtf8 {
+                            let proj = spec
+                                .map_projections
+                                .get(&f.name)
+                                .cloned()
+                                .unwrap_or(MapProjection::Full);
+                            merge_into(&mut out, &f.name, proj);
+                        }
+                    }
+                }
+                Some(indices) => {
+                    for &idx in indices {
+                        if let Some(f) = self.schema.fields().get(idx)
+                            && f.data_type == DataType::MapUtf8
+                        {
+                            let proj = spec
+                                .map_projections
+                                .get(&f.name)
+                                .cloned()
+                                .unwrap_or(MapProjection::Full);
+                            merge_into(&mut out, &f.name, proj);
+                        }
+                    }
+                }
+            }
+        }
+        for f in &spec.filters {
+            collect_expr_map_projections(f, &self.schema, &mut out);
+        }
+        for e in extra_exprs {
+            collect_expr_map_projections(e, &self.schema, &mut out);
+        }
+        out
+    }
+
     fn open_range_streams(
         &self,
         args: RangeScanArgs<'_>,
@@ -237,6 +293,7 @@ impl TracesSource {
             around_ns,
             trace_ids,
             merge_columns,
+            map_projections,
             post_filters_full,
             final_projection,
             limit,
@@ -286,7 +343,7 @@ impl TracesSource {
 
         let file_spec = ScanSpec {
             projection: Some(input_indices.clone()),
-            map_projections: BTreeMap::new(),
+            map_projections: map_projections.clone(),
             time_range: TimeRangeHint {
                 min_ns: padded.min,
                 max_ns: padded.max,
@@ -559,6 +616,7 @@ impl TracesSource {
             seen.len() * (size_of::<[u8; 16]>() + 16) + size_of_val(candidates)
         };
 
+        let p1_map_projections = self.compute_map_projections(spec, None, &[], false);
         for (slice_idx, window) in windows.iter().copied().enumerate() {
             if ctx.eval.cancel.is_cancelled() {
                 p1_res.free();
@@ -570,6 +628,7 @@ impl TracesSource {
                     around_ns: None,
                     trace_ids,
                     merge_columns: &phase1_cols,
+                    map_projections: &p1_map_projections,
                     post_filters_full: &spec.filters,
                     final_projection: None,
                     limit: None,
@@ -691,6 +750,8 @@ impl TracesSource {
             },
         ];
 
+        let p2_map_projections =
+            self.compute_map_projections(spec, spec.projection.as_deref(), &[], true);
         let mut phase2_streams: Vec<Box<dyn PartitionStream>> = Vec::with_capacity(groups.len());
         for (slice_idx, ids) in groups {
             if ctx.eval.cancel.is_cancelled() {
@@ -703,6 +764,7 @@ impl TracesSource {
                     around_ns: None,
                     trace_ids: Some(&ids),
                     merge_columns: &phase2_cols,
+                    map_projections: &p2_map_projections,
                     post_filters_full: &spec.filters,
                     final_projection: None,
                     limit: None,
@@ -811,12 +873,15 @@ impl TracesSource {
             })
             .collect::<Result<Vec<_>, QueryError>>()?;
 
+        let sort_exprs: Vec<Expr> = sort_keys.iter().map(|sk| sk.expr.clone()).collect();
+        let p1_map_projections = self.compute_map_projections(spec, None, &sort_exprs, false);
         let p1_streams = self.open_range_streams(
             RangeScanArgs {
                 bounds,
                 around_ns: spec.time_range.around_ns,
                 trace_ids,
                 merge_columns: &phase1_cols,
+                map_projections: &p1_map_projections,
                 post_filters_full: &spec.filters,
                 final_projection: None,
                 limit: None,
@@ -903,12 +968,15 @@ impl TracesSource {
         } else {
             None
         };
+        let p2_map_projections =
+            self.compute_map_projections(spec, spec.projection.as_deref(), &[], true);
         let p2_streams = self.open_range_streams(
             RangeScanArgs {
                 bounds,
                 around_ns: p2_around,
                 trace_ids: Some(&winning_set),
                 merge_columns: &phase2_cols,
+                map_projections: &p2_map_projections,
                 post_filters_full: &spec.filters,
                 final_projection: None,
                 limit: None,
@@ -1112,12 +1180,15 @@ impl ScanSource for TracesSource {
                 let mut requested = requested_col_names(&self.schema, spec.projection.as_deref())?;
                 requested.extend(filter_col_names(&self.schema, &spec.filters));
                 let merge_columns = MergeColumns::new(&str_refs(&requested));
+                let map_projections =
+                    self.compute_map_projections(spec, spec.projection.as_deref(), &[], true);
                 self.open_range_streams(
                     RangeScanArgs {
                         bounds,
                         around_ns: spec.time_range.around_ns,
                         trace_ids: trace_ids.as_ref(),
                         merge_columns: &merge_columns,
+                        map_projections: &map_projections,
                         post_filters_full: &spec.filters,
                         final_projection: spec.projection.as_deref(),
                         limit: spec.limit,
@@ -5839,5 +5910,392 @@ mod tests {
             };
             assert_batches_bit_identical(&actual, &expected);
         }
+    }
+
+    #[test]
+    fn compute_map_projections_shreds_filter_only_metadata_key() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+        let src = TracesSource::new(
+            StorageIo::from_store(store),
+            project,
+            Vec::new(),
+            ProjectMemSnapshot::empty(),
+            0,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+
+        let schema = src.schema();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let meta_idx = schema.index_of(traces::METADATA).unwrap();
+
+        let meta_col = Expr::Column {
+            index: meta_idx,
+            name: traces::METADATA.to_owned(),
+            data_type: DataType::MapUtf8,
+        };
+        let exp_is_null = Expr::Unary {
+            op: cetra_query::UnaryOp::IsNull,
+            expr: Box::new(Expr::MapIndex {
+                map: Box::new(meta_col.clone()),
+                key: Box::new(Expr::Literal(ScalarValue::Utf8(
+                    "cetra.experiment_id".to_owned(),
+                ))),
+            }),
+            data_type: DataType::Bool,
+        };
+        let team_eq = Expr::Binary {
+            left: Box::new(Expr::MapIndex {
+                map: Box::new(meta_col.clone()),
+                key: Box::new(Expr::Literal(ScalarValue::Utf8("team".to_owned()))),
+            }),
+            op: BinaryOp::Eq,
+            right: Box::new(Expr::Literal(ScalarValue::Utf8("core".to_owned()))),
+            data_type: DataType::Bool,
+        };
+
+        // 1. Filter-only `metadata['cetra.experiment_id'] IS NULL` with `metadata` absent from projection
+        //    and with `output_included = false` (Phase 1 of widening/two-phase).
+        let spec_proj_no_meta = ScanSpec {
+            projection: Some(vec![trace_id_idx, start_time_idx]),
+            filters: vec![exp_is_null.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            src.compute_map_projections(
+                &spec_proj_no_meta,
+                spec_proj_no_meta.projection.as_deref(),
+                &[],
+                true
+            )
+            .get(traces::METADATA),
+            Some(&MapProjection::Keys(BTreeSet::from([
+                "cetra.experiment_id".to_owned()
+            ])))
+        );
+        assert_eq!(
+            src.compute_map_projections(&spec_proj_no_meta, None, &[], false)
+                .get(traces::METADATA),
+            Some(&MapProjection::Keys(BTreeSet::from([
+                "cetra.experiment_id".to_owned()
+            ])))
+        );
+
+        // 2. `spec.projection = None` or containing `metadata` without narrowing -> `Full`.
+        let spec_all = ScanSpec {
+            projection: None,
+            filters: vec![exp_is_null.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            src.compute_map_projections(&spec_all, spec_all.projection.as_deref(), &[], true)
+                .get(traces::METADATA),
+            Some(&MapProjection::Full)
+        );
+        let spec_with_meta = ScanSpec {
+            projection: Some(vec![trace_id_idx, meta_idx]),
+            filters: vec![exp_is_null.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            src.compute_map_projections(
+                &spec_with_meta,
+                spec_with_meta.projection.as_deref(),
+                &[],
+                true
+            )
+            .get(traces::METADATA),
+            Some(&MapProjection::Full)
+        );
+
+        // 3. `spec.map_projections = Keys({"env"})` + filter on `metadata['team']` -> `Keys({"env", "team"})`.
+        let spec_merged = ScanSpec {
+            projection: Some(vec![trace_id_idx, meta_idx]),
+            map_projections: BTreeMap::from([(
+                traces::METADATA.to_owned(),
+                MapProjection::Keys(BTreeSet::from(["env".to_owned()])),
+            )]),
+            filters: vec![team_eq],
+            ..Default::default()
+        };
+        assert_eq!(
+            src.compute_map_projections(&spec_merged, spec_merged.projection.as_deref(), &[], true)
+                .get(traces::METADATA),
+            Some(&MapProjection::Keys(BTreeSet::from([
+                "env".to_owned(),
+                "team".to_owned(),
+            ])))
+        );
+
+        // 4. `extra_exprs` (e.g. TwoPhase sort key on `metadata['rank_k']`) merges with filter keys.
+        let rank_expr = Expr::MapIndex {
+            map: Box::new(meta_col),
+            key: Box::new(Expr::Literal(ScalarValue::Utf8("rank_k".to_owned()))),
+        };
+        assert_eq!(
+            src.compute_map_projections(&spec_all, None, &[rank_expr], false)
+                .get(traces::METADATA),
+            Some(&MapProjection::Keys(BTreeSet::from([
+                "cetra.experiment_id".to_owned(),
+                "rank_k".to_owned(),
+            ])))
+        );
+    }
+
+    #[test]
+    fn widening_and_range_scans_filter_shredded_metadata_key_correctly() {
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use object_store::ObjectStoreExt;
+        use object_store::path::Path as ObjectPath;
+
+        use crate::catalog::FileId;
+        use crate::memtable::Memtable;
+        use crate::partials::partials_from_spans_batch;
+        use crate::statam_io::write_file_batch;
+        use crate::test_support::{span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let base = 20_000 * DAY_NS;
+        let day = day_of_ns(base).unwrap();
+
+        let make_span = |t: u16, s: u8, dt_s: i64, cost: f64, meta: &[(&str, &str)]| {
+            let ts = base + dt_s * 1_000_000_000;
+            let mut sp = span_row(t, s, ts, ts + 500);
+            sp.cost_total = Some(cost);
+            for &(k, v) in meta {
+                sp.metadata.insert(k.to_owned(), v.to_owned());
+            }
+            sp
+        };
+
+        // Flushed Statam traces files:
+        // - trace 1: multi-key metadata, NO experiment_id -> KEEP (t=+10s, cost=10.0)
+        // - trace 2: multi-key metadata, HAS experiment_id -> EXCLUDE
+        // - trace 3: empty metadata -> KEEP (t=+30s, cost=30.0)
+        // - trace 4: multi-key metadata, NO experiment_id -> KEEP (t=+40s, cost=20.0)
+        // - trace 5: HAS experiment_id on disk -> EXCLUDE (even with extra memtable span)
+        let disk_a = partials_from_spans_batch(&span_rows(&[
+            make_span(1, 0, 10, 10.0, &[("env", "prod"), ("team", "core")]),
+            make_span(
+                2,
+                0,
+                20,
+                50.0,
+                &[("env", "prod"), ("cetra.experiment_id", "exp-1")],
+            ),
+            make_span(3, 0, 30, 30.0, &[]),
+        ]))
+        .unwrap();
+        let disk_b = partials_from_spans_batch(&span_rows(&[
+            make_span(4, 0, 40, 20.0, &[("env", "prod"), ("region", "us")]),
+            make_span(
+                5,
+                0,
+                50,
+                60.0,
+                &[("cetra.experiment_id", "exp-2"), ("team", "ml")],
+            ),
+        ]))
+        .unwrap();
+
+        let write_trace_file = |path: &str, batch: Batch| -> Arc<FileMeta> {
+            let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
+            let size = written.bytes.len() as u64;
+            rt.block_on(store.put(&ObjectPath::from(path), written.bytes.into()))
+                .unwrap();
+            Arc::new(FileMeta {
+                id: FileId::new_v7(),
+                table: FileTable::Traces,
+                project,
+                day,
+                level: 0,
+                path: path.to_owned(),
+                size,
+                footer_size: written.footer_size.max(8),
+                rows: written.rows,
+                min_time: written.min_time,
+                max_time: written.max_time,
+                min_ingest_time: written.min_ingest_time,
+                max_ingest_time: written.max_ingest_time,
+                fully_merged: false,
+                deletions_applied_seq: 0,
+                pack: None,
+            })
+        };
+
+        let f_a = write_trace_file("tables/traces/shred_a.parquet", disk_a);
+        let f_b = write_trace_file("tables/traces/shred_b.parquet", disk_b);
+
+        // Memtable spans:
+        // - trace 5 extra span WITHOUT experiment_id (merged trace STILL has experiment_id -> EXCLUDE)
+        // - trace 6 new trace WITHOUT experiment_id -> KEEP (t=+60s, cost=40.0)
+        // - trace 7 new trace WITH experiment_id -> EXCLUDE
+        let mut spans_mt = Memtable::new(Table::Spans);
+        spans_mt
+            .insert(
+                project,
+                span_rows(&[
+                    make_span(5, 1, 51, 5.0, &[("extra", "mem")]),
+                    make_span(6, 0, 60, 40.0, &[("env", "staging"), ("team", "infra")]),
+                    make_span(
+                        7,
+                        0,
+                        70,
+                        70.0,
+                        &[("env", "staging"), ("cetra.experiment_id", "exp-3")],
+                    ),
+                ]),
+                1,
+            )
+            .unwrap();
+        let projected_spans = crate::deletion::project_snapshot(
+            Table::Spans,
+            &spans_mt.snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+
+        let src = TracesSource::new(
+            StorageIo::from_store(store),
+            project,
+            vec![f_a, f_b],
+            projected_spans,
+            0,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let ctx = ExecContext {
+            pool: GlobalPool::standalone(16 * 1024 * 1024),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                16 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 2,
+            metrics: ExecMetrics::default(),
+        };
+
+        let schema = src.schema();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let meta_idx = schema.index_of(traces::METADATA).unwrap();
+        let cost_idx = schema.index_of(traces::COST_TOTAL).unwrap();
+
+        let exp_is_null = Expr::Unary {
+            op: cetra_query::UnaryOp::IsNull,
+            expr: Box::new(Expr::MapIndex {
+                map: Box::new(Expr::Column {
+                    index: meta_idx,
+                    name: traces::METADATA.to_owned(),
+                    data_type: DataType::MapUtf8,
+                }),
+                key: Box::new(Expr::Literal(ScalarValue::Utf8(
+                    "cetra.experiment_id".to_owned(),
+                ))),
+            }),
+            data_type: DataType::Bool,
+        };
+
+        let spec = ScanSpec {
+            projection: Some(vec![trace_id_idx, start_time_idx]),
+            filters: vec![exp_is_null],
+            ..Default::default()
+        };
+
+        let collect_ids = |source: &TracesSource, s: &ScanSpec| -> Vec<[u8; 16]> {
+            let streams = source.open_partitions(s, &ctx).unwrap();
+            let pool = Arc::clone(&ctx.pool);
+            let sinks = run_pipeline(
+                &ctx,
+                streams,
+                |_| Ok(Vec::new()),
+                move |_| Ok(CollectSink::new(&pool)),
+            )
+            .unwrap();
+            let mut ids = Vec::new();
+            for sink in sinks {
+                for b in sink.into_batches() {
+                    let b = b.compact(None).unwrap();
+                    assert_eq!(b.schema().len(), 2);
+                    let id_col = b.column(0).unwrap();
+                    for r in 0..b.num_rows() {
+                        ids.push(read_fixed16_at(id_col, r).unwrap());
+                    }
+                }
+            }
+            ids
+        };
+
+        let expected_id = |t: u16| *span_row(t, 0, base, base).trace_id.as_bytes();
+
+        // 1. Range mode: exact set {1, 3, 4, 6}.
+        let mut range_ids = collect_ids(&src, &spec);
+        range_ids.sort();
+        let mut expected_all = vec![
+            expected_id(1),
+            expected_id(3),
+            expected_id(4),
+            expected_id(6),
+        ];
+        expected_all.sort();
+        assert_eq!(range_ids, expected_all);
+
+        // 2. Widening mode (sorted by start_time DESC): [6 (+60s), 4 (+40s), 3 (+30s), 1 (+10s)].
+        let widening = src
+            .clone()
+            .with_list_mode(TraceListMode::Widening { fetch: 3 });
+        let widening_ids = collect_ids(&widening, &spec);
+        assert_eq!(
+            widening_ids,
+            vec![expected_id(6), expected_id(4), expected_id(3)]
+        );
+
+        // 3. TwoPhase mode (sorted by cost_total DESC): [6 (40), 3 (30), 4 (20), 1 (10)] -> offset 1, limit 2 => [3, 4].
+        let two_phase = src.with_list_mode(TraceListMode::TwoPhase {
+            sort_keys: vec![SortKey {
+                expr: Expr::Column {
+                    index: cost_idx,
+                    name: traces::COST_TOTAL.to_owned(),
+                    data_type: DataType::F64,
+                },
+                descending: true,
+                nulls_first: false,
+            }],
+            limit: 2,
+            offset: 1,
+        });
+        let tp_ids = collect_ids(&two_phase, &spec);
+        assert_eq!(tp_ids, vec![expected_id(3), expected_id(4)]);
     }
 }
