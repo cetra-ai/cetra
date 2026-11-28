@@ -848,7 +848,13 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
     let count_batches = reader
         .scan(&ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(1_000_010, 1_000_059),
+            predicates: vec![Predicate::new(
+                "start_time",
+                ZonePred::Between(
+                    ZoneValue::TimestampNs(1_000_010),
+                    ZoneValue::TimestampNs(1_000_059),
+                ),
+            )],
             coalesce_mode: CoalesceMode::Scan,
             ..ScanRequest::default()
         })
@@ -2884,19 +2890,19 @@ fn parallel_miniblock_scan_matches_single_threaded_across_multiple_mbs() {
         "expected tautology url <> '' unprojected ({unproj_bytes}) < projected ({proj_bytes})"
     );
 
-    // 2. Combined CB_Q24-style `url <> ''` + CB_Q23-style `LIKE` + TimeRange across Scan & Point modes.
-    let tr = TimeRange::new(
-        1_700_000_000_000_000_000i64 + 1_000 * 1_000_000,
-        1_700_000_000_000_000_000i64 + 11_500 * 1_000_000,
-    );
+    // 2. Combined CB_Q24-style `url <> ''` + CB_Q23-style `LIKE` + ts BETWEEN across Scan & Point modes.
+    let ts_lo = 1_700_000_000_000_000_000i64 + 1_000 * 1_000_000;
+    let ts_hi = 1_700_000_000_000_000_000i64 + 11_500 * 1_000_000;
     for mode in [CoalesceMode::Scan, CoalesceMode::Point] {
         let req_1 = ScanRequest {
             projection: None,
-            time_range: tr,
-            predicates: vec![Predicate::new(
-                "url",
-                ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
-            )],
+            predicates: vec![
+                Predicate::new(
+                    "ts",
+                    ZonePred::Between(ZoneValue::TimestampNs(ts_lo), ZoneValue::TimestampNs(ts_hi)),
+                ),
+                Predicate::new("url", ZonePred::Ne(ZoneValue::Bytes(Vec::new()))),
+            ],
             substrings: vec![vec![SubstringQuery::like("title", b"Special Report")]],
             coalesce_mode: mode,
             read_threads: 1,
@@ -6463,8 +6469,6 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
             &mbs,
             &[0, 1],
             &HashMap::new(),
-            None,
-            TimeRange::ALL,
             &[],
             &[],
             &[],
@@ -6483,8 +6487,6 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
                 &mbs,
                 &plan,
                 &[0, 1],
-                None,
-                TimeRange::ALL,
                 &[],
                 &[],
                 &[],
@@ -13416,4 +13418,215 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             "L0Fast PayloadRefs blocks must never set BLOCK_FLAG_NO_INLINE_PAYLOADS"
         );
     }
+}
+
+#[test]
+fn predicate_time_range_prunes_rgs_and_mbs_equivalently() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("event_ts", DataType::TimestampNs { utc: true }, false),
+        Field::new("seq", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // > 16 RGs so `candidate_rg_range` exercises binary-search pruning on `sort_cols[0]`.
+    let num_rgs = 20usize;
+    let rg_size = 64usize;
+    let mb_size = 32usize;
+    let total_rows = num_rgs * rg_size;
+    let base_ts = 1_700_000_000_000_000_000i64;
+    let ts_vals: Vec<i64> = (0..total_rows)
+        .map(|i| base_ts + (i as i64) * 1_000)
+        .collect();
+    let seq_vals: Vec<i64> = (0..total_rows as i64).collect();
+    let payloads: Vec<String> = (0..total_rows)
+        .map(|i| format!("row_{i:04}_{}", "P".repeat(256)))
+        .collect();
+    let payload_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::TimestampNs {
+                        values: ts_vals.clone(),
+                        utc: true,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(FlatColumn::try_new(FlatData::I64(seq_vals), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(payload_refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        total_rows,
+    )
+    .unwrap();
+
+    let opts = WriteOptions {
+        profile: WriteProfile::L0Fast,
+        sort_cols: vec![0],
+        row_group_size: rg_size,
+        mini_block_size: mb_size,
+        ..WriteOptions::default()
+    };
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        file_bytes,
+        SimulatedS3Config::default(),
+    ));
+    let reader = StatamReader::open(Arc::clone(&s3) as Arc<dyn RangeReader>, None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), num_rgs);
+
+    let collect_seqs = |batches: &[Batch]| -> Vec<i64> {
+        let mut out = Vec::new();
+        for b in batches {
+            let c = b.compact(None).unwrap();
+            for r in 0..c.num_rows() {
+                match c.column(0).unwrap().get_scalar(r).unwrap() {
+                    ScalarValue::I64(v) => out.push(v),
+                    other => panic!("expected I64, got {other:?}"),
+                }
+            }
+        }
+        out
+    };
+
+    // 1. `Between` spanning RG 5 mb1 (rows 352..384) and RG 6 mb0 (rows 384..416): rows 360..=394.
+    let rg5 = &reader.meta().rg_dir[5];
+    let rg6 = &reader.meta().rg_dir[6];
+    let max_2rg_bytes = u64::from(rg5.core_len + rg5.wide_len + rg6.core_len + rg6.wide_len);
+    for mode in [CoalesceMode::Scan, CoalesceMode::Point] {
+        s3.reset_counters();
+        let out = reader
+            .scan(&ScanRequest {
+                projection: Some(vec![1]),
+                predicates: vec![Predicate::new(
+                    "event_ts",
+                    ZonePred::Between(
+                        ZoneValue::TimestampNs(ts_vals[360]),
+                        ZoneValue::TimestampNs(ts_vals[394]),
+                    ),
+                )],
+                coalesce_mode: mode,
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(collect_seqs(&out), (360..=394).collect::<Vec<i64>>());
+        assert!(
+            s3.counters().bytes_requested <= max_2rg_bytes,
+            "Between mode={mode:?} wasted RG reads: {} > {}",
+            s3.counters().bytes_requested,
+            max_2rg_bytes
+        );
+    }
+
+    // 2. Equivalent `FilterExpr::And([Ge, Le])` yields identical rows and 0 wasted RG reads.
+    s3.reset_counters();
+    let out_expr = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            filter_exprs: vec![FilterExpr::And(vec![
+                FilterExpr::Pred(Predicate::new(
+                    "event_ts",
+                    ZonePred::Ge(ZoneValue::TimestampNs(ts_vals[360])),
+                )),
+                FilterExpr::Pred(Predicate::new(
+                    "event_ts",
+                    ZonePred::Le(ZoneValue::TimestampNs(ts_vals[394])),
+                )),
+            ])],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_expr), (360..=394).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_2rg_bytes,
+        "And(Ge, Le) wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_2rg_bytes
+    );
+
+    // 3. `Ge` targeting RG 19 mb1 (rows 1256..1280).
+    let rg19 = &reader.meta().rg_dir[19];
+    let max_rg19_bytes = u64::from(rg19.core_len + rg19.wide_len);
+    s3.reset_counters();
+    let out_ge = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Ge(ZoneValue::TimestampNs(ts_vals[1256])),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_ge), (1256..1280).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_rg19_bytes,
+        "Ge wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_rg19_bytes
+    );
+
+    // 4. `Le` targeting RG 0 mb0 (rows 0..=20).
+    let rg0 = &reader.meta().rg_dir[0];
+    let max_rg0_bytes = u64::from(rg0.core_len + rg0.wide_len);
+    s3.reset_counters();
+    let out_le = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Le(ZoneValue::TimestampNs(ts_vals[20])),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_seqs(&out_le), (0..=20).collect::<Vec<i64>>());
+    assert!(
+        s3.counters().bytes_requested <= max_rg0_bytes,
+        "Le wasted RG reads: {} > {}",
+        s3.counters().bytes_requested,
+        max_rg0_bytes
+    );
+
+    // 5. Inverted `Between(hi, lo)` prunes all RGs with 0 bytes read.
+    s3.reset_counters();
+    let out_empty = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![1]),
+            predicates: vec![Predicate::new(
+                "event_ts",
+                ZonePred::Between(
+                    ZoneValue::TimestampNs(ts_vals[400]),
+                    ZoneValue::TimestampNs(ts_vals[300]),
+                ),
+            )],
+            coalesce_mode: CoalesceMode::Scan,
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert!(out_empty.is_empty());
+    assert_eq!(s3.counters().bytes_requested, 0);
 }

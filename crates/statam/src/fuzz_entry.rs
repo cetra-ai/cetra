@@ -24,7 +24,7 @@ use crate::payload::search::search_pack_chunks;
 use crate::payload::{decode_payload_refs, decode_payload_refs_flat};
 use crate::reader::{
     CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, Predicate, ScanRequest,
-    StatamFileMeta, StatamReader, SubstringQuery, TimeRange,
+    StatamFileMeta, StatamReader, SubstringQuery,
 };
 use crate::simd::bitpack::{
     delta_decode_i64, delta_decode_i64_indices, unpack_u32, unpack_u32_at, unpack_u32_indices,
@@ -364,10 +364,27 @@ fn exercise_reader_queries(reader: &StatamReader) {
         coalesce_mode: CoalesceMode::Scan,
         ..Default::default()
     });
+    let mut ts_preds = Vec::new();
+    if let Some(ts_col) = reader
+        .meta()
+        .schema_meta
+        .schema
+        .fields()
+        .iter()
+        .find(|f| matches!(f.data_type, DataType::TimestampNs { .. }))
+    {
+        ts_preds.push(Predicate::new(
+            ts_col.name.clone(),
+            ZonePred::Between(
+                ZoneValue::TimestampNs(i64::MIN / 2),
+                ZoneValue::TimestampNs(i64::MAX / 2),
+            ),
+        ));
+    }
     let _ = reader.scan(&ScanRequest {
         limit: Some(3),
         coalesce_mode: CoalesceMode::Point,
-        time_range: TimeRange::new(i64::MIN / 2, i64::MAX / 2),
+        predicates: ts_preds,
         ..Default::default()
     });
 

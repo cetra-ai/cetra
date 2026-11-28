@@ -25,7 +25,6 @@ use super::payload::ParsedL0Payload;
 use super::plan::{BlockCacheReader, DecodedPhase1, ResolvedFilterExpr};
 use super::{
     IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, Predicate, ScanRequest, StatamReader, SubstringQuery,
-    TimeRange,
 };
 
 /// Late-materialized Top-K pushdown specification for [`ScanRequest::top_k`].
@@ -541,7 +540,7 @@ impl StatamReader {
             }
         }
         let effective_k = effective_top_k_limit(req, spec);
-        if effective_k == 0 || req.time_range.is_empty() {
+        if effective_k == 0 {
             return Ok(Vec::new());
         }
         if readers.len() == 1 {
@@ -559,7 +558,7 @@ impl StatamReader {
                 continue;
             }
             let Some(bound) = r.file_top_k_best_bound(req, spec)? else {
-                // Entire file pruned by metadata (time_range / predicates / filter_exprs / rg_indices).
+                // Entire file pruned by metadata (predicates / filter_exprs / rg_indices).
                 continue;
             };
             file_cands.push(FileCandidate {
@@ -684,7 +683,7 @@ impl StatamReader {
     }
 
     /// Computes this file's best `(min|max)` zone-map bound on `spec.col_idx` across RGs/MBs that
-    /// survive metadata-only pruning (`time_range`, `predicates`, `filter_exprs`, `rg_indices`).
+    /// survive metadata-only pruning (`predicates`, `filter_exprs`, `rg_indices`).
     ///
     /// Returns:
     /// - `Ok(None)` if the entire file is pruned by metadata (`0` surviving MBs),
@@ -697,11 +696,6 @@ impl StatamReader {
         spec: TopKSpec,
     ) -> Result<Option<FileTopKBound>, StatamError> {
         let schema = &self.meta.schema_meta.schema;
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            super::plan::find_time_column(schema)
-        };
         let mut resolved_preds = Vec::with_capacity(req.predicates.len());
         for pred in &req.predicates {
             let cidx = schema
@@ -718,12 +712,7 @@ impl StatamReader {
         for expr in &req.filter_exprs {
             resolved_filter_exprs.push(self.resolve_filter_expr(expr)?);
         }
-        let mut rg_order = self.candidate_rg_range(
-            time_col_idx,
-            req.time_range,
-            &resolved_preds,
-            &resolved_filter_exprs,
-        );
+        let mut rg_order = self.candidate_rg_range(&resolved_preds, &resolved_filter_exprs);
         if let Some(ref allowed_rgs) = req.rg_indices {
             let allowed: std::collections::HashSet<usize> = allowed_rgs.iter().copied().collect();
             rg_order.retain(|rg_idx| allowed.contains(rg_idx));
@@ -747,8 +736,6 @@ impl StatamReader {
             let surviving_mbs = self.prune_rg_mini_blocks(
                 rg_idx,
                 mb_count,
-                time_col_idx,
-                req.time_range,
                 &empty_lookups,
                 &resolved_preds,
                 &resolved_filter_exprs,
@@ -818,13 +805,7 @@ impl StatamReader {
             None => (0..num_logical).collect(),
         };
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            super::plan::find_time_column(schema)
-        };
-        let mut early_empty =
-            req.time_range.is_empty() || self.meta.postscript.row_count == 0 || effective_k == 0;
+        let mut early_empty = self.meta.postscript.row_count == 0 || effective_k == 0;
         let mut resolved_lookups = Vec::with_capacity(req.id_lookups.len());
         for lk in &req.id_lookups {
             let cidx = schema
@@ -938,12 +919,7 @@ impl StatamReader {
                 (cidx, hashes)
             })
             .collect();
-        let mut rg_order = self.candidate_rg_range(
-            time_col_idx,
-            req.time_range,
-            &resolved_preds,
-            &resolved_filter_exprs,
-        );
+        let mut rg_order = self.candidate_rg_range(&resolved_preds, &resolved_filter_exprs);
         if let Some(ref allowed_rgs) = req.rg_indices {
             let allowed: std::collections::HashSet<usize> = allowed_rgs.iter().copied().collect();
             rg_order.retain(|rg_idx| allowed.contains(rg_idx));
@@ -966,9 +942,6 @@ impl StatamReader {
         sub_cols_with_trigram.dedup();
 
         let mut preload_dict_cols = Vec::new();
-        if let Some(tc) = time_col_idx {
-            preload_dict_cols.push(tc);
-        }
         for &(cidx, _) in &resolved_lookups {
             preload_dict_cols.push(cidx);
         }
@@ -1009,8 +982,6 @@ impl StatamReader {
             &proj_indices,
             &proj_schema,
             &map_proj_by_col,
-            time_col_idx,
-            req.time_range,
             &resolved_lookups,
             &lookup_hashes,
             &resolved_preds,
@@ -1037,8 +1008,6 @@ impl StatamReader {
         proj_indices: &[usize],
         proj_schema: &Arc<Schema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
@@ -1056,8 +1025,6 @@ impl StatamReader {
             proj_indices,
             proj_schema,
             map_proj_by_col,
-            time_col_idx,
-            time_range,
             lookups,
             lookup_hashes,
             preds,
@@ -1080,8 +1047,6 @@ impl StatamReader {
         proj_indices: &[usize],
         proj_schema: &Arc<Schema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
@@ -1103,10 +1068,8 @@ impl StatamReader {
 
         let order_col = spec.col_idx;
         let order_dt = &self.meta.schema_meta.schema.fields()[order_col].data_type;
-        let allow_pre_wave1_pack_open = preds.is_empty()
-            && filter_exprs.is_empty()
-            && time_col_idx.is_none()
-            && lookups.is_empty();
+        let allow_pre_wave1_pack_open =
+            preds.is_empty() && filter_exprs.is_empty() && lookups.is_empty();
 
         // 1. Metadata-prune RGs and mini-blocks, computing each RG's best & worst order-by bounds.
         struct CandidateRg {
@@ -1131,8 +1094,6 @@ impl StatamReader {
             let surviving_mbs = self.prune_rg_mini_blocks(
                 rg_idx,
                 mb_count,
-                time_col_idx,
-                time_range,
                 lookups,
                 preds,
                 filter_exprs,
@@ -1233,8 +1194,6 @@ impl StatamReader {
                     &cand.surviving_mbs,
                     &p1_proj,
                     &empty_map_proj,
-                    time_col_idx,
-                    time_range,
                     lookups,
                     preds,
                     filter_exprs,
@@ -1452,8 +1411,6 @@ impl StatamReader {
                 &cand.surviving_mbs,
                 &plan,
                 &p1_proj,
-                time_col_idx,
-                time_range,
                 lookups,
                 preds,
                 filter_exprs,

@@ -45,7 +45,7 @@ use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan,
     find_shredded_subcol_in_meta,
 };
-use super::{IdLookup, Predicate, StatamReader, SubstringQuery, TimeRange, effective_read_threads};
+use super::{IdLookup, Predicate, StatamReader, SubstringQuery, effective_read_threads};
 
 impl StatamReader {
     fn preload_p1_dicts(&self, plan: &RgIoPlan) -> Arc<HashMap<usize, Arc<FileDict>>> {
@@ -68,8 +68,6 @@ impl StatamReader {
         surviving_mbs: &[usize],
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -101,8 +99,6 @@ impl StatamReader {
                 surviving_mbs,
                 plan,
                 proj_indices,
-                time_col_idx,
-                time_range,
                 lookups,
                 preds,
                 filter_exprs,
@@ -139,7 +135,6 @@ impl StatamReader {
                 && filter_exprs.is_empty()
                 && lookups.is_empty()
                 && subs.is_empty()
-                && time_col_idx.is_none()
             {
                 let cidx = preds[0].0;
                 if plan.phase1_phys_cols.contains(&cidx)
@@ -173,8 +168,6 @@ impl StatamReader {
                         rg_idx,
                         mb_idx,
                         &plan_arc,
-                        time_col_idx,
-                        time_range,
                         &owned_lookups,
                         &owned_preds,
                         &owned_filter_exprs,
@@ -206,8 +199,6 @@ impl StatamReader {
                 mb_idx,
                 plan,
                 proj_indices,
-                time_col_idx,
-                time_range,
                 lookups,
                 preds,
                 filter_exprs,
@@ -253,8 +244,6 @@ impl StatamReader {
         surviving_mbs: &[usize],
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -303,8 +292,6 @@ impl StatamReader {
                         rg_idx,
                         mb_idx,
                         &plan_arc,
-                        time_col_idx,
-                        time_range,
                         &owned_lookups,
                         &owned_preds,
                         &owned_filter_exprs,
@@ -331,8 +318,6 @@ impl StatamReader {
                     rg_idx,
                     mb_idx,
                     plan,
-                    time_col_idx,
-                    time_range,
                     lookups,
                     preds,
                     filter_exprs,
@@ -555,8 +540,6 @@ impl StatamReader {
         mb_idx: usize,
         plan: &RgIoPlan,
         proj_indices: &[usize],
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -573,8 +556,6 @@ impl StatamReader {
             rg_idx,
             mb_idx,
             plan,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,
@@ -756,8 +737,6 @@ impl StatamReader {
         rg_idx: usize,
         mb_idx: usize,
         plan: &RgIoPlan,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -771,8 +750,6 @@ impl StatamReader {
             rg_idx,
             mb_idx,
             plan,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,
@@ -812,8 +789,6 @@ fn eval_phase1_mb_narrow_static(
     rg_idx: usize,
     mb_idx: usize,
     plan: &RgIoPlan,
-    time_col_idx: Option<usize>,
-    time_range: TimeRange,
     lookups: &[(usize, IdLookup)],
     preds: &[(usize, Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
@@ -830,8 +805,6 @@ fn eval_phase1_mb_narrow_static(
         rg_idx,
         mb_idx,
         plan,
-        time_col_idx,
-        time_range,
         &lookup_refs,
         &pred_refs,
         filter_exprs,
@@ -928,8 +901,6 @@ fn eval_phase1_mb_narrow_impl(
     rg_idx: usize,
     mb_idx: usize,
     plan: &RgIoPlan,
-    time_col_idx: Option<usize>,
-    time_range: TimeRange,
     lookups: &[(usize, &IdLookup)],
     preds: &[(usize, &Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
@@ -943,37 +914,6 @@ fn eval_phase1_mb_narrow_impl(
     let mb_row_count = meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
     let mut mask = Bitmap::new_ones(mb_row_count);
     let mut decoded_p1: HashMap<usize, DecodedPhase1> = HashMap::new();
-
-    if let Some(tc) = time_col_idx {
-        let blk = &meta.rg_blocks(tc, rg_idx)[mb_idx];
-        let time_pred = ZonePred::Between(
-            ZoneValue::TimestampNs(time_range.min_ns),
-            ZoneValue::TimestampNs(time_range.max_ns),
-        );
-        if !zone_map_always_matches(blk, &fields[tc].data_type, &time_pred) {
-            ensure_p1_col_with_meta(
-                meta,
-                tc,
-                rg_idx,
-                mb_idx,
-                mb_row_count,
-                get_dict,
-                read_block,
-                &mut decoded_p1,
-            )?;
-            let DecodedPhase1::Col(col) = &decoded_p1[&tc] else {
-                return Err(StatamError::Corrupt {
-                    reason: "unexpected Phase 1 decoded type for time column",
-                });
-            };
-            let bm =
-                eval_column_pred(col, &time_pred, (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0)?;
-            mask = mask.and(&bm)?;
-            if mask.all_zeros() {
-                return Ok((mask, decoded_p1));
-            }
-        }
-    }
 
     for &(cidx, lk) in lookups {
         ensure_p1_col_with_meta(

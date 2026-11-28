@@ -62,7 +62,6 @@ pub(crate) use payload::StreamingL0Payload;
 use payload::{PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload, ResolvedChunks};
 use plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan, TouchedMbRows,
-    find_time_column,
 };
 pub use stream::StatamScanIter;
 
@@ -155,46 +154,6 @@ pub enum CoalesceMode {
     Point,
     /// Two-phase late materialization (Phase 1 filters coalesced <= 64 KiB / 4 MiB, Phase 2 surviving blocks).
     Scan,
-}
-
-/// Inclusive nanosecond timestamp range filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TimeRange {
-    /// Minimum timestamp (UTC ns, inclusive).
-    pub min_ns: i64,
-    /// Maximum timestamp (UTC ns, inclusive).
-    pub max_ns: i64,
-}
-
-impl TimeRange {
-    /// Unbounded timestamp range matching all rows.
-    pub const ALL: Self = Self {
-        min_ns: i64::MIN,
-        max_ns: i64::MAX,
-    };
-
-    /// Creates an inclusive `[min_ns, max_ns]` range.
-    pub const fn new(min_ns: i64, max_ns: i64) -> Self {
-        Self { min_ns, max_ns }
-    }
-
-    /// True when `min_ns > max_ns` (matches zero rows).
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.min_ns > self.max_ns
-    }
-
-    /// True when `[i64::MIN, i64::MAX]`.
-    #[inline]
-    pub const fn is_all(&self) -> bool {
-        self.min_ns == i64::MIN && self.max_ns == i64::MAX
-    }
-}
-
-impl Default for TimeRange {
-    fn default() -> Self {
-        Self::ALL
-    }
 }
 
 /// Exact ID equality / `IN (...)` lookup evaluated against SBBF blooms, zone maps, and rows.
@@ -338,8 +297,6 @@ pub struct ScanRequest {
     pub projection: Option<Vec<usize>>,
     /// Per-column projection mode for `MapUtf8` columns (keyed by logical column name).
     pub map_projections: HashMap<String, MapReadMode>,
-    /// Inclusive timestamp filter.
-    pub time_range: TimeRange,
     /// Exact ID lookups (checked against Hot/Lazy SBBF blooms + zone maps).
     pub id_lookups: Vec<IdLookup>,
     /// Column & map-key filter predicates (AND-combined).
@@ -348,7 +305,7 @@ pub struct ScanRequest {
     pub filter_exprs: Vec<FilterExpr>,
     /// Exact `LIKE` / `ILIKE` substring filters in CNF (outer AND of inner OR disjuncts).
     pub substrings: Vec<Vec<SubstringQuery>>,
-    /// When `true` and `limit` is `Some`, iterates Row Groups in reverse order (`start_time DESC LIMIT k`).
+    /// When `true` and `limit` is `Some`, iterates Row Groups in reverse `sort_cols` order (descending `LIMIT k`).
     pub sort_desc_hint: bool,
     /// Maximum active rows to return.
     pub limit: Option<usize>,
@@ -370,7 +327,6 @@ impl fmt::Debug for ScanRequest {
         f.debug_struct("ScanRequest")
             .field("projection", &self.projection)
             .field("map_projections", &self.map_projections)
-            .field("time_range", &self.time_range)
             .field("id_lookups", &self.id_lookups)
             .field("predicates", &self.predicates)
             .field("filter_exprs", &self.filter_exprs)
@@ -390,7 +346,6 @@ impl PartialEq for ScanRequest {
     fn eq(&self, other: &Self) -> bool {
         self.projection == other.projection
             && self.map_projections == other.map_projections
-            && self.time_range == other.time_range
             && self.id_lookups == other.id_lookups
             && self.predicates == other.predicates
             && self.filter_exprs == other.filter_exprs
@@ -880,15 +835,7 @@ impl StatamReader {
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
 
         // Resolve & validate all query columns BEFORE any empty-file or empty-result early exit.
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            find_time_column(schema)
-        };
-
-        let mut early_empty = req.time_range.is_empty()
-            || self.meta.postscript.row_count == 0
-            || req.limit == Some(0);
+        let mut early_empty = self.meta.postscript.row_count == 0 || req.limit == Some(0);
         if let Some(spec) = req.top_k {
             self.validate_top_k_spec(spec)?;
             if spec.limit == 0 {
@@ -1015,12 +962,8 @@ impl StatamReader {
 
         // Step 2: Determine RG iteration order & prune via sort key + zone maps + `rg_indices`.
         let num_rgs = self.meta.rg_dir.len();
-        let mut rg_order: Vec<usize> = self.candidate_rg_range(
-            time_col_idx,
-            req.time_range,
-            &resolved_preds,
-            &resolved_filter_exprs,
-        );
+        let mut rg_order: Vec<usize> =
+            self.candidate_rg_range(&resolved_preds, &resolved_filter_exprs);
         if let Some(ref allowed_rgs) = req.rg_indices {
             let allowed: HashSet<usize> = allowed_rgs.iter().copied().collect();
             rg_order.retain(|rg_idx| allowed.contains(rg_idx));
@@ -1064,9 +1007,6 @@ impl StatamReader {
         sub_cols_with_trigram.dedup();
 
         let mut preload_dict_cols = Vec::new();
-        if let Some(tc) = time_col_idx {
-            preload_dict_cols.push(tc);
-        }
         for &(cidx, _) in &resolved_lookups {
             preload_dict_cols.push(cidx);
         }
@@ -1115,8 +1055,6 @@ impl StatamReader {
                 &proj_indices,
                 &proj_schema,
                 &map_proj_by_col,
-                time_col_idx,
-                req.time_range,
                 &resolved_lookups,
                 &lookup_hashes,
                 &resolved_preds,
@@ -1130,8 +1068,7 @@ impl StatamReader {
             return Ok(batches);
         }
 
-        let has_filters = time_col_idx.is_some()
-            || !resolved_lookups.is_empty()
+        let has_filters = !resolved_lookups.is_empty()
             || !resolved_preds.is_empty()
             || !resolved_filter_exprs.is_empty()
             || !resolved_subs.is_empty();
@@ -1150,8 +1087,6 @@ impl StatamReader {
                 let surviving_mbs = self.prune_rg_mini_blocks(
                     rg_idx,
                     mb_count,
-                    time_col_idx,
-                    req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1179,8 +1114,6 @@ impl StatamReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
-                    time_col_idx,
-                    req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1215,8 +1148,6 @@ impl StatamReader {
             let mut surviving_mbs = self.prune_rg_mini_blocks(
                 rg_idx,
                 mb_count,
-                time_col_idx,
-                req.time_range,
                 &resolved_lookups,
                 &resolved_preds,
                 &resolved_filter_exprs,
@@ -1228,7 +1159,6 @@ impl StatamReader {
             }
             let allow_pre_wave1_pack_open = resolved_preds.is_empty()
                 && resolved_filter_exprs.is_empty()
-                && time_col_idx.is_none()
                 && resolved_lookups.is_empty();
             if self.rg_pruned_by_external_packs(
                 rg_idx,
@@ -1268,8 +1198,6 @@ impl StatamReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
-                    time_col_idx,
-                    req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1286,8 +1214,6 @@ impl StatamReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
-                    time_col_idx,
-                    req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1528,8 +1454,6 @@ impl StatamReader {
                 &surviving_mbs,
                 &proj_indices,
                 empty_map_proj,
-                None,
-                TimeRange::ALL,
                 &[],
                 &[],
                 &[],
@@ -2353,8 +2277,6 @@ impl StatamReader {
                 &surviving_mbs,
                 proj_indices,
                 map_proj_by_col,
-                None,
-                TimeRange::ALL,
                 &[],
                 &[],
                 &[],
@@ -2530,8 +2452,6 @@ impl StatamReader {
         proj_indices: &[usize],
         proj_schema: &Arc<Schema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -2560,10 +2480,8 @@ impl StatamReader {
             .iter()
             .any(|&cidx| self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload);
 
-        let allow_pre_wave1_pack_open = preds.is_empty()
-            && filter_exprs.is_empty()
-            && time_col_idx.is_none()
-            && lookups.is_empty();
+        let allow_pre_wave1_pack_open =
+            preds.is_empty() && filter_exprs.is_empty() && lookups.is_empty();
         let mut planned = Vec::with_capacity(surviving_rgs.len());
         for (rg_idx, surviving_mbs) in surviving_rgs {
             if self.rg_pruned_by_external_packs(
@@ -2580,8 +2498,6 @@ impl StatamReader {
                 &surviving_mbs,
                 proj_indices,
                 map_proj_by_col,
-                time_col_idx,
-                time_range,
                 lookups,
                 preds,
                 filter_exprs,
@@ -2717,7 +2633,6 @@ impl StatamReader {
             let eligible_for_pack_prefetch = has_payload_sub
                 && preds.is_empty()
                 && filter_exprs.is_empty()
-                && time_col_idx.is_none()
                 && lookups.is_empty()
                 && p1_wave.iter().any(|item| {
                     subs.iter().any(|cl| {
@@ -2780,8 +2695,6 @@ impl StatamReader {
                     &item.surviving_mbs,
                     &item.plan,
                     proj_indices,
-                    time_col_idx,
-                    time_range,
                     lookups,
                     preds,
                     filter_exprs,
@@ -2927,8 +2840,6 @@ impl StatamReader {
         proj_indices: &[usize],
         proj_schema: &Arc<Schema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -2943,8 +2854,6 @@ impl StatamReader {
             surviving_mbs,
             proj_indices,
             map_proj_by_col,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,
@@ -3106,8 +3015,6 @@ impl StatamReader {
             surviving_mbs,
             &plan,
             proj_indices,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,
@@ -3149,8 +3056,6 @@ impl StatamReader {
         proj_indices: &[usize],
         proj_schema: &Arc<Schema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
-        time_col_idx: Option<usize>,
-        time_range: TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -3165,8 +3070,6 @@ impl StatamReader {
             surviving_mbs,
             proj_indices,
             map_proj_by_col,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,
@@ -3257,7 +3160,6 @@ impl StatamReader {
         let eligible_for_pack_prefetch = has_payload_sub
             && preds.is_empty()
             && filter_exprs.is_empty()
-            && time_col_idx.is_none()
             && lookups.is_empty()
             && subs.iter().any(|cl| {
                 cl.iter().any(|(cidx, _)| {
@@ -3300,8 +3202,6 @@ impl StatamReader {
             surviving_mbs,
             &plan,
             proj_indices,
-            time_col_idx,
-            time_range,
             lookups,
             preds,
             filter_exprs,

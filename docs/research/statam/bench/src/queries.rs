@@ -11,18 +11,18 @@ use arrow::array::{
 };
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use statam_column::{Batch, Column, FlatData, Selection};
-use statam::{
-    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
-    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest,
-    SimulatedS3Config, SliceReader, StatamError, StatamReader, StatamWriter, SubstringQuery,
-    TableKind, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
-};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
 };
 use parquet::arrow::arrow_writer::ArrowWriter;
+use statam::{
+    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
+    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest,
+    SimulatedS3Config, SliceReader, StatamError, StatamReader, StatamWriter, SubstringQuery,
+    TableKind, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+};
+use statam_column::{Batch, Column, FlatData, Selection};
 use vortex::session::VortexSession;
 
 use crate::lance_bench::{
@@ -1738,20 +1738,27 @@ pub fn run_statam_query(
         },
         (TableKindBench::Spans, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
-            predicates: vec![Predicate::new(
-                "status",
-                ZonePred::Eq(ZoneValue::Bytes(b"error".to_vec())),
-            )],
+            predicates: vec![
+                Predicate::new(
+                    "start_time",
+                    ZonePred::Between(ZoneValue::TimestampNs(t_lo), ZoneValue::TimestampNs(t_hi)),
+                ),
+                Predicate::new("status", ZonePred::Eq(ZoneValue::Bytes(b"error".to_vec()))),
+            ],
             ..ScanRequest::default()
         },
         (TableKindBench::Scores, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
-            predicates: vec![Predicate::new(
-                "name",
-                ZonePred::Eq(ZoneValue::Bytes(b"faithfulness".to_vec())),
-            )],
+            predicates: vec![
+                Predicate::new(
+                    "created_at",
+                    ZonePred::Between(ZoneValue::TimestampNs(t_lo), ZoneValue::TimestampNs(t_hi)),
+                ),
+                Predicate::new(
+                    "name",
+                    ZonePred::Eq(ZoneValue::Bytes(b"faithfulness".to_vec())),
+                ),
+            ],
             ..ScanRequest::default()
         },
         (TableKindBench::Spans, "time_bucket_agg") => ScanRequest {
@@ -1764,11 +1771,16 @@ pub fn run_statam_query(
         },
         (TableKindBench::Spans, "top_k_list") => ScanRequest {
             projection: Some(vec![1, 2, 4, 6, 8, 9, 21, 30, 33, 41]),
-            time_range: TimeRange::new(top_lo, top_hi),
-            predicates: vec![Predicate::new(
-                "span_kind",
-                ZonePred::Eq(ZoneValue::Bytes(b"llm".to_vec())),
-            )],
+            predicates: vec![
+                Predicate::new(
+                    "start_time",
+                    ZonePred::Between(
+                        ZoneValue::TimestampNs(top_lo),
+                        ZoneValue::TimestampNs(top_hi),
+                    ),
+                ),
+                Predicate::new("span_kind", ZonePred::Eq(ZoneValue::Bytes(b"llm".to_vec()))),
+            ],
             top_k: Some(statam::TopKSpec::desc(6, 50)),
             ..ScanRequest::default()
         },

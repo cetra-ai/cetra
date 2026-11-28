@@ -21,8 +21,8 @@ use statam::simd::bloom::BloomIndex;
 use statam::{
     BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
     PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
-    StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
-    statam_bloom_hash, zone_map_may_match,
+    StatamScanIter, SubstringQuery, TaskExecutor, ZonePred, ZoneValue, statam_bloom_hash,
+    zone_map_may_match,
 };
 use statam_column::{
     Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
@@ -810,7 +810,8 @@ struct CompiledScanSpec {
     flat_filters: Vec<Expr>,
     /// Output-only map projections (projected `MapUtf8` columns; absent means `Full`).
     output_map_projections: BTreeMap<String, MapProjection>,
-    time_range: TimeRange,
+    time_min_ns: i64,
+    time_max_ns: i64,
     id_lookups: Vec<IdLookup>,
     /// Pushdown-safe CNF substring clauses from `spec.substrings` (every disjunct targets `Utf8`
     /// and every `case_insensitive` needle is ASCII).
@@ -878,10 +879,8 @@ impl CompiledScanSpec {
         }
 
         // Time range hint.
-        let time_range = TimeRange {
-            min_ns: spec.time_range.min_ns.unwrap_or(i64::MIN),
-            max_ns: spec.time_range.max_ns.unwrap_or(i64::MAX),
-        };
+        let time_min_ns = spec.time_range.min_ns.unwrap_or(i64::MIN);
+        let time_max_ns = spec.time_range.max_ns.unwrap_or(i64::MAX);
 
         // ID lookups (schema-validated; ExternalPayload columns filtered per-file).
         let mut id_lookups = Vec::with_capacity(spec.id_lookups.len());
@@ -956,7 +955,8 @@ impl CompiledScanSpec {
             raw_filters: spec.filters.clone(),
             flat_filters,
             output_map_projections,
-            time_range,
+            time_min_ns,
+            time_max_ns,
             id_lookups,
             substrings,
             has_unpushed_substrings,
@@ -1844,8 +1844,8 @@ fn filter_expr_may_be_false_in_meta(
     }
 }
 
-/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
-/// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
+/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_min_ns`/`time_max_ns`,
+/// Hot blooms, Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
 fn pre_prune_rgs_in_memory(
     meta: &StatamFileMeta,
     table: FileTable,
@@ -1853,7 +1853,7 @@ fn pre_prune_rgs_in_memory(
     plan: &CompiledScanSpec,
 ) -> Result<Vec<usize>, StatamError> {
     let num_rgs = meta.rg_dir.len();
-    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_range.is_empty() {
+    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_min_ns > plan.time_max_ns {
         return Ok(Vec::new());
     }
     let file_schema = &meta.schema_meta.schema;
@@ -1929,14 +1929,14 @@ fn pre_prune_rgs_in_memory(
         try_load_hot_dict(cidx)?;
     }
 
-    let time_col_idx = if plan.time_range.is_all() {
+    let time_col_idx = if plan.time_min_ns == i64::MIN && plan.time_max_ns == i64::MAX {
         None
     } else {
         file_schema.index_of(time_column(table))
     };
     let time_zpred = ZonePred::Between(
-        ZoneValue::TimestampNs(plan.time_range.min_ns),
-        ZoneValue::TimestampNs(plan.time_range.max_ns),
+        ZoneValue::TimestampNs(plan.time_min_ns),
+        ZoneValue::TimestampNs(plan.time_max_ns),
     );
 
     let mut surviving_rgs = Vec::with_capacity(num_rgs);
@@ -2039,8 +2039,8 @@ fn can_zero_io_count(
         return false;
     }
     if file.min_time > file.max_time
-        || file.min_time < plan.time_range.min_ns
-        || file.max_time > plan.time_range.max_ns
+        || file.min_time < plan.time_min_ns
+        || file.max_time > plan.time_max_ns
     {
         return false;
     }
@@ -2339,6 +2339,9 @@ impl StatamPartitionStream {
         &mut self,
         cancel: &CancelToken,
     ) -> Result<Option<ActiveFileScan>, QueryError> {
+        if self.plan.time_min_ns > self.plan.time_max_ns {
+            return Ok(None);
+        }
         'next_file: while let Some(work) = self.files.pop_front() {
             if cancel.is_cancelled() {
                 return Err(QueryError::Cancelled);
@@ -2636,12 +2639,28 @@ impl StatamPartitionStream {
                     batch_size: self.batch_size,
                 }
             } else {
+                let mut predicates = classified.predicates;
+                if (self.plan.time_min_ns > i64::MIN || self.plan.time_max_ns < i64::MAX)
+                    && file_schema.index_of(time_column(self.table)).is_some()
+                {
+                    let zp = if self.plan.time_min_ns > i64::MIN && self.plan.time_max_ns < i64::MAX
+                    {
+                        ZonePred::Between(
+                            ZoneValue::TimestampNs(self.plan.time_min_ns),
+                            ZoneValue::TimestampNs(self.plan.time_max_ns),
+                        )
+                    } else if self.plan.time_min_ns > i64::MIN {
+                        ZonePred::Ge(ZoneValue::TimestampNs(self.plan.time_min_ns))
+                    } else {
+                        ZonePred::Le(ZoneValue::TimestampNs(self.plan.time_max_ns))
+                    };
+                    predicates.push(Predicate::new(time_column(self.table), zp));
+                }
                 let req = ScanRequest {
                     projection: req_projection,
                     map_projections,
-                    time_range: self.plan.time_range,
                     id_lookups: classified.id_lookups,
-                    predicates: classified.predicates,
+                    predicates,
                     filter_exprs: classified.filter_exprs,
                     substrings: classified.substrings,
                     sort_desc_hint,
