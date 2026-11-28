@@ -92,7 +92,7 @@ function NewProjectForm({
   const [slugError, setSlugError] = useState<string | undefined>();
   const [retentionError, setRetentionError] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-    const planLimited = problemOf(create.error)?.code === "plan_limit";
+  const planLimited = problemOf(create.error)?.code === "plan_limit";
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();

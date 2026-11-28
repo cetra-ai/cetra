@@ -109,7 +109,7 @@ function InviteForm({
   const [role, setRole] = useState<OrgRole>("member");
   const [emailError, setEmailError] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-    const planLimited = problemOf(create.error)?.code === "plan_limit";
+  const planLimited = problemOf(create.error)?.code === "plan_limit";
 
   function onSubmit(event: FormEvent) {
     event.preventDefault();

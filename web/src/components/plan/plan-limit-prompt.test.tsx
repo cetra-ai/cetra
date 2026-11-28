@@ -60,7 +60,9 @@ it("uses the plural noun and thousands separators", async () => {
 
 it("falls back to the server detail when the limit is unset", async () => {
   server.use(
-    http.get("/api/v1/orgs/:org/entitlements", () => HttpResponse.json(entitlementsFixture)),
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({ ...entitlementsFixture, limits: {} }),
+    ),
   );
 
   renderPrompt();

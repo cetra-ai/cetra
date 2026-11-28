@@ -34,6 +34,23 @@ describe("the dev server's plan scenario", () => {
     expect(readPlanScenario()).toBeUndefined();
   });
 
+  it("reads ?plan=capped-100 as Starter at its spend cap", () => {
+    visit("?plan=capped-100");
+    expect(readPlanScenario()).toEqual({ plan: "capped", percent: 100 });
+  });
+
+  it("gives capped at 100% a units cap equal to the included units, reached", () => {
+    const entitlements = scenarioEntitlements(
+      { plan: "capped", percent: 100 },
+      new Date("2026-11-28T12:00:00Z"),
+    );
+
+    expect(entitlements.plan).toMatchObject({ id: "starter", name: "Starter" });
+    expect(entitlements.limits.units_cap).toBe(200000);
+    expect(entitlements.usage.units).toBe(200000);
+    expect(entitlements.usage.notice).toBe("reached");
+  });
+
   it("ignores an unknown plan or percentage", () => {
     visit("?plan=gold-85");
     expect(readPlanScenario()).toBeUndefined();
@@ -79,5 +96,6 @@ describe("the dev server's plan scenario", () => {
     expect(planScenarioHandlers(null)).toHaveLength(0);
     expect(planScenarioHandlers({ plan: "free", percent: 85 })).toHaveLength(5);
     expect(planScenarioHandlers({ plan: "starter", percent: 85 })).toHaveLength(1);
+    expect(planScenarioHandlers({ plan: "capped", percent: 100 })).toHaveLength(1);
   });
 });

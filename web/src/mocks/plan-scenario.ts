@@ -1,13 +1,16 @@
-import { HttpResponse, type HttpHandler, http } from "msw";
+import { type HttpHandler, HttpResponse, http } from "msw";
 import type { Schema } from "@/api/types";
 import { STORAGE_PREFIX } from "@/product";
 import entitlementsFixture from "../../../fixtures/api/static/org-entitlements.json";
 
 export const PLAN_SCENARIO_KEY = `${STORAGE_PREFIX}mock-plan`;
 
-export type PlanScenario = { plan: "free" | "starter" | "pro"; percent: 50 | 85 | 100 };
+export type PlanScenario = {
+  plan: "free" | "starter" | "pro" | "capped";
+  percent: 50 | 85 | 100;
+};
 
-const SCENARIO = /^(free|starter|pro)-(50|85|100)$/;
+const SCENARIO = /^(free|starter|pro|capped)-(50|85|100)$/;
 
 function parseScenario(value: string): PlanScenario | undefined {
   const match = SCENARIO.exec(value);
@@ -21,8 +24,8 @@ function parseScenario(value: string): PlanScenario | undefined {
 }
 
 /**
- * The dev server's plan scenario (`?plan=free-85`, `starter-100`, `pro-50`), remembered for the
- * tab's session. `?plan=none` clears it. An unparsable query gives no scenario.
+ * The dev server's plan scenario (`?plan=free-85`, `starter-100`, `pro-50`, `capped-100`),
+ * remembered for the tab's session. `?plan=none` clears it. An unparsable query gives no scenario.
  */
 export function readPlanScenario(): PlanScenario | undefined {
   try {
@@ -49,12 +52,14 @@ const INCLUDED: Record<PlanScenario["plan"], number> = {
   free: 100000,
   starter: 200000,
   pro: 400000,
+  capped: 200000,
 };
 
 const PLANS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["plan"]> = {
   free: { name: "Free", add_ons: [], source: "defaults" },
   starter: { id: "starter", name: "Starter", add_ons: [], source: "token", status: "active" },
   pro: { id: "pro", name: "Pro", add_ons: [], source: "token", status: "active" },
+  capped: { id: "starter", name: "Starter", add_ons: [], source: "token", status: "active" },
 };
 
 const LIMITS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["limits"]> = {
@@ -76,13 +81,19 @@ const LIMITS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["limits"]> 
     max_active_issue_sources: 3,
   },
   pro: { units_included: 400000 },
+  // A paid plan whose spend cap buys no overage: the cap is the included count.
+  capped: {
+    units_included: 200000,
+    units_cap: 200000,
+    max_alert_rules: 20,
+    max_active_online_rules: 10,
+    max_annotation_queues: 3,
+    max_active_issue_sources: 3,
+  },
 };
 
 /** The entitlements a scenario stands for, with this month's usage at `now` (UTC). */
-export function scenarioEntitlements(
-  scenario: PlanScenario,
-  now: Date,
-): Schema<"OrgEntitlements"> {
+export function scenarioEntitlements(scenario: PlanScenario, now: Date): Schema<"OrgEntitlements"> {
   const included = INCLUDED[scenario.plan];
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   const notice = { 50: "none", 85: "warning", 100: "reached" } as const;

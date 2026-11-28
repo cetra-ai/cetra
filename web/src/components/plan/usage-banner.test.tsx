@@ -20,6 +20,12 @@ const ownerMe = {
       name: "Acme",
       role: "owner",
     },
+    {
+      id: "01900000-0000-7000-8000-000000000020",
+      slug: "globex",
+      name: "Globex",
+      role: "owner",
+    },
   ],
 };
 
@@ -200,9 +206,9 @@ it("stays dismissed after a reload, and stores the month and level", async () =>
 
   const second = await renderApp("/acme/support-bot/dashboard");
   await waitFor(() =>
-    expect(
-      second.queryClient.getQueryState(orgEntitlementsQuery("acme").queryKey)?.status,
-    ).toBe("success"),
+    expect(second.queryClient.getQueryState(orgEntitlementsQuery("acme").queryKey)?.status).toBe(
+      "success",
+    ),
   );
   expect(screen.queryByRole("status", { name: "Usage" })).toBeNull();
 });
@@ -264,6 +270,25 @@ it("is hidden for members", async () => {
 
   expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
   expect(screen.queryByRole("status", { name: "Usage" })).toBeNull();
+});
+
+it("another org does not inherit the dismissal", async () => {
+  localStorage.setItem(DISMISS_KEY, "2026-01.warning");
+  server.use(http.get("/api/auth/me", () => HttpResponse.json(ownerMe)));
+  serve(
+    entitlementsWith({
+      plan: { id: "free", name: "Free" },
+      notice: "warning",
+      units: 85000,
+      limits: { units_included: 100000, units_cap: 100000 },
+    }),
+  );
+
+  await renderApp("/globex/support-bot/dashboard");
+
+  expect(await screen.findByRole("status", { name: "Usage" })).toHaveTextContent(
+    "You've used 85% of your Free plan's 100,000 units this month.",
+  );
 });
 
 it("is hidden when no notice applies", async () => {

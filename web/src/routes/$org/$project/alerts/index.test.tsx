@@ -493,9 +493,7 @@ it("shows the plan limit under the row switch", async () => {
   const table = await screen.findByRole("table", { name: "Alert rules" });
   await user.click(within(table).getByRole("switch", { name: "Enable Daily cost" }));
 
-  expect(
-    await within(table).findByText("Disable another rule."),
-  ).toBeInTheDocument();
+  expect(await within(table).findByText("Disable another rule.")).toBeInTheDocument();
 });
 
 it("disables the row switches for viewers", async () => {
@@ -806,6 +804,33 @@ it("shows the plan limit when enabling from the panel", async () => {
   expect(
     await within(panel).findByText("Your plan allows 1 enabled alert rule."),
   ).toBeInTheDocument();
+  expect(within(panel).getByText("Disable another rule.")).toBeInTheDocument();
+  expect(within(panel).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+});
+
+it("names the Free plan's enabled-rule limit when enabling from the panel", async () => {
+  server.use(
+    http.get(RULE, () => HttpResponse.json({ ...ruleFixture, enabled: false })),
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, name: "Free" },
+        limits: { max_alert_rules: 1 },
+      }),
+    ),
+    http.patch(RULE, () =>
+      problemResponse(403, "plan_limit", { detail: "Your plan allows 1 enabled alert rule." }),
+    ),
+  );
+
+  const { user } = await renderApp(OPEN_HIGH);
+  const panel = await screen.findByRole("region", PANEL);
+  await user.click(await within(panel).findByRole("switch", { name: "Enabled" }));
+
+  expect(await within(panel).findByText("Free includes 1 enabled alert rule.")).toBeInTheDocument();
   expect(within(panel).getByText("Disable another rule.")).toBeInTheDocument();
   expect(within(panel).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
