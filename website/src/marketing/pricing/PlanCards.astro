@@ -29,15 +29,13 @@ import Price from "./Price.astro";
           </div>
           <ul class="points bullets">
             <li>{formatUnits(plan.includedUnits)} spans and scores a month</li>
-            {plan.overage ? (
+            {plan.overage && (
               <li>
                 <span>
                   Then {formatMoney(OVERAGE_PER_100K)} per 100,000
                   <a class="calc-link" href="#calc-title">Price calculator</a>
                 </span>
               </li>
-            ) : (
-              <li>Hard limit, no overage</li>
             )}
             <li>{plan.dataAccess} of history</li>
             <li>{plan.seats}</li>
