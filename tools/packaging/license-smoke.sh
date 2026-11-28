@@ -35,7 +35,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# No heartbeat from a test container (track TL M4). A commit older than the setting refuses it as
+# an unknown CETRA_* variable, so it is set only when the checked-out server knows it
+# (commit-images.yml builds older commits with this script).
+telemetry=()
+if grep -q '"CETRA_TELEMETRY"' "$root/crates/server/src/config.rs"; then
+  telemetry=(
+    -e CETRA_TELEMETRY=off
+  )
+fi
+
 docker run -d --name "$name" \
+  "${telemetry[@]}" \
   -p 127.0.0.1::8080 \
   -e CETRA_PUBLIC_URL="$origin" \
   -e CETRA_LICENSE_KEY="$(tr -d '[:space:]' <"$root/fixtures/license/tokens/active.token")" \
