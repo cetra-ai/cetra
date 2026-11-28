@@ -251,10 +251,13 @@ jobs:
         run: |
           set -euo pipefail
           owner="${GITHUB_REPOSITORY_OWNER,,}"
+          # The version tags, and sha-<commit> like commit-images.yml's tags (D-N-39).
+          version_tags="$(tools/packaging/image-tags.sh "ghcr.io/$owner/cetra" "$VERSION")"
+          commit_tag="$(just commit-image-tag "ghcr.io/$owner/cetra" "$GITHUB_SHA" release)"
           {
             echo "image=ghcr.io/$owner/cetra"
             echo "charts=ghcr.io/$owner/charts"
-            echo "tags=$(tools/packaging/image-tags.sh "ghcr.io/$owner/cetra" "$VERSION")"
+            echo "tags=$version_tags,$commit_tag"
           } >> "$GITHUB_OUTPUT"
       - name: Stage the image contexts from the Linux archives
         run: |

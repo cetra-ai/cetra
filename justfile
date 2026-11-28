@@ -629,9 +629,9 @@ image-smoke tag="cetra:dev":
 license-smoke tag expect:
     tools/packaging/license-smoke.sh {{tag}} {{expect}}
 
-# Print the per-commit image reference of HEAD, <image>:sha-<commit>[-debug] (D-N-39)
-commit-image-tag image profile:
-    tools/packaging/commit-image-tag.sh {{image}} {{profile}}
+# Print the per-commit image reference <image>:sha-<commit>[-debug] of a 40-hex commit (D-N-39)
+commit-image-tag image commit profile:
+    tools/packaging/commit-image-tag.sh {{image}} {{commit}} {{profile}}
 
 # Run deploy/install.sh against target/dist served on loopback (D-N-15)
 install-smoke:

@@ -1,23 +1,27 @@
 name: Commit images
 
-# Container images of unreleased commits (D-N-39), so the control plane (cetra-control, track Q)
-# pulls the cell image instead of building it from source. Each push to main, and a manual run for
-# any commit (`ref`: a commit SHA, branch or tag), publishes two linux/amd64 tags:
+# Container images per commit (D-N-39), so the control plane (cetra-control, track Q) pulls the
+# cell image instead of building it from source. Two linux/amd64 tags per commit:
 #
 #   ghcr.io/cetra-ai/cetra:sha-<40-hex commit>          the release build, as release.yml builds it
 #   ghcr.io/cetra-ai/cetra:sha-<40-hex commit>-debug    a debug build, which trusts the public dev-1
 #                                                       key (D-P-6): test stacks only, never a cell
 #
+# A manual run (`ref`: a commit SHA, branch or tag) builds both for any commit. A `v*` tag builds
+# only the -debug image: release.yml builds the release image of that commit and tags it
+# sha-<commit> too, so a release has one release digest.
+#
 # Both are built from `just dist` archives with deploy/docker/Dockerfile, the release image's
 # build path (D-N-3): distroless, uid/gid 65532, no /backups (a host bind mount provides it), the
-# same ports. A tag is written once: a run for a commit whose tag already exists pushes nothing and
+# same ports. A commit older than this workflow is built with this workflow's packaging scripts
+# (justfile, tools/packaging, deploy/docker, .github/actions), since its own may lack the recipes.
+# This workflow never overwrites a tag: a run for a commit whose tag exists pushes nothing and
 # reports the existing digest. Pull by digest; the job summary prints tag@digest.
 #
-# Retention: `sha-*` tags are kept; nothing prunes them (D-N-39). Version tags (`<version>`,
-# `<major>.<minor>`, `latest`) come only from release.yml.
+# Retention: `sha-*` tags are kept; nothing prunes them (D-N-39).
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       ref:
@@ -41,11 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - profile: release
-            dev_key: refused
-          - profile: debug
-            dev_key: trusted
+        profile: ${{ fromJSON(github.event_name == 'push' && '["debug"]' || '["release","debug"]') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -53,7 +53,8 @@ jobs:
     env:
       TARGET: x86_64-unknown-linux-musl
       PROFILE: ${{ matrix.profile }}
-      DEV_KEY: ${{ matrix.dev_key }}
+      # A debug build must accept the dev-1 licence, a release build must refuse it.
+      DEV_KEY: ${{ matrix.profile == 'debug' && 'trusted' || 'refused' }}
     outputs:
       commit: ${{ steps.commit.outputs.commit }}
     steps:
@@ -64,6 +65,22 @@ jobs:
       - id: commit
         name: Read the commit
         run: echo "commit=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
+      # Inline, not a recipe: the commit's own justfile may predate this workflow's recipes.
+      - id: tools
+        name: Use this workflow's packaging scripts for another commit
+        env:
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if [[ "$COMMIT" == "$GITHUB_SHA" ]]; then
+            echo "overlaid=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags --depth 1 origin "$GITHUB_SHA"
+          git checkout FETCH_HEAD -- justfile tools/packaging deploy/docker .github/actions
+          echo "packaging scripts of $GITHUB_SHA over the sources of $COMMIT:"
+          git status --short
+          echo "overlaid=true" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/rust # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
         with:
           cache: "false"
@@ -87,7 +104,8 @@ jobs:
           path: target/dist/cetra-*.tar.gz
           if-no-files-found: error
           retention-days: 7
-      - run: just assert-clean
+      - if: steps.tools.outputs.overlaid == 'false'
+        run: just assert-clean
 
   publish:
     needs: build
@@ -95,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [release, debug]
+        profile: ${{ fromJSON(github.event_name == 'push' && '["debug"]' || '["release","debug"]') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -105,9 +123,10 @@ jobs:
       PROFILE: ${{ matrix.profile }}
       COMMIT: ${{ needs.build.outputs.commit }}
     steps:
+      # This workflow's own commit: the scripts and Dockerfile the build job used. The image's
+      # contents come only from the downloaded archive.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.commit }}
           persist-credentials: false
       - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
         with:
@@ -120,11 +139,7 @@ jobs:
         name: Image tag
         run: |
           set -euo pipefail
-          tag="$(just commit-image-tag "ghcr.io/$GITHUB_REPOSITORY_OWNER/cetra" "$PROFILE")"
-          if [[ "$tag" != *":sha-$COMMIT"* ]]; then
-            echo "the tag $tag is not of commit $COMMIT" >&2
-            exit 1
-          fi
+          tag="$(just commit-image-tag "ghcr.io/$GITHUB_REPOSITORY_OWNER/cetra" "$COMMIT" "$PROFILE")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Stage the image context from the archive
         run: |
