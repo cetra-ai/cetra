@@ -1667,6 +1667,107 @@ fn eval_regexp_extract(
 // encode
 // ---------------------------------------------------------------------------
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn encode_hex_fixed<const N: usize>(
+    vals: &[[u8; N]],
+    val_nulls: Option<&Bitmap>,
+    len: usize,
+    active: Option<&Bitmap>,
+    ctx: &EvalContext,
+    pool: &mut Option<&mut Reservation>,
+    before: usize,
+) -> Result<Column, QueryError> {
+    let hex_width = N * 2;
+    if active.is_none() && val_nulls.is_none() {
+        let total_bytes = len.checked_mul(hex_width).ok_or(QueryError::TooLarge)?;
+        let _ = u32::try_from(total_bytes).map_err(|_| ColumnError::Overflow {
+            reason: "encode byte length exceeds u32::MAX",
+        })?;
+        let est = (len + 1)
+            .checked_mul(size_of::<u32>())
+            .and_then(|o| o.checked_add(total_bytes))
+            .ok_or(QueryError::TooLarge)?;
+        try_reserve(pool, est)?;
+
+        let mut offsets = Vec::with_capacity(len + 1);
+        offsets.push(0u32);
+        let mut bytes = Vec::with_capacity(total_bytes);
+
+        for (row, item) in vals.iter().enumerate() {
+            if (row & CANCEL_CHECK_MASK) == 0 {
+                check_cancel(ctx, pool, before)?;
+            }
+            for &b in item {
+                bytes.extend_from_slice(&[
+                    HEX_LOWER[(b >> 4) as usize],
+                    HEX_LOWER[(b & 0x0f) as usize],
+                ]);
+            }
+            offsets.push(bytes.len() as u32);
+        }
+
+        let utf8 = Utf8Data::try_new(offsets, bytes)?;
+        return Ok(Column::Flat(FlatColumn::try_new(
+            FlatData::Utf8(utf8),
+            None,
+        )?));
+    }
+
+    let mut valid_count = 0usize;
+    for row in 0..len {
+        if (row & CANCEL_CHECK_MASK) == 0 {
+            check_cancel(ctx, pool, before)?;
+        }
+        if is_active(active, row) && val_nulls.is_none_or(|bm| bm.get(row)) {
+            valid_count += 1;
+        }
+    }
+
+    let total_bytes = valid_count
+        .checked_mul(hex_width)
+        .ok_or(QueryError::TooLarge)?;
+    let _ = u32::try_from(total_bytes).map_err(|_| ColumnError::Overflow {
+        reason: "encode byte length exceeds u32::MAX",
+    })?;
+    let need_nulls = valid_count < len;
+    let est = (len + 1)
+        .checked_mul(size_of::<u32>())
+        .and_then(|o| o.checked_add(total_bytes))
+        .and_then(|o| o.checked_add(if need_nulls { bitmap_mem_bytes(len) } else { 0 }))
+        .ok_or(QueryError::TooLarge)?;
+    try_reserve(pool, est)?;
+
+    let mut offsets = Vec::with_capacity(len + 1);
+    offsets.push(0u32);
+    let mut bytes = Vec::with_capacity(total_bytes);
+    let mut out_nulls = need_nulls.then(|| Bitmap::new_zeroed(len));
+
+    for (row, item) in vals.iter().enumerate() {
+        if (row & CANCEL_CHECK_MASK) == 0 {
+            check_cancel(ctx, pool, before)?;
+        }
+        if is_active(active, row) && val_nulls.is_none_or(|bm| bm.get(row)) {
+            for &b in item {
+                bytes.extend_from_slice(&[
+                    HEX_LOWER[(b >> 4) as usize],
+                    HEX_LOWER[(b & 0x0f) as usize],
+                ]);
+            }
+            if let Some(bm) = out_nulls.as_mut() {
+                let _ = bm.set(row, true);
+            }
+        }
+        offsets.push(bytes.len() as u32);
+    }
+
+    let utf8 = Utf8Data::try_new(offsets, bytes)?;
+    Ok(Column::Flat(FlatColumn::try_new(
+        FlatData::Utf8(utf8),
+        out_nulls,
+    )?))
+}
+
 fn read_encode_bytes(col: &Column, row: usize) -> Result<Option<&[u8]>, QueryError> {
     match col.data_type() {
         DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16 => {
@@ -1706,6 +1807,35 @@ fn eval_encode(
         || active.is_some_and(Bitmap::all_zeros)
     {
         return Ok(null_const(DataType::Utf8, len));
+    }
+
+    if let Column::Const {
+        value: ScalarValue::Utf8(enc),
+        ..
+    } = enc_col
+        && let Column::Flat(fc) = val_col
+    {
+        match fc.data() {
+            FlatData::FixedBytes16(vals) if vals.len() == len => {
+                check_cancel(ctx, pool, before)?;
+                if !enc.eq_ignore_ascii_case("hex") {
+                    return Err(QueryError::failed(
+                        "unsupported encoding; only 'hex' is supported",
+                    ));
+                }
+                return encode_hex_fixed(vals, fc.nulls(), len, active, ctx, pool, before);
+            }
+            FlatData::FixedBytes8(vals) if vals.len() == len => {
+                check_cancel(ctx, pool, before)?;
+                if !enc.eq_ignore_ascii_case("hex") {
+                    return Err(QueryError::failed(
+                        "unsupported encoding; only 'hex' is supported",
+                    ));
+                }
+                return encode_hex_fixed(vals, fc.nulls(), len, active, ctx, pool, before);
+            }
+            _ => {}
+        }
     }
 
     let mut total_bytes = 0usize;
@@ -2830,5 +2960,308 @@ mod tests {
             .unwrap();
             assert!((0..3).all(|r| like_res.is_null(r)));
         }
+    }
+
+    fn fixed16_col(vals: &[Option<[u8; 16]>]) -> Column {
+        let mut raw = Vec::with_capacity(vals.len());
+        let mut has_null = false;
+        let mut nulls = Bitmap::new_zeroed(vals.len());
+        for (i, v) in vals.iter().enumerate() {
+            match v {
+                Some(b) => {
+                    raw.push(*b);
+                    let _ = nulls.set(i, true);
+                }
+                None => {
+                    raw.push([0u8; 16]);
+                    has_null = true;
+                }
+            }
+        }
+        Column::Flat(
+            FlatColumn::try_new(FlatData::FixedBytes16(raw), has_null.then_some(nulls)).unwrap(),
+        )
+    }
+
+    fn fixed8_col(vals: &[Option<[u8; 8]>]) -> Column {
+        let mut raw = Vec::with_capacity(vals.len());
+        let mut has_null = false;
+        let mut nulls = Bitmap::new_zeroed(vals.len());
+        for (i, v) in vals.iter().enumerate() {
+            match v {
+                Some(b) => {
+                    raw.push(*b);
+                    let _ = nulls.set(i, true);
+                }
+                None => {
+                    raw.push([0u8; 8]);
+                    has_null = true;
+                }
+            }
+        }
+        Column::Flat(
+            FlatColumn::try_new(FlatData::FixedBytes8(raw), has_null.then_some(nulls)).unwrap(),
+        )
+    }
+
+    #[test]
+    fn eval_encode_hex_fast_path_fixed16_and_fixed8_dense() {
+        let id16_a = [
+            0x00, 0x01, 0x0a, 0x0f, 0x10, 0x9a, 0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9b,
+            0xcd, 0xef,
+        ];
+        let id16_b = [
+            0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22,
+            0x11, 0x00,
+        ];
+        let col16 = fixed16_col(&[Some(id16_a), Some(id16_b)]);
+
+        let scope16 = GlobalPool::standalone(4096);
+        let mut res16 = scope16.register("encode16", false);
+        res16.try_grow(16).unwrap();
+        let before16 = res16.size();
+
+        let out16 = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16, const_str("HEX", 2)],
+            2,
+            None,
+            &ctx(),
+            Some(&mut res16),
+        )
+        .unwrap();
+        assert_eq!(
+            str_vec(&out16),
+            vec![
+                Some("00010a0f109abcdef0123456789bcdef".to_owned()),
+                Some("ffeeddccbbaa99887766554433221100".to_owned()),
+            ]
+        );
+        match &out16 {
+            Column::Flat(fc) => assert!(fc.nulls().is_none()),
+            other => panic!("expected Flat column, got {other:?}"),
+        }
+        assert_eq!(res16.size(), before16 + out16.memory_bytes());
+
+        let id8_a = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef];
+        let id8_b = [0xde, 0xad, 0xbe, 0xef, 0x00, 0x00, 0x00, 0xff];
+        let col8 = fixed8_col(&[Some(id8_a), Some(id8_b)]);
+
+        let scope8 = GlobalPool::standalone(4096);
+        let mut res8 = scope8.register("encode8", false);
+        res8.try_grow(24).unwrap();
+        let before8 = res8.size();
+
+        let out8 = eval_string_fn(
+            ScalarFn::Encode,
+            &[col8, const_str("hex", 2)],
+            2,
+            None,
+            &ctx(),
+            Some(&mut res8),
+        )
+        .unwrap();
+        assert_eq!(
+            str_vec(&out8),
+            vec![
+                Some("0123456789abcdef".to_owned()),
+                Some("deadbeef000000ff".to_owned()),
+            ]
+        );
+        match &out8 {
+            Column::Flat(fc) => assert!(fc.nulls().is_none()),
+            other => panic!("expected Flat column, got {other:?}"),
+        }
+        assert_eq!(res8.size(), before8 + out8.memory_bytes());
+    }
+
+    #[test]
+    fn eval_encode_hex_fast_path_masked_and_nullable() {
+        let id16_a = [0x11u8; 16];
+        let id16_b = [0x22u8; 16];
+        let id16_c = [0x33u8; 16];
+        let col16 = fixed16_col(&[Some(id16_a), None, Some(id16_b), Some(id16_c)]);
+        let active16 = Bitmap::from_bools(&[true, true, false, true]);
+
+        let out16 = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16, const_str("hex", 4)],
+            4,
+            Some(&active16),
+            &ctx(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            str_vec(&out16),
+            vec![Some("11".repeat(16)), None, None, Some("33".repeat(16))]
+        );
+        match &out16 {
+            Column::Flat(fc) => {
+                let nulls = fc.nulls().expect("nullable/masked output must have nulls");
+                assert!(nulls.get(0));
+                assert!(!nulls.get(1));
+                assert!(!nulls.get(2));
+                assert!(nulls.get(3));
+            }
+            other => panic!("expected Flat column, got {other:?}"),
+        }
+
+        let id8_a = [0xaau8; 8];
+        let id8_b = [0xbbu8; 8];
+        let col8 = fixed8_col(&[Some(id8_a), None, Some(id8_b)]);
+        let active8 = Bitmap::from_bools(&[false, true, true]);
+
+        let out8 = eval_string_fn(
+            ScalarFn::Encode,
+            &[col8, const_str("HEX", 3)],
+            3,
+            Some(&active8),
+            &ctx(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            str_vec(&out8),
+            vec![None, None, Some("bbbbbbbbbbbbbbbb".to_owned())]
+        );
+
+        // All-ones active on non-null FixedBytes16/FixedBytes8 yields nulls().is_none()
+        let dense16 = fixed16_col(&[Some(id16_a), Some(id16_b)]);
+        let all_ones = Bitmap::new_ones(2);
+        let out_all_valid = eval_string_fn(
+            ScalarFn::Encode,
+            &[dense16, const_str("hex", 2)],
+            2,
+            Some(&all_ones),
+            &ctx(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            str_vec(&out_all_valid),
+            vec![Some("11".repeat(16)), Some("22".repeat(16))]
+        );
+        match &out_all_valid {
+            Column::Flat(fc) => assert!(fc.nulls().is_none()),
+            other => panic!("expected Flat column, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn eval_encode_hex_fast_path_invalid_encoding_and_all_zeros_active() {
+        let col16 = fixed16_col(&[Some([0x12u8; 16]), Some([0x34u8; 16])]);
+        let has_active = Bitmap::from_bools(&[false, true]);
+        let err = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16.clone(), const_str("base64", 2)],
+            2,
+            Some(&has_active),
+            &ctx(),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QueryError::Failed(ref msg) if msg == "unsupported encoding; only 'hex' is supported")
+        );
+
+        // Cancellation takes precedence over unsupported encoding error
+        let cancelled = EvalContext::new(0, CancelToken::new());
+        cancelled.cancel.cancel();
+        let cancel_err = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16.clone(), const_str("base64", 2)],
+            2,
+            Some(&has_active),
+            &cancelled,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(cancel_err, QueryError::Cancelled));
+
+        // All-zeros active returns null_const without error even for invalid encoding
+        let all_zeros = Bitmap::new_zeroed(2);
+        let out = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16, const_str("base64", 2)],
+            2,
+            Some(&all_zeros),
+            &ctx(),
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            out,
+            Column::Const {
+                value: ScalarValue::Null(DataType::Utf8),
+                len: 2,
+            }
+        ));
+    }
+
+    #[test]
+    fn eval_encode_hex_fast_path_cancel_and_tight_pool() {
+        let col16 = fixed16_col(&[Some([0x55u8; 16]), Some([0x66u8; 16])]);
+        let cancelled = EvalContext::new(0, CancelToken::new());
+        cancelled.cancel.cancel();
+
+        let err_dense = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16.clone(), const_str("hex", 2)],
+            2,
+            None,
+            &cancelled,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err_dense, QueryError::Cancelled));
+
+        let all_ones = Bitmap::new_ones(2);
+        let err_masked = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16.clone(), const_str("hex", 2)],
+            2,
+            Some(&all_ones),
+            &cancelled,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err_masked, QueryError::Cancelled));
+
+        // Tight pool: 16 bytes pre-used, output needs (2 + 1) * 4 + 2 * 32 = 76 bytes.
+        // Cap = 16 + 75 = 91 -> MemoryLimit (QueryError::TooLarge) and rolled back to before.
+        let before = 16;
+        let needed = (2 + 1) * 4 + 2 * 32;
+        let scope_fail = GlobalPool::standalone(before + needed - 1);
+        let mut res_fail = scope_fail.register("tight_fail", false);
+        res_fail.try_grow(before).unwrap();
+
+        let err_oom = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16.clone(), const_str("hex", 2)],
+            2,
+            None,
+            &ctx(),
+            Some(&mut res_fail),
+        )
+        .unwrap_err();
+        assert!(matches!(err_oom, QueryError::TooLarge));
+        assert_eq!(res_fail.size(), before);
+
+        // Exact pool with all-ones active succeeds because no nulls Bitmap is reserved.
+        let scope_exact = GlobalPool::standalone(before + needed);
+        let mut res_exact = scope_exact.register("tight_exact", false);
+        res_exact.try_grow(before).unwrap();
+
+        let out = eval_string_fn(
+            ScalarFn::Encode,
+            &[col16, const_str("hex", 2)],
+            2,
+            Some(&all_ones),
+            &ctx(),
+            Some(&mut res_exact),
+        )
+        .unwrap();
+        assert_eq!(res_exact.size(), before + out.memory_bytes());
     }
 }
