@@ -99,7 +99,11 @@ docker logs cetra 2>&1 | grep 'setup required'
 The image (`linux/amd64`, `linux/arm64`) is distroless: no shell, the binary at
 `/usr/local/bin/cetra`, running as uid/gid 65532, data in the volume at `/data`. Its health check
 runs `cetra health`, which asks `/readyz`. Tags: `0.1.0` (exact), `0.1` (latest patch of 0.1) and
-`latest`; pin an exact version in production. For more than a quick try, use
+`latest`; pin an exact version in production.
+Each commit on `main` also gets an image tagged `sha-<commit>` (the full 40-character commit
+hash). These are unreleased builds for testing a fix before it ships, not for production, and
+they are kept. A `sha-<commit>-debug` tag of the same commit is a debug build that accepts test
+licence keys whose signing key is public: never run it with real data. For more than a quick try, use
 [Docker Compose](/docs/self-hosting/docker-compose/).
 
 ## Verify a download

@@ -99,6 +99,7 @@ jobs:
       - run: just install-smoke
       - run: just image cetra:dev
       - run: just image-smoke cetra:dev
+      - run: just license-smoke cetra:dev refused
       - run: just compose-smoke cetra:dev
       - run: just compose-smoke cetra:dev s3
       - run: just helm-check

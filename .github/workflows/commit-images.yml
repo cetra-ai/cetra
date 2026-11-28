@@ -1,0 +1,185 @@
+name: Commit images
+
+# Container images of unreleased commits (D-N-39), so the control plane (cetra-control, track Q)
+# pulls the cell image instead of building it from source. Each push to main, and a manual run for
+# any commit (`ref`: a commit SHA, branch or tag), publishes two linux/amd64 tags:
+#
+#   ghcr.io/cetra-ai/cetra:sha-<40-hex commit>          the release build, as release.yml builds it
+#   ghcr.io/cetra-ai/cetra:sha-<40-hex commit>-debug    a debug build, which trusts the public dev-1
+#                                                       key (D-P-6): test stacks only, never a cell
+#
+# Both are built from `just dist` archives with deploy/docker/Dockerfile, the release image's
+# build path (D-N-3): distroless, uid/gid 65532, no /backups (a host bind mount provides it), the
+# same ports. A tag is written once: a run for a commit whose tag already exists pushes nothing and
+# reports the existing digest. Pull by digest; the job summary prints tag@digest.
+#
+# Retention: `sha-*` tags are kept; nothing prunes them (D-N-39). Version tags (`<version>`,
+# `<major>.<minor>`, `latest`) come only from release.yml.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit SHA, branch or tag to build
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: commit-images-${{ inputs.ref || github.sha }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: build (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: release
+            dev_key: refused
+          - profile: debug
+            dev_key: trusted
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 90
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      PROFILE: ${{ matrix.profile }}
+      DEV_KEY: ${{ matrix.dev_key }}
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - id: commit
+        name: Read the commit
+        run: echo "commit=$(git rev-parse --verify 'HEAD^{commit}')" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/rust # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+        with:
+          cache: "false"
+      # Not ./.github/actions/js: a release build uses no cache.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: ./.github/actions/packaging # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
+      - run: just dist "$TARGET" "$PROFILE"
+      - run: just binary-smoke target/dist/image/linux-amd64/rootfs/usr/local/bin/cetra
+      - run: just image cetra:dev
+      - run: just image-smoke cetra:dev
+      # The profile is checked by what the binary trusts, so a debug build cannot pass as a
+      # release one or the other way round.
+      - run: just license-smoke cetra:dev "$DEV_KEY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.profile }}
+          path: target/dist/cetra-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+      - run: just assert-clean
+
+  publish:
+    needs: build
+    name: publish (${{ matrix.profile }})
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [release, debug]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    timeout-minutes: 20
+    env:
+      PROFILE: ${{ matrix.profile }}
+      COMMIT: ${{ needs.build.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.build.outputs.commit }}
+          persist-credentials: false
+      - uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        with:
+          tool: just@1.59.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.profile }}
+          path: target/dist
+      - id: names
+        name: Image tag
+        run: |
+          set -euo pipefail
+          tag="$(just commit-image-tag "ghcr.io/$GITHUB_REPOSITORY_OWNER/cetra" "$PROFILE")"
+          if [[ "$tag" != *":sha-$COMMIT"* ]]; then
+            echo "the tag $tag is not of commit $COMMIT" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Stage the image context from the archive
+        run: |
+          set -euo pipefail
+          archives=(target/dist/cetra-*.tar.gz)
+          if [[ ${#archives[@]} -ne 1 ]]; then
+            echo "expected one archive, found: ${archives[*]}" >&2
+            exit 1
+          fi
+          just image-context "${archives[0]}" amd64
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: existing
+        name: Look for an existing tag
+        env:
+          TAG: ${{ steps.names.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if digest="$(docker buildx imagetools inspect "$TAG" --format '{{ json .Manifest }}' 2>/dev/null |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])')"; then
+            echo "$TAG already exists ($digest); not pushing it again"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+      - id: image
+        if: steps.existing.outputs.digest == ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.names.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.build.outputs.commit }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          sbom: true
+          provenance: mode=max
+      - name: Write the digest to the summary
+        env:
+          TAG: ${{ steps.names.outputs.tag }}
+          DIGEST: ${{ steps.image.outputs.digest || steps.existing.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "no digest for $TAG" >&2
+            exit 1
+          fi
+          {
+            echo "### $PROFILE image of $COMMIT"
+            echo
+            echo "\`$TAG@$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "$TAG@$DIGEST"
