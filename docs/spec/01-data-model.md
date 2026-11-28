@@ -37,7 +37,7 @@ A single closed enum, `span_kind`, stored as a dictionary-encoded string.
 
 One row per OTel span, after normalization. Columns marked **P** are the "light" projection read by list views; heavy columns are only read when a span/trace is opened or searched.
 
-Type notation in this document: "Utf8 (dict)" means a `Utf8` column in `cetra-column` (in memory it may use `Flat` or `Dict` encoding) that is **dictionary-encoded in Parquet** (low cardinality; D62, D-QE-2). The Rust structs, `cetra-column` schemas (`cetra_core::schema`), and `Span`/`Score` → `Batch` conversions live in `cetra-core` (D60, D-QE-2); `cetra-core` and `cetra-otel` have no Arrow dependency. In memory all integers use `I64`; the Parquet writer in `cetra-storage` still encodes `spans.schema_version` as `UInt16` and `traces.partial_count` as `Int32` on disk.
+Type notation in this document: "Utf8 (dict)" means a `Utf8` column in `statam-column` (in memory it may use `Flat` or `Dict` encoding) that is **dictionary-encoded in Parquet** (low cardinality; D62, D-QE-2). The Rust structs, `statam-column` schemas (`cetra_core::schema`), and `Span`/`Score` → `Batch` conversions live in `cetra-core` (D60, D-QE-2); `cetra-core` and `cetra-otel` have no Arrow dependency. In memory all integers use `I64`; the Parquet writer in `cetra-storage` still encodes `spans.schema_version` as `UInt16` and `traces.partial_count` as `Int32` on disk.
 
 | Column | Type | P | Notes |
 |---|---|---|---|
@@ -90,8 +90,8 @@ Type notation in this document: "Utf8 (dict)" means a `Utf8` column in `cetra-co
 | `resource_attributes` | MapUtf8 | | Minus `service.name`. |
 | `scope_name` | Utf8 (dict), nullable | | Instrumentation scope. |
 | `scope_version` | Utf8 (dict), nullable | | |
-| `events` | Events | | Typed `cetra-column::Events` (Parquet `List(Struct{time: Timestamp, name: Utf8, attributes: Utf8 JSON})`, D-QE-11). Exceptions etc. GenAI message events are consumed. |
-| `links` | Links | | Typed `cetra-column::Links` (Parquet `List(Struct{trace_id, span_id, attributes JSON})`, D-QE-11). |
+| `events` | Events | | Typed `statam-column::Events` (Parquet `List(Struct{time: Timestamp, name: Utf8, attributes: Utf8 JSON})`, D-QE-11). Exceptions etc. GenAI message events are consumed. |
+| `links` | Links | | Typed `statam-column::Links` (Parquet `List(Struct{trace_id, span_id, attributes JSON})`, D-QE-11). |
 | `media_refs` | List(Utf8) | | SHA-256 hex of extracted blobs; used by media GC. |
 | `truncated` | List(Utf8) | | Names of attributes truncated at ingest. |
 | `conventions` | List(Utf8 dict) | | Detected conventions (`genai`, `openinference`, `openllmetry`, `vercel`, `cetra`, …). Debug aid. |
