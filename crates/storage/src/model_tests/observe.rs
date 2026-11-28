@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use cetra_column::{Batch, Column, ScalarValue};
+use statam_column::{Batch, Column, ScalarValue};
 
 use super::model::{ExpectedScore, ExpectedTrace};
 use super::ops::{SESSIONS, TRACES};

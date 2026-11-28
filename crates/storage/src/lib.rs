@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cetra_column::Batch;
 use cetra_core::ids::ProjectId;
 use chrono::NaiveDate;
 use sha2::{Digest, Sha256};
+use statam_column::Batch;
 use uuid::Uuid;
 
 use crate::catalog::{Committer, Registered};
@@ -634,7 +634,7 @@ impl Storage {
         // Compaction gets a memory pool of its own, independent of the query runtime's.
         let compactor = {
             let memory = usize::try_from(config.compaction.max_memory.0).unwrap_or(usize::MAX);
-            let compaction_pool = cetra_column::GlobalPool::new(memory);
+            let compaction_pool = statam_column::GlobalPool::new(memory);
             Arc::new(compaction::job::Compactor::new(
                 Arc::clone(&committer),
                 Arc::clone(&objects),
@@ -1824,7 +1824,7 @@ fn project_of(batch: &Batch) -> Result<ProjectId, WalError> {
             reason: "batch is missing project_id",
         });
     };
-    if column.data_type() != cetra_column::DataType::Utf8 {
+    if column.data_type() != statam_column::DataType::Utf8 {
         return Err(WalError::InvalidPayload {
             reason: "project_id has an unexpected type",
         });
@@ -1834,14 +1834,14 @@ fn project_of(batch: &Batch) -> Result<ProjectId, WalError> {
             reason: "project_id is null",
         });
     }
-    if let cetra_column::Column::Const { value, .. } = column {
+    if let statam_column::Column::Const { value, .. } = column {
         return match value {
-            cetra_column::ScalarValue::Utf8(first) => {
+            statam_column::ScalarValue::Utf8(first) => {
                 first.parse().map_err(|_| WalError::InvalidPayload {
                     reason: "invalid project id",
                 })
             }
-            cetra_column::ScalarValue::Null(_) => Err(WalError::InvalidPayload {
+            statam_column::ScalarValue::Null(_) => Err(WalError::InvalidPayload {
                 reason: "project_id is null",
             }),
             _ => Err(WalError::InvalidPayload {
@@ -1869,17 +1869,17 @@ fn project_of(batch: &Batch) -> Result<ProjectId, WalError> {
         Ok(())
     };
     match batch.selection() {
-        cetra_column::Selection::All => {
+        statam_column::Selection::All => {
             for row in 0..batch.raw_len() {
                 check_row(row)?;
             }
         }
-        cetra_column::Selection::Mask(mask) => {
+        statam_column::Selection::Mask(mask) => {
             for row in mask.iter_ones() {
                 check_row(row)?;
             }
         }
-        cetra_column::Selection::Indices(indices) => {
+        statam_column::Selection::Indices(indices) => {
             for &row in indices {
                 check_row(row as usize)?;
             }
@@ -1895,24 +1895,24 @@ fn project_of(batch: &Batch) -> Result<ProjectId, WalError> {
     })
 }
 
-fn read_utf8(col: &cetra_column::Column, row: usize) -> Option<&str> {
+fn read_utf8(col: &statam_column::Column, row: usize) -> Option<&str> {
     match col {
-        cetra_column::Column::Flat(flat) => {
+        statam_column::Column::Flat(flat) => {
             if flat.is_null(row) {
                 return None;
             }
             match flat.data() {
-                cetra_column::FlatData::Utf8(u) => u.get(row),
+                statam_column::FlatData::Utf8(u) => u.get(row),
                 _ => None,
             }
         }
-        cetra_column::Column::Const { value, len } => {
+        statam_column::Column::Const { value, len } => {
             (row < *len).then_some(value).and_then(|v| match v {
-                cetra_column::ScalarValue::Utf8(s) => Some(s.as_str()),
+                statam_column::ScalarValue::Utf8(s) => Some(s.as_str()),
                 _ => None,
             })
         }
-        cetra_column::Column::Dict(dict) => {
+        statam_column::Column::Dict(dict) => {
             if dict.is_null(row) {
                 return None;
             }
@@ -1921,11 +1921,11 @@ fn read_utf8(col: &cetra_column::Column, row: usize) -> Option<&str> {
                 return None;
             }
             match dict.values().data() {
-                cetra_column::FlatData::Utf8(u) => u.get(code),
+                statam_column::FlatData::Utf8(u) => u.get(code),
                 _ => None,
             }
         }
-        cetra_column::Column::Rle(rle) => {
+        statam_column::Column::Rle(rle) => {
             if row >= rle.len() {
                 return None;
             }
@@ -1934,7 +1934,7 @@ fn read_utf8(col: &cetra_column::Column, row: usize) -> Option<&str> {
                 return None;
             }
             match rle.values().data() {
-                cetra_column::FlatData::Utf8(u) => u.get(run),
+                statam_column::FlatData::Utf8(u) => u.get(run),
                 _ => None,
             }
         }
@@ -1986,7 +1986,7 @@ fn validate_batch(table: Table, project: &ProjectId, batch: &Batch) -> Result<()
             reason: "batch schema does not match the table",
         });
     };
-    if column.data_type() != cetra_column::DataType::Utf8 {
+    if column.data_type() != statam_column::DataType::Utf8 {
         return Err(AppendError::InvalidBatch {
             reason: "batch schema does not match the table",
         });
@@ -2001,17 +2001,17 @@ fn validate_batch(table: Table, project: &ProjectId, batch: &Batch) -> Result<()
         }
     };
     match batch.selection() {
-        cetra_column::Selection::All => {
+        statam_column::Selection::All => {
             for row in 0..batch.raw_len() {
                 check_row(row)?;
             }
         }
-        cetra_column::Selection::Mask(mask) => {
+        statam_column::Selection::Mask(mask) => {
             for row in mask.iter_ones() {
                 check_row(row)?;
             }
         }
-        cetra_column::Selection::Indices(indices) => {
+        statam_column::Selection::Indices(indices) => {
             for &row in indices {
                 check_row(row as usize)?;
             }
@@ -2104,7 +2104,6 @@ mod tests {
     use std::time::Duration;
 
     use bytesize::ByteSize;
-    use cetra_column::{Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
     use cetra_core::enums::ScoreSource;
     use cetra_core::ids::{ProjectId, TraceId};
     use cetra_core::schema::{spans, spans_schema};
@@ -2112,6 +2111,7 @@ mod tests {
     use object_store::ObjectStoreExt;
     use sqlx::sqlite::SqliteConnectOptions;
     use sqlx::{ConnectOptions, Connection};
+    use statam_column::{Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     use super::*;
     use crate::catalog::FileTable;
@@ -2639,7 +2639,7 @@ mod tests {
             let col = batch.columns()[idx].as_ref();
             for phys in active_rows(batch) {
                 match col.get_scalar(phys).unwrap() {
-                    cetra_column::ScalarValue::FixedBytes8(bytes) => {
+                    statam_column::ScalarValue::FixedBytes8(bytes) => {
                         ids.push(bytes.to_vec());
                     }
                     other => panic!("unexpected span_id encoding: {other:?}"),
@@ -4633,7 +4633,7 @@ mod tests {
 
     #[test]
     fn project_of_and_replay_batch_handle_all_four_encodings_and_selection() {
-        use cetra_column::{
+        use statam_column::{
             Batch, Column, DictColumn, FlatColumn, FlatData, RleColumn, ScalarValue, Selection,
             Utf8Data,
         };

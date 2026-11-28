@@ -1,11 +1,11 @@
-//! Fuzz entry point for `cetra-statam` `.statam`, `.stpk`, and paired/low-level decoders.
+//! Fuzz entry point for `statam` `.statam`, `.stpk`, and paired/low-level decoders.
 //! Must never panic, unwrap, or OOM on arbitrary untrusted bytes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, DataType};
+use statam_column::{Bitmap, DataType};
 
 use crate::codec::dict::FileDict;
 use crate::codec::{
@@ -37,7 +37,7 @@ use crate::simd::trigram::{TrigramBloom, ascii_lowercase_into, extract_trigram_h
 const MAX_FUZZ_PACK_CHUNKS_TO_READ: usize = 32;
 const MAX_FUZZ_PACK_FRAMES_TO_READ: usize = 4;
 
-/// Exercises all untrusted `cetra-statam` parsing, scanning, search, GDPR rewrite,
+/// Exercises all untrusted `statam` parsing, scanning, search, GDPR rewrite,
 /// and low-level decoder paths on arbitrary bytes `data`.
 pub fn fuzz_statam_file(data: &[u8]) {
     // 1. Low-level decoders directly.
@@ -484,7 +484,7 @@ fn run_utf8_queries(reader: &StatamReader, col_name: &str) {
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
-    use cetra_column::{
+    use statam_column::{
         Batch, BinaryData, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, Column, DataType,
         DictColumn, EventsData, Field, FlatColumn, FlatData, Interval, LinksData, MapData,
         RleColumn, ScalarValue, Schema, Selection, Utf8Data,

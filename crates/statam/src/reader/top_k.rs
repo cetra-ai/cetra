@@ -8,7 +8,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, CancelToken, Column, DataType, FlatData, Reservation, ScalarValue, Schema,
     Selection,
 };
@@ -1678,7 +1678,7 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         Batch, Bitmap, CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool,
         ScalarValue, Schema, Selection, Utf8Data,
     };
@@ -1989,7 +1989,7 @@ mod tests {
 
     #[test]
     fn top_k_f64_neg_zero_asc_and_shredded_map_projections() {
-        use cetra_column::MapData;
+        use statam_column::MapData;
 
         let schema = Schema::try_new_arc(vec![
             Field::new("score", DataType::F64, false),
@@ -2353,7 +2353,7 @@ mod tests {
 
     #[test]
     fn sorted_multi_rg_filtered_top_k_prunes_dominated_rgs_on_direct_s3() {
-        use cetra_column::BinaryData;
+        use statam_column::BinaryData;
 
         use crate::format::BLOCK_FRAME_HEADER_LEN;
         use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
@@ -2507,7 +2507,7 @@ mod tests {
 
     #[test]
     fn overlapping_multi_rg_top_k_coalesces_phase1_regardless_of_remote_hint() {
-        use cetra_column::BinaryData;
+        use statam_column::BinaryData;
 
         use crate::format::BLOCK_FRAME_HEADER_LEN;
         use crate::io::RangeReader;

@@ -11,8 +11,8 @@ use arrow::array::{
 };
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use cetra_column::{Batch, Column, FlatData, Selection};
-use cetra_statam::{
+use statam_column::{Batch, Column, FlatData, Selection};
+use statam::{
     ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
     PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest,
     SimulatedS3Config, SliceReader, StatamError, StatamReader, StatamWriter, SubstringQuery,
@@ -1769,7 +1769,7 @@ pub fn run_statam_query(
                 "span_kind",
                 ZonePred::Eq(ZoneValue::Bytes(b"llm".to_vec())),
             )],
-            top_k: Some(cetra_statam::TopKSpec::desc(6, 50)),
+            top_k: Some(statam::TopKSpec::desc(6, 50)),
             ..ScanRequest::default()
         },
         (TableKindBench::Spans, "map_key_lookup") => ScanRequest {
@@ -1845,7 +1845,7 @@ pub fn run_statam_query(
 enum I64ColView<'a> {
     Const(Option<i64>),
     FlatNonNull(&'a [i64]),
-    FlatNull(&'a [i64], &'a cetra_column::Bitmap),
+    FlatNull(&'a [i64], &'a statam_column::Bitmap),
     Other(&'a Column),
 }
 
@@ -1853,8 +1853,8 @@ impl<'a> I64ColView<'a> {
     fn from_col(col: &'a Column) -> Self {
         match col {
             Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::I64(v) => Self::Const(Some(*v)),
-                cetra_column::ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
+                statam_column::ScalarValue::I64(v) => Self::Const(Some(*v)),
+                statam_column::ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
                 _ => Self::Const(None),
             },
             Column::Flat(f) => {
@@ -1891,7 +1891,7 @@ impl<'a> I64ColView<'a> {
 enum F64ColView<'a> {
     Const(f64),
     FlatNonNull(&'a [f64]),
-    FlatNull(&'a [f64], &'a cetra_column::Bitmap),
+    FlatNull(&'a [f64], &'a statam_column::Bitmap),
     Other(&'a Column),
 }
 
@@ -1899,7 +1899,7 @@ impl<'a> F64ColView<'a> {
     fn from_col(col: &'a Column) -> Self {
         match col {
             Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::F64(v) if !v.is_nan() => Self::Const(*v),
+                statam_column::ScalarValue::F64(v) if !v.is_nan() => Self::Const(*v),
                 _ => Self::Const(0.0),
             },
             Column::Flat(f) => {
@@ -1991,7 +1991,7 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
         }
         Column::Const { value, .. } => {
             let model_str = match value {
-                cetra_column::ScalarValue::Utf8(s) => s.as_str(),
+                statam_column::ScalarValue::Utf8(s) => s.as_str(),
                 _ => "unknown",
             };
             let mut local: HashMap<i64, (usize, f64, i64)> = HashMap::new();
@@ -2068,8 +2068,8 @@ fn for_each_active_row<F: FnMut(usize)>(sel: &Selection, raw_len: usize, mut f: 
 fn read_i64_at(col: &Column, row: usize) -> Option<i64> {
     match col {
         Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::I64(v) => Some(*v),
-            cetra_column::ScalarValue::TimestampNs { value, .. } => Some(*value),
+            statam_column::ScalarValue::I64(v) => Some(*v),
+            statam_column::ScalarValue::TimestampNs { value, .. } => Some(*value),
             _ => None,
         },
         Column::Flat(f) => {
@@ -2110,7 +2110,7 @@ fn read_i64_at(col: &Column, row: usize) -> Option<i64> {
 fn read_f64_at(col: &Column, row: usize) -> Option<f64> {
     match col {
         Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::F64(v) => Some(*v),
+            statam_column::ScalarValue::F64(v) => Some(*v),
             _ => None,
         },
         Column::Flat(f) => {
@@ -2148,7 +2148,7 @@ fn read_f64_at(col: &Column, row: usize) -> Option<f64> {
 fn read_str_at<'a>(col: &'a Column, row: usize) -> Option<&'a str> {
     match col {
         Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::Utf8(s) => Some(s.as_str()),
+            statam_column::ScalarValue::Utf8(s) => Some(s.as_str()),
             _ => None,
         },
         Column::Flat(f) => {

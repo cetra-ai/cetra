@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytesize::ByteSize;
-use cetra_column::Batch;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use statam_column::Batch;
 
 use super::super::check::check_full;
 use super::super::harness::{Harness, HarnessOptions, model_config};

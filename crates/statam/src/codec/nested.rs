@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::hash::BuildHasherDefault;
 
-use cetra_column::{
+use statam_column::{
     BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, FlatColumn, FlatData, LinksData,
     MapData, RleColumn, ScalarValue, Utf8Data,
 };
@@ -6519,7 +6519,7 @@ mod tests {
         let bad_utf8 = build_custom_plain_residual(&[0xff, 0xfe], 0, 0, [0, 2], b"hi");
         assert!(matches!(
             decode_shredded_residual_with_count_selected(&bad_utf8, 32, 0, &mask_row7),
-            Err(StatamError::Column(cetra_column::ColumnError::InvalidUtf8))
+            Err(StatamError::Column(statam_column::ColumnError::InvalidUtf8))
         ));
 
         // 2c. Invalid active plain value offsets: vs > ve -> Corrupt.

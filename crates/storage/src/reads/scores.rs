@@ -1,11 +1,10 @@
-//! Native query-engine (`cetra-query` + `cetra-column`) implementations of the
+//! Native query-engine (`cetra-query` + `statam-column`) implementations of the
 //! `scores` read entry points: `score_list`, `latest_scores`, `scores_by_id`,
 //! and `score_name_counts`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{Batch, DataType, Field, ScalarValue, Schema};
 use cetra_core::enums::{ScoreSource, ScoreTargetKind};
 use cetra_core::schema::scores;
 use cetra_query::exec::sort_window::{WindowFunc, WindowSpec, eval_window_group};
@@ -15,6 +14,7 @@ use cetra_query::exec::{
     PushOperator, ScanSource, ScanSpec, SortKey, TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, CastMode, Expr, QueryError, ScalarFn};
+use statam_column::{Batch, DataType, Field, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::columns::{i64_at, internal, require_col, string_at};
@@ -869,8 +869,8 @@ struct ChainedStream {
 impl PartitionStream for ChainedStream {
     fn next_batch(
         &mut self,
-        cancel: &cetra_column::CancelToken,
-        mut res: Option<&mut cetra_column::Reservation>,
+        cancel: &statam_column::CancelToken,
+        mut res: Option<&mut statam_column::Reservation>,
     ) -> Result<Option<Batch>, QueryError> {
         while let Some(front) = self.streams.front_mut() {
             if cancel.is_cancelled() {

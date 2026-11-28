@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{DataType, Field, Schema};
 
 use crate::StatamError;
 
@@ -180,7 +180,7 @@ pub const MAX_HOT_TAIL_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum logical or physical columns per file.
 pub const MAX_COLUMNS: usize = 1_024;
 /// Maximum `DataType::List` nesting depth.
-pub const MAX_NESTING_DEPTH: usize = cetra_column::MAX_NESTING_DEPTH;
+pub const MAX_NESTING_DEPTH: usize = statam_column::MAX_NESTING_DEPTH;
 /// Maximum Row Groups per file.
 pub const MAX_ROW_GROUPS: usize = 262_144;
 /// Maximum Mini-Blocks across all columns in a file.
@@ -226,7 +226,7 @@ pub const MAX_PACK_REFS: usize = 65_535;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TableKind {
-    /// Generic `cetra_column::Schema`.
+    /// Generic `statam_column::Schema`.
     Generic = 0,
     /// OpenTelemetry spans table.
     Spans = 1,
@@ -1772,7 +1772,7 @@ pub struct FileSchemaMeta {
     pub sort_cols: Vec<u16>,
     /// External `.stpk` pack IDs referenced by this file.
     pub pack_ids: Vec<[u8; 16]>,
-    /// Logical `cetra-column` schema.
+    /// Logical `statam-column` schema.
     pub schema: Arc<Schema>,
     /// Locality group for each logical field (same length as `schema.fields()`).
     pub locality_groups: Vec<LocalityGroup>,

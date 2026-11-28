@@ -1,4 +1,4 @@
-//! Zero-Arrow streaming Parquet export writer over `cetra_column::Batch`.
+//! Zero-Arrow streaming Parquet export writer over `statam_column::Batch`.
 //!
 //! Uses `parquet::file::writer::SerializedFileWriter` over a [`Reservation`]-backed
 //! buffer with ZSTD level 1 compression and row-group buffering gated by [`Reservation`].
@@ -9,10 +9,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytes::Bytes;
-use cetra_column::{
-    Batch, Column, DataType, EventItem, EventsData, FlatColumn, FlatData, LinkItem, LinksData,
-    MapData, Reservation, ScalarValue, Schema, ScopedPool, Selection,
-};
 use cetra_core::schema::{event_field, link_field};
 use cetra_query::QueryError;
 use cetra_query::encode::{EXPORT_MAX_CHUNK_BYTES, format_interval};
@@ -27,6 +23,10 @@ use parquet::file::writer::{
     SerializedColumnWriter, SerializedFileWriter, SerializedRowGroupWriter,
 };
 use parquet::schema::types::{Type, TypePtr};
+use statam_column::{
+    Batch, Column, DataType, EventItem, EventsData, FlatColumn, FlatData, LinkItem, LinksData,
+    MapData, Reservation, ScalarValue, Schema, ScopedPool, Selection,
+};
 
 /// Default maximum active rows buffered before flushing a Parquet row group.
 pub(crate) const PARQUET_ROW_GROUP_ROWS: usize = 1_048_576;
@@ -1524,14 +1524,14 @@ mod tests {
     use std::sync::Arc;
 
     use bytes::Bytes;
-    use cetra_column::{
+    use parquet::basic::{Compression, LogicalType, TimeUnit};
+    use parquet::file::reader::{FileReader, SerializedFileReader};
+    use parquet::record::{Field as ParquetField, Row, RowAccessor};
+    use statam_column::{
         Batch, BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, Field, FlatColumn,
         FlatData, GlobalPool, Interval, LinksData, MapData, RleColumn, ScalarValue, Schema,
         ScopedPool, Selection, Utf8Data,
     };
-    use parquet::basic::{Compression, LogicalType, TimeUnit};
-    use parquet::file::reader::{FileReader, SerializedFileReader};
-    use parquet::record::{Field as ParquetField, Row, RowAccessor};
 
     use super::*;
 

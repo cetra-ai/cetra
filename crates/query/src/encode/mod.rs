@@ -1,14 +1,14 @@
-//! Direct `cetra-column` result encoders for SQL console JSON, CSV, and NDJSON.
+//! Direct `statam-column` result encoders for SQL console JSON, CSV, and NDJSON.
 //!
-//! All encoders format values directly from `cetra_column::Batch` and its four
+//! All encoders format values directly from `statam_column::Batch` and its four
 //! [`Column`] encodings (`Flat`, `Const`, `Dict`, `Rle`) while honoring [`Selection`]
 //! vectors without cloning batches.
 
 use std::fmt::{self, Write as _};
 use std::ops::Range;
 
-use cetra_column::{Batch, Column, DataType, Interval, ScalarValue, Schema, Selection};
 use chrono::{DateTime, Datelike, Timelike};
+use statam_column::{Batch, Column, DataType, Interval, ScalarValue, Schema, Selection};
 
 use crate::error::QueryError;
 use crate::eval::{
@@ -771,7 +771,7 @@ pub(crate) fn write_cell_json_to_csv_sink(
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         BinaryData, Bitmap, Column, DataType, DictColumn, EventItem, Field, FlatColumn, FlatData,
         Interval, LinksData, MapData, RleColumn, ScalarValue, Schema, Selection, Utf8Data,
     };

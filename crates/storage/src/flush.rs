@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use cetra_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::ProjectId;
-use cetra_statam::TaskExecutor;
+use statam::TaskExecutor;
+use statam_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
@@ -892,9 +892,9 @@ mod tests {
     use std::path::Path;
     use std::time::{Duration, Instant};
 
-    use cetra_column::{Batch, ScalarValue};
     use cetra_core::ids::ProjectId;
     use chrono::{Datelike, NaiveDate};
+    use statam_column::{Batch, ScalarValue};
 
     use super::dedup_spans;
     use crate::Storage;

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, Column, ColumnError, DataType, EventsData, FlatColumn, FlatData, LinksData,
     MapData, Utf8Data,
 };
@@ -999,8 +999,8 @@ fn map_bytes<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, String>>) -> (u
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::frame::{decode_batch, encode_batch};
-    use cetra_column::{Batch, Column, FlatColumn, FlatData};
+    use statam_column::frame::{decode_batch, encode_batch};
+    use statam_column::{Batch, Column, FlatColumn, FlatData};
 
     use super::*;
     use crate::enums::PayloadFormat;

@@ -127,7 +127,7 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
+    use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     use crate::codec::WriteProfile;
     use crate::format::{PACK_HEADER_LEN, TableKind};

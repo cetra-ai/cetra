@@ -8,26 +8,26 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{
-    Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
-    ScalarValue, Schema, Selection,
-};
 use cetra_core::schema::traces;
 use cetra_query::exec::source::collect_expr_map_projections;
 use cetra_query::exec::{
     ExecContext, IdLookupHint, MapProjection, PartitionStream, ScanSource, ScanSpec,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, ScalarFn, UnaryOp, covered_predicate};
-use cetra_statam::codec::dict::FileDict;
-use cetra_statam::format::BLOCK_FLAG_HAS_NAN;
-use cetra_statam::simd::bloom::BloomIndex;
-use cetra_statam::{
+use chrono::NaiveDate;
+use statam::codec::dict::FileDict;
+use statam::format::BLOCK_FLAG_HAS_NAN;
+use statam::simd::bloom::BloomIndex;
+use statam::{
     BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
     PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
     StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
     statam_bloom_hash, zone_map_may_match,
 };
-use chrono::NaiveDate;
+use statam_column::{
+    Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
+    ScalarValue, Schema, Selection,
+};
 
 use crate::catalog::{FileId, FileMeta, FileTable, PackMeta};
 use crate::deletion::{PendingDeletion, applicable};
@@ -2906,7 +2906,6 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use bytes::Bytes;
-    use cetra_column::{Batch, CancelToken, DataType, GlobalPool, ScalarValue, Schema};
     use cetra_core::ids::ProjectId;
     use cetra_core::schema::{scores, spans, traces};
     use cetra_query::exec::{
@@ -2914,13 +2913,14 @@ pub(crate) mod tests {
         SpillManager, SubstringHint, TimeRangeHint, WorkerPool,
     };
     use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, ScalarFn};
-    use cetra_statam::{
-        ChunkPackBuilder, InMemoryPackResolver, PackWriteOptions, SliceReader, StatamReader,
-    };
     use chrono::NaiveDate;
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+    use statam::{
+        ChunkPackBuilder, InMemoryPackResolver, PackWriteOptions, SliceReader, StatamReader,
+    };
+    use statam_column::{Batch, CancelToken, DataType, GlobalPool, ScalarValue, Schema};
     use uuid::Uuid;
 
     use super::*;
@@ -4167,20 +4167,16 @@ pub(crate) mod tests {
         let schema = FileTable::Spans.column_schema();
 
         // Write a 4-RG Statam file (`row_group_size = 16`, `mini_block_size = 8`, 64 rows -> 4 RGs).
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = statam::WriteOptions::for_table(
+            statam::TableKind::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
-            Cursor::new(Vec::new()),
-            Arc::clone(&schema),
-            opts,
-            None,
-        )
-        .unwrap();
+        let mut writer =
+            statam::StatamWriter::new(Cursor::new(Vec::new()), Arc::clone(&schema), opts, None)
+                .unwrap();
         writer.write_batch(&batch).unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
@@ -4596,20 +4592,16 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = statam::WriteOptions::for_table(
+            statam::TableKind::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
-            Cursor::new(Vec::new()),
-            Arc::clone(&schema),
-            opts,
-            None,
-        )
-        .unwrap();
+        let mut writer =
+            statam::StatamWriter::new(Cursor::new(Vec::new()), Arc::clone(&schema), opts, None)
+                .unwrap();
         writer.write_batch(&batch).unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
@@ -4746,14 +4738,14 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let base_schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_statam::WriteOptions::for_table(
-            cetra_statam::TableKind::Spans,
-            cetra_statam::WriteProfile::L1Compact,
+        let mut opts = statam::WriteOptions::for_table(
+            statam::TableKind::Spans,
+            statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
         opts.row_group_size = 16;
         opts.mini_block_size = 8;
-        let mut writer = cetra_statam::StatamWriter::new(
+        let mut writer = statam::StatamWriter::new(
             Cursor::new(Vec::new()),
             Arc::clone(&base_schema),
             opts,

@@ -1040,8 +1040,8 @@ pub fn catalog_rows(data: &[u8]) {
 pub(crate) mod tests {
     use std::path::Path;
 
-    use cetra_column::Batch;
     use chrono::DateTime;
+    use statam_column::Batch;
 
     use super::*;
     use crate::statam_io::{WrittenFile, write_file_batch};

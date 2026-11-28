@@ -6,9 +6,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cetra_column::{
-    Batch, Bitmap, CancelToken, ColumnError, DataType, Reservation, ScalarValue, Schema, Selection,
-};
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::{scores, scores_schema};
 use cetra_query::exec::sort_window::ExternalSort;
@@ -17,6 +14,9 @@ use cetra_query::exec::{
     run_pipeline,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, UnaryOp, eval_filter};
+use statam_column::{
+    Batch, Bitmap, CancelToken, ColumnError, DataType, Reservation, ScalarValue, Schema, Selection,
+};
 
 use crate::catalog::{FileMeta, FileTable};
 use crate::deletion::{PendingDeletion, ProjectMemSnapshot};
@@ -784,12 +784,12 @@ fn truncate_batch_rows(batch: Batch, take: usize) -> Result<Batch, QueryError> {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{Column, FlatColumn, FlatData, GlobalPool, ScalarValue, Utf8Data};
     use cetra_core::ids::TraceId;
     use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
     use cetra_query::{CastMode, ScalarFn};
     use chrono::NaiveDate;
     use object_store::memory::InMemory;
+    use statam_column::{Column, FlatColumn, FlatData, GlobalPool, ScalarValue, Utf8Data};
 
     use super::*;
     use crate::engine::day_start_ns;

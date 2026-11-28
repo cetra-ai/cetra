@@ -1,11 +1,11 @@
-//! Vectorized expression evaluation over `cetra_column::Batch`.
+//! Vectorized expression evaluation over `statam_column::Batch`.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, BinaryData, Bitmap, Column, ColumnError, DataType, EventItem, EventsData, FlatColumn,
     FlatData, Interval, LinkItem, LinksData, MAX_NESTING_DEPTH, MapData, Reservation, ScalarValue,
     Selection, Utf8Data,
@@ -4576,7 +4576,7 @@ fn retag_timestamp_utc_inner(src: &Column, utc: bool) -> Result<Column, QueryErr
             else {
                 return Err(QueryError::failed("expected flat dict values"));
             };
-            Ok(Column::Dict(cetra_column::DictColumn::try_new(
+            Ok(Column::Dict(statam_column::DictColumn::try_new(
                 new_vals,
                 d.codes().to_vec(),
                 d.nulls().cloned(),
@@ -4588,7 +4588,7 @@ fn retag_timestamp_utc_inner(src: &Column, utc: bool) -> Result<Column, QueryErr
             else {
                 return Err(QueryError::failed("expected flat rle values"));
             };
-            Ok(Column::Rle(cetra_column::RleColumn::try_new(
+            Ok(Column::Rle(statam_column::RleColumn::try_new(
                 new_vals,
                 r.run_ends().to_vec(),
             )?))
@@ -5016,7 +5016,7 @@ pub(crate) fn format_decimal(value: i128, scale: i8) -> String {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{CancelToken, DictColumn, Field, GlobalPool, RleColumn, Schema};
+    use statam_column::{CancelToken, DictColumn, Field, GlobalPool, RleColumn, Schema};
 
     use super::*;
 
@@ -5847,7 +5847,7 @@ mod tests {
     fn wired_dispatch_and_reservation_postconditions() {
         use crate::bind::bind_expr;
         use crate::text::{SQL_LIMITS, TextKind, expect_end, parse_failure, parser, tokenize};
-        use cetra_column::Interval;
+        use statam_column::Interval;
 
         let schema = Schema::try_new_arc(vec![
             Field::new("s", DataType::Utf8, true),

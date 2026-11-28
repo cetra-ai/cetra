@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{Batch, DataType, Field, Reservation, ScalarValue, Schema};
 use cetra_core::enums::{ScoreDataType, ScoreTargetKind, SpanKind, SpanStatus};
 use cetra_core::schema::{scores, spans};
 use cetra_query::exec::hash_agg::execute_hash_agg_streams;
@@ -14,6 +13,7 @@ use cetra_query::exec::{
     PushSink, ScanSource, ScanSpec, TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, Expr, QueryError, UnaryOp};
+use statam_column::{Batch, DataType, Field, Reservation, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::ListScope;

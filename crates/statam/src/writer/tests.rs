@@ -1,4 +1,4 @@
-use cetra_column::{Field, Utf8Data};
+use statam_column::{Field, Utf8Data};
 
 use super::rg_encode::MIN_PARALLEL_RG_ROWS;
 use super::*;
@@ -480,7 +480,7 @@ fn wide_row_file_dict_caps_entries_and_memory_bytes() {
 }
 
 fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
-    use cetra_column::MapData;
+    use statam_column::MapData;
 
     let schema = Schema::try_new_arc(vec![
         Field::new("status", DataType::Utf8, false),
@@ -1632,7 +1632,7 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
 
 #[test]
 fn pass21_non_payload_compressed_rg_sizing() {
-    use cetra_column::{Bitmap, DictColumn, EventsData, LinksData, MapData, RleColumn};
+    use statam_column::{Bitmap, DictColumn, EventsData, LinksData, MapData, RleColumn};
 
     let make_random_ascii = |seed: u64, len: usize| -> String {
         let mut s = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -2494,7 +2494,7 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
             map_vals.push("gold");
             map_offsets.push(map_keys.len() as u32);
         }
-        let map_data = cetra_column::MapData::try_new(
+        let map_data = statam_column::MapData::try_new(
             map_offsets,
             Utf8Data::try_from_slices(map_keys).unwrap(),
             Utf8Data::try_from_slices(map_vals).unwrap(),

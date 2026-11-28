@@ -1,7 +1,7 @@
 //! Queries behind the read endpoints (D92).
 //!
 //! Each function takes a [`QueryContext`] and a request and runs under the
-//! request's timeout. Lists return `cetra_column::Batch` batches in view-column order.
+//! request's timeout. Lists return `statam_column::Batch` batches in view-column order.
 
 mod alerts;
 mod buckets;

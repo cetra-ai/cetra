@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
-use cetra_column::CancelToken;
+use statam_column::CancelToken;
 
 use crate::StatamError;
 use crate::format::{

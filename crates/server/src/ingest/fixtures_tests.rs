@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use bytesize::ByteSize;
-use cetra_column::{Batch, Column, ScalarValue};
 use cetra_core::batch::spans_to_batch;
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::spans_schema;
@@ -23,6 +22,7 @@ use cetra_storage::Storage;
 use cetra_storage::config::{
     AnchorConfig, FlushConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig, WalConfig,
 };
+use statam_column::{Batch, Column, ScalarValue};
 
 use crate::test_support::raw_query;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceResponse;

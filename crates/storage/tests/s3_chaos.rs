@@ -520,7 +520,7 @@ fn project() -> ProjectId {
 }
 
 /// `rows` spans of one trace, each with `payload` bytes of output (copied from `tests/it/s3.rs`).
-fn spans(rows: usize, payload: usize) -> cetra_column::Batch {
+fn spans(rows: usize, payload: usize) -> statam_column::Batch {
     static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let base = NEXT_ID.fetch_add(rows as u64, std::sync::atomic::Ordering::Relaxed);
     let project_id = project();
@@ -621,7 +621,7 @@ async fn span_count(query: &ProjectQuery) -> usize {
         .await
         .unwrap()
         .iter()
-        .map(cetra_column::Batch::num_rows)
+        .map(statam_column::Batch::num_rows)
         .sum()
 }
 

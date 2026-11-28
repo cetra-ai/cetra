@@ -4,7 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cetra_statam::StatamError;
+use statam::StatamError;
 
 /// The error a caught decoder panic becomes.
 pub(crate) fn decoder_panicked() -> StatamError {
@@ -24,7 +24,6 @@ mod tests {
     use std::sync::Arc;
 
     use async_trait::async_trait;
-    use cetra_column::Batch;
     use cetra_core::schema::{scores, spans};
     use futures::stream::BoxStream;
     use object_store::memory::InMemory;
@@ -33,6 +32,7 @@ mod tests {
         CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
         ObjectStoreExt, PutMultipartOptions, PutOptions, PutPayload, PutResult,
     };
+    use statam_column::Batch;
     use uuid::Uuid;
 
     use super::*;

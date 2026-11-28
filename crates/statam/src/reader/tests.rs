@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use cetra_column::{
+use statam_column::{
     BinaryData, EventsData, Field, Interval, LinksData, MapData, RleColumn, Utf8Data,
 };
 
@@ -4096,7 +4096,7 @@ fn m20_m22_empty_file_validation_id_lookup_date_decimal_and_dict_has_nan() {
 
     // 3. m20: eval_dict_pred propagates has_nan so F64 DictColumn containing NaN evaluates accurately.
     let dict_vals = FlatColumn::try_new(FlatData::F64(vec![1.0, f64::NAN, 5.0]), None).unwrap();
-    let dict_col = cetra_column::DictColumn::try_new(dict_vals, vec![0, 1, 2, 1], None).unwrap();
+    let dict_col = statam_column::DictColumn::try_new(dict_vals, vec![0, 1, 2, 1], None).unwrap();
     let bm_eq_nan =
         eval_dict_pred(&dict_col, &ZonePred::Eq(ZoneValue::F64(f64::NAN)), true).unwrap();
     assert_eq!(bm_eq_nan.iter_ones().collect::<Vec<_>>(), vec![1, 3]);
@@ -4520,7 +4520,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
 fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
     use crate::format::{BLOB_MAX_CHUNK_BYTES, Codec};
     use crate::gdpr::{GdprFileInput, gdpr_rewrite_day};
-    use cetra_column::BinaryData;
+    use statam_column::BinaryData;
 
     let schema = Arc::new(
         Schema::try_new(vec![
@@ -4932,7 +4932,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
 
 #[test]
 fn binary_external_payload_wave_bounded_full_scan_splits_1rg_above_256_mib() {
-    use cetra_column::BinaryData;
+    use statam_column::BinaryData;
 
     // 1 RG, 1 MB with 540 rows x 512 KiB compressible binary blobs = 270 MiB (> 256 MiB MAX_BATCH_DECODED_BYTES).
     // Full scan must succeed via wave-bounded Phase-2 execution (<= 128 MiB per wave) without BoundsExceeded!
@@ -5651,7 +5651,7 @@ fn l0_external_payload_is_not_null_filter_and_project_fetches_l0_region() {
 
 #[test]
 fn estimate_column_bytes_is_conservative_for_const_dict_and_rle() {
-    use cetra_column::{DictColumn, RleColumn};
+    use statam_column::{DictColumn, RleColumn};
 
     let big = vec![0xABu8; 1024 * 1024]; // 1 MiB
     let const_col = Column::try_new_const(ScalarValue::Binary(big.clone()), 100).unwrap();
@@ -11047,7 +11047,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
 
 #[test]
 fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
-    use cetra_column::MapData;
+    use statam_column::MapData;
 
     // ── Part A: WideRow `Utf8` (`input_preview`) >= 64 KiB & > 512 rows sets
     //    `BLOCK_FLAG_FSST_SUBCHUNKED` + `Codec::None`, and exercises parallel sub-chunked
@@ -12521,7 +12521,7 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
 
 #[test]
 fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
-    use cetra_column::GlobalPool;
+    use statam_column::GlobalPool;
 
     let schema = make_spans_schema();
     let b0 = make_spans_batch(&schema, 0, 128);

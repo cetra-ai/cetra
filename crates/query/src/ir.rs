@@ -8,9 +8,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cetra_column::{CancelToken, DataType, ScalarValue};
 use regex::Regex;
 use serde_json_path::JsonPath;
+use statam_column::{CancelToken, DataType, ScalarValue};
 
 use crate::error::QueryError;
 use crate::eval::{LiteralSet, f64_canonical_bits};
@@ -281,7 +281,7 @@ impl ScalarFn {
     }
 }
 
-/// Typed expression tree evaluated vectorized over a `cetra_column::Batch`.
+/// Typed expression tree evaluated vectorized over a `statam_column::Batch`.
 ///
 /// Implements manual `fmt::Debug` and `fmt::Display` so `InList { redacted: true }`
 /// never exposes erased user/session IDs in logs or `EXPLAIN` output.

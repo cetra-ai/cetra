@@ -1,7 +1,7 @@
 //! Query memory budgets and process RAM / cgroup detection (spec 03 §6, §10).
 //!
 //! Per-query admission and scoped memory pools live in
-//! `engine::admission::AsyncAdmissionPool` and `cetra_column::ScopedPool`.
+//! `engine::admission::AsyncAdmissionPool` and `statam_column::ScopedPool`.
 
 use crate::config::StorageConfig;
 

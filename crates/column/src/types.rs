@@ -1,4 +1,4 @@
-//! Types and schema module for `cetra-column`.
+//! Types and schema module for `statam-column`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -36,7 +36,7 @@ impl Interval {
     }
 }
 
-/// Concrete data types supported by `cetra-column`.
+/// Concrete data types supported by `statam-column`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DataType {
     /// Untyped SQL `NULL`.

@@ -39,7 +39,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bytesize::ByteSize;
-use cetra_column::Batch;
 use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::SpanKind;
 use cetra_core::ids::{ProjectId, TraceId};
@@ -55,6 +54,7 @@ use common::parquet_stats::{Sizes, active_spans_files, column_sizes};
 use common::payload::{self, Payloads, span_payload_bytes};
 use common::rng::mix;
 use common::s3::S3Env;
+use statam_column::Batch;
 
 const BATCH_SPANS: usize = 1_000;
 const HOUR_NS: i64 = 3_600 * 1_000_000_000;

@@ -6,7 +6,7 @@ use std::fmt::{self, Write as _};
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
-use cetra_column::{Batch, CancelToken, Column, Reservation, Schema, Selection};
+use statam_column::{Batch, CancelToken, Column, Reservation, Schema, Selection};
 
 use crate::error::QueryError;
 use crate::eval::{build_flat_from_sources, eval_expr};
@@ -1373,7 +1373,7 @@ fn fmt_physical_node(plan: &LogicalPlan, sources: &SqlSources, depth: usize, out
 mod tests {
     use std::collections::BTreeMap;
 
-    use cetra_column::{
+    use statam_column::{
         DataType, Field, FlatColumn, FlatData, GlobalPool, ScalarValue, Schema, Utf8Data,
     };
 

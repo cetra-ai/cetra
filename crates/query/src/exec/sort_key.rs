@@ -3,7 +3,7 @@
 use std::borrow::Borrow;
 use std::cmp::Ordering;
 
-use cetra_column::{Column, DataType};
+use statam_column::{Column, DataType};
 
 use crate::eval::{
     self, ElemRef, EventsRef, LinksRef, MapRef, compare_decimals, f64_cmp, list_ref_at,
@@ -323,7 +323,7 @@ pub(crate) fn compare_elem_refs(ea: ElemRef<'_>, eb: ElemRef<'_>) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cetra_column::{
+    use statam_column::{
         BinaryData, Bitmap, DictColumn, FlatColumn, FlatData, Interval, RleColumn, ScalarValue,
         Utf8Data,
     };

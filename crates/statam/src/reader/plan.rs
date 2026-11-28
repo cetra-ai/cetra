@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, Column, DataType, Schema};
+use statam_column::{Bitmap, Column, DataType, Schema};
 
 use crate::StatamError;
 use crate::codec::dict::FileDict;

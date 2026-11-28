@@ -216,9 +216,9 @@ mod tests {
     use std::sync::Arc;
 
     use bytes::Bytes;
-    use cetra_statam::StatamError;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+    use statam::StatamError;
     use uuid::Uuid;
 
     use super::*;

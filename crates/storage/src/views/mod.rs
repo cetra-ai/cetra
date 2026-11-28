@@ -7,11 +7,11 @@ use std::fmt::{self, Write as _};
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
-use cetra_column::{Batch, Schema};
 use cetra_query::exec::{
     BatchSource, CollectSink, ScanSource, ScanSpec, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::sql::TimeWindow as QueryTimeWindow;
+use statam_column::{Batch, Schema};
 
 pub use catalog::{
     ColumnInfo, ColumnKind, FunctionInfo, ViewColumns, function_catalog, view_catalog,
@@ -343,11 +343,11 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use cetra_column::Schema;
     use cetra_core::time_serde::parse_rfc3339;
     use cetra_query::QueryError;
     use cetra_query::exec::{ExecContext, PartitionStream, ScanSource, ScanSpec};
     use serde_json::{Map, Value};
+    use statam_column::Schema;
 
     use super::*;
     use crate::sql::{SQL_MAX_ROWS, SqlRequest};

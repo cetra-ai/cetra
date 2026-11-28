@@ -1,6 +1,6 @@
 [package]
-name = "cetra-statam"
-description = "Statam v0 native columnar storage format, chunk packs, and range-I/O engine"
+name = "statam"
+description = "Statam v1 native columnar storage format, chunk packs, and range-I/O engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,7 +31,7 @@ semicolon_if_nothing_returned = "warn"
 inefficient_to_string = "warn"
 
 [dependencies]
-cetra-column.workspace = true
+statam-column.workspace = true
 crc32c.workspace = true
 lz4_flex.workspace = true
 zstd = { workspace = true, features = ["zdict_builder"] }

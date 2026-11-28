@@ -35,12 +35,12 @@ inefficient_to_string = "warn"
 
 [workspace.dependencies]
 # workspace crates
-cetra-column = { path = "crates/column" }
+statam-column = { path = "crates/column" }
 cetra-core = { path = "crates/core" }
 cetra-eval = { path = "crates/eval" }
 cetra-otel = { path = "crates/otel" }
 cetra-query = { path = "crates/query" }
-cetra-statam = { path = "crates/statam" }
+statam = { path = "crates/statam" }
 cetra-storage = { path = "crates/storage" }
 cetra-token = { path = "crates/token" }
 cetra-saml = { path = "crates/saml" }

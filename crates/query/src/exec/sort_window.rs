@@ -6,7 +6,7 @@ use std::fmt;
 use std::mem::size_of;
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData,
     Reservation, ScalarValue, Schema, ScopedPool, Selection,
 };
@@ -4702,7 +4702,7 @@ mod tests {
         BatchSource, ExecMetrics, MAX_MERGE_WAY, ScanSource, ScanSpec, SpillManager, WorkerPool,
         run_pipeline,
     };
-    use cetra_column::{GlobalPool, ScalarValue, Utf8Data};
+    use statam_column::{GlobalPool, ScalarValue, Utf8Data};
 
     fn test_ctx(dir: &std::path::Path, pool_cap: usize, spill_cap: u64) -> ExecContext {
         ExecContext {

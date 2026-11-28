@@ -44,7 +44,7 @@ impl std::hash::Hasher for FastSliceHasher {
     }
 }
 
-use cetra_column::{
+use statam_column::{
     BinaryData, Bitmap, Column, DataType, DictColumn, FlatColumn, FlatData, ScalarValue, Utf8Data,
 };
 

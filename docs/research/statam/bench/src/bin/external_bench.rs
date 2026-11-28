@@ -34,11 +34,11 @@ use arrow_array_60::Array as Array60;
 use arrow_array_60::cast::AsArray as AsArray60;
 use arrow_array_60::{ListArray as ListArray60, MapArray as MapArray60};
 use bytes::Bytes;
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, Column, DataType as ColType, Field as ColField, FlatColumn, FlatData, MapData,
     Schema as ColSchema, Utf8Data,
 };
-use cetra_statam::{
+use statam::{
     ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
     PackResolver, PackWriteOptions, Predicate as StatamPred, RangeReader, ScanRequest,
     SimulatedS3Config, SliceReader, StatamReader, StatamWriter, SubstringQuery, TableKind,

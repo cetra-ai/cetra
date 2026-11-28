@@ -14,8 +14,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cetra_column::ScalarValue;
 use cetra_core::schema::{scores, spans};
+use statam_column::ScalarValue;
 
 use super::harness::Harness;
 use super::model::{ExpectedScore, ExpectedTrace, Model, ProjectModel};

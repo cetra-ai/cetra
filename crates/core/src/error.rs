@@ -21,7 +21,7 @@ pub enum CoreError {
     ///
     /// Spec 03 § WAL payload. `ColumnError` messages never include payload content.
     #[error(transparent)]
-    Column(#[from] cetra_column::ColumnError),
+    Column(#[from] statam_column::ColumnError),
     /// A stored enum string is not one of the canonical spellings.
     ///
     /// `value` is an enum token, truncated to 64 characters.

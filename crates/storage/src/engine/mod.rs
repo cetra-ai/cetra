@@ -13,9 +13,6 @@ pub(crate) mod traces_source;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cetra_column::{
-    Batch, CancelToken, Column, ColumnError, DataType, Reservation, ScalarValue, Schema,
-};
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::{
     ControlFlow, ExecContext, MAX_MERGE_WAY, PartitionStream, PushSink, ScanSource, ScanSpec,
@@ -25,13 +22,16 @@ use cetra_query::{
     BinaryOp, EvalContext, Expr, QueryError, TombstoneSpec, TombstoneTable, eval_filter,
     filter_uncovered,
 };
-use cetra_statam::{StatamError, TaskExecutor};
 use chrono::{Datelike, NaiveDate};
+use statam::{StatamError, TaskExecutor};
+use statam_column::{
+    Batch, CancelToken, Column, ColumnError, DataType, Reservation, ScalarValue, Schema,
+};
 
 use crate::catalog::FileTable;
 use crate::deletion::PendingDeletion;
 
-/// Concrete [`cetra_statam::TaskExecutor`] delegating Statam's internal parallel batches
+/// Concrete [`statam::TaskExecutor`] delegating Statam's internal parallel batches
 /// to [`WorkerPool::run_helping`] (deadlock-free even when called from inside pool workers).
 pub(crate) struct WorkerPoolExecutor {
     pool: Arc<WorkerPool>,
@@ -439,7 +439,7 @@ fn apply_time_cmp(bounds: &mut TimeBounds, op: BinaryOp, lit: i64, col_left: boo
 }
 
 fn expr_timestamp_ns(expr: &Expr) -> Option<i64> {
-    use cetra_column::ScalarValue;
+    use statam_column::ScalarValue;
     match expr {
         Expr::Literal(ScalarValue::TimestampNs { value, .. }) => Some(*value),
         Expr::Literal(ScalarValue::Utf8(s)) => cetra_core::time_serde::parse_rfc3339(s).ok(),
@@ -448,7 +448,7 @@ fn expr_timestamp_ns(expr: &Expr) -> Option<i64> {
 }
 
 pub(super) fn read_str_at(col: &Column, row: usize) -> Option<&str> {
-    use cetra_column::{FlatData, ScalarValue};
+    use statam_column::{FlatData, ScalarValue};
     match col {
         Column::Flat(f) => {
             if f.is_null(row) {
@@ -498,7 +498,7 @@ pub(super) fn read_str_at(col: &Column, row: usize) -> Option<&str> {
 }
 
 pub(super) fn read_fixed16_at(col: &Column, row: usize) -> Option<[u8; 16]> {
-    use cetra_column::{FlatData, ScalarValue};
+    use statam_column::{FlatData, ScalarValue};
     match col {
         Column::Flat(f) => {
             if f.is_null(row) {
@@ -548,7 +548,7 @@ pub(super) fn read_fixed16_at(col: &Column, row: usize) -> Option<[u8; 16]> {
 }
 
 pub(super) fn read_bool_at(col: &Column, row: usize) -> Option<bool> {
-    use cetra_column::{FlatData, ScalarValue};
+    use statam_column::{FlatData, ScalarValue};
     match col {
         Column::Flat(f) => {
             if f.is_null(row) {
@@ -1228,10 +1228,10 @@ impl PartitionStream for PartitionSortStream {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use cetra_query::BinaryOp;
+    use statam_column::{
         Column, DataType, Field, FlatColumn, FlatData, GlobalPool, ScalarValue, Schema, Selection,
     };
-    use cetra_query::BinaryOp;
 
     use super::*;
 
@@ -1326,9 +1326,6 @@ mod tests {
         use std::time::{Duration, Instant};
 
         use bytes::Bytes;
-        use cetra_column::{
-            Batch, CancelToken, DataType, GlobalPool, Reservation, ScalarValue, Schema,
-        };
         use cetra_core::ids::ProjectId;
         use cetra_core::schema::{scores, traces};
         use cetra_core::score::{Score, ScoreTarget, ScoreValue};
@@ -1345,6 +1342,9 @@ mod tests {
         use object_store::{
             CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta,
             ObjectStore, PutMultipartOptions, PutOptions, PutPayload, PutResult,
+        };
+        use statam_column::{
+            Batch, CancelToken, DataType, GlobalPool, Reservation, ScalarValue, Schema,
         };
         use uuid::Uuid;
 

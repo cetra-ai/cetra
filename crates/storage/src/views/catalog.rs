@@ -760,8 +760,8 @@ pub fn function_catalog() -> Vec<FunctionInfo> {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::DataType;
     use serde_json::Value;
+    use statam_column::DataType;
 
     use super::*;
     use crate::reads::context::{

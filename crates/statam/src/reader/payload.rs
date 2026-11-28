@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{
+use statam_column::{
     Batch, BinaryData, Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, ScalarValue,
     Schema, Selection, Utf8Data,
 };

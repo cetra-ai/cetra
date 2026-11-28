@@ -215,12 +215,11 @@ fn build_leaves_the_expected_shape() {
     let mut statam_count = 0;
     for file in statam_files(&dir.join("objects").join("tables")) {
         let bytes = fs::read(&file).expect("read a Statam file");
-        let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
-                .expect("read a Statam Hot Tail");
+        let meta = statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes), None)
+            .expect("read a Statam Hot Tail");
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            statam::FORMAT_VERSION,
             "the format version of {}",
             file.display()
         );
@@ -573,24 +572,25 @@ async fn check_dir(dir: &Path) {
             continue;
         }
         if row[1] == "active" {
-            let rr = cetra_statam::FileReader::open(&path).unwrap_or_else(|error| {
+            let rr = statam::FileReader::open(&path).unwrap_or_else(|error| {
                 panic!("{name}: step 5: open an active Statam file: {error}")
             });
-            let meta = cetra_statam::StatamFileMeta::read_from(&rr, None).unwrap_or_else(|error| {
+            let meta = statam::StatamFileMeta::read_from(&rr, None).unwrap_or_else(|error| {
                 panic!("{name}: step 5: read an active Statam Hot Tail: {error}")
             });
             assert_eq!(
                 meta.postscript.format_version,
-                cetra_statam::FORMAT_VERSION,
+                statam::FORMAT_VERSION,
                 "{name}: step 5: the format version of an active Statam file"
             );
             if let Some(ref pp) = pack_path {
-                let pack_rr = cetra_statam::FileReader::open(pp).unwrap_or_else(|error| {
+                let pack_rr = statam::FileReader::open(pp).unwrap_or_else(|error| {
                     panic!("{name}: step 5: open an active sibling .stpk pack: {error}")
                 });
-                let _ = cetra_statam::PackToc::read_from_with_hint(&pack_rr, None).unwrap_or_else(
-                    |error| panic!("{name}: step 5: read an active .stpk pack TOC: {error}"),
-                );
+                let _ =
+                    statam::PackToc::read_from_with_hint(&pack_rr, None).unwrap_or_else(|error| {
+                        panic!("{name}: step 5: read an active .stpk pack TOC: {error}")
+                    });
             }
             footers += 1;
         }

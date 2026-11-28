@@ -72,7 +72,7 @@ async fn span_count(storage: &Storage) -> Result<usize, crate::RunError> {
         .await
         .unwrap();
     let batches = query.collect_raw_spans().await?;
-    Ok(batches.iter().map(cetra_column::Batch::num_rows).sum())
+    Ok(batches.iter().map(statam_column::Batch::num_rows).sum())
 }
 
 /// A read-only handle on `catalog.db`.

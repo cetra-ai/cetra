@@ -36,7 +36,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bytesize::ByteSize;
-use cetra_column::{Batch, ScalarValue, Selection};
 use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
@@ -56,6 +55,7 @@ use common::machine::{dir_bytes, machine};
 use common::payload::{Payloads, span_payload_bytes};
 use common::rng::{Rng, mix};
 use common::s3::S3Env;
+use statam_column::{Batch, ScalarValue, Selection};
 
 // ---------------------------------------------------------------- constants
 
@@ -1371,7 +1371,7 @@ async fn run_benchmark(
         }
         _ => "local disk".to_owned(),
     };
-    println!("\n## Query engine benchmark (cetra-column)\n");
+    println!("\n## Query engine benchmark (statam-column)\n");
     println!("Store: {store}");
     println!("Machine: {}", machine(&backend.dir));
     println!(

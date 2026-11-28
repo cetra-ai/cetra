@@ -1,10 +1,10 @@
-//! Async query memory admission pool wrapping `cetra_column::GlobalPool`.
+//! Async query memory admission pool wrapping `statam_column::GlobalPool`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{GlobalPool, ScopedPool};
 use cetra_query::QueryError;
+use statam_column::{GlobalPool, ScopedPool};
 use tokio::sync::Notify;
 
 /// Process-wide async admission pool backed by [`GlobalPool`] and [`Notify`].

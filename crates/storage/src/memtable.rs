@@ -11,11 +11,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use cetra_column::{
-    Batch, Bitmap, Column, ColumnError, DataType, FlatData, ScalarValue, Selection,
-};
 use cetra_core::ids::ProjectId;
 use chrono::NaiveDate;
+use statam_column::{
+    Batch, Bitmap, Column, ColumnError, DataType, FlatData, ScalarValue, Selection,
+};
 
 use crate::error::MemtableError;
 use crate::wal::Table;

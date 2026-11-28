@@ -7,19 +7,19 @@ use std::io::{Cursor, Seek, Write};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{
-    Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Schema, Selection,
-};
 use cetra_core::schema::{scores, spans, traces};
 use cetra_query::Expr;
 use cetra_query::exec::{SortKey, compare_rows};
-use cetra_statam::{
+use object_store::ObjectStoreExt;
+use object_store::path::Path as ObjectPath;
+use statam::{
     ChunkPackBuilder, ChunkPackReader, Predicate, ScanRequest, StatamError, StatamFileMeta,
     StatamReader, StatamWriter, TableKind, TaskExecutor, WriteOptions, WriteProfile, ZonePred,
     ZoneValue,
 };
-use object_store::ObjectStoreExt;
-use object_store::path::Path as ObjectPath;
+use statam_column::{
+    Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Schema, Selection,
+};
 
 use crate::catalog::{FileMeta, FileTable};
 use crate::error::{AnchorError, CompactionError, EngineError, FileWriteError};
@@ -137,7 +137,7 @@ pub(crate) struct WriteParallelism {
     pub(crate) executor: Option<Arc<dyn TaskExecutor>>,
 }
 
-/// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
+/// Sorts, encodes, and returns one self-contained Statam file from `statam_column::Batch` inputs.
 ///
 /// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
 pub(crate) fn write_file_batch(
@@ -205,7 +205,7 @@ pub(crate) fn write_file_batch_with_parallel(
     })
 }
 
-/// Encodes one Statam file from `cetra_column::Batch`es already in the table's sort order,
+/// Encodes one Statam file from `statam_column::Batch`es already in the table's sort order,
 /// optionally streaming external payload chunks into an owned [`ChunkPackBuilder`].
 ///
 /// CPU-bound and blocking: call from `spawn_blocking`.
@@ -760,13 +760,13 @@ mod tests {
     use std::sync::Arc;
 
     use bytes::Bytes;
-    use cetra_column::{Batch, Bitmap, Column, ScalarValue, Selection};
     use cetra_core::schema::{scores, traces};
-    use cetra_statam::{ChunkPackBuilder, PackWriteOptions, SliceReader, StatamFileMeta};
     use chrono::NaiveDate;
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
     use object_store::{ObjectStore, ObjectStoreExt, PutPayload};
+    use statam::{ChunkPackBuilder, PackWriteOptions, SliceReader, StatamFileMeta};
+    use statam_column::{Batch, Bitmap, Column, ScalarValue, Selection};
     use uuid::Uuid;
 
     use super::*;

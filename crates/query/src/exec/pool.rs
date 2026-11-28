@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use cetra_column::CancelToken;
+use statam_column::CancelToken;
 
 use crate::error::QueryError;
 
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn run_scoped_drops_completed_reservations_before_returning_err() {
-        use cetra_column::{GlobalPool, Reservation};
+        use statam_column::{GlobalPool, Reservation};
 
         let global_pool = GlobalPool::standalone(1024);
         let workers = WorkerPool::new(1).unwrap();
@@ -1257,7 +1257,7 @@ mod tests {
 
     #[test]
     fn run_helping_cancellation_stops_claiming_and_drops_remaining_tasks() {
-        use cetra_column::GlobalPool;
+        use statam_column::GlobalPool;
 
         // 1. Parallel mid-batch cancellation stops claiming remaining tasks, drains active
         //    helpers cleanly, and drops captured reservations synchronously before returning.

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cetra_column::{
+use statam_column::{
     Batch, CancelToken, DataType, GlobalPool, Reservation, ScalarValue, Schema, ScopedPool,
 };
 
@@ -4825,7 +4825,7 @@ mod tests {
         raw_scores_schema, raw_spans_schema, raw_traces_schema, scores_view_schema,
         spans_view_schema, traces_view_schema,
     };
-    use cetra_column::{Field, Schema};
+    use statam_column::{Field, Schema};
 
     fn col_expr(schema: &Schema, name: &str) -> Expr {
         let idx = schema.index_of(name).expect("column in schema");

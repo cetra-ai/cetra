@@ -3,12 +3,12 @@
 
 use std::sync::{Arc, OnceLock};
 
-use cetra_column::{
+use serde_json::{Map, Value};
+use statam_column::{
     Batch, BinaryData, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, CancelToken, Column,
     DataType, DictColumn, EventItem, Field, FlatColumn, FlatData, GlobalPool, Interval, LinkItem,
     MapData, RleColumn, ScalarValue, Schema, Selection, Utf8Data,
 };
-use serde_json::{Map, Value};
 
 use crate::bind::{bind_expr, compile_filter};
 use crate::encode::{
@@ -289,7 +289,7 @@ fn build_fuzz_batches() -> Option<(Batch, Batch)> {
     try_build_fuzz_batches().ok()
 }
 
-fn try_build_fuzz_batches() -> Result<(Batch, Batch), cetra_column::ColumnError> {
+fn try_build_fuzz_batches() -> Result<(Batch, Batch), statam_column::ColumnError> {
     let schema = Schema::try_new_arc(vec![
         Field::new("trace_id", DataType::FixedBytes16, true),
         Field::new("user_id", DataType::Utf8, true),
@@ -799,7 +799,7 @@ fn try_build_fuzz_sql_env() -> Result<FuzzSqlEnv, crate::error::QueryError> {
     })
 }
 
-fn build_synthetic_2row_batch(schema: &Arc<Schema>) -> Result<Batch, cetra_column::ColumnError> {
+fn build_synthetic_2row_batch(schema: &Arc<Schema>) -> Result<Batch, statam_column::ColumnError> {
     let mut cols = Vec::with_capacity(schema.len());
     let tid1 = [
         0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00,

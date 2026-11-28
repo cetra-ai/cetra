@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Batch, Bitmap, CancelToken, DataType, Reservation, Schema, Selection};
+use statam_column::{Batch, Bitmap, CancelToken, DataType, Reservation, Schema, Selection};
 
 use crate::StatamError;
 use crate::format::{
@@ -1465,7 +1465,7 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{
+    use statam_column::{
         Batch, CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, MapData,
         ScalarValue, Schema, Utf8Data,
     };

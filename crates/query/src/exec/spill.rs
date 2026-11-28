@@ -1,4 +1,4 @@
-//! Out-of-core temporary spill files encoded as LZ4+CRC-32C `cetra_column::frame` batches.
+//! Out-of-core temporary spill files encoded as LZ4+CRC-32C `statam_column::frame` batches.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -7,11 +7,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cetra_column::frame::{
+use statam_column::frame::{
     FLAG_LZ4, FRAME_HEADER_LEN, FRAME_MAGIC, FRAME_VERSION, LZ4_MAX_RATIO, LZ4_SLACK,
     MAX_DECODED_BYTES, MAX_PAYLOAD, decode_batch, encode_batch,
 };
-use cetra_column::{Batch, ColumnError, Reservation, Schema};
+use statam_column::{Batch, ColumnError, Reservation, Schema};
 
 use crate::error::QueryError;
 
@@ -161,7 +161,7 @@ impl SpillManager {
     }
 }
 
-/// Streaming writer appending `cetra_column::Batch`es as LZ4+CRC-32C frames (`cetra_column::frame`).
+/// Streaming writer appending `statam_column::Batch`es as LZ4+CRC-32C frames (`statam_column::frame`).
 pub struct SpillWriter {
     path: PathBuf,
     file: Option<File>,
@@ -264,7 +264,7 @@ impl Drop for SpillFileInner {
     }
 }
 
-/// Lazy, zero-idle-FD streaming appender writing `cetra_column::Batch` frames on demand.
+/// Lazy, zero-idle-FD streaming appender writing `statam_column::Batch` frames on demand.
 ///
 /// Holds no file descriptor between `append_batch` calls and creates no file on disk if unused.
 pub struct SpillAppender {
@@ -582,7 +582,7 @@ fn rollback_res(res: Option<&mut Reservation>, before: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, Selection, Utf8Data,
     };
 

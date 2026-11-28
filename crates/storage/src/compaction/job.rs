@@ -5,14 +5,14 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cetra_column::{Batch, Bitmap, CancelToken, Column, FlatData, ScalarValue};
 use cetra_core::schema::spans;
 use cetra_query::tombstone::{TombstoneTable, covered_predicate};
 use cetra_query::{EvalContext, Expr, eval_filter};
-use cetra_statam::{
+use statam::{
     ChunkPackBuilder, PackWriteOptions, StatamError, TaskExecutor,
     gdpr_rewrite_single_file_streaming,
 };
+use statam_column::{Batch, Bitmap, CancelToken, Column, FlatData, ScalarValue};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -1362,11 +1362,11 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use cetra_column::Batch;
     use cetra_core::batch::scores_to_batch;
     use cetra_core::ids::ProjectId;
     use chrono::{Datelike, NaiveDate};
     use serde_json::{Map, Value};
+    use statam_column::Batch;
     use uuid::Uuid;
 
     use crate::Storage;
@@ -1515,7 +1515,7 @@ pub(crate) mod tests {
             let spans = require_col(&batch, cetra_core::schema::traces::SPAN_COUNT).unwrap();
             for row in 0..batch.num_rows() {
                 let id = match ids.get_scalar(row).unwrap() {
-                    cetra_column::ScalarValue::FixedBytes16(b) => b.to_vec(),
+                    statam_column::ScalarValue::FixedBytes16(b) => b.to_vec(),
                     other => panic!("unexpected trace_id: {other:?}"),
                 };
                 out.push((
@@ -1666,11 +1666,10 @@ pub(crate) mod tests {
 
         let bytes = std::fs::read(dir.path().join("objects").join(&files[0].path)).unwrap();
         let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
-                .unwrap();
+            statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes), None).unwrap();
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            statam::FORMAT_VERSION,
             "the L1 output carries the Statam format version"
         );
         storage.shutdown().await.unwrap();

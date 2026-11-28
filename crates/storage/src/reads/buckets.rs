@@ -1,7 +1,7 @@
 //! Dashboard bucket widths and epoch-aligned UTC `date_bin` expressions.
 
-use cetra_column::{DataType, Interval, ScalarValue};
 use cetra_query::{Expr, ScalarFn};
+use statam_column::{DataType, Interval, ScalarValue};
 
 use crate::query_error::RunError;
 use crate::views::TimeWindow;
@@ -146,10 +146,10 @@ pub(crate) fn bucket_expr(width: i64, time_col: Expr) -> Expr {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use cetra_query::{EvalContext, eval_expr};
+    use statam_column::{
         Batch, CancelToken, Column, DataType, Field, FlatColumn, FlatData, Schema, Selection,
     };
-    use cetra_query::{EvalContext, eval_expr};
 
     use super::*;
     use crate::reads::columns::time_at;

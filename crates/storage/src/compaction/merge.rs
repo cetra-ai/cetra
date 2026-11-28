@@ -12,10 +12,6 @@ use std::io::{Cursor, Seek, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cetra_column::{
-    Batch, CancelToken, Column, DataType, FlatData, GlobalPool, Reservation, ScalarValue, Schema,
-    ScopedPool, Selection,
-};
 use cetra_core::schema::{scores, spans};
 use cetra_query::exec::{
     ExecContext, ExecMetrics, PartitionStream, ScanSource, ScanSpec, SortKey, SpillManager,
@@ -23,6 +19,10 @@ use cetra_query::exec::{
 };
 use cetra_query::tombstone::filter_uncovered;
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError};
+use statam_column::{
+    Batch, CancelToken, Column, DataType, FlatData, GlobalPool, Reservation, ScalarValue, Schema,
+    ScopedPool, Selection,
+};
 
 use crate::catalog::{FileMeta, FileTable};
 use crate::compaction::slice::Slice;
@@ -1174,13 +1174,13 @@ mod tests {
     use std::io::{Read, Seek, SeekFrom};
     use std::sync::Arc;
 
-    use cetra_column::{Batch, ScalarValue, Selection};
     use cetra_core::batch::scores_to_batch;
     use cetra_core::enums::ScoreSource;
     use cetra_core::ids::ProjectId;
     use cetra_core::schema::{scores, spans, traces};
     use cetra_core::score::{Score, ScoreTarget, ScoreValue};
     use chrono::NaiveDate;
+    use statam_column::{Batch, ScalarValue, Selection};
     use uuid::Uuid;
 
     use super::{MergeContext, merge_slice};
@@ -1231,7 +1231,7 @@ mod tests {
         MergeContext::new(
             batch_size,
             1,
-            cetra_column::GlobalPool::new(64 << 20),
+            statam_column::GlobalPool::new(64 << 20),
             crate::QeRuntime::for_test(),
             objects.io(),
             Arc::new(crate::verify::VerifyQueue::default()),
@@ -1456,7 +1456,7 @@ mod tests {
         let ctx = MergeContext::new(
             8192,
             3,
-            cetra_column::GlobalPool::new(1 << 30),
+            statam_column::GlobalPool::new(1 << 30),
             crate::QeRuntime::for_test(),
             StorageIo::from_store(Arc::clone(&store)),
             Arc::new(crate::verify::VerifyQueue::default()),
@@ -1483,7 +1483,7 @@ mod tests {
         let unbounded = MergeContext::new(
             8192,
             3,
-            cetra_column::GlobalPool::new(usize::MAX),
+            statam_column::GlobalPool::new(usize::MAX),
             crate::QeRuntime::for_test(),
             StorageIo::from_store(store),
             Arc::new(crate::verify::VerifyQueue::default()),
@@ -1500,7 +1500,7 @@ mod tests {
     async fn a_merge_of_large_rows_fits_the_compaction_pool() {
         let dir = tempfile::tempdir().unwrap();
         let objects = objects(&dir).await;
-        let pool = cetra_column::GlobalPool::new(16 << 20);
+        let pool = statam_column::GlobalPool::new(16 << 20);
         let ctx = MergeContext::new(
             8192,
             1,
@@ -1528,7 +1528,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let objects = objects(&dir).await;
         // 1 MiB pool is smaller than 8 active batches of 64 * 8 KiB (~4 MiB).
-        let pool = cetra_column::GlobalPool::new(1 << 20);
+        let pool = statam_column::GlobalPool::new(1 << 20);
         let ctx = MergeContext::new(
             8192,
             1,
@@ -1925,7 +1925,7 @@ mod tests {
     fn reconcile_chunk_to_scratch_avoids_double_charge_when_scratch_pre_populated() {
         use super::reconcile_chunk_to_scratch;
         // Exact-fit pool: total cap = 1000 bytes.
-        let pool = cetra_column::GlobalPool::standalone(1000);
+        let pool = statam_column::GlobalPool::standalone(1000);
         let mut chunk_res = pool.register("chunk", false);
         let mut scratch_res = pool.register("scratch", false);
 

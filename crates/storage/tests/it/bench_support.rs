@@ -402,8 +402,8 @@ fn column_sizes_reads_statam_metadata() {
     use std::sync::Arc;
 
     use crate::common::parquet_stats::column_sizes;
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
-    use cetra_statam::{StatamWriter, TableKind, WriteOptions, WriteProfile};
+    use statam::{StatamWriter, TableKind, WriteOptions, WriteProfile};
+    use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     let dir = tempfile::tempdir().unwrap();
     let schema = Schema::try_new_arc(vec![Field::new("input", DataType::Utf8, true)]).unwrap();

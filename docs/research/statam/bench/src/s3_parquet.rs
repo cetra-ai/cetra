@@ -5,7 +5,7 @@ use std::sync::Arc;
 use arrow::array::{
     Array, BooleanArray, FixedSizeBinaryArray, RecordBatch, StringArray, TimestampNanosecondArray,
 };
-use cetra_statam::{RangeReader, S3_CACHE_BLOCK_BYTES};
+use statam::{RangeReader, S3_CACHE_BLOCK_BYTES};
 use futures::stream::TryStreamExt;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{

@@ -3,10 +3,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
-use cetra_column::{Batch, CancelToken, DataType, ScalarValue, Schema};
 use chrono::{DateTime, Timelike, Utc};
 use serde_json::{Map, Number, Value};
 use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Word};
+use statam_column::{Batch, CancelToken, DataType, ScalarValue, Schema};
 
 use crate::bind::can_cast;
 use crate::error::{InvalidQuery, Position, QueryError};

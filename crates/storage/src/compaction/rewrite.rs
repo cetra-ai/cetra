@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 
-use cetra_column::{CancelToken, DataType, ScalarValue, Schema};
 use cetra_core::ids::ProjectId;
 use cetra_core::schema::{scores, spans};
 use cetra_query::exec::{
@@ -18,6 +17,7 @@ use cetra_query::exec::{
 use cetra_query::tombstone::{TombstoneTable, covered_predicate};
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError};
 use chrono::NaiveDate;
+use statam_column::{CancelToken, DataType, ScalarValue, Schema};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -762,8 +762,8 @@ mod tests {
         let all = object_rows(dir, file);
         let col = all.column_by_name(column).unwrap();
         match col {
-            cetra_column::Column::Flat(flat) => match flat.data() {
-                cetra_column::FlatData::FixedBytes16(arr) => {
+            statam_column::Column::Flat(flat) => match flat.data() {
+                statam_column::FlatData::FixedBytes16(arr) => {
                     active_rows(&all).map(|row| arr[row]).collect()
                 }
                 other => panic!("unexpected trace_id flat data: {other:?}"),
@@ -1348,11 +1348,10 @@ mod tests {
         );
         let bytes = std::fs::read(dir.path().join("objects").join(&spans_files[0].path)).unwrap();
         let meta =
-            cetra_statam::StatamFileMeta::read_from(&cetra_statam::SliceReader::new(bytes), None)
-                .unwrap();
+            statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes), None).unwrap();
         assert_eq!(
             meta.postscript.format_version,
-            cetra_statam::FORMAT_VERSION,
+            statam::FORMAT_VERSION,
             "the rewritten file carries the Statam format version"
         );
         let stored = score_file_rows(dir.path(), &storage);

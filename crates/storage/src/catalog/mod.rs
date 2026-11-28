@@ -48,7 +48,7 @@ impl FileTable {
     }
 
     /// Stored columnar schema of this table, cached for the process lifetime.
-    pub(crate) fn column_schema(self) -> Arc<cetra_column::Schema> {
+    pub(crate) fn column_schema(self) -> Arc<statam_column::Schema> {
         match self {
             Self::Spans => cetra_core::schema::spans_schema(),
             Self::Traces => cetra_core::schema::traces_schema(),

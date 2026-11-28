@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::ops::Range;
 
-use cetra_column::{Batch, Column, DataType, Reservation, Schema};
+use statam_column::{Batch, Column, DataType, Reservation, Schema};
 
 use crate::error::QueryError;
 use crate::eval::{
@@ -235,7 +235,7 @@ fn write_csv_cell(
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, Interval, MapData,
         ScalarValue, Schema, Selection, Utf8Data,
     };
@@ -458,7 +458,7 @@ mod tests {
         let col = Column::Flat(
             FlatColumn::try_new(
                 FlatData::Binary(
-                    cetra_column::BinaryData::try_from_slices([raw.as_slice()]).unwrap(),
+                    statam_column::BinaryData::try_from_slices([raw.as_slice()]).unwrap(),
                 ),
                 None,
             )

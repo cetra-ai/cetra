@@ -4,12 +4,12 @@
 //! `TRY_CAST` rewrite, `references_environment`, and `score()`/`score_label()`/`has_score()`
 //! metadata (`MAX_SCORE_NAMES = 8`).
 
-use cetra_column::{DataType, Field, Schema};
 use sqlparser::ast::{
     AccessExpr, BinaryOperator, CastKind, DataType as SqlDataType, ExactNumberInfo, Expr, Function,
     FunctionArg, FunctionArgExpr, FunctionArguments, Ident, InTarget, Interval, ObjectNamePart,
     Spanned, Subscript, TimezoneInfo, UnaryOperator, Value,
 };
+use statam_column::{DataType, Field, Schema};
 
 use crate::text::{
     FILTER_LIMITS, TextKind, expect_end, parse_failure, parser, position_of, tokenize,

@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use cetra_column::{
+use statam_column::{
     Batch, CancelToken, Column, ColumnError, DataType, Field, Reservation, Schema, Selection,
 };
 
@@ -1790,7 +1790,7 @@ mod tests {
         BatchSource, CollectSink, ExecMetrics, SpillManager, WorkerPool, run_pipeline,
     };
     use crate::ir::{BinaryOp, EvalContext};
-    use cetra_column::{Bitmap, FlatColumn, FlatData, GlobalPool, ScalarValue, Utf8Data};
+    use statam_column::{Bitmap, FlatColumn, FlatData, GlobalPool, ScalarValue, Utf8Data};
 
     fn test_ctx(cap: usize, target_partitions: usize) -> (ExecContext, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

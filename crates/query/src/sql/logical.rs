@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
 
-use cetra_column::{DataType, Field, Schema};
+use statam_column::{DataType, Field, Schema};
 
 use crate::error::InvalidQuery;
 use crate::exec::hash_agg::AggExpr;
@@ -15,7 +15,7 @@ use crate::ir::Expr;
 
 use super::catalog::SqlViewKind;
 
-/// One output column of a Shape B SQL query (`name` + `cetra_column::DataType`).
+/// One output column of a Shape B SQL query (`name` + `statam_column::DataType`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SqlColumn {
     /// Output column name.
@@ -493,7 +493,7 @@ impl fmt::Debug for LogicalPlan {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::ScalarValue;
+    use statam_column::ScalarValue;
 
     use super::*;
 

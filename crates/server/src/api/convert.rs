@@ -1,16 +1,12 @@
 //! Columnar batches → API types (D-G-14).
 //!
-//! Columns are read by name across all four `cetra_column::Column` encodings
+//! Columns are read by name across all four `statam_column::Column` encodings
 //! (`Flat`, `Const`, `Dict`, `Rle`) and all three `Selection` variants (`All`,
 //! `Mask`, `Indices`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 
-use cetra_column::{
-    Batch, Bitmap, Column, DataType, EventItem, FlatColumn, FlatData, LinkItem, ScalarValue,
-    Selection,
-};
 use cetra_core::enums::{
     Convention, CostSource, PayloadFormat, ScoreDataType, ScoreSource, ScoreTargetKind, SpanKind,
     SpanStatus,
@@ -19,6 +15,10 @@ use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::schema::{scores, spans, traces};
 use cetra_core::score::{Score, ScoreTarget, ScoreValue};
 use cetra_core::span::{Span, SpanEvent, SpanLink};
+use statam_column::{
+    Batch, Bitmap, Column, DataType, EventItem, FlatColumn, FlatData, LinkItem, ScalarValue,
+    Selection,
+};
 use uuid::Uuid;
 
 use super::dashboards::{
@@ -1506,12 +1506,12 @@ fn column_type(kind: cetra_storage::ColumnKind) -> ColumnType {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
-        DictColumn, EventsData, Field, LinksData, MapData, RleColumn, Schema, Utf8Data,
-    };
     use cetra_storage::{
         QueryContext, ScoreTargets, SortOrder as StorageSortOrder, SpanListRequest, SpanSort,
         TraceListRequest, TraceSort,
+    };
+    use statam_column::{
+        DictColumn, EventsData, Field, LinksData, MapData, RleColumn, Schema, Utf8Data,
     };
 
     use super::*;

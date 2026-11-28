@@ -5,9 +5,9 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use cetra_column::Batch;
 use cetra_core::ids::ProjectId;
 use cetra_core::span::Span;
+use statam_column::Batch;
 
 use super::super::harness::{Harness, visible_span_rows};
 use super::super::shape::{HOUR_NS, SECOND_NS, day, midnight};

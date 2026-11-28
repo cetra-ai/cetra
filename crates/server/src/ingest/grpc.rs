@@ -517,11 +517,11 @@ fn elapsed_ms(started: Instant) -> u64 {
 mod tests {
     use crate::test_support::raw_query;
     use bytes::Bytes;
-    use cetra_column::Batch;
     use cetra_otel::decode_json;
     use cetra_storage::{QueryContext, SqlRequest};
     use http_body_util::{BodyExt, Full};
     use opentelemetry_proto::tonic::collector::trace::v1::trace_service_server::TraceService;
+    use statam_column::Batch;
     use tonic::Code;
     use tower::ServiceExt;
 

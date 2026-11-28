@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use cetra_column::Batch;
 use cetra_core::batch::{scores_to_batch, spans_to_batch};
 use cetra_core::enums::ScoreSource;
 use cetra_core::ids::{ProjectId, TraceId};
@@ -21,6 +20,7 @@ use cetra_storage::{
     WidgetSource, score_list, session_list, trace_detail, trace_list, widget_query,
 };
 use chrono::{DateTime, NaiveDate, Utc};
+use statam_column::Batch;
 use tokio::sync::watch;
 use uuid::Uuid;
 

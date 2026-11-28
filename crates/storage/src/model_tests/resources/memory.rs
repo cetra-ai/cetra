@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bytesize::ByteSize;
-use cetra_column::Batch;
+use statam_column::Batch;
 
 use super::super::check::check_full;
 use super::super::harness::{Harness, HarnessOptions};

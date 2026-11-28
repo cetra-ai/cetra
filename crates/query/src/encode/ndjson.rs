@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use cetra_column::{Batch, Reservation};
+use statam_column::{Batch, Reservation};
 
 use crate::error::QueryError;
 
@@ -39,7 +39,7 @@ pub fn encode_ndjson_chunk(
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, Schema, Selection,
         Utf8Data,
     };

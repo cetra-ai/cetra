@@ -5,7 +5,6 @@ use std::sync::Arc;
 use arrow::array::{
     Array, BooleanArray, FixedSizeBinaryArray, RecordBatch, StringArray, TimestampNanosecondArray,
 };
-use cetra_statam::{RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Reader};
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
     ArrowPredicateFn, ArrowReaderOptions, ParquetRecordBatchReaderBuilder, RowFilter, RowSelection,
@@ -18,6 +17,7 @@ use parquet::file::page_index::column_index::ColumnIndexMetaData;
 use parquet::file::reader::{ChunkReader, Length};
 use parquet::file::statistics::Statistics;
 use parquet::schema::types::SchemaDescriptor;
+use statam::{RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Reader};
 
 use crate::schema::BenchResult;
 

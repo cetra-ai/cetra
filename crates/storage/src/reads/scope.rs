@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use cetra_column::{DataType, Field, ScalarValue, Schema};
 use cetra_core::names::{environment, metadata_key};
 use cetra_core::schema::{spans, traces};
 use cetra_query::exec::hash_join::{HashJoinSpec, JoinType, execute_hash_join};
@@ -15,6 +14,7 @@ use cetra_query::exec::{
     run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, CastMode, Expr, FilterView, QueryError, ScalarFn, UnaryOp};
+use statam_column::{DataType, Field, ScalarValue, Schema};
 
 use crate::query_error::RunError;
 use crate::reads::ListScope;
@@ -26,7 +26,7 @@ use crate::reads::context::{
 use crate::reads::scores_join::{apply_compiled_filter, compile_optional_filter};
 use crate::views::TimeWindow;
 
-/// A set of partition streams paired with their shared `cetra_column::Schema`.
+/// A set of partition streams paired with their shared `statam_column::Schema`.
 pub(crate) struct StreamSet {
     pub(crate) streams: Vec<Box<dyn PartitionStream>>,
     pub(crate) schema: Arc<Schema>,
@@ -1138,7 +1138,7 @@ mod tests {
                     |_| Ok(Vec::new()),
                     move |_| Ok(CollectSink::new(&pool)),
                 )?;
-                let out: Vec<cetra_column::Batch> = sinks
+                let out: Vec<statam_column::Batch> = sinks
                     .into_iter()
                     .flat_map(CollectSink::into_batches)
                     .collect();
@@ -1156,7 +1156,7 @@ mod tests {
         assert_eq!(
             batches
                 .iter()
-                .map(cetra_column::Batch::num_rows)
+                .map(statam_column::Batch::num_rows)
                 .sum::<usize>(),
             1
         );
@@ -1271,7 +1271,7 @@ mod tests {
             })
             .await
             .expect("strict spans");
-        let kept_rows: usize = kept_spans.iter().map(cetra_column::Batch::num_rows).sum();
+        let kept_rows: usize = kept_spans.iter().map(statam_column::Batch::num_rows).sum();
         assert_eq!(kept_rows, 2, "only clean trace 1's 2 spans must remain");
 
         // Test sessions_from_traces with default exclusions (drops s2 eval trace)
@@ -1302,7 +1302,7 @@ mod tests {
             .await
             .expect("sessions");
 
-        let total_sessions: usize = sessions.iter().map(cetra_column::Batch::num_rows).sum();
+        let total_sessions: usize = sessions.iter().map(statam_column::Batch::num_rows).sum();
         assert_eq!(total_sessions, 1);
         let b = sessions
             .iter()

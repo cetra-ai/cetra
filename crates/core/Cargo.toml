@@ -15,7 +15,7 @@ uuid = { workspace = true }
 hex = { workspace = true }
 strum = { workspace = true }
 chrono = { workspace = true }
-cetra-column = { workspace = true }
+statam-column = { workspace = true }
 utoipa = { workspace = true }
 
 [dev-dependencies]

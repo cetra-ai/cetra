@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use cetra_column::{
+use statam_column::{
     BinaryData, Bitmap, Column, DataType, FlatColumn, FlatData, Interval, MapData, RleColumn,
     ScalarValue, Utf8Data,
 };

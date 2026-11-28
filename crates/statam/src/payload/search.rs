@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, CancelToken};
 use memchr::memmem;
+use statam_column::{Bitmap, CancelToken};
 
 use crate::StatamError;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES};

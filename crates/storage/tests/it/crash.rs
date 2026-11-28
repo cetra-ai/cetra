@@ -23,12 +23,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytesize::ByteSize;
-use cetra_column::{Column, FlatData, ScalarValue, Selection};
 use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::span::Span;
-use cetra_statam::{FileReader as StatamFileReader, ScanRequest, StatamReader};
 use cetra_storage::config::{
     CompactionConfig, FlushConfig, GcConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig,
     WalConfig, WalSync,
@@ -37,6 +35,8 @@ use cetra_storage::{ProjectQuery, Storage};
 use chrono::{Datelike, NaiveDate};
 use sqlx::ConnectOptions;
 use sqlx::sqlite::SqliteConnectOptions;
+use statam::{FileReader as StatamFileReader, ScanRequest, StatamReader};
+use statam_column::{Column, FlatData, ScalarValue, Selection};
 
 const DEFAULT_ITERATIONS: u32 = 25;
 const DEFAULT_SEED: u64 = 0xA1C5_5EED;
@@ -107,7 +107,7 @@ fn anchor_start() -> i64 {
 /// `(iteration, trace index)` identifies a trace; span ids come from the batch
 /// counter. Each trace's rows are appended in three consecutive batches, far
 /// enough apart that a kill usually splits them across flushes.
-fn span_batch(batch_id: u64, rows: usize) -> cetra_column::Batch {
+fn span_batch(batch_id: u64, rows: usize) -> statam_column::Batch {
     let project_id = project();
     let sequence = batch_id % 1_000_000;
     let run_id = batch_id / 1_000_000;
@@ -683,7 +683,7 @@ fn scan_statam_columns(
     dir: &Path,
     path: &str,
     columns: &[&str],
-) -> Result<Vec<cetra_column::Batch>, String> {
+) -> Result<Vec<statam_column::Batch>, String> {
     let rr = Arc::new(
         StatamFileReader::open(dir.join("objects").join(path))
             .map_err(|error| format!("{path}: {error}"))?,
@@ -762,7 +762,7 @@ fn read_i64(col: &Column, row: usize) -> Option<i64> {
     }
 }
 
-fn for_each_row(batch: &cetra_column::Batch, mut f: impl FnMut(usize)) {
+fn for_each_row(batch: &statam_column::Batch, mut f: impl FnMut(usize)) {
     match batch.selection() {
         Selection::All => {
             for r in 0..batch.raw_len() {

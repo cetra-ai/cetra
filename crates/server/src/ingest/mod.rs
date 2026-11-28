@@ -768,7 +768,7 @@ mod tests {
             .await
             .expect("collect raw spans")
             .iter()
-            .map(cetra_column::Batch::num_rows)
+            .map(statam_column::Batch::num_rows)
             .sum()
     }
 

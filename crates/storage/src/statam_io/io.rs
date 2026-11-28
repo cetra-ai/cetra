@@ -1,5 +1,5 @@
-//! `cetra_statam::RangeReader` adapter over [`StorageIo`]: direct local `pread`
-//! via [`cetra_statam::FileReader`] on local disks and cancellation-aware ranged
+//! `statam::RangeReader` adapter over [`StorageIo`]: direct local `pread`
+//! via [`statam::FileReader`] on local disks and cancellation-aware ranged
 //! `ObjectStore` reads on remote/test stores.
 
 use std::fmt;
@@ -8,10 +8,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::CancelToken;
-use cetra_statam::{FileReader, RangeReader, StatamError};
 use object_store::path::Path as ObjectPath;
 use object_store::{ObjectStore, ObjectStoreExt};
+use statam::{FileReader, RangeReader, StatamError};
+use statam_column::CancelToken;
 use tokio::runtime::RuntimeFlavor;
 
 use crate::objects::StorageIo;

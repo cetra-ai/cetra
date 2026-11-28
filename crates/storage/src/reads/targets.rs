@@ -6,9 +6,6 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{
-    Batch, Column, DataType, Field, FlatColumn, FlatData, Reservation, ScalarValue, Schema,
-};
 use cetra_core::ids::{SpanId, TraceId};
 use cetra_core::schema::{spans, traces};
 use cetra_query::exec::streaming::ProjectOp;
@@ -17,6 +14,9 @@ use cetra_query::exec::{
     TimeRangeHint, run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{Expr, FilterView, QueryError};
+use statam_column::{
+    Batch, Column, DataType, Field, FlatColumn, FlatData, Reservation, ScalarValue, Schema,
+};
 
 use crate::query_error::RunError;
 use crate::reads::ListScope;

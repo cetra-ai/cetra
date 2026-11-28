@@ -18,8 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use bytes::Bytes;
-use cetra_column::Batch;
-use cetra_statam::{
+use statam_column::Batch;
+use statam::{
     ChunkPackBuilder, InMemoryPackResolver, PackResolver, PackWriteOptions, ScanRequest,
     SliceReader, StatamReader, StatamWriter, TableKind, WriteOptions, WriteProfile,
 };

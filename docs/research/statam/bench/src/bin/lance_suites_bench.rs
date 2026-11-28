@@ -41,8 +41,8 @@ use arrow_array_60::{
 };
 use arrow_schema_60::{DataType as DataType60, Field as Field60};
 use bytes::Bytes;
-use cetra_column::{Batch, FlatData};
-use cetra_statam::{
+use statam_column::{Batch, FlatData};
+use statam::{
     ChunkPackBuilder, CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, PackWriteOptions,
     Predicate as StatamPred, RangeReader, ScanRequest, SimulatedS3Config, SliceReader,
     StatamReader, StatamWriter, SubstringQuery, TableKind, WriteOptions, WriteProfile, ZonePred,

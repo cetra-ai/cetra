@@ -3,8 +3,8 @@
 
 use std::sync::Arc;
 
-use cetra_column::{Batch, CancelToken, ColumnError, Reservation, Schema, ScopedPool, Selection};
 use serde_json::{Map, Value};
+use statam_column::{Batch, CancelToken, ColumnError, Reservation, Schema, ScopedPool, Selection};
 
 use crate::encode::size::{
     JSON_ARRAY_BYTES, JSON_ROW_SEPARATOR_BYTES, batch_row_sizes_prefix, exceeds,
@@ -515,7 +515,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::{Duration, Instant};
 
-    use cetra_column::{
+    use statam_column::{
         Bitmap, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, ScalarValue, Schema,
         Utf8Data,
     };

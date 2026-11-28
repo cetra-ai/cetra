@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 
-use cetra_column::Bitmap;
+use statam_column::Bitmap;
 
 use crate::simd::bitpack::{min_bits_u64, pack_u64, unpack_u64, unpack_u64_at};
 use crate::{MAX_BLOCK_RAW_BYTES, StatamError};

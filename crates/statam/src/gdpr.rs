@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Bitmap, CancelToken, Column, DataType};
+use statam_column::{Batch, Bitmap, CancelToken, Column, DataType};
 
 use crate::StatamError;
 use crate::codec::WriteProfile;
@@ -1333,8 +1333,8 @@ fn default_gdpr_pack_codec() -> Codec {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{Field, FlatColumn, FlatData, Schema, Utf8Data};
     use memchr::memmem;
+    use statam_column::{Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     use super::*;
     use crate::format::{MAX_BLOCK_RAW_BYTES, TableKind, read_framed_block};
@@ -1518,7 +1518,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|batch, row| {
             matches!(
                 batch.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+                Some(statam_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
             )
         })
         .unwrap();
@@ -1631,17 +1631,17 @@ mod tests {
                 assert_eq!(batches[0].num_rows(), 1);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
-                    cetra_column::ScalarValue::Utf8(shared_keep.clone())
+                    statam_column::ScalarValue::Utf8(shared_keep.clone())
                 );
             } else if rw.file_id == "file_b" {
                 assert_eq!(batches[0].num_rows(), 2);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
-                    cetra_column::ScalarValue::Utf8(live_frame2_a.clone())
+                    statam_column::ScalarValue::Utf8(live_frame2_a.clone())
                 );
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(1).unwrap(),
-                    cetra_column::ScalarValue::Utf8(live_frame2_b.clone())
+                    statam_column::ScalarValue::Utf8(live_frame2_b.clone())
                 );
             }
         }
@@ -1705,7 +1705,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_dead"
+                Some(statam_column::ScalarValue::Utf8(ref u)) if u == "u_dead"
             )
         })
         .unwrap();
@@ -1722,7 +1722,7 @@ mod tests {
         assert_eq!(out[0].num_rows(), 1);
         assert_eq!(
             out[0].column(1).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(format!("LIVE_L0_KEEP_{}", "k".repeat(600)))
+            statam_column::ScalarValue::Utf8(format!("LIVE_L0_KEEP_{}", "k".repeat(600)))
         );
     }
 
@@ -1885,7 +1885,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_erase"
+                Some(statam_column::ScalarValue::Utf8(ref u)) if u == "u_erase"
             )
         })
         .unwrap();
@@ -1925,7 +1925,7 @@ mod tests {
         assert_eq!(out1[0].num_rows(), 1);
         assert_eq!(
             out1[0].column(2).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(keep_a_payload)
+            statam_column::ScalarValue::Utf8(keep_a_payload)
         );
 
         let r2 = StatamReader::open(
@@ -1938,7 +1938,7 @@ mod tests {
         assert_eq!(out2[0].num_rows(), 1);
         assert_eq!(
             out2[0].column(2).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(other_b_payload)
+            statam_column::ScalarValue::Utf8(other_b_payload)
         );
     }
 
@@ -2040,7 +2040,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+                Some(statam_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
             )
         })
         .unwrap();
@@ -2092,7 +2092,7 @@ mod tests {
         for b in &out {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let statam_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual_survivors.push(s);
                 }
             }
@@ -2265,7 +2265,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == statam_column::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2300,7 +2300,7 @@ mod tests {
                 .unwrap()
                 .get_scalar(0)
                 .unwrap(),
-            cetra_column::ScalarValue::Utf8(String::from_utf8(live_bytes).unwrap())
+            statam_column::ScalarValue::Utf8(String::from_utf8(live_bytes).unwrap())
         );
     }
 
@@ -2395,7 +2395,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == statam_column::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2428,7 +2428,7 @@ mod tests {
                     .unwrap()
                     .get_scalar(row)
                     .unwrap(),
-                cetra_column::ScalarValue::Utf8(expected_str.clone())
+                statam_column::ScalarValue::Utf8(expected_str.clone())
             );
         }
     }
@@ -2513,7 +2513,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == statam_column::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2633,7 +2633,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &empty_packs, &|b, r| {
             matches!(
                 b.column_by_name("user_id").unwrap().get_scalar(r).unwrap(),
-                cetra_column::ScalarValue::Utf8(s) if s.starts_with("u_erase_")
+                statam_column::ScalarValue::Utf8(s) if s.starts_with("u_erase_")
             )
         })
         .unwrap();
@@ -2654,7 +2654,7 @@ mod tests {
         for b in &out {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let statam_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual.push(s);
                 }
             }
@@ -2790,7 +2790,7 @@ mod tests {
                 let col = rg_batch.column_by_name("user_id").unwrap();
                 let mut bm = Bitmap::new_zeroed(rg_batch.raw_len());
                 for r in 0..rg_batch.raw_len() {
-                    if let cetra_column::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                    if let statam_column::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
                         && u.starts_with("erase_")
                     {
                         bm.set(r, true).unwrap();
@@ -2847,7 +2847,7 @@ mod tests {
         for b in &scanned {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let statam_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual_inputs.push(s);
                 }
             }
@@ -3523,7 +3523,7 @@ mod tests {
                 for r in 0..b.raw_len() {
                     if matches!(
                         b.column(0).and_then(|c| c.get_scalar(r).ok()),
-                        Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_sf_dead"
+                        Some(statam_column::ScalarValue::Utf8(ref u)) if u == "u_sf_dead"
                     ) {
                         let _ = bm.set(r, true);
                     }

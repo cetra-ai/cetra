@@ -15,13 +15,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use bytesize::ByteSize;
-use cetra_column::{Batch, FlatData};
 use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::schema::spans;
 use cetra_core::span::Span;
 use sha2::{Digest, Sha256};
+use statam_column::{Batch, FlatData};
 
 use crate::QueryOptions;
 use crate::catalog::FileTable;

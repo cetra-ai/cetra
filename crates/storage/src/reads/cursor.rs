@@ -1,4 +1,4 @@
-//! Native `cetra-column` keyset cursors for list queries.
+//! Native `statam-column` keyset cursors for list queries.
 //!
 //! A cursor is the lowercase hex of a compact JSON object. Timestamps are
 //! stored as nanoseconds (`Int`). Float sort columns (`cost_total`,
@@ -7,10 +7,10 @@
 
 use std::fmt;
 
-use cetra_column::{Batch, Column, DataType, FlatData, ScalarValue, Schema, Selection};
 use cetra_query::exec::SortKey;
 use cetra_query::{BinaryOp, Expr, UnaryOp};
 use serde_json::{Map, Value};
+use statam_column::{Batch, Column, DataType, FlatData, ScalarValue, Schema, Selection};
 
 use crate::query_error::RunError;
 use crate::reads::SortOrder;
@@ -21,7 +21,7 @@ use crate::reads::columns::{
 /// Maximum accepted encoded cursor byte length.
 pub(crate) const MAX_CURSOR_BYTES: usize = 4096;
 
-/// One page of `cetra-column` batches and an optional opaque keyset cursor.
+/// One page of `statam-column` batches and an optional opaque keyset cursor.
 pub struct Page {
     /// Rows in sort order, at most [`super::MAX_PAGE`].
     pub batches: Vec<Batch>,
@@ -592,11 +592,11 @@ fn invalid_cursor() -> RunError {
 mod tests {
     use std::sync::Arc;
 
-    use cetra_column::{
+    use cetra_query::{EvalContext, eval_filter};
+    use statam_column::{
         Bitmap, CancelToken, Column, DataType, Field, FlatColumn, FlatData, Schema, Selection,
         Utf8Data,
     };
-    use cetra_query::{EvalContext, eval_filter};
 
     use super::*;
 

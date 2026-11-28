@@ -8,7 +8,7 @@
 //! Called from tests until `Storage::open` lands.
 use std::path::Path;
 
-use cetra_column::Batch;
+use statam_column::Batch;
 
 use crate::error::WalError;
 use crate::fs;

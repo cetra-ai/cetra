@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{Batch, CancelToken, ColumnError, DataType, Reservation, ScalarValue, Schema};
+use statam_column::{Batch, CancelToken, ColumnError, DataType, Reservation, ScalarValue, Schema};
 
 use crate::error::QueryError;
 use crate::eval::eval_filter;
@@ -309,7 +309,7 @@ pub trait ScanSource: Send + Sync + fmt::Debug {
     fn explain_summary(&self, _spec: &ScanSpec) -> String;
 }
 
-/// In-memory [`ScanSource`] backed by pre-built `cetra_column::Batch`es (evaluates `spec.filters`
+/// In-memory [`ScanSource`] backed by pre-built `statam_column::Batch`es (evaluates `spec.filters`
 /// exactly and supports `projection = Some(vec![])`).
 #[derive(Debug, Clone)]
 pub struct BatchSource {
@@ -503,7 +503,7 @@ mod tests {
     use super::*;
     use crate::exec::{ExecMetrics, SpillManager, WorkerPool};
     use crate::ir::BinaryOp;
-    use cetra_column::{
+    use statam_column::{
         Column, DataType, Field, FlatColumn, FlatData, GlobalPool, ScalarValue, Utf8Data,
     };
 

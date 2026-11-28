@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Column, DataType, FlatColumn, FlatData, ScalarValue, Schema};
+use statam_column::{Batch, Column, DataType, FlatColumn, FlatData, ScalarValue, Schema};
 
 use crate::StatamError;
 use crate::codec::WriteProfile;
@@ -66,7 +66,7 @@ type PrechunkedRefs<'a> = (
     &'a HashMap<usize, Vec<PayloadRefRow>>,
     Option<&'a mut crate::reader::StreamingL0Payload>,
 );
-type Rg0DictResult = (FileDict, Vec<u32>, Option<cetra_column::Bitmap>);
+type Rg0DictResult = (FileDict, Vec<u32>, Option<statam_column::Bitmap>);
 
 /// Tier-1A small Hot Analytics `Core` columns written FIRST at `core_offset`.
 const HOT_ANALYTICS_TIER1_SMALL_COLS: &[&str] = &[
@@ -409,7 +409,7 @@ pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<
     // Highest chunk_id observed per logical payload col for dedup hit tracking.
     max_chunk_id_seen: HashMap<usize, u32>,
     // Precomputed RG0 FileDict codes + column null bitmaps from `init_rg0` to avoid double-hashing.
-    rg0_dict_codes: HashMap<usize, (Vec<u32>, Option<cetra_column::Bitmap>)>,
+    rg0_dict_codes: HashMap<usize, (Vec<u32>, Option<statam_column::Bitmap>)>,
 }
 
 struct PhysColWriteState {
@@ -2064,7 +2064,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
 }
 
 fn classify_locality_group(
-    field: &cetra_column::Field,
+    field: &statam_column::Field,
     payload_names: &HashSet<&str>,
 ) -> LocalityGroup {
     if matches!(field.data_type, DataType::Utf8 | DataType::Binary)

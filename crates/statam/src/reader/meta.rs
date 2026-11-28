@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{DataType, Schema};
+use statam_column::{DataType, Schema};
 
 use crate::StatamError;
 use crate::codec::dict::FileDict;
@@ -115,7 +115,7 @@ impl StatamFileMeta {
         );
         for field in self.schema_meta.schema.fields() {
             total = total
-                .saturating_add(size_of::<cetra_column::Field>())
+                .saturating_add(size_of::<statam_column::Field>())
                 .saturating_add(field.name.len());
         }
         for sm in &self.schema_meta.shredded_maps {

@@ -4,10 +4,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cetra_column::{
+use memchr::memmem;
+use statam_column::{
     Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data,
 };
-use memchr::memmem;
 
 use crate::StatamError;
 use crate::codec::dict::{FileDict, decode_dict_codes_body};
@@ -1778,7 +1778,7 @@ fn eval_column_pred(col: &Column, pred: &ZonePred, has_nan: bool) -> Result<Bitm
 }
 
 pub(super) fn eval_dict_pred(
-    d: &cetra_column::DictColumn,
+    d: &statam_column::DictColumn,
     pred: &ZonePred,
     has_nan: bool,
 ) -> Result<Bitmap, StatamError> {
@@ -2261,7 +2261,7 @@ pub(super) fn filter_residual_to_keys(
     } else {
         Some(Bitmap::from_bools(&out_val_valid))
     };
-    let m = cetra_column::MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
+    let m = statam_column::MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
     Ok(FlatColumn::try_new(
         FlatData::MapUtf8(Box::new(m)),
         row_nulls.cloned(),

@@ -1,4 +1,4 @@
-//! Statam v0 native columnar storage format, `.stpk` chunk packs, and range I/O.
+//! Statam v1 native columnar storage format, `.stpk` chunk packs, and range I/O.
 
 pub mod codec;
 pub mod error;

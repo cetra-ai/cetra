@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use cetra_column::{Column, DataType, Field, FlatColumn, FlatData, ScalarValue};
+use statam_column::{Column, DataType, Field, FlatColumn, FlatData, ScalarValue};
 
 use crate::StatamError;
 use crate::codec::dict::{DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, DictValueKind, FileDict};
@@ -505,7 +505,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 is_wide_row: bool,
                 dict: Option<Arc<FileDict>>,
                 track_trigram: bool,
-                precomputed_rg0: Option<(Vec<u32>, Option<cetra_column::Bitmap>)>,
+                precomputed_rg0: Option<(Vec<u32>, Option<statam_column::Bitmap>)>,
             },
         }
 
@@ -2177,7 +2177,7 @@ fn encode_scalar_or_nested_col_into(
     profile: WriteProfile,
     is_wide_row: bool,
     dict: Option<&FileDict>,
-    precomputed_rg0: Option<(Vec<u32>, Option<cetra_column::Bitmap>)>,
+    precomputed_rg0: Option<(Vec<u32>, Option<statam_column::Bitmap>)>,
     base_row_off: usize,
     rg_rows: usize,
     first_row_u32: u32,
@@ -2223,7 +2223,7 @@ fn encode_scalar_or_nested_col_into(
             let mb_nulls = match &rg0_nulls {
                 None => None,
                 Some(bm) => {
-                    let mut sub_bm = cetra_column::Bitmap::new_ones(mb_len);
+                    let mut sub_bm = statam_column::Bitmap::new_ones(mb_len);
                     let mut has_null = false;
                     for i in 0..mb_len {
                         if !bm.get(row_off + i) {

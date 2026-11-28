@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cetra_column::{Batch, Bitmap, Column, DataType, FlatColumn, ScalarValue, Schema, Selection};
+use statam_column::{Batch, Bitmap, Column, DataType, FlatColumn, ScalarValue, Schema, Selection};
 
 use crate::StatamError;
 use crate::codec::dict::FileDict;

@@ -149,7 +149,7 @@ async fn scope_counts(dir: &Path, id: Uuid) -> (i64, i64, i64) {
 /// blob: one `spans`, one `traces` and one `scores` file per project after the
 /// shutdown flush and the reopen.
 /// One span of `which`, as an appendable batch.
-fn span_batch(which: ProjectId, trace: u16, time: i64) -> cetra_column::Batch {
+fn span_batch(which: ProjectId, trace: u16, time: i64) -> statam_column::Batch {
     let mut span = span_row(trace, 0, time, time);
     span.project_id = which;
     span_rows(&[span])
@@ -162,7 +162,7 @@ fn score_batch(
     trace: u16,
     time: i64,
     name: &str,
-) -> cetra_column::Batch {
+) -> statam_column::Batch {
     let mut score = score_row(score_id, trace, time, time, time, false, name);
     score.project_id = which;
     score_rows(&[score])

@@ -5,13 +5,13 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use cetra_column::Batch;
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::names::environment::is_reserved;
 use cetra_core::span::Span;
 use cetra_storage::error::QueryError;
 use cetra_storage::{QueryContext, RunError, TraceSpansRequest, trace_spans};
 use serde::Serialize;
+use statam_column::Batch;
 
 use crate::api::convert::{self, ConvertError};
 use crate::entitlements::{Visibility, query_options};

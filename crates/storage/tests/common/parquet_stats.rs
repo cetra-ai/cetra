@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use cetra_statam::{FileReader, StatamFileMeta};
 use sqlx::ConnectOptions;
+use statam::{FileReader, StatamFileMeta};
 
 /// Bytes of a column: `uncompressed` is the encoded block size before outer codec.
 #[derive(Debug, Default, Clone, Copy)]

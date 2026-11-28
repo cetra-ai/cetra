@@ -5,7 +5,6 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use cetra_column::{Batch, DataType, Field, ScalarValue, Schema, Selection};
 use cetra_core::schema::{spans, traces};
 use cetra_query::exec::hash_join::{HashJoinSpec, JoinType, execute_hash_join};
 use cetra_query::exec::streaming::{FilterOp, ProjectOp, TopKSink};
@@ -15,6 +14,7 @@ use cetra_query::exec::{
     run_pipeline as exec_run_pipeline,
 };
 use cetra_query::{BinaryOp, Expr, FilterView, QueryError, ScalarFn};
+use statam_column::{Batch, DataType, Field, ScalarValue, Schema, Selection};
 
 use crate::query_error::RunError;
 use crate::reads::columns::{internal, physical_row, raw_string_at, require_col};

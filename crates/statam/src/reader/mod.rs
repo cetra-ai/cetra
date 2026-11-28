@@ -20,7 +20,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use cetra_column::{
+use statam_column::{
     Batch, Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, Reservation, ScalarValue,
     Schema, Selection,
 };

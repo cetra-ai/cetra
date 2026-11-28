@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use cetra_column::{BinaryData, Bitmap, Utf8Data};
+use statam_column::{BinaryData, Bitmap, Utf8Data};
 
 use crate::codec::WriteProfile;
 use crate::format::{Codec, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, check_decompress_bounds};

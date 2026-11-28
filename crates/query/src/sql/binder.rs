@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{Batch, CancelToken, DataType, Field, ScalarValue, Schema};
 use sqlparser::ast::{
     CastKind, DescribeAlias, Distinct, Expr as SqlExpr, Function, FunctionArg, FunctionArgExpr,
     FunctionArguments, GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator,
@@ -15,6 +14,7 @@ use sqlparser::ast::{
     TableWithJoins, Value, Values, WindowFrameBound, WindowFrameUnits, WindowSpec as AstWindowSpec,
     WindowType,
 };
+use statam_column::{Batch, CancelToken, DataType, Field, ScalarValue, Schema};
 
 use crate::bind::{
     ExprResolver, bind_expr_with, bind_sql_type, can_cast, coerce_common_many,
@@ -6540,7 +6540,7 @@ fn bind_agg_call(
             let e = bind_sql_expr(arg_exprs[0], from_scope, ctx, None)?;
             if distinct {
                 DataType::List(Box::new(e.data_type()))
-                    .validate(cetra_column::MAX_NESTING_DEPTH)
+                    .validate(statam_column::MAX_NESTING_DEPTH)
                     .map_err(|err| InvalidQuery::new(err.to_string(), pos))?;
                 Ok((AggFunc::CountDistinct(e), filter, DataType::I64, false))
             } else {
@@ -6723,7 +6723,7 @@ fn bind_agg_call(
             let dt = e.data_type();
             let list_dt = DataType::List(Box::new(dt));
             list_dt
-                .validate(cetra_column::MAX_NESTING_DEPTH)
+                .validate(statam_column::MAX_NESTING_DEPTH)
                 .map_err(|err| InvalidQuery::new(err.to_string(), pos))?;
             Ok((
                 AggFunc::ArrayAgg { expr: e, distinct },
