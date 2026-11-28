@@ -18,24 +18,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use bytes::Bytes;
-use statam_column::Batch;
-use statam::{
-    ChunkPackBuilder, InMemoryPackResolver, PackResolver, PackWriteOptions, ScanRequest,
-    SliceReader, StatamReader, StatamWriter, TableKind, WriteOptions, WriteProfile,
-};
 use futures::stream::TryStreamExt;
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
     ArrowReaderMetadata, ArrowReaderOptions, ParquetRecordBatchReaderBuilder,
 };
 use parquet::file::metadata::PageIndexPolicy;
+use statam::{
+    ChunkPackBuilder, InMemoryPackResolver, PackResolver, PackWriteOptions, ScanRequest,
+    SliceReader, StatamReader, StatamWriter, WriteProfile,
+};
+use statam_column::Batch;
 use strata::ScanKind;
 use vortex::expr::{root, select};
 use vortex::session::VortexSession;
 
 use statam_bench7::queries::{
-    ALL_FORMATS, PACK_ID, run_pq_query_local, run_statam_query, write_parquet_files,
-    write_statam_files,
+    ALL_FORMATS, PACK_ID, cetra_preset_options, run_pq_query_local, run_statam_query,
+    write_parquet_files, write_statam_files,
 };
 use statam_bench7::report::format_kib;
 use statam_bench7::schema::{
@@ -248,8 +248,7 @@ fn write_statam_with_options(
         }
         ChunkPackBuilder::new(PACK_ID, pack_opts)
     });
-    let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
-    opts.sort_cols = vec![1u16, 6u16];
+    let mut opts = cetra_preset_options(TableKindBench::Spans, profile);
     if write_threads > 1 {
         opts.write_threads = write_threads;
     }

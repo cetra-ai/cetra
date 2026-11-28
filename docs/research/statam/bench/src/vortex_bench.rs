@@ -18,9 +18,9 @@ use arrow_schema_60::{
     TimeUnit as TimeUnit60,
 };
 use bytes::Bytes;
-use statam::{RangeReader, SimulatedS3Config, SliceReader};
 use futures::future::BoxFuture;
 use futures::stream::TryStreamExt;
+use statam::{RangeReader, SimulatedS3Config, SliceReader};
 use vortex::VortexSessionDefault;
 use vortex::array::arrays::ChunkedArray;
 use vortex::array::buffer::BufferHandle;

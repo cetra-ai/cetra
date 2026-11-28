@@ -17,10 +17,10 @@ use parquet::arrow::arrow_reader::{
 };
 use parquet::arrow::arrow_writer::ArrowWriter;
 use statam::{
-    ChunkPackBuilder, ChunkPackReader, CoalesceMode, IdLookup, InMemoryPackResolver, MapReadMode,
-    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest,
-    SimulatedS3Config, SliceReader, StatamError, StatamReader, StatamWriter, SubstringQuery,
-    TableKind, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+    ChunkPackBuilder, ChunkPackReader, CoalesceMode, CoreLayoutItem, DictPolicy, IdLookup,
+    InMemoryPackResolver, LocalityGroup, MapReadMode, PackResolver, PackWriteOptions, Predicate,
+    RangeReader, S3_CACHE_BLOCK_BYTES, ScanRequest, SimulatedS3Config, SliceReader, StatamError,
+    StatamReader, StatamWriter, SubstringQuery, WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use statam_column::{Batch, Column, FlatData, Selection};
 use vortex::session::VortexSession;
@@ -207,6 +207,154 @@ pub fn write_parquet_files(
     Ok((out, t0.elapsed().as_secs_f64() * 1000.0))
 }
 
+pub fn cetra_preset_options(table_kind: TableKindBench, profile: WriteProfile) -> WriteOptions {
+    const WIDE_ROW_COLS: &[&str] = &[
+        "input_preview",
+        "output_preview",
+        "status_message",
+        "request_params",
+        "attributes",
+        "resource_attributes",
+        "metadata",
+        "events",
+        "links",
+        "tags",
+        "media_refs",
+        "truncated",
+        "conventions",
+        "reason",
+    ];
+    const HIGH_CARD_ID_COLS: &[&str] = &["trace_id", "span_id", "parent_span_id", "score_id"];
+    const KNOWN_LOW_CARD_COLS: &[&str] = &[
+        "name",
+        "kind",
+        "status",
+        "status_code",
+        "target",
+        "model",
+        "request_model",
+        "response_model",
+        "provider",
+        "operation",
+        "finish_reason",
+        "service_name",
+        "span_kind",
+        "environment",
+        "release",
+        "session_id",
+        "user_id",
+        "prompt_name",
+        "prompt_version",
+        "deployment",
+        "framework",
+        "sdk_name",
+        "data_type",
+        "source",
+        "cost_source",
+        "input_format",
+        "output_format",
+        "scope_name",
+        "scope_version",
+    ];
+
+    let mut opts = WriteOptions::with_profile(profile);
+    opts.auto_promote_wide_utf8 = false;
+    opts.hot_bloom_cols = vec!["trace_id".to_owned()];
+    opts.unique_bloom_cols = vec!["span_id".to_owned(), "score_id".to_owned()];
+    for &c in WIDE_ROW_COLS {
+        opts.locality_overrides
+            .insert(c.to_owned(), LocalityGroup::WideRow);
+    }
+    for &c in HIGH_CARD_ID_COLS {
+        opts.dict_policy_overrides
+            .insert(c.to_owned(), DictPolicy::Skip);
+    }
+    for &c in KNOWN_LOW_CARD_COLS {
+        let policy = if profile == WriteProfile::L0Fast && matches!(c, "session_id" | "user_id") {
+            DictPolicy::Skip
+        } else {
+            DictPolicy::PreferLowCard
+        };
+        opts.dict_policy_overrides.insert(c.to_owned(), policy);
+    }
+
+    let col = |s: &str| CoreLayoutItem::Column(s.to_owned());
+    let shred = |s: &str| CoreLayoutItem::ShreddedSubCols(s.to_owned());
+
+    match table_kind {
+        TableKindBench::Spans => {
+            opts.sort_cols = vec![1u16, 6u16]; // trace_id, start_time
+            opts.file_metadata
+                .insert("cetra.table".to_owned(), "spans".to_owned());
+            opts.bloom_cols = match profile {
+                WriteProfile::L0Fast => {
+                    vec!["trace_id".into(), "session_id".into(), "user_id".into()]
+                }
+                WriteProfile::L1Compact => vec![
+                    "trace_id".into(),
+                    "span_id".into(),
+                    "session_id".into(),
+                    "user_id".into(),
+                ],
+            };
+            opts.payload_cols = vec![
+                "input".into(),
+                "output".into(),
+                "system_instructions".into(),
+                "tool_definitions".into(),
+            ];
+            if profile == WriteProfile::L1Compact {
+                opts.narrow_trigram_cols = vec!["name".into()];
+            }
+            opts.core_layout = vec![
+                col("name"),
+                col("span_kind"),
+                col("status"),
+                col("model"),
+                col("start_time"),
+                shred("metadata"),
+                col("trace_id"),
+                col("total_tokens"),
+                col("cost_total"),
+                col("span_id"),
+                col("parent_span_id"),
+                col("end_time"),
+                col("session_id"),
+                col("user_id"),
+                col("ingest_time"),
+                col("duration_ns"),
+                col("service_name"),
+                col("environment"),
+                col("release"),
+                col("provider"),
+                CoreLayoutItem::OtherShreddedSubCols,
+            ];
+        }
+        TableKindBench::Scores => {
+            opts.sort_cols = vec![20u16]; // created_at
+            opts.file_metadata
+                .insert("cetra.table".to_owned(), "scores".to_owned());
+            opts.bloom_cols = vec!["trace_id".into(), "score_id".into()];
+            opts.core_layout = vec![
+                col("name"),
+                col("data_type"),
+                col("value_num"),
+                col("value_str"),
+                col("created_at"),
+                shred("metadata"),
+                col("trace_id"),
+                col("score_id"),
+                col("span_id"),
+                col("session_id"),
+                col("user_id"),
+                col("ingest_time"),
+                CoreLayoutItem::OtherShreddedSubCols,
+            ];
+        }
+    }
+    opts
+}
+
 pub fn write_statam_files(
     profile: WriteProfile,
     table: TableKindBench,
@@ -215,14 +363,6 @@ pub fn write_statam_files(
     write_threads: usize,
 ) -> BenchResult<(Vec<Bytes>, Option<Bytes>, f64)> {
     let t0 = Instant::now();
-    let table_kind = match table {
-        TableKindBench::Spans => TableKind::Spans,
-        TableKindBench::Scores => TableKind::Scores,
-    };
-    let sort_cols = match table {
-        TableKindBench::Spans => vec![1u16, 6u16], // trace_id, start_time
-        TableKindBench::Scores => vec![20u16],     // created_at
-    };
 
     let mut pack_opts = PackWriteOptions::default();
     if write_threads > 1 {
@@ -231,8 +371,7 @@ pub fn write_statam_files(
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, pack_opts));
     let mut files = Vec::with_capacity(batches.len());
     for b in batches {
-        let mut opts = WriteOptions::for_table(table_kind, profile);
-        opts.sort_cols = sort_cols.clone();
+        let mut opts = cetra_preset_options(table, profile);
         if write_threads > 1 {
             opts.write_threads = write_threads;
         }
@@ -355,7 +494,7 @@ fn dump_spans_statam_l1_stats(
                 .schema_meta
                 .schema
                 .fields()
-                .get(usize::from(c.logical_col_id))
+                .get(c.logical_col_id as usize)
                 .map_or_else(|| format!("phys_{}", c.phys_col_id), |f| f.name.clone());
             let key = format!("{col_name}(p{})", c.phys_col_id);
             let start = c.first_block_idx as usize;

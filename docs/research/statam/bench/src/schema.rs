@@ -12,16 +12,16 @@ use arrow::datatypes::{
     DataType as ArrowType, Field as ArrowField, Fields as ArrowFields, Schema as ArrowSchema,
     SchemaRef, TimeUnit,
 };
-use statam_column::{
-    Batch, BinaryData, Bitmap, Column, DataType as ColType, EventItem, EventsData,
-    Field as ColField, FlatColumn, FlatData, LinkItem, LinksData, MapData, Schema as ColSchema,
-    Utf8Data,
-};
 use parquet::arrow::ArrowSchemaConverter;
 use parquet::basic::{Compression, ZstdLevel};
 use parquet::file::metadata::SortingColumn;
 use parquet::file::properties::{EnabledStatistics, WriterProperties, WriterVersion};
 use parquet::schema::types::{ColumnPath, SchemaDescriptor};
+use statam_column::{
+    Batch, BinaryData, Bitmap, Column, DataType as ColType, EventItem, EventsData,
+    Field as ColField, FlatColumn, FlatData, LinkItem, LinksData, MapData, Schema as ColSchema,
+    Utf8Data,
+};
 
 pub type BenchResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
