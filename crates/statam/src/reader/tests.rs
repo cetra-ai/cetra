@@ -13416,3 +13416,512 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
         );
     }
 }
+
+#[test]
+fn l0_substring_batch_dedups_frames_and_matches_parallel_parity() {
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("input", DataType::Utf8, true),
+            Field::new("output", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+
+    let num_rows = 512usize;
+    let filler = "lorem_ipsum_dolor_sit_amet_".repeat(130); // ~3,510 bytes/row/col (~3.5 MiB total)
+    let mut ids = Vec::with_capacity(num_rows);
+    let mut in_offs = vec![0u32];
+    let mut in_bytes = Vec::new();
+    let mut out_offs = vec![0u32];
+    let mut out_bytes = Vec::new();
+
+    for i in 0..num_rows {
+        ids.push(i as i64);
+        let in_val = match i {
+            7 | 200 | 450 => format!("row_{i:04}_AlphaHit_Exact_{filler}"),
+            133 | 380 => format!("row_{i:04}_alphahit_exact_{filler}"),
+            _ => format!("row_{i:04}_input_{filler}"),
+        };
+        let out_val = match i {
+            42 | 310 => format!("row_{i:04}_AlphaHit_Exact_{filler}"),
+            255 | 501 => format!("row_{i:04}_ALPHAHIT_EXACT_{filler}"),
+            _ => format!("row_{i:04}_output_{filler}"),
+        };
+        in_bytes.extend_from_slice(in_val.as_bytes());
+        in_offs.push(in_bytes.len() as u32);
+        out_bytes.extend_from_slice(out_val.as_bytes());
+        out_offs.push(out_bytes.len() as u32);
+    }
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(in_offs, in_bytes).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(out_offs, out_bytes).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        num_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["input".to_owned(), "output".to_owned()];
+    opts.mini_block_size = 128;
+
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+    let rg0 = &reader.meta().rg_dir[0];
+    let mb_count = reader.meta().rg_blocks(1, 0).len();
+    assert!(mb_count >= 4, "expected >= 4 mini-blocks, got {mb_count}");
+    let l0_buf = reader
+        .reader
+        .read_range(rg0.l0_payload_offset..rg0.l0_payload_offset + u64::from(rg0.l0_payload_len))
+        .unwrap();
+    let l0_parsed = ParsedL0Payload::parse(l0_buf).unwrap();
+
+    // Decode all PayloadRefs mini-blocks for `input` (col 1) and `output` (col 2) to verify
+    // frame count / raw size and direct cross-MB/cross-column batch parity.
+    let file_all = reader
+        .reader
+        .read_range(0..reader.reader.file_len())
+        .unwrap();
+    let read_blk = BlockCacheReader::Slice {
+        base_offset: 0,
+        bytes: file_all,
+    };
+    let mut flat_refs_storage = Vec::with_capacity(mb_count * 2);
+    let mut active_masks = Vec::with_capacity(mb_count * 2);
+    for cidx in [1usize, 2usize] {
+        for mb_idx in 0..mb_count {
+            let blk = &reader.meta().rg_blocks(cidx, 0)[mb_idx];
+            let raw = read_blk.read_block(blk).unwrap();
+            let refs =
+                decode_payload_refs_flat(&raw, blk.row_count as usize, MAX_BATCH_DECODED_BYTES)
+                    .unwrap();
+            active_masks.push(Bitmap::new_ones(blk.row_count as usize));
+            flat_refs_storage.push(refs);
+        }
+    }
+    let all_cids: BTreeSet<u32> = flat_refs_storage
+        .iter()
+        .flat_map(|refs| {
+            (0..refs.len()).flat_map(move |r| {
+                let (_, cs) = refs.chunk_refs(r);
+                cs.iter().copied()
+            })
+        })
+        .collect();
+    let (total_chunk_bytes, total_frame_bytes) = l0_parsed.measure_chunks_bytes(&all_cids).unwrap();
+    assert!(
+        total_chunk_bytes > 2 * 1024 * 1024 && total_frame_bytes >= 6 * 512 * 1024,
+        "expected > 2 MiB raw L0 payload bytes and >= 6 frames, got chunk={total_chunk_bytes}, frame={total_frame_bytes}"
+    );
+
+    let mb_inputs: Vec<(&FlatPayloadRefs, &Bitmap)> =
+        flat_refs_storage.iter().zip(active_masks.iter()).collect();
+
+    for (needle, case_insensitive, expected_scan_ids) in [
+        (
+            b"AlphaHit_Exact".as_slice(),
+            false,
+            vec![7i64, 42, 200, 310, 450],
+        ),
+        (
+            b"alphahit_exact".as_slice(),
+            true,
+            vec![7i64, 42, 133, 200, 255, 310, 380, 450, 501],
+        ),
+        (b"CETRA_ABSENT_NEEDLE_9X7Z".as_slice(), false, Vec::new()),
+        (b"cetra_absent_needle_9x7z".as_slice(), true, Vec::new()),
+    ] {
+        let bms_t1 = reader
+            .eval_payload_refs_substring_batch(
+                &mb_inputs,
+                needle,
+                case_insensitive,
+                Some(&l0_parsed),
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let bms_t4 = reader
+            .eval_payload_refs_substring_batch(
+                &mb_inputs,
+                needle,
+                case_insensitive,
+                Some(&l0_parsed),
+                4,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            bms_t1,
+            bms_t4,
+            "direct batch parity mismatch for needle={:?} ci={case_insensitive}",
+            String::from_utf8_lossy(needle)
+        );
+
+        let query = |read_threads: usize| ScanRequest {
+            projection: Some(vec![0]),
+            substrings: vec![vec![
+                SubstringQuery {
+                    column: "input".to_owned(),
+                    needle: needle.to_vec(),
+                    case_insensitive,
+                },
+                SubstringQuery {
+                    column: "output".to_owned(),
+                    needle: needle.to_vec(),
+                    case_insensitive,
+                },
+            ]],
+            read_threads,
+            ..ScanRequest::default()
+        };
+        let out1 = reader.scan(&query(1)).unwrap();
+        let out4 = reader.scan(&query(4)).unwrap();
+        let collect_ids = |batches: &[Batch]| -> Vec<i64> {
+            let mut got = Vec::new();
+            for b in batches {
+                let id_col = b.column(0).unwrap().materialize(None).unwrap();
+                if let FlatData::I64(vals) = id_col.data() {
+                    match b.selection() {
+                        Selection::All => got.extend_from_slice(vals),
+                        Selection::Mask(bm) => {
+                            for r in bm.iter_ones() {
+                                got.push(vals[r]);
+                            }
+                        }
+                        Selection::Indices(idxs) => {
+                            for &r in idxs {
+                                got.push(vals[r as usize]);
+                            }
+                        }
+                    }
+                }
+            }
+            got
+        };
+        let ids1 = collect_ids(&out1);
+        let ids4 = collect_ids(&out4);
+        assert_eq!(ids1, expected_scan_ids);
+        assert_eq!(ids4, expected_scan_ids);
+    }
+}
+
+#[test]
+fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
+    use crate::format::{ChunkLoc, write_framed_pack_frame};
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    // Build an L0 region with 5 frames so `read_threads = 4` takes the parallel frame path,
+    // including aliased chunks inside frame 0 and multi-chunk rows spanning frames 1+2 and 3+4.
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["body".to_owned()];
+    let seed_batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![0]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(vec![0, 4], b"seed".to_vec()).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&seed_batch).unwrap();
+    writer.finish().unwrap();
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+
+    // Frame 0: two chunks ("__ALIASED_HIT__" and "__MISS_CHUNK__")
+    let f0_raw = b"__ALIASED_HIT____MISS_CHUNK__".to_vec();
+    // Frame 1 & 2: cross-frame boundary hit ("BOUND" + "ARY_MATCH")
+    let f1_raw = b"prefix_BOUND".to_vec();
+    let f2_raw = b"ARY_MATCH_suffix".to_vec();
+    // Frame 3 & 4: cross-frame boundary miss ("BOU" + "ND_MISS")
+    let f3_raw = b"other_BOU".to_vec();
+    let f4_raw = b"ND_MISS_end".to_vec();
+
+    let frame_raws = [f0_raw, f1_raw, f2_raw, f3_raw, f4_raw];
+    let mut framed_frames = Vec::with_capacity(frame_raws.len());
+    let mut frame_infos = Vec::with_capacity(frame_raws.len());
+    for raw in &frame_raws {
+        let mut framed = Vec::new();
+        let info = write_framed_pack_frame(raw, Codec::Lz4, 0, 1, &mut framed).unwrap();
+        frame_infos.push(info);
+        framed_frames.push(framed);
+    }
+
+    // Chunks:
+    // cid 0, 1 -> aliased to frame 0 "__ALIASED_HIT__" (0..15)
+    // cid 2    -> frame 0 "__MISS_CHUNK__" (15..29)
+    // cid 3    -> frame 1 "prefix_BOUND" (0..12)
+    // cid 4    -> frame 2 "ARY_MATCH_suffix" (0..16)
+    // cid 5    -> frame 3 "other_BOU" (0..9)
+    // cid 6    -> frame 4 "ND_MISS_end" (0..11)
+    let chunk_locs = vec![
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 15,
+        },
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 15,
+        },
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 15,
+            raw_len: 14,
+        },
+        ChunkLoc {
+            frame_id: 1,
+            offset_in_frame: 0,
+            raw_len: 12,
+        },
+        ChunkLoc {
+            frame_id: 2,
+            offset_in_frame: 0,
+            raw_len: 16,
+        },
+        ChunkLoc {
+            frame_id: 3,
+            offset_in_frame: 0,
+            raw_len: 9,
+        },
+        ChunkLoc {
+            frame_id: 4,
+            offset_in_frame: 0,
+            raw_len: 11,
+        },
+    ];
+
+    let header_len = 12 + frame_infos.len() * 16 + chunk_locs.len() * 12;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&(frame_infos.len() as u32).to_le_bytes());
+    l0_buf.extend_from_slice(&(chunk_locs.len() as u32).to_le_bytes());
+    let mut off = header_len as u64;
+    for info in &frame_infos {
+        l0_buf.extend_from_slice(&off.to_le_bytes());
+        l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+        l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+        off += (crate::format::PACK_FRAME_HEADER_LEN as u64) + u64::from(info.stored_len);
+    }
+    for loc in &chunk_locs {
+        l0_buf.extend_from_slice(&loc.encode());
+    }
+    for framed in &framed_frames {
+        l0_buf.extend_from_slice(framed);
+    }
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+
+    // Two mini-blocks:
+    // MB0: row 0 -> cid 0 (aliased hit), row 1 -> cid 2 (miss), row 2 -> multi-chunk [cid 3, cid 4] (boundary hit)
+    // MB1: row 0 -> cid 1 (aliased hit), row 1 -> multi-chunk [cid 5, cid 6] (boundary miss), row 2 -> multi-chunk [cid 3, cid 4] (boundary hit)
+    let mb0_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 0)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 2)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+    ];
+    let mb1_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 1)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 5), (L0_LOCAL_PACK_IDX, 6)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+    ];
+    let mut enc0 = Vec::new();
+    encode_payload_refs(&mb0_rows, &mut enc0).unwrap();
+    let flat0 = decode_payload_refs_flat(&enc0, mb0_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap();
+    let mut enc1 = Vec::new();
+    encode_payload_refs(&mb1_rows, &mut enc1).unwrap();
+    let flat1 = decode_payload_refs_flat(&enc1, mb1_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap();
+    let mask0 = Bitmap::new_ones(mb0_rows.len());
+    let mask1 = Bitmap::new_ones(mb1_rows.len());
+    let inputs = vec![(&flat0, &mask0), (&flat1, &mask1)];
+
+    // Test aliased single-chunk hits across both MBs + cross-frame boundary hits.
+    for (needle, ci, exp0, exp1) in [
+        (
+            b"ALIASED_HIT".as_slice(),
+            false,
+            vec![true, false, false],
+            vec![true, false, false],
+        ),
+        (
+            b"BOUNDARY_MATCH".as_slice(),
+            false,
+            vec![false, false, true],
+            vec![false, false, true],
+        ),
+        (
+            b"boundary_match".as_slice(),
+            true,
+            vec![false, false, true],
+            vec![false, false, true],
+        ),
+        (
+            b"BOUNDARY_MISS".as_slice(),
+            false,
+            vec![false, false, false],
+            vec![false, false, false],
+        ),
+    ] {
+        let out_t1 = reader
+            .eval_payload_refs_substring_batch(&inputs, needle, ci, Some(&l0), 1, None, None)
+            .unwrap();
+        let out_t4 = reader
+            .eval_payload_refs_substring_batch(&inputs, needle, ci, Some(&l0), 4, None, None)
+            .unwrap();
+        assert_eq!(out_t1, out_t4);
+        let got0: Vec<bool> = (0..3).map(|i| out_t4[0].get(i)).collect();
+        let got1: Vec<bool> = (0..3).map(|i| out_t4[1].get(i)).collect();
+        assert_eq!(
+            got0,
+            exp0,
+            "MB0 mismatch for needle {:?}",
+            String::from_utf8_lossy(needle)
+        );
+        assert_eq!(
+            got1,
+            exp1,
+            "MB1 mismatch for needle {:?}",
+            String::from_utf8_lossy(needle)
+        );
+    }
+}
+
+#[test]
+fn l0_substring_batch_rejects_corrupt_chunk_id() {
+    use crate::format::{ChunkLoc, write_framed_pack_frame};
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["body".to_owned()];
+    let seed_batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![0]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(vec![0, 4], b"seed".to_vec()).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&seed_batch).unwrap();
+    writer.finish().unwrap();
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+
+    let mut framed = Vec::new();
+    let info = write_framed_pack_frame(b"hello_world", Codec::Lz4, 0, 1, &mut framed).unwrap();
+    let header_len = 12 + 16 + 12;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&1u32.to_le_bytes());
+    l0_buf.extend_from_slice(&1u32.to_le_bytes());
+    l0_buf.extend_from_slice(&(header_len as u64).to_le_bytes());
+    l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+    l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+    l0_buf.extend_from_slice(
+        &ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 11,
+        }
+        .encode(),
+    );
+    l0_buf.extend_from_slice(&framed);
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+
+    let mut enc = Vec::new();
+    encode_payload_refs(
+        &[PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 99)])],
+        &mut enc,
+    )
+    .unwrap();
+    let flat = decode_payload_refs_flat(&enc, 1, MAX_BATCH_DECODED_BYTES).unwrap();
+    let mask = Bitmap::new_ones(1);
+    let err = reader
+        .eval_payload_refs_substring_batch(
+            &[(&flat, &mask)],
+            b"hello",
+            false,
+            Some(&l0),
+            1,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        }
+    ));
+}
