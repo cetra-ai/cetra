@@ -42,19 +42,29 @@ fn fixed_take_bytes(
 
 fn varlen_take_bytes(
     offsets: &[u32],
-    nulls: Option<&Bitmap>,
     indices: &[u32],
-    valid_mask: Option<&Bitmap>,
+    out_nulls: Option<&Bitmap>,
     nulls_bytes: usize,
     overflow_reason: &'static str,
     u32_reason: &'static str,
-) -> Result<usize, ColumnError> {
+) -> Result<(usize, usize), ColumnError> {
     let mut total_bytes: usize = 0;
-    for (out_pos, &idx) in indices.iter().enumerate() {
-        let row = idx as usize;
-        if valid_mask.is_none_or(|m| m.get(out_pos)) && nulls.is_none_or(|bm| bm.get(row)) {
-            let item_len = (offsets[row + 1] - offsets[row]) as usize;
-            total_bytes = checked_add_bytes(total_bytes, item_len, overflow_reason)?;
+    match out_nulls {
+        None => {
+            for &idx in indices {
+                let row = idx as usize;
+                let item_len = (offsets[row + 1] - offsets[row]) as usize;
+                total_bytes = checked_add_bytes(total_bytes, item_len, overflow_reason)?;
+            }
+        }
+        Some(mask) => {
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if mask.get(out_pos) {
+                    let row = idx as usize;
+                    let item_len = (offsets[row + 1] - offsets[row]) as usize;
+                    total_bytes = checked_add_bytes(total_bytes, item_len, overflow_reason)?;
+                }
+            }
         }
     }
     let _ = checked_u32(total_bytes, u32_reason)?;
@@ -64,7 +74,8 @@ fn varlen_take_bytes(
         overflow_reason,
     )?;
     let data_bytes = checked_add_bytes(offsets_bytes, total_bytes, overflow_reason)?;
-    checked_add_bytes(data_bytes, nulls_bytes, overflow_reason)
+    let out_bytes = checked_add_bytes(data_bytes, nulls_bytes, overflow_reason)?;
+    Ok((out_bytes, total_bytes))
 }
 
 /// Reconciles `pool` so its size becomes `before + target_bytes`, rolling back to `before` on error.
@@ -356,20 +367,40 @@ impl Utf8Data {
             }
         }
         let _ = checked_u32(total_bytes, "utf8 take byte length exceeds u32::MAX")?;
+        self.take_checked(indices, null_mask, total_bytes)
+    }
 
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Result<Self, ColumnError> {
         let mut offsets = Vec::with_capacity(indices.len() + 1);
         offsets.push(0);
         let mut bytes = String::with_capacity(total_bytes);
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_some_and(|m| !m.get(out_pos)) {
-                offsets.push(bytes.len() as u32);
-            } else {
-                let row = idx as usize;
-                let start = self.offsets[row] as usize;
-                let end = self.offsets[row + 1] as usize;
-                let s = self.bytes.get(start..end).ok_or(ColumnError::InvalidUtf8)?;
-                bytes.push_str(s);
-                offsets.push(bytes.len() as u32);
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let row = idx as usize;
+                    let start = self.offsets[row] as usize;
+                    let end = self.offsets[row + 1] as usize;
+                    let s = self.bytes.get(start..end).ok_or(ColumnError::InvalidUtf8)?;
+                    bytes.push_str(s);
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let row = idx as usize;
+                        let start = self.offsets[row] as usize;
+                        let end = self.offsets[row + 1] as usize;
+                        let s = self.bytes.get(start..end).ok_or(ColumnError::InvalidUtf8)?;
+                        bytes.push_str(s);
+                    }
+                    offsets.push(bytes.len() as u32);
+                }
             }
         }
         Ok(Self { offsets, bytes })
@@ -535,19 +566,50 @@ impl BinaryData {
             }
         }
         let _ = checked_u32(total_bytes, "binary take byte length exceeds u32::MAX")?;
+        self.take_checked(indices, null_mask, total_bytes)
+    }
 
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Result<Self, ColumnError> {
         let mut offsets = Vec::with_capacity(indices.len() + 1);
         offsets.push(0);
         let mut bytes = Vec::with_capacity(total_bytes);
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_some_and(|m| !m.get(out_pos)) {
-                offsets.push(bytes.len() as u32);
-            } else {
-                let row = idx as usize;
-                let start = self.offsets[row] as usize;
-                let end = self.offsets[row + 1] as usize;
-                bytes.extend_from_slice(&self.bytes[start..end]);
-                offsets.push(bytes.len() as u32);
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let row = idx as usize;
+                    let start = self.offsets[row] as usize;
+                    let end = self.offsets[row + 1] as usize;
+                    let slice = self
+                        .bytes
+                        .get(start..end)
+                        .ok_or(ColumnError::InvalidBatch {
+                            reason: "binary offset out of bounds",
+                        })?;
+                    bytes.extend_from_slice(slice);
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let row = idx as usize;
+                        let start = self.offsets[row] as usize;
+                        let end = self.offsets[row + 1] as usize;
+                        let slice =
+                            self.bytes
+                                .get(start..end)
+                                .ok_or(ColumnError::InvalidBatch {
+                                    reason: "binary offset out of bounds",
+                                })?;
+                        bytes.extend_from_slice(slice);
+                    }
+                    offsets.push(bytes.len() as u32);
+                }
             }
         }
         Ok(Self { offsets, bytes })
@@ -1494,6 +1556,7 @@ impl fmt::Debug for FlatData {
 
 impl FlatData {
     /// Logical row count.
+    #[inline]
     pub fn len(&self) -> usize {
         match self {
             Self::Null(n) => *n,
@@ -1688,11 +1751,13 @@ impl FlatColumn {
     }
 
     /// Optional validity bitmap (`1` = valid, `0` = null).
+    #[inline]
     pub fn nulls(&self) -> Option<&Bitmap> {
         self.nulls.as_ref()
     }
 
     /// Row count.
+    #[inline]
     pub fn len(&self) -> usize {
         self.data.len()
     }
@@ -1708,6 +1773,7 @@ impl FlatColumn {
     }
 
     /// True iff `row < self.len()` and that row is null (`FlatData::Null` is null for all `row < len`).
+    #[inline]
     pub fn is_null(&self, row: usize) -> bool {
         if row >= self.len() {
             return false;
@@ -2072,45 +2138,79 @@ impl FlatColumn {
             });
         }
 
-        let mut any_null = false;
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if valid_mask.is_some_and(|m| !m.get(out_pos)) {
-                any_null = true;
-            } else {
-                let row = idx as usize;
-                if row >= self.len() {
+        let src_len = self.len();
+        let src_nulls = self.nulls.as_ref();
+
+        let any_null = match (valid_mask, src_nulls) {
+            (None, None) => {
+                if indices.iter().any(|&idx| (idx as usize) >= src_len) {
                     return Err(ColumnError::InvalidBatch {
                         reason: "take index out of bounds",
                     });
                 }
-                if self.is_null(row) {
-                    any_null = true;
+                if matches!(self.data, FlatData::Null(_)) {
+                    return Ok(Self {
+                        data: FlatData::Null(indices.len()),
+                        nulls: None,
+                    });
                 }
+                false
             }
-        }
+            _ => {
+                let mut any_null = false;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_some_and(|m| !m.get(out_pos)) {
+                        any_null = true;
+                    } else {
+                        let row = idx as usize;
+                        if row >= src_len {
+                            return Err(ColumnError::InvalidBatch {
+                                reason: "take index out of bounds",
+                            });
+                        }
+                        if src_nulls.is_some_and(|bm| !bm.get(row)) {
+                            any_null = true;
+                        }
+                    }
+                }
+                if matches!(self.data, FlatData::Null(_)) {
+                    return Ok(Self {
+                        data: FlatData::Null(indices.len()),
+                        nulls: None,
+                    });
+                }
+                any_null
+            }
+        };
 
-        let has_out_nulls = any_null && !matches!(self.data, FlatData::Null(_));
+        let has_out_nulls = any_null;
         let nulls_bytes = if has_out_nulls {
             indices.len().div_ceil(64) * 8
         } else {
             0
         };
-
-        let build_out_nulls = || -> Option<Bitmap> {
-            if !has_out_nulls {
-                return None;
-            }
+        let out_nulls = if has_out_nulls {
+            reconcile_reservation(pool.as_deref_mut(), before, nulls_bytes)?;
             let mut out_valid = Bitmap::new_ones(indices.len());
             for (out_pos, &idx) in indices.iter().enumerate() {
-                if valid_mask.is_some_and(|m| !m.get(out_pos)) || self.is_null(idx as usize) {
+                if valid_mask.is_some_and(|m| !m.get(out_pos))
+                    || src_nulls.is_some_and(|bm| !bm.get(idx as usize))
+                {
                     let _ = out_valid.set(out_pos, false);
                 }
             }
             Some(out_valid)
+        } else {
+            None
         };
 
-        let (data, out_nulls) = match &self.data {
-            FlatData::Null(_) => (FlatData::Null(indices.len()), None),
+        let data = match &self.data {
+            FlatData::Null(_) => {
+                return Ok(Self {
+                    data: FlatData::Null(indices.len()),
+                    nulls: None,
+                });
+            }
             FlatData::Bool(src) => {
                 let out_bytes = checked_add_bytes(
                     indices.len().div_ceil(64) * 8,
@@ -2118,32 +2218,34 @@ impl FlatColumn {
                     "bool take byte size overflow",
                 )?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
                 let mut bm = Bitmap::new_zeroed(indices.len());
-                for (out_pos, &idx) in indices.iter().enumerate() {
-                    if out_nulls.as_ref().is_none_or(|m| m.get(out_pos)) && src.get(idx as usize) {
-                        let _ = bm.set(out_pos, true);
+                match out_nulls.as_ref() {
+                    None => {
+                        for (out_pos, &idx) in indices.iter().enumerate() {
+                            if src.get(idx as usize) {
+                                let _ = bm.set(out_pos, true);
+                            }
+                        }
+                    }
+                    Some(mask) => {
+                        for (out_pos, &idx) in indices.iter().enumerate() {
+                            if mask.get(out_pos) && src.get(idx as usize) {
+                                let _ = bm.set(out_pos, true);
+                            }
+                        }
                     }
                 }
-                (FlatData::Bool(bm), out_nulls)
+                FlatData::Bool(bm)
             }
             FlatData::I64(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::I64(gather_fixed(src, indices, out_nulls.as_ref(), 0)),
-                    out_nulls,
-                )
+                FlatData::I64(gather_fixed(src, indices, out_nulls.as_ref(), 0))
             }
             FlatData::F64(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::F64(gather_fixed(src, indices, out_nulls.as_ref(), 0.0)),
-                    out_nulls,
-                )
+                FlatData::F64(gather_fixed(src, indices, out_nulls.as_ref(), 0.0))
             }
             FlatData::Decimal128 {
                 values,
@@ -2152,104 +2254,71 @@ impl FlatColumn {
             } => {
                 let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::Decimal128 {
-                        values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
-                        precision: *precision,
-                        scale: *scale,
-                    },
-                    out_nulls,
-                )
+                FlatData::Decimal128 {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    precision: *precision,
+                    scale: *scale,
+                }
             }
             FlatData::TimestampNs { values, utc } => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::TimestampNs {
-                        values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
-                        utc: *utc,
-                    },
-                    out_nulls,
-                )
+                FlatData::TimestampNs {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    utc: *utc,
+                }
             }
             FlatData::Date(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::Date(gather_fixed(src, indices, out_nulls.as_ref(), 0)),
-                    out_nulls,
-                )
+                FlatData::Date(gather_fixed(src, indices, out_nulls.as_ref(), 0))
             }
             FlatData::Interval(src) => {
                 let out_bytes =
                     fixed_take_bytes(indices.len(), size_of::<Interval>(), nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::Interval(gather_fixed(
-                        src,
-                        indices,
-                        out_nulls.as_ref(),
-                        Interval::default(),
-                    )),
-                    out_nulls,
-                )
+                FlatData::Interval(gather_fixed(
+                    src,
+                    indices,
+                    out_nulls.as_ref(),
+                    Interval::default(),
+                ))
             }
             FlatData::FixedBytes8(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::FixedBytes8(gather_fixed(src, indices, out_nulls.as_ref(), [0u8; 8])),
-                    out_nulls,
-                )
+                FlatData::FixedBytes8(gather_fixed(src, indices, out_nulls.as_ref(), [0u8; 8]))
             }
             FlatData::FixedBytes16(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                (
-                    FlatData::FixedBytes16(gather_fixed(
-                        src,
-                        indices,
-                        out_nulls.as_ref(),
-                        [0u8; 16],
-                    )),
-                    out_nulls,
-                )
+                FlatData::FixedBytes16(gather_fixed(src, indices, out_nulls.as_ref(), [0u8; 16]))
             }
             FlatData::Utf8(u) => {
-                let out_bytes = varlen_take_bytes(
+                let (out_bytes, total_bytes) = varlen_take_bytes(
                     &u.offsets,
-                    self.nulls.as_ref(),
                     indices,
-                    valid_mask,
+                    out_nulls.as_ref(),
                     nulls_bytes,
                     "utf8 take byte length overflow",
                     "utf8 take byte length exceeds u32::MAX",
                 )?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                let gathered = u.take(indices, out_nulls.as_ref())?;
-                (FlatData::Utf8(gathered), out_nulls)
+                let gathered = u.take_checked(indices, out_nulls.as_ref(), total_bytes)?;
+                FlatData::Utf8(gathered)
             }
             FlatData::Binary(b) => {
-                let out_bytes = varlen_take_bytes(
+                let (out_bytes, total_bytes) = varlen_take_bytes(
                     &b.offsets,
-                    self.nulls.as_ref(),
                     indices,
-                    valid_mask,
+                    out_nulls.as_ref(),
                     nulls_bytes,
                     "binary take byte length overflow",
                     "binary take byte length exceeds u32::MAX",
                 )?;
                 reconcile_reservation(pool.as_deref_mut(), before, out_bytes)?;
-                let out_nulls = build_out_nulls();
-                let gathered = b.take(indices, out_nulls.as_ref())?;
-                (FlatData::Binary(gathered), out_nulls)
+                let gathered = b.take_checked(indices, out_nulls.as_ref(), total_bytes)?;
+                FlatData::Binary(gathered)
             }
             FlatData::List {
                 item_type,
@@ -2258,7 +2327,7 @@ impl FlatColumn {
             } => {
                 let mut total_child = 0usize;
                 for (out_pos, &idx) in indices.iter().enumerate() {
-                    if valid_mask.is_none_or(|m| m.get(out_pos)) && !self.is_null(idx as usize) {
+                    if out_nulls.as_ref().is_none_or(|m| m.get(out_pos)) {
                         let row = idx as usize;
                         let count = (offsets[row + 1] - offsets[row]) as usize;
                         total_child = checked_add_bytes(
@@ -2283,7 +2352,6 @@ impl FlatColumn {
                 )?;
                 reconcile_reservation(pool.as_deref_mut(), before, pre_bytes)?;
 
-                let out_nulls = build_out_nulls();
                 let mut out_offsets = Vec::with_capacity(indices.len() + 1);
                 out_offsets.push(0);
                 let mut child_indices = Vec::with_capacity(total_child);
@@ -2301,21 +2369,18 @@ impl FlatColumn {
                     }
                 }
                 let out_values = values.take(&child_indices, pool)?;
-                (
-                    FlatData::List {
-                        item_type: item_type.clone(),
-                        offsets: out_offsets,
-                        values: Box::new(Column::Flat(out_values)),
-                    },
-                    out_nulls,
-                )
+                FlatData::List {
+                    item_type: item_type.clone(),
+                    offsets: out_offsets,
+                    values: Box::new(Column::Flat(out_values)),
+                }
             }
             FlatData::MapUtf8(m) => {
                 let mut total_entries = 0usize;
                 let mut keys_bytes = 0usize;
                 let mut values_bytes = 0usize;
                 for (out_pos, &idx) in indices.iter().enumerate() {
-                    if valid_mask.is_none_or(|bm| bm.get(out_pos)) && !self.is_null(idx as usize) {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
                         let row = idx as usize;
                         let start = m.offsets[row] as usize;
                         let end = m.offsets[row + 1] as usize;
@@ -2392,16 +2457,15 @@ impl FlatColumn {
                     checked_add_bytes(reserve_bytes, scratch_bytes, "map take bytes overflow")?;
                 reconcile_reservation(pool.as_deref_mut(), before, reserve_bytes)?;
 
-                let out_nulls = build_out_nulls();
                 let gathered = m.take(indices, out_nulls.as_ref())?;
-                (FlatData::MapUtf8(Box::new(gathered)), out_nulls)
+                FlatData::MapUtf8(Box::new(gathered))
             }
             FlatData::Events(e) => {
                 let mut total_events = 0usize;
                 let mut names_bytes = 0usize;
                 let mut attrs_bytes = 0usize;
                 for (out_pos, &idx) in indices.iter().enumerate() {
-                    if valid_mask.is_none_or(|bm| bm.get(out_pos)) && !self.is_null(idx as usize) {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
                         let row = idx as usize;
                         let start = e.offsets[row] as usize;
                         let end = e.offsets[row + 1] as usize;
@@ -2487,15 +2551,14 @@ impl FlatColumn {
                     checked_add_bytes(reserve_bytes, scratch_bytes, "events take bytes overflow")?;
                 reconcile_reservation(pool.as_deref_mut(), before, reserve_bytes)?;
 
-                let out_nulls = build_out_nulls();
                 let gathered = e.take(indices, out_nulls.as_ref())?;
-                (FlatData::Events(Box::new(gathered)), out_nulls)
+                FlatData::Events(Box::new(gathered))
             }
             FlatData::Links(l) => {
                 let mut total_links = 0usize;
                 let mut attrs_bytes = 0usize;
                 for (out_pos, &idx) in indices.iter().enumerate() {
-                    if valid_mask.is_none_or(|bm| bm.get(out_pos)) && !self.is_null(idx as usize) {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
                         let row = idx as usize;
                         let start = l.offsets[row] as usize;
                         let end = l.offsets[row + 1] as usize;
@@ -2570,9 +2633,8 @@ impl FlatColumn {
                     checked_add_bytes(reserve_bytes, scratch_bytes, "links take bytes overflow")?;
                 reconcile_reservation(pool, before, reserve_bytes)?;
 
-                let out_nulls = build_out_nulls();
                 let gathered = l.take(indices, out_nulls.as_ref())?;
-                (FlatData::Links(Box::new(gathered)), out_nulls)
+                FlatData::Links(Box::new(gathered))
             }
         };
 
@@ -3280,11 +3342,20 @@ fn gather_fixed<T: Copy>(
     zero: T,
 ) -> Vec<T> {
     let mut out = Vec::with_capacity(indices.len());
-    for (out_pos, &idx) in indices.iter().enumerate() {
-        if out_nulls.is_some_and(|m| !m.get(out_pos)) {
-            out.push(zero);
-        } else {
-            out.push(src[idx as usize]);
+    match out_nulls {
+        None => {
+            for &idx in indices {
+                out.push(src[idx as usize]);
+            }
+        }
+        Some(mask) => {
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if mask.get(out_pos) {
+                    out.push(src[idx as usize]);
+                } else {
+                    out.push(zero);
+                }
+            }
         }
     }
     out
@@ -5196,5 +5267,237 @@ mod tests {
             dbg.contains(&format!("bytes_len: {}", secret.len())),
             "missing bytes_len in {dbg}"
         );
+    }
+
+    #[test]
+    fn take_with_mask_non_null_fast_path_fixed_utf8_binary() {
+        let scope = GlobalPool::standalone(1024);
+
+        let i64_col = FlatColumn::try_new(FlatData::I64(vec![10, 20, 30]), None).unwrap();
+        let mut res = scope.register("i64", true);
+        let i64_out = i64_col
+            .take_with_mask(&[2, 0, 2], None, Some(&mut res))
+            .unwrap();
+        assert!(i64_out.nulls().is_none());
+        assert_eq!(i64_out.memory_bytes(), 24);
+        assert_eq!(res.size(), 24);
+        assert!(matches!(i64_out.data(), FlatData::I64(v) if v == &[30, 10, 30]));
+
+        let fb16_col = FlatColumn::try_new(
+            FlatData::FixedBytes16(vec![[1u8; 16], [2u8; 16], [3u8; 16]]),
+            None,
+        )
+        .unwrap();
+        let mut res = scope.register("fb16", true);
+        let fb16_out = fb16_col
+            .take_with_mask(&[1, 2, 0], None, Some(&mut res))
+            .unwrap();
+        assert!(fb16_out.nulls().is_none());
+        assert_eq!(fb16_out.memory_bytes(), 48);
+        assert_eq!(res.size(), 48);
+        assert!(
+            matches!(fb16_out.data(), FlatData::FixedBytes16(v) if v == &[[2u8; 16], [3u8; 16], [1u8; 16]])
+        );
+
+        let utf8_col = FlatColumn::try_new(
+            FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "beta", "gamma"]).unwrap()),
+            None,
+        )
+        .unwrap();
+        let mut res = scope.register("utf8", true);
+        let utf8_out = utf8_col
+            .take_with_mask(&[2, 0], None, Some(&mut res))
+            .unwrap();
+        assert!(utf8_out.nulls().is_none());
+        assert_eq!(utf8_out.memory_bytes(), 3 * 4 + 10);
+        assert_eq!(res.size(), utf8_out.memory_bytes());
+        match utf8_out.data() {
+            FlatData::Utf8(u) => {
+                assert_eq!(u.get(0), Some("gamma"));
+                assert_eq!(u.get(1), Some("alpha"));
+            }
+            other => panic!("expected Utf8, got {other:?}"),
+        }
+
+        let bin_col = FlatColumn::try_new(
+            FlatData::Binary(
+                BinaryData::try_from_slices([b"xy".as_slice(), b"z".as_slice(), b"123".as_slice()])
+                    .unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        let mut res = scope.register("bin", true);
+        let bin_out = bin_col
+            .take_with_mask(&[2, 0, 1], None, Some(&mut res))
+            .unwrap();
+        assert!(bin_out.nulls().is_none());
+        assert_eq!(bin_out.memory_bytes(), 4 * 4 + 6);
+        assert_eq!(res.size(), bin_out.memory_bytes());
+        match bin_out.data() {
+            FlatData::Binary(b) => {
+                assert_eq!(b.get(0), Some(b"123".as_slice()));
+                assert_eq!(b.get(1), Some(b"xy".as_slice()));
+                assert_eq!(b.get(2), Some(b"z".as_slice()));
+            }
+            other => panic!("expected Binary, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn take_with_mask_skips_oob_index_when_masked_out() {
+        let valid_mask = Bitmap::from_bools(&[false, true, false]);
+        let bad_mask = Bitmap::from_bools(&[false, true]);
+
+        let i64_col = FlatColumn::try_new(FlatData::I64(vec![10, 20, 30]), None).unwrap();
+        let utf8_col = FlatColumn::try_new(
+            FlatData::Utf8(Utf8Data::try_from_slices(["a", "b", "c"]).unwrap()),
+            None,
+        )
+        .unwrap();
+        let bin_col = FlatColumn::try_new(
+            FlatData::Binary(
+                BinaryData::try_from_slices([b"a".as_slice(), b"b".as_slice(), b"c".as_slice()])
+                    .unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        let null_col = FlatColumn::try_new(FlatData::Null(3), None).unwrap();
+
+        let i64_out = i64_col
+            .take_with_mask(&[u32::MAX, 1, u32::MAX], Some(&valid_mask), None)
+            .unwrap();
+        assert!(i64_out.is_null(0));
+        assert_eq!(i64_out.get_scalar(1).unwrap(), ScalarValue::I64(20));
+        assert!(i64_out.is_null(2));
+
+        let utf8_out = utf8_col
+            .take_with_mask(&[u32::MAX, 1, u32::MAX], Some(&valid_mask), None)
+            .unwrap();
+        assert!(utf8_out.is_null(0));
+        assert_eq!(
+            utf8_out.get_scalar(1).unwrap(),
+            ScalarValue::Utf8("b".to_owned())
+        );
+        assert!(utf8_out.is_null(2));
+
+        let bin_out = bin_col
+            .take_with_mask(&[u32::MAX, 1, u32::MAX], Some(&valid_mask), None)
+            .unwrap();
+        assert!(bin_out.is_null(0));
+        assert_eq!(
+            bin_out.get_scalar(1).unwrap(),
+            ScalarValue::Binary(b"b".to_vec())
+        );
+        assert!(bin_out.is_null(2));
+
+        let null_out = null_col
+            .take_with_mask(&[u32::MAX, 1, u32::MAX], Some(&valid_mask), None)
+            .unwrap();
+        assert_eq!(null_out.len(), 3);
+        assert!(null_out.nulls().is_none());
+        assert!(null_out.is_null(0));
+        assert!(null_out.is_null(1));
+        assert!(null_out.is_null(2));
+
+        for col in [&i64_col, &utf8_col, &bin_col, &null_col] {
+            let err = col
+                .take_with_mask(&[u32::MAX, 3], Some(&bad_mask), None)
+                .unwrap_err();
+            assert_eq!(
+                err,
+                ColumnError::InvalidBatch {
+                    reason: "take index out of bounds",
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn take_with_mask_nullable_source_all_taken_valid_tight_pool() {
+        let nulls = Bitmap::from_bools(&[true, false, true]);
+
+        let i64_col =
+            FlatColumn::try_new(FlatData::I64(vec![10, 20, 30]), Some(nulls.clone())).unwrap();
+        let tight_i64 = GlobalPool::standalone(24);
+        let mut res_i64 = tight_i64.register("tight_i64", true);
+        let out_i64 = i64_col
+            .take_with_mask(&[0, 2, 0], None, Some(&mut res_i64))
+            .unwrap();
+        assert!(out_i64.nulls().is_none());
+        assert_eq!(out_i64.memory_bytes(), 24);
+        assert_eq!(res_i64.size(), 24);
+        assert!(matches!(out_i64.data(), FlatData::I64(v) if v == &[10, 30, 10]));
+
+        let utf8_col = FlatColumn::try_new(
+            FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "", "beta"]).unwrap()),
+            Some(nulls),
+        )
+        .unwrap();
+        // 4 offsets (16 bytes) + "alpha" (5) + "beta" (4) + "alpha" (5) = 30 bytes; 0 bitmap bytes.
+        let tight_utf8 = GlobalPool::standalone(30);
+        let mut res_utf8 = tight_utf8.register("tight_utf8", true);
+        let out_utf8 = utf8_col
+            .take_with_mask(&[0, 2, 0], None, Some(&mut res_utf8))
+            .unwrap();
+        assert!(out_utf8.nulls().is_none());
+        assert_eq!(out_utf8.memory_bytes(), 30);
+        assert_eq!(res_utf8.size(), 30);
+        match out_utf8.data() {
+            FlatData::Utf8(u) => {
+                assert_eq!(u.get(0), Some("alpha"));
+                assert_eq!(u.get(1), Some("beta"));
+                assert_eq!(u.get(2), Some("alpha"));
+            }
+            other => panic!("expected Utf8, got {other:?}"),
+        }
+
+        let too_tight = GlobalPool::standalone(29);
+        let mut res_too_tight = too_tight.register("too_tight", true);
+        let err = utf8_col
+            .take_with_mask(&[0, 2, 0], None, Some(&mut res_too_tight))
+            .unwrap_err();
+        assert!(matches!(err, ColumnError::MemoryLimit { .. }));
+        assert_eq!(res_too_tight.size(), 0);
+    }
+
+    #[test]
+    fn take_with_mask_utf8_multibyte_and_empty_slices() {
+        let src = FlatColumn::try_new(
+            FlatData::Utf8(Utf8Data::try_from_slices(["", "é", "🦀✨", "日本語", ""]).unwrap()),
+            Some(Bitmap::from_bools(&[true, true, false, true, true])),
+        )
+        .unwrap();
+        let valid_mask = Bitmap::from_bools(&[true, false, true, true, true, true]);
+        let out = src
+            .take_with_mask(&[3, 99, 0, 2, 1, 4], Some(&valid_mask), None)
+            .unwrap();
+        assert_eq!(out.len(), 6);
+        assert_eq!(
+            out.get_scalar(0).unwrap(),
+            ScalarValue::Utf8("日本語".to_owned())
+        );
+        assert_eq!(
+            out.get_scalar(1).unwrap(),
+            ScalarValue::Null(DataType::Utf8)
+        );
+        assert_eq!(out.get_scalar(2).unwrap(), ScalarValue::Utf8(String::new()));
+        assert_eq!(
+            out.get_scalar(3).unwrap(),
+            ScalarValue::Null(DataType::Utf8)
+        );
+        assert_eq!(
+            out.get_scalar(4).unwrap(),
+            ScalarValue::Utf8("é".to_owned())
+        );
+        assert_eq!(out.get_scalar(5).unwrap(), ScalarValue::Utf8(String::new()));
+        match out.data() {
+            FlatData::Utf8(u) => {
+                assert_eq!(u.offsets(), &[0, 9, 9, 9, 9, 11, 11]);
+                assert_eq!(u.bytes(), "日本語é".as_bytes());
+            }
+            other => panic!("expected Utf8, got {other:?}"),
+        }
     }
 }

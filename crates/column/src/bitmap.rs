@@ -104,6 +104,7 @@ impl Bitmap {
     }
 
     /// Total number of bits.
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
@@ -114,6 +115,7 @@ impl Bitmap {
     }
 
     /// Returns bit at `index`.
+    #[inline]
     pub fn get(&self, index: usize) -> bool {
         if index >= self.len {
             return false;
@@ -122,6 +124,7 @@ impl Bitmap {
     }
 
     /// Sets bit at `index` to `value`.
+    #[inline]
     pub fn set(&mut self, index: usize, value: bool) -> Result<(), ColumnError> {
         if index >= self.len {
             return Err(ColumnError::InvalidBatch {
@@ -162,6 +165,7 @@ impl Bitmap {
     }
 
     /// True if all `len` bits are `1`.
+    #[inline]
     pub fn all_ones(&self) -> bool {
         if self.len == 0 {
             return true;
@@ -235,6 +239,7 @@ impl Bitmap {
     }
 
     /// Raw backing words.
+    #[inline]
     pub fn words(&self) -> &[u64] {
         &self.words
     }
