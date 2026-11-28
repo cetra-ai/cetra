@@ -198,3 +198,7 @@ seconds) and a quarter of the tests.
 ## Release workflow
 
 `workflows/release.yml` runs on tags `v*` (D-N-14). Its `run:` steps call `just` recipes, except steps that only pass values between steps (reading the version, the image and chart names, `helm push`, `gh release create`), which stay inline. (docs/plans/n-packaging/README.md § Releasing, D-N-5–D-N-7). It uses no compiler cache. Its `publish` job runs in the GitHub environment `release` (create it under Settings → Environments, limited to tags `v*`; add a required reviewer to approve each publish) and is the only job with write permissions: `contents` (the GitHub release), `packages` (GHCR), `id-token` and `attestations` (build provenance). It needs no secret besides the workflow's own `GITHUB_TOKEN`.
+
+## Commit images
+
+`workflows/commit-images.yml` runs on every push to `main` and on demand (`workflow_dispatch` with a `ref`: a commit SHA, branch or tag). It publishes `ghcr.io/<owner>/cetra:sha-<40-hex commit>` (release build) and `…:sha-<40-hex commit>-debug` (dev profile, trusts the public `dev-1` key), `linux/amd64`, for the control plane's cells and e2e stack (D-N-39). Each `build` job runs `just dist <target> <profile>`, the binary and image smokes, and `just license-smoke`, which fails a release image that accepts `dev-1` or a debug image that refuses it. Only the `publish` jobs have `packages: write`. A tag that already exists is not pushed again; the job summary prints `tag@digest`. It uses no compiler cache. `sha-*` tags are kept: nothing prunes them.
