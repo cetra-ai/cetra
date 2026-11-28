@@ -57,14 +57,15 @@ Every benchmark in this suite follows strict apples-to-apples rules:
 
 ## 3. Prerequisites & Environment Setup
 
-### Toolchain & Build Profile
+### Toolchain, System Tools & Build Profile
 
 - **Rust toolchain:** Pinned in [`../../../../rust-toolchain.toml`](../../../../rust-toolchain.toml) (`1.99.1`, Rust edition `2024`).
+- **Protobuf compiler (`protoc`):** Building `statam-bench7` requires `protoc` on `PATH` (for `lance-encoding` / `prost-build`), e.g. `sudo apt-get install -y protobuf-compiler` on Debian/Ubuntu or `brew install protobuf` on macOS.
 - **Always benchmark in `--release`:** `docs/research/statam/bench/Cargo.toml` configures `[profile.release]` with `lto = "thin"`, `codegen-units = 16`, and `debug = 1` (preserving line tables for `perf record` / flamegraphs without sacrificing runtime speed).
 
 ### Sibling `strata-src` Path (Main Checkout vs. Git Worktree)
 
-`docs/research/statam/bench/Cargo.toml` references the Strata prototype via a relative path:
+`docs/research/statam/bench/Cargo.toml` references the internal PR #158 Strata prototype checkout via a relative path:
 
 ```toml
 strata = { path = "../../../../../strata-src" }
@@ -75,20 +76,21 @@ Pay attention to where `../../../../../strata-src` resolves depending on where y
 - **In a git worktree** (`<repo>/.claude/worktrees/<worktree>/docs/research/statam/bench/`): resolves to **`<repo>/.claude/worktrees/strata-src`**.
 - **In the main repo checkout** (`<repo>/docs/research/statam/bench/`): resolves to **`<parent-of-repo>/strata-src`** (a sibling directory next to `cetra/`).
 
-Ensure `strata-src` exists (or is symlinked) at that resolved path before building `statam-bench7`. If you only want Statam vs. Parquet without `strata-src`, run the in-workspace `statam_bench` harness instead (see [Section 4.5](#45-in-workspace-statam_bench-statam-vs-parquet-only)).
+Ensure `strata-src` exists (or is symlinked) at that resolved path before building `statam-bench7`. External contributors without the internal `strata-src` checkout (or anyone comparing Statam vs. Parquet only) can run the self-contained in-workspace `statam_bench` harness instead (see [Section 4.5](#45-in-workspace-statam_bench-statam-vs-parquet-only)).
 
-### Unsetting `kache` Runner Shims
+### Unsetting `kache` Runner & Compiler Shims
 
-On developer machines using `kache`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=kache test-runner` (or the `AARCH64` equivalent) may be exported in the shell. Unset it before running benchmarks via `cargo run` / `cargo test`, or invoke the compiled binary directly under `./target/release/`:
+On developer machines using `kache`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=kache test-runner` (or the `AARCH64` equivalent) and/or `RUSTC_WRAPPER` may be exported in the shell. Unset them before building or running benchmarks via `cargo run` / `cargo test`, or invoke the compiled binary directly under `./target/release/`:
 
 ```bash
-# Option A: unset the cargo runner shim when invoking cargo run / cargo test
+# Option A: unset cargo runner / wrapper shims when invoking cargo run / cargo test
 env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER \
     -u CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER \
+    -u RUSTC_WRAPPER \
     cargo run --release --bin statam-bench7
 
 # Option B: build once, then run the release binary directly (recommended for A/B & perf)
-cargo build --release
+env -u RUSTC_WRAPPER cargo build --release
 ./target/release/statam-bench7
 ```
 
@@ -116,7 +118,16 @@ You can run a large portion of the benchmark suite **with zero downloads**:
 | Suite I `fineweb` (`lance_suites_bench`) | `~/statam-corpora/fineweb_edu.parquet` | `STATAM_FINEWEB_PARQUET` | `--fineweb-parquet <path>` | `HuggingFaceFW/fineweb-edu` (`sample/10BT/000_00000.parquet`, 40k rows) |
 | Suite K `tpch-bi` (`lance_suites_bench`) | `~/statam-corpora/lineitem.parquet` | `STATAM_LINEITEM_PARQUET` | `--lineitem-parquet <path>` | TPC-H SF1 `lineitem.parquet` (500k rows × 17 cols) |
 
-Place downloaded files in `~/statam-corpora/` (with `swe/` containing the SWE-agent Parquet shards) and record checksums in `~/statam-corpora/SHA256SUMS` to keep runs reproducible across machines.
+#### Fetching Public Corpora
+
+- **OpenAssistant `oasst2` (`W2_chat_4files`):** Fetch and SHA-256-verify the pinned corpus (`a9f240c4c77aa1378364f70d37e753c07ba284e247b019d700e1947a0e5da751`) via the root [`justfile`](../../../../justfile#L142-L146):
+  ```bash
+  # From repository root (downloads into target/bench-corpus/oasst2-ready-messages.jsonl.gz)
+  just fetch-corpus
+  mkdir -p ~/statam-corpora
+  ln -sf "$(pwd)/target/bench-corpus/oasst2-ready-messages.jsonl.gz" ~/statam-corpora/oasst2-ready-messages.jsonl.gz
+  ```
+- **Other public corpora:** Download the shards listed in the table above from their upstream repositories — Hugging Face datasets (`nebius/SWE-agent-trajectories`, `allenai/WildChat-1M`, `NousResearch/hermes-function-calling-v1`, `HuggingFaceFW/fineweb-edu`), ClickBench (`hits_1.parquet`), ClickHouse JSONBench (`bluesky_0001.json.gz`), and TPC-H SF1 (`lineitem.parquet`) — into `~/statam-corpora/` (with SWE-agent Parquet shards under `~/statam-corpora/swe/`), or point the corresponding CLI flags / environment variables at your local paths. Record checksums in `~/statam-corpora/SHA256SUMS` to keep runs reproducible across machines.
 
 ---
 
@@ -321,23 +332,24 @@ Comparing candidate wall-clock milliseconds against numbers recorded in an earli
 
 Whenever a milestone or optimization pass touches hot paths, follow this protocol:
 
-1. **Archive the baseline release binaries before or alongside your branch** (built from the base commit on the same machine):
+1. **Archive the baseline release binaries before or alongside your branch** (built from the base commit on the same machine). Tip: export a shared `CARGO_TARGET_DIR` (e.g., `/tmp/statam-bench-target`) across baseline and candidate worktrees so heavy dependencies (Arrow `58`/`59`/`60`, Parquet, Vortex, and Lance) are only compiled once:
    ```bash
+   export CARGO_TARGET_DIR=/tmp/statam-bench-target
    BASE_SHA=$(git rev-parse --short HEAD)
    mkdir -p "/tmp/statam-bench-base-${BASE_SHA}"
-   (cd docs/research/statam/bench && cargo build --release)
-   cp docs/research/statam/bench/target/release/{statam-bench7,external_bench,lance_suites_bench,peak_mem_bench} \
+   (cd docs/research/statam/bench && env -u RUSTC_WRAPPER cargo build --release)
+   cp "${CARGO_TARGET_DIR}/release/"{statam-bench7,external_bench,lance_suites_bench,peak_mem_bench} \
       "/tmp/statam-bench-base-${BASE_SHA}/"
    ```
 
-2. **Build and run the candidate release binaries**, checking all deterministic hard gates first (parity, file sizes, S3 GETs, S3 bytes, 1-GET cold open `<= 192 KiB`).
+2. **Build and run the candidate release binaries** (reusing the same `CARGO_TARGET_DIR` so only `cetra-statam` and the benchmark binary recompile), checking all deterministic hard gates first (parity, file sizes, S3 GETs, S3 bytes, 1-GET cold open `<= 192 KiB`).
 
 3. **Trigger interleaved A/B whenever any latency delta exceeds `+5%`:**
    If **any** read or write latency on any workload appears slower than the baseline by **`> +5%`**, do **not** dismiss it as host noise and do **not** chase a phantom regression before confirming it. Run the archived baseline binary (`A`) and the candidate binary (`B`) **interleaved back-to-back (`A, B, A, B, A, B`)** on the same quiet host, isolating the suite/query and pinning cores for 1-core queries:
 
    ```bash
    BASE_BIN="/tmp/statam-bench-base-${BASE_SHA}/external_bench"
-   CAND_BIN="docs/research/statam/bench/target/release/external_bench"
+   CAND_BIN="${CARGO_TARGET_DIR:-docs/research/statam/bench/target}/release/external_bench"
 
    for round in 1 2 3; do
      echo "=== Round ${round}: BASE (A) ==="
