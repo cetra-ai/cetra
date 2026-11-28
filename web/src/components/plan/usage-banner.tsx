@@ -21,7 +21,8 @@ export function UsageBanner({ org }: { org: string }) {
   // Read once per mount; the layout keys the banner by org, so another org re-reads its value.
   const [dismissed, setDismissed] = useState(() => readDismissed(org));
   const entitlements = query.data;
-  if (entitlements === undefined || entitlements.usage.notice === "none") {
+  // Some test mocks answer without `usage`; the banner then shows nothing, as before D-P-76.
+  if (entitlements?.usage === undefined || entitlements.usage.notice === "none") {
     return null;
   }
   const { usage, limits, plan } = entitlements;
