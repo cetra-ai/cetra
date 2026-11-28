@@ -151,9 +151,7 @@ it("shows the plan limit with the upgrade line", async () => {
   await user.click(screen.getByRole("button", { name: "Create rule" }));
 
   expect(await screen.findByText("Your plan allows 1 enabled alert rule.")).toBeInTheDocument();
-  expect(
-    screen.getByText("Disable another rule, or save this one disabled."),
-  ).toBeInTheDocument();
+  expect(screen.getByText("Disable another rule, or save this one disabled.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
@@ -205,9 +203,7 @@ it("clears the plan limit hint once a later submit fails client validation", asy
   await user.click(screen.getByRole("button", { name: "Create rule" }));
 
   expect(await screen.findByText("Enter a number.")).toBeInTheDocument();
-  expect(
-    screen.queryByText("Disable another rule, or save this one disabled."),
-  ).toBeNull();
+  expect(screen.queryByText("Disable another rule, or save this one disabled.")).toBeNull();
 });
 
 it("creates a rule disabled when Enabled is switched off", async () => {

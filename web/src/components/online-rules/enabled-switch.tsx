@@ -51,18 +51,16 @@ export function EnabledSwitch({ rule, canManage }: { rule: Rule; canManage: bool
         />
       </DisabledReason>
       {update.error ? (
-        <>
-          {planLimited ? (
-            <PlanLimitPrompt
-              org={org}
-              limit="max_active_online_rules"
-              detail={problemMessage(update.error, "Could not update the rule.")}
-              hint="Disable another rule."
-            />
-          ) : (
-            <FormError message={problemMessage(update.error, "Could not update the rule.")} />
-          )}
-        </>
+        planLimited ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_active_online_rules"
+            detail={problemMessage(update.error, "Could not update the rule.")}
+            hint="Disable another rule."
+          />
+        ) : (
+          <FormError message={problemMessage(update.error, "Could not update the rule.")} />
+        )
       ) : null}
     </div>
   );

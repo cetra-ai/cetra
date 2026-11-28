@@ -114,18 +114,16 @@ export function RuleDetail({
             Disabling or changing the condition resets the state to OK.
           </p>
           {update.error ? (
-            <>
-              {planLimited ? (
-                <PlanLimitPrompt
-                  org={org}
-                  limit="max_alert_rules"
-                  detail={problemMessage(update.error, "Could not update the rule.")}
-                  hint="Disable another rule."
-                />
-              ) : (
-                <FormError message={problemMessage(update.error, "Could not update the rule.")} />
-              )}
-            </>
+            planLimited ? (
+              <PlanLimitPrompt
+                org={org}
+                limit="max_alert_rules"
+                detail={problemMessage(update.error, "Could not update the rule.")}
+                hint="Disable another rule."
+              />
+            ) : (
+              <FormError message={problemMessage(update.error, "Could not update the rule.")} />
+            )
           ) : null}
         </div>
         <div className="flex items-center gap-2">

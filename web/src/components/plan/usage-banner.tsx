@@ -4,9 +4,9 @@ import type { Schema } from "@/api/types";
 import { Button } from "@/components/ui/button";
 import { STORAGE_PREFIX } from "@/product";
 import { hardCapped, onFree, upgradeLabel } from "./plan-kind";
-import { useOrgEntitlements } from "./use-org-entitlements";
-import { day, numbers } from "./usage-meter";
 import { UpgradeButton } from "./upgrade-button";
+import { day, numbers } from "./usage-meter";
+import { useOrgEntitlements } from "./use-org-entitlements";
 
 type Entitlements = Schema<"OrgEntitlements">;
 

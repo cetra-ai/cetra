@@ -186,9 +186,7 @@ it("names the Free plan and its limit", async () => {
   await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
   await user.click(screen.getByRole("button", { name: "Create queue" }));
 
-  expect(
-    await screen.findByText("Free includes 1 annotation queue."),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Free includes 1 annotation queue.")).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,

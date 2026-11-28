@@ -64,18 +64,16 @@ function EnabledSourceSwitch({
         />
       </DisabledReason>
       {update.error ? (
-        <>
-          {planLimited ? (
-            <PlanLimitPrompt
-              org={org}
-              limit="max_active_issue_sources"
-              detail={problemMessage(update.error, "Could not update the source.")}
-              hint="Disable another source."
-            />
-          ) : (
-            <FormError message={problemMessage(update.error, "Could not update the source.")} />
-          )}
-        </>
+        planLimited ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_active_issue_sources"
+            detail={problemMessage(update.error, "Could not update the source.")}
+            hint="Disable another source."
+          />
+        ) : (
+          <FormError message={problemMessage(update.error, "Could not update the source.")} />
+        )
       ) : null}
     </div>
   );
