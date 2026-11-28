@@ -940,7 +940,7 @@ fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     let residual_blk = reader.meta().rg_blocks(1, 0)[0];
     let sub_blk = reader.meta().rg_blocks(cust_entry.sub_col_idx as usize, 0)[0];
     assert!(residual_blk.stored_len > 0);
-    assert!(sub_blk.offset < reader.meta().rg_dir[0].wide_offset);
+    assert!(sub_blk.offset < reader.meta().rg_dir[0].wide_offset().unwrap());
 
     s3.reset_counters();
     let res = reader
@@ -1671,13 +1671,12 @@ fn read_from_rejects_structural_corruption_and_short_reads() {
         assert!(StatamFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
     }
 
-    // 2. Corrupt rg.wide_offset != rg.core_offset + rg.core_len
+    // 2. Corrupt rg.first_mb_in_col != contiguous MB offset
     {
         let mut body = raw_body.clone();
         let off = ps.rg_dir_off as usize;
         let mut rg = RowGroupEntry::decode(&body[off..off + ROW_GROUP_ENTRY_LEN]).unwrap();
-        rg.wide_offset += 1;
-        rg.wide_len = rg.wide_len.saturating_sub(1);
+        rg.first_mb_in_col += 1;
         body[off..off + ROW_GROUP_ENTRY_LEN].copy_from_slice(&rg.encode());
         let mutated = rebuild_uncompressed_tail(body, ps);
         assert!(StatamFileMeta::read_from(&SliceReader::new(mutated), None).is_err());
@@ -13629,4 +13628,132 @@ fn predicate_time_range_prunes_rgs_and_mbs_equivalently() {
         .unwrap();
     assert!(out_empty.is_empty());
     assert_eq!(s3.counters().bytes_requested, 0);
+}
+
+#[test]
+fn m1_multi_rg_rg_relative_first_row_take_stream_and_top_k() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("score", DataType::I64, false),
+        Field::new("tag", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    let n = 48usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    // Tied minimum score = 100 at global rows 5 (RG0), 16 & 17 (RG1), 32 & 33 (RG2).
+    // Top-4 ASC must tie-break on global row index: [5, 16, 17, 32].
+    let scores: Vec<i64> = (0..n)
+        .map(|i| {
+            if matches!(i, 5 | 16 | 17 | 32 | 33) {
+                100
+            } else {
+                200 + i as i64
+            }
+        })
+        .collect();
+    let tags: Vec<&str> = (0..n)
+        .map(|i| if i % 2 == 0 { "even" } else { "odd" })
+        .collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(FlatColumn::try_new(FlatData::I64(scores), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(tags).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    opts.row_group_size = 16;
+    opts.mini_block_size = 6;
+
+    let mut bytes = Vec::new();
+    let mut w = StatamWriter::new(
+        std::io::Cursor::new(&mut bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    w.finish().unwrap();
+
+    let reader = Arc::new(StatamReader::open(Arc::new(SliceReader::new(bytes)), None).unwrap());
+    let meta = reader.meta();
+    assert_eq!(meta.rg_dir.len(), 3);
+    assert_eq!(meta.rg_dir[0].first_row, 0);
+    assert_eq!(meta.rg_dir[0].first_mb_in_col, 0);
+    assert_eq!(meta.rg_dir[1].first_row, 16);
+    assert_eq!(meta.rg_dir[1].first_mb_in_col, 3);
+    assert_eq!(meta.rg_dir[2].first_row, 32);
+    assert_eq!(meta.rg_dir[2].first_mb_in_col, 6);
+
+    // O(1) rg_blocks and RG-relative BlockEntry::first_row resets to 0 at each RG.
+    for pidx in 0..3 {
+        for rg_idx in 0..3 {
+            let blks = meta.rg_blocks(pidx, rg_idx);
+            let firsts: Vec<u32> = blks.iter().map(|b| b.first_row).collect();
+            let counts: Vec<u16> = blks.iter().map(|b| b.row_count).collect();
+            assert_eq!(firsts, vec![0, 6, 12]);
+            assert_eq!(counts, vec![6, 6, 4]);
+        }
+    }
+    assert!(meta.rg_blocks(99, 0).is_empty());
+    assert!(meta.rg_blocks(0, 99).is_empty());
+
+    // take_rows across RG0, RG1, RG2 boundaries.
+    let taken_targets = [0u64, 5, 15, 16, 17, 31, 32, 47];
+    let taken_batches = reader.take_rows(&taken_targets, Some(&[0]), 1).unwrap();
+    let mut taken_ids = Vec::new();
+    for b in taken_batches {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        taken_ids.extend_from_slice(vals);
+    }
+    assert_eq!(taken_ids, vec![0, 5, 15, 16, 17, 31, 32, 47]);
+
+    // scan_iter with row_ids yields exact global row IDs 0..48 across all 3 RGs.
+    let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
+    let mut stream_ids = Vec::new();
+    let mut stream_row_ids = Vec::new();
+    while let Some((b, rids)) = iter.next_batch_with_row_ids(None, None).unwrap() {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        stream_ids.extend_from_slice(vals);
+        stream_row_ids.extend_from_slice(&rids);
+    }
+    assert_eq!(stream_ids, (0..n as i64).collect::<Vec<_>>());
+    assert_eq!(stream_row_ids, (0..n as u64).collect::<Vec<_>>());
+
+    // TopKSpec tie-breaking across RG boundaries returns exact global rows [5, 16, 17, 32].
+    let topk_batches = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0, 1]),
+            top_k: Some(TopKSpec::asc(1, 4)),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let mut topk_ids = Vec::new();
+    for b in topk_batches {
+        let flat = b.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::I64(vals) = flat.data() else {
+            panic!("expected I64");
+        };
+        topk_ids.extend_from_slice(vals);
+    }
+    assert_eq!(topk_ids, vec![5, 16, 17, 32]);
 }

@@ -608,13 +608,8 @@ impl StatamReader {
         Ok(surviving)
     }
 
-    pub(super) fn global_mb_idx(&self, pidx: usize, rg_idx: usize, mb_in_rg: usize) -> usize {
-        let cd = &self.meta.col_dir[pidx];
-        let rg = &self.meta.rg_dir[rg_idx];
-        let col_blocks = &self.meta.block_dir
-            [cd.first_block_idx as usize..(cd.first_block_idx + cd.num_blocks) as usize];
-        let lo = col_blocks.partition_point(|b| b.first_row < rg.first_row);
-        lo + mb_in_rg
+    pub(super) fn global_mb_idx(&self, _pidx: usize, rg_idx: usize, mb_in_rg: usize) -> usize {
+        self.meta.rg_dir[rg_idx].first_mb_in_col as usize + mb_in_rg
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -813,7 +808,7 @@ impl StatamReader {
         &self,
         logical_col: usize,
         key: &str,
-    ) -> Option<(usize, u32)> {
+    ) -> Option<(usize, u64)> {
         find_shredded_subcol_in_meta(&self.meta, logical_col, key)
     }
 }
@@ -822,7 +817,7 @@ pub(super) fn find_shredded_subcol_in_meta(
     meta: &super::StatamFileMeta,
     logical_col: usize,
     key: &str,
-) -> Option<(usize, u32)> {
+) -> Option<(usize, u64)> {
     let sm = meta
         .schema_meta
         .shredded_maps

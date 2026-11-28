@@ -163,7 +163,7 @@ pub(crate) fn write_file_batch_with_parallel(
     let col_schema = table.column_schema();
     let mut non_empty: Vec<&Batch> = Vec::new();
     for batch in batches {
-        if batch.schema().fields() != col_schema.fields() {
+        if !batch.schema().structural_eq(col_schema.as_ref()) {
             return Err(FileWriteError::invalid("batch schema"));
         }
         if batch.num_rows() > 0 {
@@ -318,7 +318,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
 
     /// Appends one batch. An empty batch is ignored.
     pub(crate) fn write(&mut self, batch: &Batch) -> Result<(), FileWriteError> {
-        if batch.schema().fields() != self.col_schema.fields() {
+        if !batch.schema().structural_eq(self.col_schema.as_ref()) {
             return Err(FileWriteError::invalid("batch schema"));
         }
         if batch.num_rows() == 0 {

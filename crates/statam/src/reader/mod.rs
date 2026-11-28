@@ -1379,16 +1379,24 @@ impl StatamReader {
             let rg_idx = self
                 .meta
                 .rg_dir
-                .partition_point(|rg| u64::from(rg.first_row) <= row_idx)
+                .partition_point(|rg| rg.first_row <= row_idx)
                 .saturating_sub(1);
+            let rg = self.meta.rg_dir.get(rg_idx).ok_or(StatamError::Corrupt {
+                reason: "row group index out of bounds during take_rows",
+            })?;
+            let row_in_rg = row_idx
+                .checked_sub(rg.first_row)
+                .ok_or(StatamError::Corrupt {
+                    reason: "row index precedes row group first_row",
+                })?;
             let mb_blks = self.meta.rg_blocks(0, rg_idx);
             let mb_idx = mb_blks
-                .partition_point(|b| u64::from(b.first_row) <= row_idx)
+                .partition_point(|b| u64::from(b.first_row) <= row_in_rg)
                 .saturating_sub(1);
             let mb_blk = mb_blks.get(mb_idx).ok_or(StatamError::Corrupt {
                 reason: "mini-block index out of bounds during take_rows",
             })?;
-            let local_row = row_idx
+            let local_row = row_in_rg
                 .checked_sub(u64::from(mb_blk.first_row))
                 .and_then(|v| usize::try_from(v).ok())
                 .ok_or(StatamError::Corrupt {
@@ -3359,11 +3367,12 @@ impl StatamReader {
 
         // Coalesce all non-payload reads in this RG into 1 `read_range` over `core_offset .. wide_offset + wide_len`.
         let range_start = rg.core_offset;
-        let range_end = rg.wide_offset.checked_add(u64::from(rg.wide_len)).ok_or(
-            StatamError::BoundsExceeded {
+        let range_end = rg
+            .wide_offset()?
+            .checked_add(u64::from(rg.wide_len))
+            .ok_or(StatamError::BoundsExceeded {
                 reason: "RG wide end overflow during GDPR read",
-            },
-        )?;
+            })?;
         let expected_len = range_end
             .checked_sub(range_start)
             .ok_or(StatamError::Corrupt {

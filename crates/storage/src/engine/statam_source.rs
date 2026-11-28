@@ -19,10 +19,9 @@ use statam::codec::dict::FileDict;
 use statam::format::BLOCK_FLAG_HAS_NAN;
 use statam::simd::bloom::BloomIndex;
 use statam::{
-    BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
-    PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
-    StatamScanIter, SubstringQuery, TaskExecutor, ZonePred, ZoneValue, statam_bloom_hash,
-    zone_map_may_match,
+    ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode, PackResolver,
+    PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader, StatamScanIter,
+    SubstringQuery, TaskExecutor, ZonePred, ZoneValue, statam_bloom_hash, zone_map_may_match,
 };
 use statam_column::{
     Batch, CancelToken, Column, ColumnError, DataType, Field, FlatColumn, FlatData, Reservation,
@@ -1715,19 +1714,6 @@ fn classify_file_filters(
     })
 }
 
-/// Returns the `BlockEntry` slice belonging to Row Group `rg_idx` for physical column `pidx`.
-fn rg_blocks_in_meta(meta: &StatamFileMeta, pidx: usize, rg_idx: usize) -> &[BlockEntry] {
-    let cd = &meta.col_dir[pidx];
-    let rg = &meta.rg_dir[rg_idx];
-    let col_blocks =
-        &meta.block_dir[cd.first_block_idx as usize..(cd.first_block_idx + cd.num_blocks) as usize];
-    let rg_start = rg.first_row;
-    let rg_end = rg.first_row + rg.row_count;
-    let lo = col_blocks.partition_point(|b| b.first_row < rg_start);
-    let hi = col_blocks.partition_point(|b| b.first_row < rg_end);
-    &col_blocks[lo..hi]
-}
-
 fn id_lookup_zone_pred_in_meta(dt: &DataType, values: &[Vec<u8>]) -> Option<ZonePred> {
     let to_zval = |b: &[u8]| -> Option<ZoneValue> {
         match dt {
@@ -1778,7 +1764,7 @@ fn filter_expr_may_be_true_in_meta(
             let Some(cidx) = schema.index_of(&pred.column) else {
                 return true;
             };
-            let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
             zone_map_may_match(
                 blk,
@@ -1819,7 +1805,7 @@ fn filter_expr_may_be_false_in_meta(
             let Some(cidx) = schema.index_of(&pred.column) else {
                 return true;
             };
-            let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
             if matches!(dt, DataType::F64) && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 {
                 return true;
@@ -1948,14 +1934,14 @@ fn pre_prune_rgs_in_memory(
                 continue 'rg;
             }
         }
-        let mb_count = rg_blocks_in_meta(meta, 0, rg_idx).len();
+        let mb_count = meta.rg_blocks(0, rg_idx).len();
         if mb_count == 0 {
             continue;
         }
         let mut any_mb_survives = false;
         'mb: for mb_idx in 0..mb_count {
             if let Some(tc) = time_col_idx {
-                let blk = &rg_blocks_in_meta(meta, tc, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(tc, rg_idx)[mb_idx];
                 if !zone_map_may_match(
                     blk,
                     &fields[tc].data_type,
@@ -1967,7 +1953,7 @@ fn pre_prune_rgs_in_memory(
                 }
             }
             for (cidx, zp) in &lookup_zpreds {
-                let blk = &rg_blocks_in_meta(meta, *cidx, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(*cidx, rg_idx)[mb_idx];
                 if !zone_map_may_match(
                     blk,
                     &fields[*cidx].data_type,
@@ -1983,7 +1969,7 @@ fn pre_prune_rgs_in_memory(
                     continue;
                 }
                 if let Some(cidx) = file_schema.index_of(&p.column) {
-                    let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
+                    let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
                     if !zone_map_may_match(
                         blk,
                         &fields[cidx].data_type,
@@ -2625,7 +2611,7 @@ impl StatamPartitionStream {
             let cursor = if use_take_rows {
                 let mut ranges = VecDeque::new();
                 for rg in &meta.rg_dir {
-                    let start = u64::from(rg.first_row);
+                    let start = rg.first_row;
                     let end = start.saturating_add(u64::from(rg.row_count));
                     if start < end {
                         ranges.push_back((start, end));

@@ -1252,8 +1252,8 @@ impl StatamScanIter {
                 && let Some(sub_mask) = pw.sub_masks.pop_front()
             {
                 let mb_idx = pw.mb_idx;
-                let first_row =
-                    u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+                let first_row = self.reader.meta.rg_dir[cur.rg_idx].first_row
+                    + u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
                 let (decoded_p1, local_retained) = if pw.sub_masks.is_empty() {
                     (pw.decoded_p1, pw.local_retained)
                 } else {
@@ -1339,7 +1339,8 @@ impl StatamScanIter {
                 return Ok(None);
             };
             let mb_idx = mb.0;
-            let first_row = u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
+            let first_row = self.reader.meta.rg_dir[cur.rg_idx].first_row
+                + u64::from(self.reader.meta.rg_blocks(0, cur.rg_idx)[mb_idx].first_row);
 
             check_cancel(cancel)?;
             if !self.has_payload_proj {

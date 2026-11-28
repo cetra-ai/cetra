@@ -16,7 +16,7 @@ use crate::codec::{
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
-    MAX_COLUMNS, MAX_FRAME_RAW_BYTES, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
+    MAX_FRAME_RAW_BYTES, MAX_PHYS_COLS, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
     RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind, write_framed_block,
     write_framed_block_adaptive, write_precompressed_framed_block,
 };
@@ -151,11 +151,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             });
         }
 
-        let first_row_u32 =
-            u32::try_from(self.total_rows).map_err(|_| StatamError::BoundsExceeded {
-                reason: "row_group first_row overflows u32",
-            })?;
-
         let _exec_guard = enter_executor_scope(self.options.executor.as_ref());
 
         // Gate RG-level worker thread spawning on large RGs so tiny/1-row flushes stay 1T.
@@ -256,6 +251,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             LocalL0PayloadBuilder::new_with_threads(zstd_level, self.options.write_threads),
         );
 
+        let rg_first_mb = self.phys_blocks.first().map_or(0, |b| b.len() as u32);
+
         let core_offset = self.cur_data_offset;
         let mb_size = self.options.mini_block_size;
         let schema = Arc::clone(&self.schema);
@@ -266,7 +263,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 rg_cols,
                 base_row_off,
                 rg_rows,
-                first_row_u32,
                 mb_size,
                 core_offset,
                 preferred_codec,
@@ -287,7 +283,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             &rg_cols[cidx],
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             core_offset,
                             zstd_level,
@@ -299,7 +294,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             rg_cols,
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             core_offset,
                             zstd_level,
@@ -313,7 +307,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             rg_cols,
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             core_offset,
                             zstd_level,
@@ -337,7 +330,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
 
             // Phase C: Write WideRow blocks (regular WideRow cols, deferred shredded residuals, and PayloadRefs).
             for (logical_col, mb_residuals, mb_row_counts) in deferred_wide_residuals {
-                let mut cur_first = first_row_u32;
+                let mut cur_first = 0u32;
                 for (enc, rc) in mb_residuals.iter().zip(mb_row_counts.iter()) {
                     let lz4_cap = if enc.raw_body.len() >= 8 * 1024 {
                         108
@@ -370,7 +363,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             rg_col,
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             wide_offset,
                             zstd_level,
@@ -383,7 +375,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             rg_col,
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             wide_offset,
                             preferred_codec,
@@ -434,12 +425,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         };
 
         self.rg_entries.push(RowGroupEntry {
-            first_row: first_row_u32,
+            first_row: self.total_rows,
             row_count: rg_rows as u32,
+            first_mb_in_col: rg_first_mb,
             core_offset,
             core_len,
             wide_len,
-            wide_offset,
             l0_payload_offset,
             l0_payload_len,
             rg_flags: 0,
@@ -477,7 +468,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         rg_cols: &[Arc<Column>],
         base_row_off: usize,
         rg_rows: usize,
-        first_row_u32: u32,
         mb_size: usize,
         core_offset: u64,
         preferred_codec: Codec,
@@ -574,7 +564,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         &col,
                         base_row_off,
                         rg_rows,
-                        first_row_u32,
                         mb_size,
                         profile,
                         zstd_level,
@@ -603,7 +592,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             precomputed_rg0,
                             base_row_off,
                             rg_rows,
-                            first_row_u32,
                             mb_size,
                             0,
                             zstd_level,
@@ -776,7 +764,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         rg_col,
                         base_row_off,
                         rg_rows,
-                        first_row_u32,
                         mb_size,
                         wide_offset,
                         preferred_codec,
@@ -798,7 +785,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         rg_cols: &[Arc<Column>],
         base_row_off: usize,
         rg_rows: usize,
-        first_row_u32: u32,
         mb_size: usize,
         core_offset: u64,
         zstd_level: i32,
@@ -830,7 +816,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut row_off = 0usize;
             while row_off < rg_rows {
                 let mb_len = (rg_rows - row_off).min(mb_size);
-                let mb_first_row = first_row_u32 + row_off as u32;
+                let mb_first_row = row_off as u32;
                 let abs_off = base_row_off + row_off;
                 let sliced_owned;
                 let sliced: &Column = if abs_off == 0 && mb_len == rg_cols[logical_col].len() {
@@ -890,7 +876,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 )?;
                 self.phys_col_meta[logical_col].null_count_total = self.phys_col_meta[logical_col]
                     .null_count_total
-                    .saturating_add(u32::from(res_enc.null_count));
+                    .saturating_add(u64::from(res_enc.null_count));
                 mb_residuals.push(res_enc);
                 mb_row_counts.push(mb_len as u16);
 
@@ -1094,15 +1080,15 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut key_entries = Vec::with_capacity(promoted.len());
         for key in promoted {
             let sub_idx = self.phys_col_meta.len();
-            if sub_idx >= MAX_COLUMNS {
+            if sub_idx >= MAX_PHYS_COLS {
                 return Err(StatamError::BoundsExceeded {
-                    reason: "physical column count with shredded maps exceeds MAX_COLUMNS",
+                    reason: "physical column count with shredded maps exceeds MAX_PHYS_COLS",
                 });
             }
-            let sub_u16 = sub_idx as u16;
+            let sub_u32 = sub_idx as u32;
             self.phys_col_meta.push(PhysColWriteState {
-                phys_col_id: sub_u16,
-                logical_col_id: cidx as u16,
+                phys_col_id: sub_u32,
+                logical_col_id: cidx as u32,
                 locality_group: LocalityGroup::Core,
                 is_shredded_subcol: true,
                 is_payload_refs: false,
@@ -1114,14 +1100,14 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             self.phys_blocks.push(Vec::new());
             key_entries.push(ShreddedMapKeyEntry {
                 key,
-                sub_col_idx: sub_u16,
+                sub_col_idx: sub_u32,
                 residual_count: 0,
             });
         }
 
         let sm_idx = self.shredded_maps.len();
         self.shredded_maps.push(ShreddedMapDir {
-            logical_col_idx: cidx as u16,
+            logical_col_idx: cidx as u32,
             keys: key_entries,
         });
         self.logical_to_shredded.insert(cidx, sm_idx);
@@ -1135,7 +1121,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         col: &Column,
         base_row_off: usize,
         rg_rows: usize,
-        first_row_u32: u32,
         mb_size: usize,
         base_offset: u64,
         zstd_level: i32,
@@ -1155,7 +1140,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             precomputed_rg0,
             base_row_off,
             rg_rows,
-            first_row_u32,
             mb_size,
             base_offset,
             zstd_level,
@@ -1182,7 +1166,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         col: &Column,
         base_row_off: usize,
         rg_rows: usize,
-        first_row_u32: u32,
         mb_size: usize,
         base_offset: u64,
         preferred_codec: Codec,
@@ -1225,11 +1208,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 mbs.push((mb_len as u16, null_count, extra_flags, raw_body));
             }
 
-            let mut cur_first = first_row_u32;
+            let mut cur_first = 0u32;
             for (mb_len_u16, null_count, extra_flags, encoded) in mbs {
                 self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                     .null_count_total
-                    .saturating_add(u32::from(null_count));
+                    .saturating_add(u64::from(null_count));
                 if null_count == mb_len_u16 {
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: cur_first,
@@ -1295,9 +1278,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     let mb_u16 = mb_len as u16;
                     self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                         .null_count_total
-                        .saturating_add(u32::from(mb_u16));
+                        .saturating_add(u64::from(mb_u16));
                     self.phys_blocks[cidx].push(BlockEntry {
-                        first_row: first_row_u32 + row_off as u32,
+                        first_row: row_off as u32,
                         row_count: mb_u16,
                         null_count: mb_u16,
                         offset: 0,
@@ -1332,7 +1315,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut row_off = 0usize;
             while row_off < rg_rows {
                 let mb_len = (rg_rows - row_off).min(mb_size);
-                let mb_first_row = first_row_u32 + row_off as u32;
+                let mb_first_row = row_off as u32;
                 raw_body.clear();
                 let null_count = encode_payload_refs_l0_from_bytes(
                     offsets,
@@ -1356,7 +1339,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 )?;
                 self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                     .null_count_total
-                    .saturating_add(u32::from(null_count));
+                    .saturating_add(u64::from(null_count));
                 if usize::from(null_count) == mb_len {
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: mb_first_row,
@@ -1424,7 +1407,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut row_off = 0usize;
         while row_off < rg_rows {
             let mb_len = (rg_rows - row_off).min(mb_size);
-            let mb_first_row = first_row_u32 + row_off as u32;
+            let mb_first_row = row_off as u32;
 
             let ref_rows = if let Some((ref_map, ref mut local_source)) = prechunked {
                 if let Some(rows) = ref_map.get(&cidx) {
@@ -1483,7 +1466,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
             self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                 .null_count_total
-                .saturating_add(u32::from(null_count));
+                .saturating_add(u64::from(null_count));
 
             if null_count_usize == mb_len {
                 self.phys_blocks[cidx].push(BlockEntry {
@@ -1961,7 +1944,7 @@ struct EncodedScalarCol {
     blocks: Vec<BlockEntry>,
     used_dict_encoding: bool,
     has_non_dict_data_block: bool,
-    null_count_total: u32,
+    null_count_total: u64,
     narrow_trigrams: Option<Vec<Option<Vec<u8>>>>,
 }
 
@@ -1971,8 +1954,8 @@ struct EncodedShreddedMap {
     local_core_buf: Vec<u8>,
     sub_col_indices: Vec<usize>,
     sub_blocks: Vec<Vec<BlockEntry>>,
-    residual_counts: Vec<u32>,
-    res_null_count_total: u32,
+    residual_counts: Vec<u64>,
+    res_null_count_total: u64,
     local_wide_buf: Vec<u8>,
     residual_blocks: Vec<BlockEntry>,
 }
@@ -2180,17 +2163,16 @@ fn encode_scalar_or_nested_col_into(
     precomputed_rg0: Option<(Vec<u32>, Option<statam_column::Bitmap>)>,
     base_row_off: usize,
     rg_rows: usize,
-    first_row_u32: u32,
     mb_size: usize,
     base_offset: u64,
     zstd_level: i32,
     out_buf: &mut Vec<u8>,
     out_blocks: &mut Vec<BlockEntry>,
     mut out_trigrams: Option<&mut Vec<Option<Vec<u8>>>>,
-) -> Result<(bool, bool, u32), StatamError> {
+) -> Result<(bool, bool, u64), StatamError> {
     let mut used_dict_encoding = false;
     let mut has_non_dict_data_block = false;
-    let mut null_count_total = 0u32;
+    let mut null_count_total = 0u64;
 
     let precomputed_rg_n = if precomputed_rg0.is_none()
         && rg_rows >= 256
@@ -2218,7 +2200,7 @@ fn encode_scalar_or_nested_col_into(
         let mut row_off = 0usize;
         while row_off < rg_rows {
             let mb_len = (rg_rows - row_off).min(mb_size);
-            let mb_first_row = first_row_u32 + row_off as u32;
+            let mb_first_row = row_off as u32;
             let mb_nulls_owned;
             let mb_nulls = match &rg0_nulls {
                 None => None,
@@ -2248,7 +2230,7 @@ fn encode_scalar_or_nested_col_into(
             if enc.encoding == Encoding::Dict {
                 used_dict_encoding = true;
             }
-            null_count_total = null_count_total.saturating_add(u32::from(enc.null_count));
+            null_count_total = null_count_total.saturating_add(u64::from(enc.null_count));
             let (lz4_pct_cap, min_savings_pct) = if profile == WriteProfile::L1Compact {
                 (112, 12)
             } else {
@@ -2283,9 +2265,9 @@ fn encode_scalar_or_nested_col_into(
             while row_off < rg_rows {
                 let mb_len = (rg_rows - row_off).min(mb_size);
                 let mb_u16 = mb_len as u16;
-                null_count_total = null_count_total.saturating_add(mb_len as u32);
+                null_count_total = null_count_total.saturating_add(mb_len as u64);
                 out_blocks.push(BlockEntry {
-                    first_row: first_row_u32 + row_off as u32,
+                    first_row: row_off as u32,
                     row_count: mb_u16,
                     null_count: mb_u16,
                     offset: 0,
@@ -2322,7 +2304,7 @@ fn encode_scalar_or_nested_col_into(
             while row_off < rg_rows {
                 let mb_len = (rg_rows - row_off).min(mb_size);
                 out_blocks.push(BlockEntry {
-                    first_row: first_row_u32 + row_off as u32,
+                    first_row: row_off as u32,
                     row_count: mb_len as u16,
                     null_count: 0,
                     offset: 0,
@@ -2353,7 +2335,7 @@ fn encode_scalar_or_nested_col_into(
     let mut row_off = 0usize;
     while row_off < rg_rows {
         let mb_len = (rg_rows - row_off).min(mb_size);
-        let mb_first_row = first_row_u32 + row_off as u32;
+        let mb_first_row = row_off as u32;
         let abs_off = base_row_off + row_off;
         let sliced_owned;
         let sliced = if abs_off == 0 && mb_len == col.len() {
@@ -2369,7 +2351,7 @@ fn encode_scalar_or_nested_col_into(
         } else if enc.encoding != Encoding::ConstNull && enc.encoding != Encoding::Const {
             has_non_dict_data_block = true;
         }
-        null_count_total = null_count_total.saturating_add(u32::from(enc.null_count));
+        null_count_total = null_count_total.saturating_add(u64::from(enc.null_count));
 
         let (lz4_pct_cap, min_savings_pct) = if profile == WriteProfile::L1Compact {
             match enc.encoding {
@@ -2468,7 +2450,6 @@ fn encode_shredded_map_to_local(
     col: &Column,
     base_row_off: usize,
     rg_rows: usize,
-    first_row_u32: u32,
     mb_size: usize,
     profile: WriteProfile,
     zstd_level: i32,
@@ -2479,15 +2460,15 @@ fn encode_shredded_map_to_local(
 
     let mut local_core_buf = Vec::new();
     let mut sub_blocks = vec![Vec::new(); sub_col_indices.len()];
-    let mut residual_counts = vec![0u32; sub_col_indices.len()];
-    let mut res_null_count_total = 0u32;
+    let mut residual_counts = vec![0u64; sub_col_indices.len()];
+    let mut res_null_count_total = 0u64;
     let mut local_wide_buf = Vec::new();
     let mut residual_blocks = Vec::new();
 
     let mut row_off = 0usize;
     while row_off < rg_rows {
         let mb_len = (rg_rows - row_off).min(mb_size);
-        let mb_first_row = first_row_u32 + row_off as u32;
+        let mb_first_row = row_off as u32;
         let abs_off = base_row_off + row_off;
         let sliced_owned;
         let sliced = if abs_off == 0 && mb_len == col.len() {
@@ -2546,7 +2527,7 @@ fn encode_shredded_map_to_local(
         }
 
         let res_enc = crate::codec::encode_shredded_residual_block(&shredded.residual, profile)?;
-        res_null_count_total = res_null_count_total.saturating_add(u32::from(res_enc.null_count));
+        res_null_count_total = res_null_count_total.saturating_add(u64::from(res_enc.null_count));
         let res_lz4_cap =
             if profile == WriteProfile::L1Compact && res_enc.raw_body.len() >= 8 * 1024 {
                 108

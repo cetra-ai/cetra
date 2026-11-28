@@ -74,7 +74,7 @@ pub struct ShreddedMapBlocks {
     /// Residual `MapUtf8` column holding only rare & duplicate keys.
     pub residual: FlatColumn,
     /// Number of rows where promoted key `i` spilled to `residual` (e.g. duplicate keys).
-    pub residual_counts: Vec<u32>,
+    pub residual_counts: Vec<u64>,
 }
 
 impl fmt::Debug for ShreddedMapBlocks {
@@ -202,7 +202,7 @@ pub fn shred_map(
         })
         .collect();
     let mut sub_bytes: Vec<Vec<u8>> = (0..k_count).map(|_| Vec::new()).collect();
-    let mut residual_counts = vec![0u32; k_count];
+    let mut residual_counts = vec![0u64; k_count];
 
     let mut res_offsets = Vec::with_capacity(row_count + 1);
     res_offsets.push(0u32);
@@ -996,7 +996,7 @@ pub fn decode_single_map_key(
     row_nulls: Option<&Bitmap>,
     key: &str,
     subcol: &ShreddedSubCol,
-    residual_count: u32,
+    residual_count: u64,
     residual: Option<&FlatColumn>,
 ) -> Result<FlatColumn, StatamError> {
     if let Some(bm) = row_nulls

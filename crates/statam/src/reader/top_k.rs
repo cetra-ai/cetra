@@ -198,6 +198,7 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKK
 /// Returns `true` if `blk` definitely cannot enter the full Top-K heap `heap`.
 fn block_pruned_by_heap(
     blk: &BlockEntry,
+    mb_first_row: u64,
     dt: &DataType,
     descending: bool,
     k: usize,
@@ -217,7 +218,7 @@ fn block_pruned_by_heap(
         return false;
     };
     let best_possible = if descending { hi } else { lo };
-    !worst.beaten_by(best_possible, u64::from(blk.first_row))
+    !worst.beaten_by(best_possible, mb_first_row)
 }
 
 #[inline]
@@ -533,7 +534,7 @@ impl StatamReader {
                     reason: "top_k order-by column data type mismatch across files",
                 });
             }
-            if proj_schema != expected_proj_schema {
+            if !proj_schema.structural_eq(&expected_proj_schema) {
                 return Err(StatamError::SchemaMismatch {
                     reason: "projected schema mismatch across files",
                 });
@@ -1318,10 +1319,14 @@ impl StatamReader {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(StatamError::Cancelled);
             }
+            let rg = &self.meta.rg_dir[cand.rg_idx];
             let order_blks = self.meta.rg_blocks(order_col, cand.rg_idx);
             cand.surviving_mbs.retain(|&mb_idx| {
+                let blk = &order_blks[mb_idx];
+                let mb_first_row = rg.first_row + u64::from(blk.first_row);
                 !block_pruned_by_heap(
-                    &order_blks[mb_idx],
+                    blk,
+                    mb_first_row,
                     order_dt,
                     spec.descending,
                     effective_k,
@@ -1332,7 +1337,6 @@ impl StatamReader {
                 continue;
             }
 
-            let rg = &self.meta.rg_dir[cand.rg_idx];
             let p1_l0_needed = rg.l0_payload_len > 0 && has_payload_sub;
             let p1_l0_end = rg
                 .l0_payload_offset
@@ -1432,10 +1436,17 @@ impl StatamReader {
                     return Err(StatamError::Cancelled);
                 }
                 let blk = &order_blks[mb_idx];
-                if block_pruned_by_heap(blk, order_dt, spec.descending, effective_k, &heap) {
+                let mb_first_row = rg.first_row + u64::from(blk.first_row);
+                if block_pruned_by_heap(
+                    blk,
+                    mb_first_row,
+                    order_dt,
+                    spec.descending,
+                    effective_k,
+                    &heap,
+                ) {
                     continue;
                 }
-                let mb_first_row = u64::from(blk.first_row);
                 let col = match decoded_p1.remove(&order_col) {
                     Some(DecodedPhase1::Col(c)) => c,
                     _ => {

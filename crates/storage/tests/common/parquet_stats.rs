@@ -29,7 +29,7 @@ pub(crate) fn column_sizes(
         let fields = meta.schema_meta.schema.fields();
         for col in &meta.col_dir {
             let name = fields
-                .get(usize::from(col.logical_col_id))
+                .get(col.logical_col_id as usize)
                 .map(|f| f.name.as_str())
                 .unwrap_or("unknown");
             let sizes = level_sizes.entry(name.to_owned()).or_default();

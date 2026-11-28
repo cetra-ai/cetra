@@ -413,15 +413,15 @@ pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<
 }
 
 struct PhysColWriteState {
-    phys_col_id: u16,
-    logical_col_id: u16,
+    phys_col_id: u32,
+    logical_col_id: u32,
     locality_group: LocalityGroup,
     is_shredded_subcol: bool,
     is_payload_refs: bool,
     dict: Option<Arc<FileDict>>,
     used_dict_encoding: bool,
     has_non_dict_data_block: bool,
-    null_count_total: u32,
+    null_count_total: u64,
 }
 
 impl<W: Write + Seek, PW: Write + Seek> fmt::Debug for StatamWriter<'_, W, PW> {
@@ -553,8 +553,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let lg = classify_locality_group(field, &payload_names);
             logical_locality.push(lg);
             phys_col_meta.push(PhysColWriteState {
-                phys_col_id: idx as u16,
-                logical_col_id: idx as u16,
+                phys_col_id: idx as u32,
+                logical_col_id: idx as u32,
                 locality_group: lg,
                 is_shredded_subcol: false,
                 is_payload_refs: lg == LocalityGroup::ExternalPayload,
@@ -692,7 +692,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
     /// Appends a [`Batch`] to the stream, flushing full Row Groups incrementally.
     pub fn write_batch(&mut self, batch: &Batch) -> Result<(), StatamError> {
         let _exec_guard = crate::parallel::enter_executor_scope(self.options.executor.as_ref());
-        if batch.schema().as_ref() != self.schema.as_ref() {
+        if !batch.schema().structural_eq(self.schema.as_ref()) {
             return Err(StatamError::SchemaMismatch {
                 reason: "batch schema does not match writer schema",
             });
@@ -1600,7 +1600,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         prechunked: &HashMap<usize, Vec<PayloadRefRow>>,
         mut l0_local_source: Option<&mut crate::reader::StreamingL0Payload>,
     ) -> Result<(), StatamError> {
-        if batch.schema().as_ref() != self.schema.as_ref() {
+        if !batch.schema().structural_eq(self.schema.as_ref()) {
             return Err(StatamError::SchemaMismatch {
                 reason: "batch schema does not match writer schema",
             });
