@@ -62,10 +62,11 @@ const INGEST_NS: i64 = 0;
 /// defaults (about 8.4 GiB with the query pool at half the limit) times 1.25, rounded up to 256 MiB.
 /// Set it from the measured minimum before relying on `defaults_at_the_documented_minimum`.
 const MIN_MEMORY_DEFAULTS: u64 = 10_752 * MIB;
-/// Provisional, until `minimum_memory` measures the small profile: its budget (about 968 MiB) times
-/// 1.25, rounded up to 256 MiB. Set it from the measured minimum before relying on
-/// `small_profile_at_its_minimum`.
-const MIN_MEMORY_SMALL: u64 = 1_280 * MIB;
+/// The small profile's measured minimum on the Statam engine, with margin: on a 10-core aarch64 VM
+/// (2026-11-28, mimalloc) `minimum_memory` was killed at 1.25 GiB and passed at 1.375 GiB (peak
+/// RSS 1.26 GB) and 1.5 GiB (peak RSS 1.59 GB). The peak grows with the core count, so this is the 1.5 GiB that the
+/// self-hosting guide's smallest machine (2 GiB) leaves to cetra.
+const MIN_MEMORY_SMALL: u64 = 1_536 * MIB;
 
 /// What the child configures. `Probe` only reports the limit it sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
