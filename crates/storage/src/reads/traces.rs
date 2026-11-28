@@ -876,6 +876,32 @@ fn restore_trace_rank_order(
     Ok(vec![ordered])
 }
 
+/// Minimum row count a Wave-1 file must cover before `span_list` doubles `wave_size` to `2`.
+/// Prevents a small uncompacted L0 file (e.g. a few thousand rows) from causing Wave 2 to open
+/// two full L1 files in parallel when the first L1 file alone satisfies `fetch`.
+const SMALL_WAVE_ROW_THRESHOLD: u64 = 65_536;
+
+/// Computes the next file count for `span_list`'s wave-ordered disk scan.
+///
+/// Holds `wave_size` at `1` at most once when Wave 1 covered fewer than
+/// [`SMALL_WAVE_ROW_THRESHOLD`] rows, then doubles exponentially (`1 -> 2 -> 4 -> ...`).
+fn next_span_wave_size(
+    wave_size: usize,
+    wave_rows: u64,
+    remaining: usize,
+    held_small_wave: &mut bool,
+) -> usize {
+    if remaining == 0 {
+        return 0;
+    }
+    if wave_size == 1 && !*held_small_wave && wave_rows < SMALL_WAVE_ROW_THRESHOLD {
+        *held_small_wave = true;
+        1
+    } else {
+        wave_size.saturating_mul(2).min(remaining)
+    }
+}
+
 /// One page of spans, projected to [`SPAN_LIST_COLUMNS`] with adjacent-copy deduplication.
 pub async fn span_list(ctx: &QueryContext, request: SpanListRequest<'_>) -> Result<Page, RunError> {
     span_list_capped(ctx, request, MAX_FETCH).await
@@ -1134,6 +1160,7 @@ async fn run_span_list_attempt(
                         let mut disk_winners: Vec<Batch> = Vec::new();
                         let mut idx = 0usize;
                         let mut wave_size = 1usize;
+                        let mut held_small_wave = false;
                         while idx < kept_files.len() {
                             if exec_ctx.eval.cancel.is_cancelled() {
                                 return Err(QueryError::Cancelled);
@@ -1151,9 +1178,18 @@ async fn run_span_list_attempt(
 
                             let end = (idx + wave_size).min(kept_files.len());
                             let wave_files = kept_files[idx..end].to_vec();
+                            let wave_rows: u64 = wave_files
+                                .iter()
+                                .map(|(_, f)| f.rows)
+                                .fold(0u64, u64::saturating_add);
                             idx = end;
                             let remaining = kept_files.len() - idx;
-                            wave_size = wave_size.saturating_mul(2).min(remaining);
+                            wave_size = next_span_wave_size(
+                                wave_size,
+                                wave_rows,
+                                remaining,
+                                &mut held_small_wave,
+                            );
 
                             let (mut wave_streams, p1_coord_schema) = spans_statam
                                 .open_with_row_coords_for_files(&p1_spec, wave_files, exec_ctx)?;
@@ -5402,6 +5438,191 @@ mod tests {
                 "expected PackToc cached in metadata_cache for {}",
                 f.path
             );
+        }
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[test]
+    fn next_span_wave_size_holds_once_after_small_wave_then_doubles() {
+        let mut held = false;
+        // Wave 1 is a small L0 file (9,067 rows < 65,536) with 10 files remaining: hold at 1 once.
+        let w2 = next_span_wave_size(1, 9_067, 10, &mut held);
+        assert_eq!(w2, 1);
+        assert!(held);
+
+        // A second small wave must NOT hold again: doubles 1 -> 2.
+        let w3 = next_span_wave_size(w2, 9_067, 9, &mut held);
+        assert_eq!(w3, 2);
+
+        // Subsequent waves double exponentially: 2 -> 4 -> 7 (clamped to remaining).
+        let w4 = next_span_wave_size(w3, 176_512, 7, &mut held);
+        assert_eq!(w4, 4);
+        let w5 = next_span_wave_size(w4, 176_512, 3, &mut held);
+        assert_eq!(w5, 3);
+    }
+
+    #[test]
+    fn next_span_wave_size_doubles_immediately_after_large_wave() {
+        let mut held = false;
+        let w2 = next_span_wave_size(1, 176_512, 10, &mut held);
+        assert_eq!(w2, 2);
+        assert!(!held);
+
+        let w3 = next_span_wave_size(w2, 176_512, 8, &mut held);
+        assert_eq!(w3, 4);
+        assert!(!held);
+    }
+
+    #[test]
+    fn next_span_wave_size_handles_boundary_and_empty_remaining() {
+        // Exact boundary below threshold (65,535) holds once.
+        let mut held_below = false;
+        assert_eq!(next_span_wave_size(1, 65_535, 5, &mut held_below), 1);
+        assert!(held_below);
+        assert_eq!(next_span_wave_size(1, 65_535, 4, &mut held_below), 2);
+
+        // Exact threshold (65,536) doubles immediately.
+        let mut held_at = false;
+        assert_eq!(next_span_wave_size(1, 65_536, 5, &mut held_at), 2);
+        assert!(!held_at);
+
+        // Empty remaining returns 0 regardless of wave size or row count.
+        let mut held_empty = false;
+        assert_eq!(next_span_wave_size(1, 100, 0, &mut held_empty), 0);
+        assert!(!held_empty);
+
+        // remaining == 1 clamps to 1 whether held or doubled.
+        let mut held_one = false;
+        assert_eq!(next_span_wave_size(1, 100, 1, &mut held_one), 1);
+        assert!(held_one);
+        let mut held_one_large = false;
+        assert_eq!(next_span_wave_size(1, 100_000, 1, &mut held_one_large), 1);
+        assert!(!held_one_large);
+    }
+
+    #[tokio::test]
+    async fn span_list_search_parity_across_small_l0_and_multiple_l1_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(dir.path());
+        cfg.compaction.l0_files = 2;
+        cfg.compaction.interval = Duration::from_secs(3_600);
+        let storage = Storage::open(cfg).await.expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000011".parse().expect("pid");
+
+        let day1 = parse_rfc3339("2026-01-01T12:00:00Z").expect("ts1");
+        let day2 = parse_rfc3339("2026-01-02T12:00:00Z").expect("ts2");
+        let day3 = parse_rfc3339("2026-01-03T12:00:00Z").expect("ts3");
+        let sec = 1_000_000_000_i64;
+        let mk_span = |trace: u16, base: i64, s: i64, has_needle: bool| {
+            let start = base + s * sec;
+            let mut row = span_row(trace, 0, start, start + 1_000);
+            row.project_id = project;
+            row.name = format!("span-{trace}-{s}");
+            row.input = Some(if has_needle {
+                format!("chloroplast photosynthesis trace={trace} seq={s}")
+            } else {
+                format!("ordinary payload trace={trace} seq={s}")
+            });
+            row
+        };
+
+        // Oldest file (day1) and middle file (day2): two L0 batches each, compacted into separate L1 files.
+        for (day_idx, (base, match_count)) in [(day1, 10u16), (day2, 10u16)].into_iter().enumerate()
+        {
+            for batch_idx in 0..2u16 {
+                let batch: Vec<_> = (0..6u16)
+                    .map(|k| {
+                        let idx = batch_idx * 6 + k;
+                        let trace = (day_idx as u16) * 100 + idx + 1;
+                        mk_span(trace, base, i64::from(idx), idx < match_count)
+                    })
+                    .collect();
+                storage
+                    .append_spans(project, span_rows(&batch))
+                    .await
+                    .expect("append l1 batch");
+                storage.flush_now(TIMEOUT).await.expect("flush l1 batch");
+            }
+        }
+        let compact_report = storage
+            .compact(day2 + 2 * 3_600 * sec)
+            .await
+            .expect("compact");
+        assert_eq!(compact_report.failed, 0);
+
+        // Newest small L0 file (day3): only 2 matches (fewer than limit=5), left uncompacted.
+        let small_l0: Vec<_> = (0..4u16)
+            .map(|k| mk_span(300 + k + 1, day3, i64::from(k), k < 2))
+            .collect();
+        storage
+            .append_spans(project, span_rows(&small_l0))
+            .await
+            .expect("append small l0");
+        storage.flush_now(TIMEOUT).await.expect("flush small l0");
+
+        let files = storage.catalog_files(crate::wal::Table::Spans);
+        let l1_count = files.iter().filter(|f| f.level == 1).count();
+        let l0_count = files.iter().filter(|f| f.level == 0).count();
+        assert!(l1_count >= 2, "expected >= 2 L1 files, got {l1_count}");
+        assert_eq!(l0_count, 1, "expected 1 uncompacted small L0 file");
+
+        let win = TimeWindow::new(day1 - sec, day3 + 100 * sec).expect("win");
+        let scope = ListScope {
+            window: Some(win),
+            include_eval: false,
+            include_experiments: false,
+        };
+        let two_phase_eng =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("2p");
+        let mut single_phase_eng = two_phase_eng.clone();
+        single_phase_eng.set_force_range_mode(true);
+        let ctx_2p = QueryContext::from_engine(two_phase_eng);
+        let ctx_1p = QueryContext::from_engine(single_phase_eng);
+
+        for order in [SortOrder::Desc, SortOrder::Asc] {
+            let page_2p = span_list(
+                &ctx_2p,
+                SpanListRequest {
+                    filter: None,
+                    search: Some("photosynthesis"),
+                    scope,
+                    strict_exclusions: false,
+                    sort: SpanSort::StartTime,
+                    order,
+                    limit: 5,
+                    cursor: None,
+                    timeout: TIMEOUT,
+                },
+            )
+            .await
+            .expect("2p span_list");
+            let page_1p = span_list(
+                &ctx_1p,
+                SpanListRequest {
+                    filter: None,
+                    search: Some("photosynthesis"),
+                    scope,
+                    strict_exclusions: false,
+                    sort: SpanSort::StartTime,
+                    order,
+                    limit: 5,
+                    cursor: None,
+                    timeout: TIMEOUT,
+                },
+            )
+            .await
+            .expect("1p span_list");
+
+            let rows_2p = qe_rows(&page_2p.batches);
+            let rows_1p = qe_rows(&page_1p.batches);
+            assert_eq!(rows_2p.len(), 5);
+            assert_eq!(
+                rows_2p, rows_1p,
+                "span_list search parity mismatch for order={order:?}"
+            );
+            assert_eq!(page_2p.next_cursor.is_some(), page_1p.next_cursor.is_some());
         }
 
         let _ = storage.shutdown().await;
