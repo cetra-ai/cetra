@@ -121,7 +121,7 @@ it("shows the plan limit with the upgrade link", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The free plan allows one annotation queue.",
   );
-  expect(await screen.findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -160,5 +160,37 @@ it("tells the user when someone else changed the queue", async () => {
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Someone else changed this queue. Close and open it again.",
+  );
+});
+
+it("names the Free plan and its limit", async () => {
+  const user = userEvent.setup();
+  serveAnnotationDefinitions();
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "free", name: "Free" },
+        limits: { ...entitlementsFixture.limits, max_annotation_queues: 1 },
+      }),
+    ),
+  );
+  captureWrites("post", QUEUES, () =>
+    problemResponse(403, "plan_limit", {
+      detail: "The free plan allows one annotation queue.",
+    }),
+  );
+  renderDialog();
+
+  await user.type(await screen.findByLabelText("Name"), "Relevance review");
+  await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
+  await user.click(screen.getByRole("button", { name: "Create queue" }));
+
+  expect(
+    await screen.findByText("Free includes 1 annotation queue."),
+  ).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
   );
 });

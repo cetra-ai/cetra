@@ -7,8 +7,7 @@ import type { Schema } from "@/api/types";
 import { DataTable, type DataTableColumn } from "@/components/data-table/data-table";
 import { DisabledReason } from "@/components/disabled-reason";
 import { FormError } from "@/components/form/form-error";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { RelativeTime } from "@/components/relative-time";
 import { Switch } from "@/components/ui/switch";
 
@@ -45,7 +44,6 @@ function EnabledSourceSwitch({
   source: Source;
   canManage: boolean;
 }) {
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const update = usePatchIssueSource(org, project);
   const planLimited = problemOf(update.error)?.code === "plan_limit";
 
@@ -67,11 +65,16 @@ function EnabledSourceSwitch({
       </DisabledReason>
       {update.error ? (
         <>
-          <FormError message={problemMessage(update.error, "Could not update the source.")} />
           {planLimited ? (
-            <p className="text-caption">Upgrade your plan or disable another source.</p>
-          ) : null}
-          {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+            <PlanLimitPrompt
+              org={org}
+              limit="max_active_issue_sources"
+              detail={problemMessage(update.error, "Could not update the source.")}
+              hint="Disable another source."
+            />
+          ) : (
+            <FormError message={problemMessage(update.error, "Could not update the source.")} />
+          )}
         </>
       ) : null}
     </div>

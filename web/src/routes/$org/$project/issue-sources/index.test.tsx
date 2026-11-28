@@ -73,8 +73,8 @@ it("shows the plan limit and the upgrade link when enabling is refused", async (
   await user.click(await screen.findByRole("switch", { name: "Enable Errors" }));
 
   expect(await screen.findByText("Your plan allows 1 active issue source.")).toBeInTheDocument();
-  expect(screen.getByText("Upgrade your plan or disable another source.")).toBeInTheDocument();
-  expect(await screen.findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(screen.getByText("Disable another source.")).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
