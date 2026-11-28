@@ -232,35 +232,6 @@ pub const MAX_PACK_CHUNKS: usize = 16_777_216;
 /// Maximum external pack references (`0..=0xFFFD`; `0xFFFE` reserved for M5 `EMBEDDED_PACK_IDX`, `0xFFFF` = `L0_LOCAL_PACK_IDX`).
 pub const MAX_PACK_REFS: usize = 65_534;
 
-/// Table kind stored in a `.statam` file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
-pub enum TableKind {
-    /// Generic `statam_column::Schema`.
-    Generic = 0,
-    /// OpenTelemetry spans table.
-    Spans = 1,
-    /// Traces summary table.
-    Traces = 2,
-    /// Evaluation scores table.
-    Scores = 3,
-}
-
-impl TableKind {
-    /// Parses a wire `u8` tag into [`TableKind`].
-    pub fn from_u8(v: u8) -> Result<Self, StatamError> {
-        match v {
-            0 => Ok(Self::Generic),
-            1 => Ok(Self::Spans),
-            2 => Ok(Self::Traces),
-            3 => Ok(Self::Scores),
-            _ => Err(StatamError::Corrupt {
-                reason: "unknown table kind",
-            }),
-        }
-    }
-}
-
 /// Compression codec identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -408,12 +379,10 @@ pub struct FileHeader {
     pub format_version: u16,
     /// File flags (identical to [`Postscript::flags`]).
     pub flags: u16,
-    /// Table kind.
-    pub table_kind: TableKind,
     /// Checksum algorithm (`1 = CRC32C`).
     pub checksum_alg: u8,
-    /// Reserved bytes (`0` in v1).
-    pub reserved0: u16,
+    /// Reserved bytes (`[0; 3]` in v1).
+    pub reserved0: [u8; 3],
     /// Required reader feature bitmask (`0` in v1).
     pub required_features: u32,
     /// Absolute offset of AEAD encryption envelope (`0` if `!ENCRYPTED`).
@@ -429,9 +398,8 @@ impl FileHeader {
         buf[0..4].copy_from_slice(&FILE_MAGIC);
         buf[4..6].copy_from_slice(&self.format_version.to_le_bytes());
         buf[6..8].copy_from_slice(&self.flags.to_le_bytes());
-        buf[8] = self.table_kind as u8;
-        buf[9] = self.checksum_alg;
-        buf[10..12].copy_from_slice(&self.reserved0.to_le_bytes());
+        buf[8] = self.checksum_alg;
+        buf[9..12].copy_from_slice(&self.reserved0);
         buf[12..16].copy_from_slice(&self.required_features.to_le_bytes());
         buf[16..24].copy_from_slice(&self.enc_envelope_offset.to_le_bytes());
         buf[24..28].copy_from_slice(&self.enc_envelope_len.to_le_bytes());
@@ -482,15 +450,14 @@ impl FileHeader {
         if flags & FLAG_ENCRYPTED != 0 {
             return Err(StatamError::EncryptionRequired);
         }
-        let table_kind = TableKind::from_u8(buf[8])?;
-        let checksum_alg = buf[9];
+        let checksum_alg = buf[8];
         if checksum_alg != CHECKSUM_ALG_CRC32C {
             return Err(StatamError::Corrupt {
                 reason: "unsupported checksum algorithm",
             });
         }
-        let reserved0 = read_u16_le(buf, 10);
-        if reserved0 != 0 {
+        let reserved0 = [buf[9], buf[10], buf[11]];
+        if reserved0 != [0; 3] {
             return Err(StatamError::Corrupt {
                 reason: "non-zero reserved bytes in file header",
             });
@@ -505,7 +472,6 @@ impl FileHeader {
         Ok(Self {
             format_version,
             flags,
-            table_kind,
             checksum_alg,
             reserved0,
             required_features,
@@ -1787,8 +1753,6 @@ pub struct ShreddedMapDir {
 /// Complete decoded Schema & Table Metadata section (`schema_off..schema_off + schema_len`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSchemaMeta {
-    /// Table kind (`Generic`, `Spans`, `Traces`, `Scores`).
-    pub table_kind: TableKind,
     /// Logical column indices forming the sort key.
     pub sort_cols: Vec<u16>,
     /// External `.stpk` pack IDs referenced by this file.
@@ -1804,7 +1768,6 @@ pub struct FileSchemaMeta {
 impl fmt::Debug for FileSchemaMeta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("FileSchemaMeta")
-            .field("table_kind", &self.table_kind)
             .field("sort_cols_len", &self.sort_cols.len())
             .field("pack_ids_len", &self.pack_ids.len())
             .field("fields_len", &self.schema.fields().len())
@@ -1948,7 +1911,6 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
     }
 
     let mut out = Vec::with_capacity(256);
-    out.push(meta.table_kind as u8);
     out.push(meta.sort_cols.len() as u8);
     for &col in &meta.sort_cols {
         out.extend_from_slice(&col.to_le_bytes());
@@ -2039,7 +2001,6 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, StatamError> {
 pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     let mut cur = Cursor::new(bytes);
 
-    let table_kind = TableKind::from_u8(cur.read_u8()?)?;
     let sort_col_count = cur.read_u8()? as usize;
     cur.require_bytes(sort_col_count.saturating_mul(2), "truncated sort_cols")?;
     let mut sort_cols = Vec::with_capacity(sort_col_count);
@@ -2225,7 +2186,6 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, StatamError> {
     }
 
     Ok(FileSchemaMeta {
-        table_kind,
         sort_cols,
         pack_ids,
         schema,
@@ -3721,9 +3681,8 @@ mod tests {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
             flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4,
-            table_kind: TableKind::Spans,
             checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
+            reserved0: [0; 3],
             required_features: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
@@ -3941,7 +3900,6 @@ mod tests {
             LocalityGroup::WideRow,
         ];
         let meta = FileSchemaMeta {
-            table_kind: TableKind::Spans,
             sort_cols: vec![5, 12],
             pack_ids: vec![[1u8; 16], [2u8; 16]],
             schema,
@@ -3969,7 +3927,6 @@ mod tests {
 
         // Excessively nested List (> MAX_NESTING_DEPTH = 8) must fail cleanly.
         let mut deep_bytes = Vec::new();
-        deep_bytes.push(TableKind::Generic as u8);
         deep_bytes.push(0); // sort_cols
         deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
         deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
@@ -3992,9 +3949,8 @@ mod tests {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
             flags: 0,
-            table_kind: TableKind::Generic,
             checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
+            reserved0: [0; 3],
             required_features: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
@@ -4199,7 +4155,6 @@ mod tests {
 
         // 4. Schema claiming 1000 fields in a 20-byte buffer rejected before Vec::with_capacity.
         let mut fake_schema = Vec::new();
-        fake_schema.push(0); // Generic
         fake_schema.push(0); // sort_cols
         fake_schema.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
         fake_schema.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
@@ -4611,7 +4566,6 @@ mod tests {
             .unwrap(),
         );
         let meta = FileSchemaMeta {
-            table_kind: TableKind::Spans,
             sort_cols: vec![0],
             pack_ids: vec![[0xAB; 16]],
             schema,
@@ -4916,7 +4870,6 @@ mod tests {
         ])
         .unwrap();
         let valid_meta = FileSchemaMeta {
-            table_kind: TableKind::Generic,
             sort_cols: vec![0],
             pack_ids: Vec::new(),
             schema: Arc::clone(&schema),
@@ -5029,7 +4982,6 @@ mod tests {
 
         // Craft raw schema bytes with duplicate sort_cols / duplicate shredded entries to verify decode_schema.
         let mut raw_dup_sort = Vec::new();
-        raw_dup_sort.push(TableKind::Generic as u8);
         raw_dup_sort.push(2); // sort_col_count = 2
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes());
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // duplicate
@@ -5545,7 +5497,6 @@ mod tests {
         let tiny_schema =
             Schema::try_new_arc(vec![Field::new("id", DataType::I64, false)]).unwrap();
         let ok_pack_meta = FileSchemaMeta {
-            table_kind: TableKind::Generic,
             sort_cols: Vec::new(),
             pack_ids: vec![[0x11; 16]; MAX_PACK_REFS],
             schema: Arc::clone(&tiny_schema),
@@ -5567,7 +5518,6 @@ mod tests {
             Err(StatamError::BoundsExceeded { .. })
         ));
         let mut raw_too_many_packs = Vec::new();
-        raw_too_many_packs.push(TableKind::Generic as u8);
         raw_too_many_packs.push(0); // sort_cols
         raw_too_many_packs.extend_from_slice(&((MAX_PACK_REFS + 1) as u16).to_le_bytes());
         assert!(matches!(
@@ -5579,9 +5529,8 @@ mod tests {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
             flags: 0,
-            table_kind: TableKind::Generic,
             checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
+            reserved0: [0; 3],
             required_features: 1,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
@@ -5687,7 +5636,6 @@ mod tests {
         ];
         let schema = Schema::try_new_with_metadata_arc(fields, file_meta.clone()).unwrap();
         let meta = FileSchemaMeta {
-            table_kind: TableKind::Generic,
             sort_cols: vec![0],
             pack_ids: Vec::new(),
             schema,
@@ -5711,7 +5659,6 @@ mod tests {
 
         // Reject field_id == 0 on the wire.
         let mut zero_id = Vec::new();
-        zero_id.push(TableKind::Generic as u8);
         zero_id.push(0); // sort_cols
         zero_id.extend_from_slice(&0u16.to_le_bytes()); // pack_refs
         zero_id.extend_from_slice(&0u16.to_le_bytes()); // file_kv_count
@@ -5733,7 +5680,6 @@ mod tests {
 
         // Reject duplicate keys in file KV and field KV.
         let mut dup_file_kv = Vec::new();
-        dup_file_kv.push(TableKind::Generic as u8);
         dup_file_kv.push(0);
         dup_file_kv.extend_from_slice(&0u16.to_le_bytes());
         dup_file_kv.extend_from_slice(&2u16.to_le_bytes()); // 2 file KV entries
@@ -5753,7 +5699,6 @@ mod tests {
         ));
 
         let mut dup_field_kv = Vec::new();
-        dup_field_kv.push(TableKind::Generic as u8);
         dup_field_kv.push(0);
         dup_field_kv.extend_from_slice(&0u16.to_le_bytes());
         dup_field_kv.extend_from_slice(&0u16.to_le_bytes());
@@ -5781,7 +5726,6 @@ mod tests {
 
         // Reject oversized KV maps (entry count, key bytes, value bytes, cumulative bytes).
         let mut over_entries = Vec::new();
-        over_entries.push(TableKind::Generic as u8);
         over_entries.push(0);
         over_entries.extend_from_slice(&0u16.to_le_bytes());
         over_entries.extend_from_slice(&((MAX_METADATA_ENTRIES + 1) as u16).to_le_bytes());
@@ -5791,7 +5735,6 @@ mod tests {
         ));
 
         let mut over_key = Vec::new();
-        over_key.push(TableKind::Generic as u8);
         over_key.push(0);
         over_key.extend_from_slice(&0u16.to_le_bytes());
         over_key.extend_from_slice(&1u16.to_le_bytes());
@@ -5804,7 +5747,6 @@ mod tests {
         ));
 
         let mut over_val = Vec::new();
-        over_val.push(TableKind::Generic as u8);
         over_val.push(0);
         over_val.extend_from_slice(&0u16.to_le_bytes());
         over_val.extend_from_slice(&1u16.to_le_bytes());
@@ -5818,7 +5760,6 @@ mod tests {
 
         // Cumulative bytes > MAX_TOTAL_METADATA_BYTES across file KV + field KV rejected.
         let mut over_cum = Vec::new();
-        over_cum.push(TableKind::Generic as u8);
         over_cum.push(0);
         over_cum.extend_from_slice(&0u16.to_le_bytes());
         // File KV: 16 entries * (1 + 65535) = 1_048_576 bytes == MAX_TOTAL_METADATA_BYTES

@@ -402,7 +402,7 @@ fn column_sizes_reads_statam_metadata() {
     use std::sync::Arc;
 
     use crate::common::parquet_stats::column_sizes;
-    use statam::{StatamWriter, TableKind, WriteOptions, WriteProfile};
+    use statam::{StatamWriter, WriteOptions, WriteProfile};
     use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     let dir = tempfile::tempdir().unwrap();
@@ -418,7 +418,7 @@ fn column_sizes_reads_statam_metadata() {
         .unwrap(),
     );
     let batch = Batch::try_new_all(Arc::clone(&schema), vec![col], values.len()).unwrap();
-    let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let opts = WriteOptions::with_profile(WriteProfile::L1Compact);
     let mut writer = StatamWriter::new(
         File::create(dir.path().join("0.statam")).unwrap(),
         schema,

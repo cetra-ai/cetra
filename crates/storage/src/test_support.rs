@@ -79,10 +79,16 @@ pub(crate) fn object_rows(dir: &Path, file: &crate::catalog::FileMeta) -> Batch 
 pub(crate) fn statam_rows(bytes: Bytes, pack: Option<([u8; 16], Bytes)>) -> Batch {
     let meta =
         statam::StatamFileMeta::read_from(&statam::SliceReader::new(bytes.clone()), None).unwrap();
-    let schema = match meta.schema_meta.table_kind {
-        statam::TableKind::Traces => traces_schema(),
-        statam::TableKind::Scores => scores_schema(),
-        statam::TableKind::Spans | statam::TableKind::Generic => spans_schema(),
+    let schema = match meta
+        .schema_meta
+        .schema
+        .metadata()
+        .get("cetra.table")
+        .map(String::as_str)
+    {
+        Some("traces") => traces_schema(),
+        Some("scores") => scores_schema(),
+        Some("spans") | None | Some(_) => spans_schema(),
     };
     crate::engine::statam_source::tests::read_stored_statam(bytes, pack, schema)
 }

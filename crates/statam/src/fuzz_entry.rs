@@ -1,7 +1,6 @@
 //! Fuzz entry point for `statam` `.statam`, `.stpk`, and paired/low-level decoders.
 //! Must never panic, unwrap, or OOM on arbitrary untrusted bytes.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -16,7 +15,6 @@ use crate::format::{
     MAX_FRAME_RAW_BYTES, PackDecoderDict, decode_schema, read_framed_block_cow,
     read_framed_pack_frame_with_dict,
 };
-use crate::gdpr::{GdprFileInput, gdpr_rewrite_day};
 use crate::io::{RangeReader, SliceReader};
 use crate::payload::chunker::chunk_payload;
 use crate::payload::pack::ChunkPackReader;
@@ -26,6 +24,7 @@ use crate::reader::{
     CoalesceMode, IdLookup, InMemoryPackResolver, PackResolver, Predicate, ScanRequest,
     StatamFileMeta, StatamReader, SubstringQuery,
 };
+use crate::rewrite::rewrite_excluding_streaming;
 use crate::simd::bitpack::{
     delta_decode_i64, delta_decode_i64_indices, unpack_u32, unpack_u32_at, unpack_u32_indices,
     unpack_u64, unpack_u64_at, unpack_u64_indices,
@@ -267,13 +266,28 @@ fn exercise_standalone_statam(data: &[u8]) {
     let _ = reader.verify_full();
     exercise_reader_queries(&reader);
 
-    let inputs = [GdprFileInput {
-        file_id: "fuzz-standalone".to_owned(),
-        reader: Arc::new(SliceReader::new(Bytes::copy_from_slice(data))),
-        write_options: None,
-    }];
-    let packs = HashMap::new();
-    let _ = gdpr_rewrite_day(&inputs, &packs, &|_, row| row.is_multiple_of(2));
+    let mut row_base = 0usize;
+    let _ = rewrite_excluding_streaming::<_, std::io::Cursor<Vec<u8>>, _, _>(
+        Arc::new(SliceReader::new(Bytes::copy_from_slice(data))),
+        None,
+        [0xAAu8; 16],
+        None,
+        std::io::Cursor::new(Vec::new()),
+        None,
+        None,
+        &mut |batch| {
+            let len = batch.raw_len();
+            let mut bm = Bitmap::new_zeroed(len);
+            for r in 0..len {
+                if (row_base + r).is_multiple_of(2) {
+                    let _ = bm.set(r, true);
+                }
+            }
+            row_base = row_base.saturating_add(len);
+            Ok(bm)
+        },
+        &mut |_| Ok(()),
+    );
 }
 
 fn exercise_standalone_pack(data: &[u8]) {
@@ -313,11 +327,11 @@ fn exercise_paired(statam_bytes: &[u8], pack_bytes: &[u8]) {
     let pack_res = ChunkPackReader::open(Arc::clone(&pack_reader));
 
     let mut resolver = InMemoryPackResolver::new();
-    let mut packs_map: HashMap<[u8; 16], Arc<dyn RangeReader>> = HashMap::new();
+    let mut old_pack: Option<([u8; 16], Arc<dyn RangeReader>)> = None;
     if let Ok(pack) = pack_res {
         let pid = pack.pack_id();
         resolver.insert(pid, Arc::new(pack));
-        packs_map.insert(pid, pack_reader);
+        old_pack = Some((pid, pack_reader));
     }
     let resolver_arc: Arc<dyn PackResolver> = Arc::new(resolver);
 
@@ -329,25 +343,39 @@ fn exercise_paired(statam_bytes: &[u8], pack_bytes: &[u8]) {
         exercise_reader_queries(&statam);
     }
 
-    let inputs = [GdprFileInput {
-        file_id: "fuzz-paired".to_owned(),
-        reader: Arc::new(SliceReader::new(Bytes::copy_from_slice(statam_bytes))),
-        write_options: None,
-    }];
-    if let Ok(report) = gdpr_rewrite_day(&inputs, &packs_map, &|_, row| row.is_multiple_of(2)) {
+    let mut row_base = 0usize;
+    if let Ok((new_s_c, new_p_opt, stats)) = rewrite_excluding_streaming(
+        Arc::new(SliceReader::new(Bytes::copy_from_slice(statam_bytes))),
+        old_pack,
+        [0xBBu8; 16],
+        None,
+        std::io::Cursor::new(Vec::new()),
+        Some(std::io::Cursor::new(Vec::new())),
+        None,
+        &mut |batch| {
+            let len = batch.raw_len();
+            let mut bm = Bitmap::new_zeroed(len);
+            for r in 0..len {
+                if (row_base + r).is_multiple_of(2) {
+                    let _ = bm.set(r, true);
+                }
+            }
+            row_base = row_base.saturating_add(len);
+            Ok(bm)
+        },
+        &mut |_| Ok(()),
+    ) {
         let mut new_resolver = InMemoryPackResolver::new();
-        for np in &report.new_packs {
-            let _ = new_resolver.insert_bytes(np.new_pack_id, Bytes::copy_from_slice(&np.bytes));
+        if let (Some(new_pid), Some(new_p_c)) = (stats.new_pack_id, new_p_opt) {
+            let _ = new_resolver.insert_bytes(new_pid, Bytes::from(new_p_c.into_inner()));
         }
         let new_res_arc: Arc<dyn PackResolver> = Arc::new(new_resolver);
-        for rf in &report.rewritten_files {
-            if let Ok(reopened) = StatamReader::open(
-                Arc::new(SliceReader::new(Bytes::copy_from_slice(&rf.bytes))),
-                Some(Arc::clone(&new_res_arc)),
-            ) {
-                let _ = reopened.verify_full();
-                let _ = reopened.scan(&ScanRequest::default());
-            }
+        if let Ok(reopened) = StatamReader::open(
+            Arc::new(SliceReader::new(Bytes::from(new_s_c.into_inner()))),
+            Some(new_res_arc),
+        ) {
+            let _ = reopened.verify_full();
+            let _ = reopened.scan(&ScanRequest::default());
         }
     }
 }
@@ -509,10 +537,12 @@ pub(crate) mod tests {
 
     use crate::codec::WriteProfile;
     use crate::codec::dict::DictBuilder;
-    use crate::format::{Codec, FileSchemaMeta, LocalityGroup, TableKind, encode_schema};
+    use crate::format::{Codec, FileSchemaMeta, LocalityGroup, encode_schema};
     use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
     use crate::payload::{PayloadRefRow, encode_payload_refs};
-    use crate::writer::{StatamWriter, WriteOptions};
+    use crate::writer::{
+        StatamWriter, WriteOptions, test_scores_options, test_spans_options, test_traces_options,
+    };
 
     use super::*;
 
@@ -978,14 +1008,14 @@ pub(crate) mod tests {
         let sp_batch_long = spans_batch(&sp_schema, 16, true);
 
         // 01: L0Fast spans with local L0 payloads & multi-RG.
-        let mut l0_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut l0_opts = test_spans_options(WriteProfile::L0Fast);
         l0_opts.row_group_size = 8;
         l0_opts.mini_block_size = 4;
         let l0_spans = write_statam_bytes(&sp_schema, &[&sp_batch_long], l0_opts);
         write("seed-01-l0-spans", &l0_spans);
 
         // 02: L1Compact spans (inline payloads, narrow trigram on `name`, sorted dicts).
-        let mut l1_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut l1_opts = test_spans_options(WriteProfile::L1Compact);
         l1_opts.sort_cols = vec![2, 0];
         l1_opts.row_group_size = 8;
         l1_opts.mini_block_size = 4;
@@ -1055,7 +1085,7 @@ pub(crate) mod tests {
         let l1_traces = write_statam_bytes(
             &traces_schema,
             &[&traces_batch],
-            WriteOptions::for_table(TableKind::Traces, WriteProfile::L1Compact),
+            test_traces_options(WriteProfile::L1Compact),
         );
         write("seed-03-l1-traces", &l1_traces);
 
@@ -1123,7 +1153,7 @@ pub(crate) mod tests {
         let l0_scores = write_statam_bytes(
             &scores_schema,
             &[&scores_batch],
-            WriteOptions::for_table(TableKind::Scores, WriteProfile::L0Fast),
+            test_scores_options(WriteProfile::L0Fast),
         );
         write("seed-04-l0-scores", &l0_scores);
 
@@ -1135,7 +1165,7 @@ pub(crate) mod tests {
             &write_statam_bytes(
                 &all16_schema,
                 &[&all16_batch],
-                WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast),
+                WriteOptions::with_profile(WriteProfile::L0Fast),
             ),
         );
         write(
@@ -1143,7 +1173,7 @@ pub(crate) mod tests {
             &write_statam_bytes(
                 &all16_schema,
                 &[&all16_batch],
-                WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact),
+                WriteOptions::with_profile(WriteProfile::L1Compact),
             ),
         );
 
@@ -1154,7 +1184,7 @@ pub(crate) mod tests {
             &write_statam_bytes(
                 &all16_schema,
                 &[&empty_batch],
-                WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast),
+                WriteOptions::with_profile(WriteProfile::L0Fast),
             ),
         );
 
@@ -1259,7 +1289,7 @@ pub(crate) mod tests {
             &write_statam_bytes(
                 &enc_schema,
                 &[&enc_batch],
-                WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact),
+                WriteOptions::with_profile(WriteProfile::L1Compact),
             ),
         );
 
@@ -1299,7 +1329,7 @@ pub(crate) mod tests {
 
         // 11: Paired L1Compact spans `.statam` + `.stpk`.
         let paired_pack_id = [0x41u8; 16];
-        let mut paired_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut paired_opts = test_spans_options(WriteProfile::L1Compact);
         paired_opts.pack_id = Some(paired_pack_id);
         paired_opts.row_group_size = 8;
         paired_opts.mini_block_size = 4;
@@ -1380,7 +1410,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mt_pack_id = [0x42u8; 16];
-        let mut mt_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut mt_opts = test_spans_options(WriteProfile::L1Compact);
         mt_opts.payload_cols = vec!["input".to_owned()];
         mt_opts.pack_id = Some(mt_pack_id);
         let mt_pack_opts = PackWriteOptions {
@@ -1427,7 +1457,6 @@ pub(crate) mod tests {
 
         // 15: Low-level FileSchemaMeta (`encode_schema`).
         let schema_meta = FileSchemaMeta {
-            table_kind: TableKind::Generic,
             sort_cols: vec![2],
             pack_ids: vec![[0x55; 16]],
             schema: Arc::clone(&all16_schema),
@@ -1539,10 +1568,10 @@ pub(crate) mod tests {
             simd_n,
         )
         .unwrap();
-        let mut simd_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut simd_opts = test_spans_options(WriteProfile::L1Compact);
         simd_opts.sort_cols = vec![0];
         simd_opts.bloom_cols = vec!["trace_id".to_owned()];
-        simd_opts.hot_bloom_col = Some("trace_id".to_owned());
+        simd_opts.hot_bloom_cols = vec!["trace_id".to_owned()];
         simd_opts.narrow_trigram_cols = vec!["name".to_owned()];
         simd_opts.payload_cols = Vec::new();
         let simd_bytes = write_statam_bytes(&simd_schema, &[&simd_batch], simd_opts);
@@ -1641,7 +1670,7 @@ pub(crate) mod tests {
             fsst_n,
         )
         .unwrap();
-        let mut fsst_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut fsst_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         fsst_opts.sort_cols = vec![0];
         let fsst_bytes = write_statam_bytes(&fsst_schema, &[&fsst_batch], fsst_opts);
         let fsst_meta =
@@ -1699,7 +1728,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let blob_pack_id = [0x62u8; 16];
-        let mut blob_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut blob_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         blob_opts.payload_cols = vec!["blob".to_owned()];
         blob_opts.pack_id = Some(blob_pack_id);
         let mut blob_pb = ChunkPackBuilder::new(blob_pack_id, PackWriteOptions::default());
@@ -1757,7 +1786,7 @@ pub(crate) mod tests {
             ps_rows,
         )
         .unwrap();
-        let mut ps_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        let mut ps_opts = WriteOptions::with_profile(WriteProfile::L1Compact);
         ps_opts.row_group_size = ps_rows;
         ps_opts.mini_block_size = ps_rows;
         let mut ps_bytes = Vec::new();

@@ -3,11 +3,11 @@
 pub mod codec;
 pub mod error;
 pub mod format;
-pub mod gdpr;
 pub mod io;
 pub(crate) mod parallel;
 pub mod payload;
 pub mod reader;
+pub mod rewrite;
 pub mod simd;
 pub mod writer;
 
@@ -38,11 +38,7 @@ pub use format::{
     MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC,
     PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader,
     PackPostscript, Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir,
-    ShreddedMapKeyEntry, TableKind,
-};
-pub use gdpr::{
-    GdprFileInput, GdprRewriteReport, GdprRewriteResult, GdprRewriteStats, RewrittenPackFile,
-    RewrittenStatamFile, SingleFileGdprStats, gdpr_rewrite_day, gdpr_rewrite_single_file_streaming,
+    ShreddedMapKeyEntry,
 };
 pub use io::{
     FileReader, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
@@ -63,5 +59,8 @@ pub use reader::{
     CoalesceMode, FilterExpr, IdLookup, InMemoryPackResolver, MapReadMode, PackResolver, Predicate,
     ScanRequest, StatamFileMeta, StatamReader, StatamScanIter, SubstringQuery, TopKSpec,
 };
+pub use rewrite::{RewriteStats, rewrite_excluding_streaming};
 pub use simd::{FilterOp, Sbbf, TrigramBloom, statam_bloom_hash};
-pub use writer::{L0_LOCAL_PACK_IDX, StatamWriter, WriteOptions, WriteStats};
+pub use writer::{
+    CoreLayoutItem, DictPolicy, L0_LOCAL_PACK_IDX, StatamWriter, WriteOptions, WriteStats,
+};

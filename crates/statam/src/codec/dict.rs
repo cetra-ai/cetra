@@ -534,6 +534,7 @@ pub enum DictBuildMode {
 #[derive(Debug, Clone)]
 pub struct DictBuilder {
     mode: DictBuildMode,
+    high_card_early_abort: bool,
 }
 
 impl DictBuilder {
@@ -543,6 +544,7 @@ impl DictBuilder {
             mode: DictBuildMode::L0Fast {
                 max_entries: L0_DICT_MAX_ENTRIES,
             },
+            high_card_early_abort: false,
         }
     }
 
@@ -550,6 +552,7 @@ impl DictBuilder {
     pub fn l0_with_max(max_entries: usize) -> Self {
         Self {
             mode: DictBuildMode::L0Fast { max_entries },
+            high_card_early_abort: false,
         }
     }
 
@@ -559,6 +562,7 @@ impl DictBuilder {
             mode: DictBuildMode::L1Compact {
                 max_entries: usize::MAX,
             },
+            high_card_early_abort: false,
         }
     }
 
@@ -566,13 +570,21 @@ impl DictBuilder {
     pub fn l1_with_max(max_entries: usize) -> Self {
         Self {
             mode: DictBuildMode::L1Compact { max_entries },
+            high_card_early_abort: false,
         }
+    }
+
+    /// Enables or disables single-pass high-cardinality early abort at 4,096 non-null rows
+    /// (`unique_count * 20 > non_null_seen * 19`, i.e. `> 95%` unique).
+    pub fn with_high_card_early_abort(mut self, enabled: bool) -> Self {
+        self.high_card_early_abort = enabled;
+        self
     }
 
     /// Builds a `(FileDict, codes)` pair from `col`.
     ///
     /// Returns `Ok(None)` if `col` is not dictionary-encodable, has zero non-null rows,
-    /// or exceeds the `L0Fast` entry cap.
+    /// exceeds the entry cap, or triggers high-cardinality early abort.
     pub fn build(&self, col: &FlatColumn) -> Result<Option<(FileDict, Vec<u32>)>, StatamError> {
         let Some(kind) = DictValueKind::from_data_type(&col.data_type()) else {
             return Ok(None);
@@ -593,6 +605,7 @@ impl DictBuilder {
         let mut unique: Vec<&[u8]> = Vec::new();
         let mut codes = Vec::with_capacity(n);
         let mut any_valid = false;
+        let mut non_null_seen = 0usize;
 
         for row in 0..n {
             if nulls.is_some_and(|bm| !bm.get(row)) {
@@ -600,6 +613,7 @@ impl DictBuilder {
                 continue;
             }
             any_valid = true;
+            non_null_seen += 1;
             let Some(val) = flat_row_bytes(col, row) else {
                 return Ok(None);
             };
@@ -616,6 +630,12 @@ impl DictBuilder {
                 seen.insert(val, code);
                 unique.push(val);
                 codes.push(code);
+            }
+            if self.high_card_early_abort
+                && non_null_seen == 4_096
+                && unique.len() * 20 > non_null_seen * 19
+            {
+                return Ok(None);
             }
         }
 

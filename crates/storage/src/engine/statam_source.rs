@@ -4172,8 +4172,8 @@ pub(crate) mod tests {
         let schema = FileTable::Spans.column_schema();
 
         // Write a 4-RG Statam file (`row_group_size = 16`, `mini_block_size = 8`, 64 rows -> 4 RGs).
-        let mut opts = statam::WriteOptions::for_table(
-            statam::TableKind::Spans,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
             statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
@@ -4597,8 +4597,8 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let schema = FileTable::Spans.column_schema();
 
-        let mut opts = statam::WriteOptions::for_table(
-            statam::TableKind::Spans,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
             statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
@@ -4743,8 +4743,8 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let base_schema = FileTable::Spans.column_schema();
 
-        let mut opts = statam::WriteOptions::for_table(
-            statam::TableKind::Spans,
+        let mut opts = crate::statam_io::write_options_for_table(
+            FileTable::Spans,
             statam::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);

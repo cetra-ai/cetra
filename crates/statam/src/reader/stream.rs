@@ -1435,14 +1435,14 @@ mod tests {
 
     use crate::StatamError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
-    use crate::format::{DEFAULT_TAIL_HINT, TableKind};
+    use crate::format::DEFAULT_TAIL_HINT;
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions};
     use crate::reader::{
         CoalesceMode, IdLookup, InMemoryPackResolver, Predicate, ScanRequest, StatamFileMeta,
         StatamReader, SubstringQuery,
     };
-    use crate::writer::{StatamWriter, WriteOptions};
+    use crate::writer::{StatamWriter, test_spans_options};
 
     fn test_schema() -> Arc<Schema> {
         Schema::try_new_arc(vec![
@@ -1544,7 +1544,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = 96;
         opts.mini_block_size = 32;
@@ -2000,7 +2000,7 @@ mod tests {
         .unwrap();
 
         let pack_id = [0x99u8; 16];
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_options(WriteProfile::L1Compact);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32; // 6 mini-blocks in 1 RG

@@ -1653,7 +1653,7 @@ mod tests {
 
     use crate::StatamError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
-    use crate::format::{Codec, TableKind};
+    use crate::format::Codec;
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
     use crate::reader::{InMemoryPackResolver, Predicate, ScanRequest, StatamReader, TopKSpec};
@@ -1673,7 +1673,6 @@ mod tests {
         let pack_id = [0x42u8; 16];
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             payload_cols: vec!["payload".to_owned()],
@@ -1967,7 +1966,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 32,
             mini_block_size: 32,
             ..WriteOptions::default()
@@ -2122,7 +2120,6 @@ mod tests {
             let mut bytes = Vec::new();
             let opts = WriteOptions {
                 profile: WriteProfile::L1Compact,
-                table_kind: TableKind::Generic,
                 row_group_size: 32,
                 mini_block_size: 32,
                 ..WriteOptions::default()
@@ -2335,7 +2332,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             ..WriteOptions::default()
@@ -2488,7 +2484,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             ..WriteOptions::default()

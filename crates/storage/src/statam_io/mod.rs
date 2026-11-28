@@ -13,9 +13,9 @@ use cetra_query::exec::{SortKey, compare_rows};
 use object_store::ObjectStoreExt;
 use object_store::path::Path as ObjectPath;
 use statam::{
-    ChunkPackBuilder, ChunkPackReader, Predicate, ScanRequest, StatamError, StatamFileMeta,
-    StatamReader, StatamWriter, TableKind, TaskExecutor, WriteOptions, WriteProfile, ZonePred,
-    ZoneValue,
+    ChunkPackBuilder, ChunkPackReader, CoreLayoutItem, DictPolicy, LocalityGroup, Predicate,
+    ScanRequest, StatamError, StatamFileMeta, StatamReader, StatamWriter, TaskExecutor,
+    WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use statam_column::{
     Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Schema, Selection,
@@ -28,13 +28,179 @@ use crate::statam_io::io::{open_range_reader, run_blocking_io};
 use crate::unwind::guard_sync;
 use crate::verify::{Verdict, is_corrupt_store_error};
 
-/// Maps a catalog [`FileTable`] to its Statam [`TableKind`].
-pub(crate) fn table_kind(table: FileTable) -> TableKind {
-    match table {
-        FileTable::Spans => TableKind::Spans,
-        FileTable::Traces => TableKind::Traces,
-        FileTable::Scores => TableKind::Scores,
+/// Builds the Cetra table-specific [`WriteOptions`] preset for `table` and `profile`.
+pub(crate) fn write_options_for_table(table: FileTable, profile: WriteProfile) -> WriteOptions {
+    const WIDE_ROW_COLS: &[&str] = &[
+        "input_preview",
+        "output_preview",
+        "status_message",
+        "request_params",
+        "attributes",
+        "resource_attributes",
+        "metadata",
+        "events",
+        "links",
+        "tags",
+        "media_refs",
+        "truncated",
+        "conventions",
+        "reason",
+    ];
+    const HIGH_CARD_ID_COLS: &[&str] = &["trace_id", "span_id", "parent_span_id", "score_id"];
+    const KNOWN_LOW_CARD_COLS: &[&str] = &[
+        "name",
+        "kind",
+        "status",
+        "status_code",
+        "target",
+        "model",
+        "request_model",
+        "response_model",
+        "provider",
+        "operation",
+        "finish_reason",
+        "service_name",
+        "span_kind",
+        "environment",
+        "release",
+        "session_id",
+        "user_id",
+        "prompt_name",
+        "prompt_version",
+        "deployment",
+        "framework",
+        "sdk_name",
+        "data_type",
+        "source",
+        "cost_source",
+        "input_format",
+        "output_format",
+        "scope_name",
+        "scope_version",
+    ];
+
+    let mut opts = WriteOptions::with_profile(profile);
+    opts.auto_promote_wide_utf8 = false;
+    opts.hot_bloom_cols = vec!["trace_id".to_owned()];
+    opts.unique_bloom_cols = vec!["span_id".to_owned(), "score_id".to_owned()];
+    opts.sort_cols = sort_col_indices(table);
+
+    for &c in WIDE_ROW_COLS {
+        opts.locality_overrides
+            .insert(c.to_owned(), LocalityGroup::WideRow);
     }
+    for &c in HIGH_CARD_ID_COLS {
+        opts.dict_policy_overrides
+            .insert(c.to_owned(), DictPolicy::Skip);
+    }
+    for &c in KNOWN_LOW_CARD_COLS {
+        let policy = if profile == WriteProfile::L0Fast && matches!(c, "session_id" | "user_id") {
+            DictPolicy::Skip
+        } else {
+            DictPolicy::PreferLowCard
+        };
+        opts.dict_policy_overrides.insert(c.to_owned(), policy);
+    }
+
+    let col = |s: &str| CoreLayoutItem::Column(s.to_owned());
+    let shred = |s: &str| CoreLayoutItem::ShreddedSubCols(s.to_owned());
+
+    match table {
+        FileTable::Spans => {
+            opts.file_metadata
+                .insert("cetra.table".to_owned(), "spans".to_owned());
+            opts.bloom_cols = match profile {
+                WriteProfile::L0Fast => {
+                    vec!["trace_id".into(), "session_id".into(), "user_id".into()]
+                }
+                WriteProfile::L1Compact => vec![
+                    "trace_id".into(),
+                    "span_id".into(),
+                    "session_id".into(),
+                    "user_id".into(),
+                ],
+            };
+            opts.payload_cols = vec![
+                "input".into(),
+                "output".into(),
+                "system_instructions".into(),
+                "tool_definitions".into(),
+            ];
+            if profile == WriteProfile::L1Compact {
+                opts.narrow_trigram_cols = vec!["name".into()];
+            }
+            opts.core_layout = vec![
+                // Tier 1A (spans_schema order)
+                col("name"),
+                col("span_kind"),
+                col("status"),
+                col("model"),
+                // Tier 1B
+                col("start_time"),
+                // Metadata shredded sub-columns
+                shred("metadata"),
+                // Tier 3a + 3b (spans_schema order)
+                col("trace_id"),
+                col("total_tokens"),
+                col("cost_total"),
+                // Tier 3c (spans_schema order)
+                col("span_id"),
+                col("parent_span_id"),
+                col("end_time"),
+                col("session_id"),
+                col("user_id"),
+                col("ingest_time"),
+                // Tier 2 (spans_schema order)
+                col("duration_ns"),
+                col("service_name"),
+                col("environment"),
+                col("release"),
+                col("provider"),
+                CoreLayoutItem::OtherShreddedSubCols,
+            ];
+        }
+        FileTable::Traces => {
+            opts.file_metadata
+                .insert("cetra.table".to_owned(), "traces".to_owned());
+            opts.bloom_cols = vec!["trace_id".into(), "session_id".into(), "user_id".into()];
+            opts.core_layout = vec![
+                col("name"),
+                col("status"),
+                col("start_time"),
+                shred("metadata"),
+                col("trace_id"),
+                col("total_tokens"),
+                col("cost_total"),
+                col("end_time"),
+                col("session_id"),
+                col("user_id"),
+                col("environment"),
+                col("release"),
+                CoreLayoutItem::OtherShreddedSubCols,
+            ];
+        }
+        FileTable::Scores => {
+            opts.file_metadata
+                .insert("cetra.table".to_owned(), "scores".to_owned());
+            opts.bloom_cols = vec!["trace_id".into(), "score_id".into()];
+            opts.core_layout = vec![
+                col("name"),
+                col("data_type"),
+                col("value_num"),
+                col("value_str"),
+                col("created_at"),
+                shred("metadata"),
+                col("trace_id"),
+                col("score_id"),
+                col("span_id"),
+                col("session_id"),
+                col("user_id"),
+                col("ingest_time"),
+                CoreLayoutItem::OtherShreddedSubCols,
+            ];
+        }
+    }
+    opts
 }
 
 /// Logical sort-column indices for `table`, matching [`sort_columns`].
@@ -297,8 +463,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         } else {
             WriteProfile::L1Compact
         };
-        let mut opts = WriteOptions::for_table(table_kind(table), profile);
-        opts.sort_cols = sort_col_indices(table);
+        let mut opts = write_options_for_table(table, profile);
         if let Some(mb) = mini_block_size {
             opts.mini_block_size = mb;
         }
@@ -717,6 +882,17 @@ pub(crate) async fn verify_statam_file(io: &StorageIo, file: &FileMeta) -> Verdi
                 CancelToken::new(),
             )?;
             let statam = StatamReader::open(statam_rr, None)?;
+            let expected_schema = file.table.column_schema();
+            if !statam
+                .meta()
+                .schema_meta
+                .schema
+                .structural_eq(expected_schema.as_ref())
+            {
+                return Err(StatamError::SchemaMismatch {
+                    reason: "statam file schema does not match catalog table",
+                });
+            }
             if let Some(pack) = &file.pack {
                 let pack_rr = open_range_reader(
                     &io,
@@ -726,13 +902,9 @@ pub(crate) async fn verify_statam_file(io: &StorageIo, file: &FileMeta) -> Verdi
                     CancelToken::new(),
                 )?;
                 let pack_reader = ChunkPackReader::open(pack_rr)?;
-                statam.verify_full_with_pack(
-                    Some((pack.id, &pack_reader)),
-                    file.rows,
-                    table_kind(file.table),
-                )
+                statam.verify_full_with_pack(Some((pack.id, &pack_reader)), file.rows)
             } else {
-                statam.verify_full_with_pack(None, file.rows, table_kind(file.table))
+                statam.verify_full_with_pack(None, file.rows)
             }
         })
     })
@@ -820,7 +992,14 @@ mod tests {
         let meta =
             StatamFileMeta::read_from(&SliceReader::new(written.bytes.clone()), None).unwrap();
         assert_eq!(meta.postscript.row_count, 3);
-        assert_eq!(meta.schema_meta.table_kind, TableKind::Spans);
+        assert_eq!(
+            meta.schema_meta
+                .schema
+                .metadata()
+                .get("cetra.table")
+                .map(String::as_str),
+            Some("spans")
+        );
         assert_eq!(
             meta.schema_meta.sort_cols,
             sort_col_indices(FileTable::Spans)

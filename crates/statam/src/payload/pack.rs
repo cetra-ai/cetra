@@ -869,7 +869,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
 
     /// Appends a pre-compressed `PF` frame verbatim without decompressing or recompressing.
     ///
-    /// Used by `gdpr_rewrite_day` and `gdpr_rewrite_single_file_streaming` for 100%-live frames.
+    /// Used by `rewrite_excluding_streaming` for 100%-live frames.
     /// `chunks` carries `(offset_in_frame, raw_len)` per chunk; `hashes` is required when
     /// `options.emit_hash_table == true` and optional otherwise. Returns the newly assigned
     /// `chunk_id`s in the same order as `chunks`.

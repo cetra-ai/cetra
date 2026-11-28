@@ -736,10 +736,7 @@ impl StatamReader {
             });
         }
         let hdr = FileHeader::decode(&hdr_bytes)?;
-        if hdr.flags != self.meta.postscript.flags
-            || hdr.table_kind != self.meta.schema_meta.table_kind
-            || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
-        {
+        if hdr.flags != self.meta.postscript.flags || hdr.checksum_alg != CHECKSUM_ALG_CRC32C {
             return Err(StatamError::Corrupt {
                 reason: "file header metadata mismatch during verify_full",
             });

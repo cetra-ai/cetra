@@ -9,8 +9,8 @@ use cetra_core::schema::spans;
 use cetra_query::tombstone::{TombstoneTable, covered_predicate};
 use cetra_query::{EvalContext, Expr, eval_filter};
 use statam::{
-    ChunkPackBuilder, PackWriteOptions, StatamError, TaskExecutor,
-    gdpr_rewrite_single_file_streaming,
+    ChunkPackBuilder, PackWriteOptions, StatamError, TaskExecutor, WriteProfile,
+    rewrite_excluding_streaming,
 };
 use statam_column::{Batch, Bitmap, CancelToken, Column, FlatData, ScalarValue};
 use tokio::sync::Semaphore;
@@ -1018,10 +1018,14 @@ impl Compactor {
                     push_surviving_spans_batch(batch, &mut trailing, &mut partials)
                 };
 
-                let (statam_out, pack_out, stats) = gdpr_rewrite_single_file_streaming(
+                let (statam_out, pack_out, stats) = rewrite_excluding_streaming(
                     statam_rr,
                     Some((old_pack_ref.id, old_pack_rr)),
                     new_pack_id,
+                    Some(crate::statam_io::write_options_for_table(
+                        FileTable::Spans,
+                        WriteProfile::L1Compact,
+                    )),
                     statam_file,
                     Some(pack_file),
                     Some(&cancel),

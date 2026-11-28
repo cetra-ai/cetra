@@ -202,6 +202,7 @@ impl StatamFileMeta {
         } else {
             None
         };
+        let _ = header_opt;
 
         let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
         let owned_body: Bytes;
@@ -243,13 +244,6 @@ impl StatamFileMeta {
         if schema_meta.schema.len() != ps.num_logical_cols as usize {
             return Err(StatamError::Corrupt {
                 reason: "schema logical field count mismatch with postscript",
-            });
-        }
-        if let Some(hdr) = header_opt
-            && hdr.table_kind != schema_meta.table_kind
-        {
-            return Err(StatamError::Corrupt {
-                reason: "file header and schema table_kind mismatch",
             });
         }
 

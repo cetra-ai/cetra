@@ -17,7 +17,7 @@ use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
     MAX_FRAME_RAW_BYTES, MAX_PHYS_COLS, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
-    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind, write_framed_block,
+    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, write_framed_block,
     write_framed_block_adaptive, write_precompressed_framed_block,
 };
 use crate::parallel::{enter_executor_scope, parallel_map_in_order_static};
@@ -33,10 +33,8 @@ use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, Tri
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
-    HIGH_CARDINALITY_ID_COLS, HOT_ANALYTICS_POST_TRACE_COLS, HOT_ANALYTICS_TIER1_SMALL_COLS,
-    HOT_ANALYTICS_TIER1_TIME_COLS, HOT_ANALYTICS_TIER2_COLS, ID_CORE_COLS,
-    KNOWN_LOW_CARD_DICT_COLS, PackBuilderTarget, PhysColWriteState, PrechunkedRefs, Rg0DictResult,
-    StatamWriter, default_l1_codec,
+    CoreLayoutItem, DictPolicy, PackBuilderTarget, PhysColWriteState, PrechunkedRefs,
+    Rg0DictResult, StatamWriter, default_l1_codec,
 };
 
 /// Minimum compressed mini-block bytes required to emit a narrow-column trigram filter.
@@ -53,7 +51,7 @@ type PayloadExactCacheEntry = (usize, Vec<(u16, u32)>);
 
 pub(super) enum CoreWriteStep {
     Col(usize),
-    MetadataShredded,
+    ShreddedMap(usize),
     OtherShredded,
 }
 
@@ -70,60 +68,69 @@ pub(super) fn payload_ref_rows_all_external_or_null(rows: &[PayloadRefRow]) -> b
     })
 }
 
-/// Returns the deterministic write ordering for `Core` columns and shredded map sub-columns.
-///
-/// - For `TableKind::Generic`: preserves natural schema order for all `LocalityGroup::Core`
-///   columns, followed by `MetadataShredded` and `OtherShredded`.
-/// - For Cetra `Spans` / `Traces` / `Scores`: preserves the hardcoded Analytics-Core 6-tier layout.
+/// Returns the deterministic write ordering for `Core` columns and shredded map sub-columns
+/// driven by `core_layout` (or natural schema order when `core_layout` is empty).
 pub(super) fn core_column_plan(
-    table_kind: TableKind,
+    core_layout: &[CoreLayoutItem],
     fields: &[Field],
     logical_locality: &[LocalityGroup],
 ) -> Vec<CoreWriteStep> {
     let mut steps = Vec::with_capacity(fields.len() + 2);
-    if table_kind == TableKind::Generic {
+    if core_layout.is_empty() {
         for (cidx, _) in fields.iter().enumerate() {
             if logical_locality[cidx] == LocalityGroup::Core {
                 steps.push(CoreWriteStep::Col(cidx));
             }
         }
-        steps.push(CoreWriteStep::MetadataShredded);
         steps.push(CoreWriteStep::OtherShredded);
         return steps;
     }
 
-    let push_matching = |steps: &mut Vec<CoreWriteStep>, pred: fn(&str) -> bool| {
-        for (cidx, field) in fields.iter().enumerate() {
-            if logical_locality[cidx] == LocalityGroup::Core && pred(field.name.as_str()) {
-                steps.push(CoreWriteStep::Col(cidx));
+    let mut name_to_idx: HashMap<&str, usize> = HashMap::with_capacity(fields.len());
+    for (cidx, field) in fields.iter().enumerate() {
+        name_to_idx.entry(field.name.as_str()).or_insert(cidx);
+    }
+
+    let mut emitted_core = vec![false; fields.len()];
+    let mut emitted_shredded = vec![false; fields.len()];
+    let mut other_shredded_emitted = false;
+
+    for item in core_layout {
+        match item {
+            CoreLayoutItem::Column(name) => {
+                if let Some(&cidx) = name_to_idx.get(name.as_str())
+                    && logical_locality[cidx] == LocalityGroup::Core
+                    && !emitted_core[cidx]
+                {
+                    emitted_core[cidx] = true;
+                    steps.push(CoreWriteStep::Col(cidx));
+                }
+            }
+            CoreLayoutItem::ShreddedSubCols(name) => {
+                if let Some(&cidx) = name_to_idx.get(name.as_str())
+                    && !emitted_shredded[cidx]
+                {
+                    emitted_shredded[cidx] = true;
+                    steps.push(CoreWriteStep::ShreddedMap(cidx));
+                }
+            }
+            CoreLayoutItem::OtherShreddedSubCols => {
+                if !other_shredded_emitted {
+                    other_shredded_emitted = true;
+                    steps.push(CoreWriteStep::OtherShredded);
+                }
             }
         }
-    };
+    }
 
-    // Tier 1A: Small Hot Analytics Core filter/agg columns written FIRST at `core_offset`.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER1_SMALL_COLS.contains(&n));
-    // Tier 1B: Hot timestamp columns immediately before `metadata` shredded sub-columns.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER1_TIME_COLS.contains(&n));
-    // Tier 2 (Phase B1): `metadata` shredded sub-columns right inside block #0 (< 1 MiB).
-    steps.push(CoreWriteStep::MetadataShredded);
-    // Tier 3a: `trace_id` immediately after `metadata.*`.
-    push_matching(&mut steps, |n| n == "trace_id");
-    // Tier 3b: `cost_total` & `total_tokens` after `trace_id` and before `span_id`.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_POST_TRACE_COLS.contains(&n));
-    // Tier 3c: Remaining ID Core columns (`span_id`, `score_id`, `parent_span_id`, ...).
-    push_matching(&mut steps, |n| n != "trace_id" && ID_CORE_COLS.contains(&n));
-    // Tier 4: Tier-2 Hot Analytics Core columns (`duration_ns`, `environment`, `provider`, etc.).
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER2_COLS.contains(&n));
-    // Tier 5 (Phase B2): Remaining shredded sub-columns (`attributes.*`, `resource_attributes.*`).
-    steps.push(CoreWriteStep::OtherShredded);
-    // Tier 6: Remaining cold Core columns.
-    push_matching(&mut steps, |n| {
-        !(HOT_ANALYTICS_TIER1_SMALL_COLS.contains(&n)
-            || HOT_ANALYTICS_TIER1_TIME_COLS.contains(&n)
-            || HOT_ANALYTICS_POST_TRACE_COLS.contains(&n)
-            || HOT_ANALYTICS_TIER2_COLS.contains(&n)
-            || ID_CORE_COLS.contains(&n))
-    });
+    for (cidx, &was_emitted) in emitted_core.iter().enumerate() {
+        if logical_locality[cidx] == LocalityGroup::Core && !was_emitted {
+            steps.push(CoreWriteStep::Col(cidx));
+        }
+    }
+    if !other_shredded_emitted {
+        steps.push(CoreWriteStep::OtherShredded);
+    }
 
     steps
 }
@@ -181,25 +188,25 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let bloom_tasks: Vec<_> = bloom_indices
                 .into_iter()
                 .map(|cidx| {
-                    let col_name = self.schema.fields()[cidx].name.clone();
+                    let is_unique = self.unique_bloom_col_set.contains(&cidx);
                     let rg0_dict = if is_rg0 {
                         self.phys_col_meta[cidx].dict.clone()
                     } else {
                         None
                     };
-                    (cidx, Arc::clone(&rg_cols[cidx]), col_name, rg0_dict)
+                    (cidx, Arc::clone(&rg_cols[cidx]), is_unique, rg0_dict)
                 })
                 .collect();
             let results = parallel_map_in_order_static(
                 bloom_tasks,
                 rg_threads,
-                move |(cidx, col, col_name, rg0_dict)| {
+                move |(cidx, col, is_unique, rg0_dict)| {
                     let (sbbf, had_any) = build_rg_sbbf(
                         &col,
                         base_row_off,
                         rg_rows,
                         profile,
-                        col_name.as_str(),
+                        is_unique,
                         rg0_dict.as_deref(),
                     )?;
                     Ok((cidx, sbbf, had_any))
@@ -215,7 +222,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             }
         } else {
             for cidx in bloom_indices {
-                let col_name = self.schema.fields()[cidx].name.as_str();
+                let is_unique = self.unique_bloom_col_set.contains(&cidx);
                 let rg0_dict = if is_rg0 {
                     self.phys_col_meta[cidx].dict.as_deref()
                 } else {
@@ -226,7 +233,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     base_row_off,
                     rg_rows,
                     self.options.profile,
-                    col_name,
+                    is_unique,
                     rg0_dict,
                 )?;
                 if had_any {
@@ -275,7 +282,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         } else {
             let mut deferred_wide_residuals: Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)> =
                 Vec::new();
-            for step in core_column_plan(self.options.table_kind, fields, &self.logical_locality) {
+            let mut emitted_shredded = vec![false; self.shredded_maps.len()];
+            let plan = core_column_plan(&self.options.core_layout, fields, &self.logical_locality);
+            for step in plan {
                 match step {
                     CoreWriteStep::Col(cidx) => {
                         self.encode_rg_scalar_or_nested_col(
@@ -289,31 +298,41 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             &mut core_buf,
                         )?;
                     }
-                    CoreWriteStep::MetadataShredded => {
-                        self.encode_shredded_maps_group(
-                            rg_cols,
-                            base_row_off,
-                            rg_rows,
-                            mb_size,
-                            core_offset,
-                            zstd_level,
-                            true,
-                            &mut core_buf,
-                            &mut deferred_wide_residuals,
-                        )?;
+                    CoreWriteStep::ShreddedMap(cidx) => {
+                        if let Some(&s_idx) = self.logical_to_shredded.get(&cidx)
+                            && !emitted_shredded[s_idx]
+                        {
+                            emitted_shredded[s_idx] = true;
+                            self.encode_one_shredded_map(
+                                s_idx,
+                                rg_cols,
+                                base_row_off,
+                                rg_rows,
+                                mb_size,
+                                core_offset,
+                                zstd_level,
+                                &mut core_buf,
+                                &mut deferred_wide_residuals,
+                            )?;
+                        }
                     }
                     CoreWriteStep::OtherShredded => {
-                        self.encode_shredded_maps_group(
-                            rg_cols,
-                            base_row_off,
-                            rg_rows,
-                            mb_size,
-                            core_offset,
-                            zstd_level,
-                            false,
-                            &mut core_buf,
-                            &mut deferred_wide_residuals,
-                        )?;
+                        for (s_idx, flag) in emitted_shredded.iter_mut().enumerate() {
+                            if !*flag {
+                                *flag = true;
+                                self.encode_one_shredded_map(
+                                    s_idx,
+                                    rg_cols,
+                                    base_row_off,
+                                    rg_rows,
+                                    mb_size,
+                                    core_offset,
+                                    zstd_level,
+                                    &mut core_buf,
+                                    &mut deferred_wide_residuals,
+                                )?;
+                            }
+                        }
                     }
                 }
             }
@@ -485,7 +504,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             ShreddedMap {
                 s_idx: usize,
                 sm: ShreddedMapDir,
-                is_metadata: bool,
                 col: Arc<Column>,
             },
             ScalarOrNested {
@@ -509,11 +527,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         for s_idx in 0..num_shredded {
             let sm = self.shredded_maps[s_idx].clone();
             let logical_col = sm.logical_col_idx as usize;
-            let is_metadata = self.schema.fields()[logical_col].name == "metadata";
             tasks.push(RgEncodeTask::ShreddedMap {
                 s_idx,
                 sm,
-                is_metadata,
                 col: Arc::clone(&rg_cols[logical_col]),
             });
         }
@@ -552,15 +568,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             tasks,
             self.options.write_threads,
             move |task| match task {
-                RgEncodeTask::ShreddedMap {
-                    s_idx,
-                    sm,
-                    is_metadata,
-                    col,
-                } => {
+                RgEncodeTask::ShreddedMap { s_idx, sm, col } => {
                     let res = encode_shredded_map_to_local(
                         &sm,
-                        is_metadata,
                         &col,
                         base_row_off,
                         rg_rows,
@@ -652,8 +662,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
 
         let schema = Arc::clone(&self.schema);
         let fields = schema.fields();
+        let mut emitted_shredded = vec![false; num_shredded];
+        let mut emitted_shredded_order = Vec::with_capacity(num_shredded);
 
-        for step in core_column_plan(self.options.table_kind, fields, &self.logical_locality) {
+        for step in core_column_plan(&self.options.core_layout, fields, &self.logical_locality) {
             match step {
                 CoreWriteStep::Col(cidx) => {
                     commit_core_col(
@@ -665,13 +677,15 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         core_buf,
                     )?;
                 }
-                CoreWriteStep::MetadataShredded => {
-                    for (sm, slot) in self.shredded_maps.iter_mut().zip(shred_results.iter_mut()) {
-                        if let Some(shred) = slot.as_mut()
-                            && shred.is_metadata
-                        {
+                CoreWriteStep::ShreddedMap(cidx) => {
+                    if let Some(&s_idx) = self.logical_to_shredded.get(&cidx)
+                        && !emitted_shredded[s_idx]
+                    {
+                        emitted_shredded[s_idx] = true;
+                        emitted_shredded_order.push(s_idx);
+                        if let Some(shred) = shred_results[s_idx].as_mut() {
                             commit_shredded_subcols(
-                                sm,
+                                &mut self.shredded_maps[s_idx],
                                 &mut self.phys_blocks,
                                 shred,
                                 core_offset,
@@ -681,17 +695,19 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     }
                 }
                 CoreWriteStep::OtherShredded => {
-                    for (sm, slot) in self.shredded_maps.iter_mut().zip(shred_results.iter_mut()) {
-                        if let Some(shred) = slot.as_mut()
-                            && !shred.is_metadata
-                        {
-                            commit_shredded_subcols(
-                                sm,
-                                &mut self.phys_blocks,
-                                shred,
-                                core_offset,
-                                core_buf,
-                            )?;
+                    for s_idx in 0..num_shredded {
+                        if !emitted_shredded[s_idx] {
+                            emitted_shredded[s_idx] = true;
+                            emitted_shredded_order.push(s_idx);
+                            if let Some(shred) = shred_results[s_idx].as_mut() {
+                                commit_shredded_subcols(
+                                    &mut self.shredded_maps[s_idx],
+                                    &mut self.phys_blocks,
+                                    shred,
+                                    core_offset,
+                                    core_buf,
+                                )?;
+                            }
                         }
                     }
                 }
@@ -708,26 +724,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     reason: "wide_offset overflow",
                 })?;
 
-        // Phase C: Deferred shredded map residuals (B1 then B2), then WideRow & ExternalPayload in cidx order.
-        for slot in &mut shred_results {
-            if slot.as_ref().is_some_and(|s| s.is_metadata)
-                && let Some(shred) = slot.take()
-            {
-                self.phys_col_meta[shred.logical_col].null_count_total = self.phys_col_meta
-                    [shred.logical_col]
-                    .null_count_total
-                    .saturating_add(shred.res_null_count_total);
-                append_col_blocks(
-                    wide_buf,
-                    wide_offset,
-                    &shred.local_wide_buf,
-                    shred.residual_blocks,
-                    &mut self.phys_blocks[shred.logical_col],
-                )?;
-            }
-        }
-        for slot in &mut shred_results {
-            if let Some(shred) = slot.take() {
+        // Phase C: Deferred shredded map residuals in exact Phase B order, then WideRow & ExternalPayload.
+        for s_idx in emitted_shredded_order {
+            if let Some(shred) = shred_results[s_idx].take() {
                 self.phys_col_meta[shred.logical_col].null_count_total = self.phys_col_meta
                     [shred.logical_col]
                     .null_count_total
@@ -780,111 +779,104 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn encode_shredded_maps_group(
+    fn encode_one_shredded_map(
         &mut self,
+        s_idx: usize,
         rg_cols: &[Arc<Column>],
         base_row_off: usize,
         rg_rows: usize,
         mb_size: usize,
         core_offset: u64,
         zstd_level: i32,
-        want_metadata: bool,
         core_buf: &mut Vec<u8>,
         deferred_wide_residuals: &mut Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)>,
     ) -> Result<(), StatamError> {
-        let num_shredded = self.shredded_maps.len();
-        for s_idx in 0..num_shredded {
-            let logical_col = self.shredded_maps[s_idx].logical_col_idx as usize;
-            let is_metadata = self.schema.fields()[logical_col].name == "metadata";
-            if is_metadata != want_metadata {
-                continue;
-            }
-            let promoted_keys: Vec<String> = self.shredded_maps[s_idx]
-                .keys
-                .iter()
-                .map(|k| k.key.clone())
-                .collect();
-            let sub_col_indices: Vec<usize> = self.shredded_maps[s_idx]
-                .keys
-                .iter()
-                .map(|k| k.sub_col_idx as usize)
-                .collect();
+        let logical_col = self.shredded_maps[s_idx].logical_col_idx as usize;
+        let promoted_keys: Vec<String> = self.shredded_maps[s_idx]
+            .keys
+            .iter()
+            .map(|k| k.key.clone())
+            .collect();
+        let sub_col_indices: Vec<usize> = self.shredded_maps[s_idx]
+            .keys
+            .iter()
+            .map(|k| k.sub_col_idx as usize)
+            .collect();
 
-            let mut mb_residuals = Vec::new();
-            let mut mb_row_counts = Vec::new();
+        let mut mb_residuals = Vec::new();
+        let mut mb_row_counts = Vec::new();
 
-            let mut row_off = 0usize;
-            while row_off < rg_rows {
-                let mb_len = (rg_rows - row_off).min(mb_size);
-                let mb_first_row = row_off as u32;
-                let abs_off = base_row_off + row_off;
-                let sliced_owned;
-                let sliced: &Column = if abs_off == 0 && mb_len == rg_cols[logical_col].len() {
-                    &rg_cols[logical_col]
-                } else {
-                    sliced_owned = rg_cols[logical_col].slice(abs_off, mb_len, None)?;
-                    &sliced_owned
-                };
-                let flat = as_flat_cow(sliced)?;
-                let shredded = shred_map(&flat, &promoted_keys)?;
+        let mut row_off = 0usize;
+        while row_off < rg_rows {
+            let mb_len = (rg_rows - row_off).min(mb_size);
+            let mb_first_row = row_off as u32;
+            let abs_off = base_row_off + row_off;
+            let sliced_owned;
+            let sliced: &Column = if abs_off == 0 && mb_len == rg_cols[logical_col].len() {
+                &rg_cols[logical_col]
+            } else {
+                sliced_owned = rg_cols[logical_col].slice(abs_off, mb_len, None)?;
+                &sliced_owned
+            };
+            let flat = as_flat_cow(sliced)?;
+            let shredded = shred_map(&flat, &promoted_keys)?;
 
-                for (k_idx, &sub_pidx) in sub_col_indices.iter().enumerate() {
-                    self.shredded_maps[s_idx].keys[k_idx].residual_count =
-                        self.shredded_maps[s_idx].keys[k_idx]
-                            .residual_count
-                            .saturating_add(shredded.residual_counts[k_idx]);
+            for (k_idx, &sub_pidx) in sub_col_indices.iter().enumerate() {
+                self.shredded_maps[s_idx].keys[k_idx].residual_count = self.shredded_maps[s_idx]
+                    .keys[k_idx]
+                    .residual_count
+                    .saturating_add(shredded.residual_counts[k_idx]);
 
-                    let (sub_codec, sub_raw) = encode_shredded_subcol_with_codec(
-                        &shredded.sub_cols[k_idx],
-                        self.options.profile,
-                    )?;
-                    let blk_off = core_offset + core_buf.len() as u64;
-                    let info = write_framed_block_adaptive(
-                        Encoding::ShreddedMap,
-                        &sub_raw,
-                        sub_codec,
-                        zstd_level,
-                        114,
-                        0,
-                        core_buf,
-                    )?;
-                    let absent_count = u16::try_from(
-                        mb_len.saturating_sub(shredded.sub_cols[k_idx].in_map.count_ones()),
-                    )
-                    .unwrap_or(u16::MAX);
-                    self.phys_blocks[sub_pidx].push(BlockEntry {
-                        first_row: mb_first_row,
-                        row_count: mb_len as u16,
-                        null_count: absent_count,
-                        offset: blk_off,
-                        stored_len: info.stored_len,
-                        raw_len: info.raw_len,
-                        encoding: Encoding::ShreddedMap,
-                        codec: info.codec,
-                        block_flags: 0,
-                        min_inline_len: 0,
-                        max_inline_len: 0,
-                        reserved: [0; 3],
-                        min_inline: [0; 16],
-                        max_inline: [0; 16],
-                    });
-                }
-
-                let res_enc = crate::codec::encode_shredded_residual_block(
-                    &shredded.residual,
+                let (sub_codec, sub_raw) = encode_shredded_subcol_with_codec(
+                    &shredded.sub_cols[k_idx],
                     self.options.profile,
                 )?;
-                self.phys_col_meta[logical_col].null_count_total = self.phys_col_meta[logical_col]
-                    .null_count_total
-                    .saturating_add(u64::from(res_enc.null_count));
-                mb_residuals.push(res_enc);
-                mb_row_counts.push(mb_len as u16);
-
-                row_off += mb_len;
+                let blk_off = core_offset + core_buf.len() as u64;
+                let info = write_framed_block_adaptive(
+                    Encoding::ShreddedMap,
+                    &sub_raw,
+                    sub_codec,
+                    zstd_level,
+                    114,
+                    0,
+                    core_buf,
+                )?;
+                let absent_count = u16::try_from(
+                    mb_len.saturating_sub(shredded.sub_cols[k_idx].in_map.count_ones()),
+                )
+                .unwrap_or(u16::MAX);
+                self.phys_blocks[sub_pidx].push(BlockEntry {
+                    first_row: mb_first_row,
+                    row_count: mb_len as u16,
+                    null_count: absent_count,
+                    offset: blk_off,
+                    stored_len: info.stored_len,
+                    raw_len: info.raw_len,
+                    encoding: Encoding::ShreddedMap,
+                    codec: info.codec,
+                    block_flags: 0,
+                    min_inline_len: 0,
+                    max_inline_len: 0,
+                    reserved: [0; 3],
+                    min_inline: [0; 16],
+                    max_inline: [0; 16],
+                });
             }
 
-            deferred_wide_residuals.push((logical_col, mb_residuals, mb_row_counts));
+            let res_enc = crate::codec::encode_shredded_residual_block(
+                &shredded.residual,
+                self.options.profile,
+            )?;
+            self.phys_col_meta[logical_col].null_count_total = self.phys_col_meta[logical_col]
+                .null_count_total
+                .saturating_add(u64::from(res_enc.null_count));
+            mb_residuals.push(res_enc);
+            mb_row_counts.push(mb_len as u16);
+
+            row_off += mb_len;
         }
+
+        deferred_wide_residuals.push((logical_col, mb_residuals, mb_row_counts));
         Ok(())
     }
 
@@ -913,12 +905,23 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
 
         // 2. Seed file-level dictionaries from RG0 on low-cardinality columns.
         for (cidx, field) in fields.iter().enumerate() {
-            if !is_rg0_dict_candidate(field, self.logical_locality[cidx], self.options.profile) {
+            let dict_policy = self
+                .options
+                .dict_policy_overrides
+                .get(&field.name)
+                .copied()
+                .unwrap_or_default();
+            if !is_rg0_dict_candidate(
+                field,
+                self.logical_locality[cidx],
+                self.options.profile,
+                dict_policy,
+            ) {
                 continue;
             }
             if let Some((dict, codes, nulls)) = eval_rg0_dict_candidate(
                 &rg_cols[cidx],
-                field.name.as_str(),
+                dict_policy,
                 self.logical_locality[cidx],
                 self.options.profile,
                 base_row_off,
@@ -935,16 +938,17 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         Ok(())
     }
 
-    /// Freezes RG0 `WideRow` promotions once for `TableKind::Generic`: any non-dict `Core` `Utf8`
-    /// column whose RG0 mean raw length exceeds `128 B` and whose RG0 raw bytes are `>= 256 KiB`
-    /// is promoted to `LocalityGroup::WideRow` file-wide (identical across RG0 and all `rg_idx >= 1`).
+    /// Freezes RG0 `WideRow` promotions once when `auto_promote_wide_utf8` is enabled: any
+    /// non-dict `Core` `Utf8` column not pinned in `locality_overrides` whose RG0 mean raw length
+    /// exceeds `128 B` and whose RG0 raw bytes are `>= 256 KiB` is promoted to
+    /// `LocalityGroup::WideRow` file-wide (identical across RG0 and all `rg_idx >= 1`).
     fn promote_generic_wide_utf8_cols(
         &mut self,
         rg_cols: &[Arc<Column>],
         base_row_off: usize,
         rg_rows: usize,
     ) -> Result<(), StatamError> {
-        if self.options.table_kind != TableKind::Generic || rg_rows == 0 {
+        if !self.options.auto_promote_wide_utf8 || rg_rows == 0 {
             return Ok(());
         }
         let schema = Arc::clone(&self.schema);
@@ -952,6 +956,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             if self.logical_locality[cidx] != LocalityGroup::Core
                 || field.data_type != DataType::Utf8
                 || self.phys_col_meta[cidx].dict.is_some()
+                || self.options.locality_overrides.contains_key(&field.name)
             {
                 continue;
             }
@@ -999,7 +1004,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
     ) -> Result<(), StatamError> {
         enum Rg0InitTask {
             ShreddedMap(usize, Arc<Column>),
-            DictCandidate(usize, Arc<Column>, String, LocalityGroup),
+            DictCandidate(usize, Arc<Column>, DictPolicy, LocalityGroup),
         }
 
         enum Rg0InitResult {
@@ -1018,11 +1023,22 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             }
         }
         for (cidx, field) in fields.iter().enumerate() {
-            if is_rg0_dict_candidate(field, self.logical_locality[cidx], self.options.profile) {
+            let dict_policy = self
+                .options
+                .dict_policy_overrides
+                .get(&field.name)
+                .copied()
+                .unwrap_or_default();
+            if is_rg0_dict_candidate(
+                field,
+                self.logical_locality[cidx],
+                self.options.profile,
+                dict_policy,
+            ) {
                 tasks.push(Rg0InitTask::DictCandidate(
                     cidx,
                     Arc::clone(&rg_cols[cidx]),
-                    field.name.clone(),
+                    dict_policy,
                     self.logical_locality[cidx],
                 ));
             }
@@ -1037,10 +1053,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     let promoted = extract_rg0_shredded_keys(&col, base_row_off, rg_rows)?;
                     Ok(Rg0InitResult::ShreddedMap(cidx, promoted))
                 }
-                Rg0InitTask::DictCandidate(cidx, col, col_name, locality) => {
+                Rg0InitTask::DictCandidate(cidx, col, dict_policy, locality) => {
                     let res = eval_rg0_dict_candidate(
                         &col,
-                        col_name.as_str(),
+                        dict_policy,
                         locality,
                         profile,
                         base_row_off,
@@ -1872,7 +1888,7 @@ fn build_rg_sbbf(
     base_row_off: usize,
     rg_rows: usize,
     profile: WriteProfile,
-    col_name: &str,
+    is_unique_bloom: bool,
     rg0_dict: Option<&FileDict>,
 ) -> Result<(Sbbf, bool), StatamError> {
     if rg_rows == 0 || col.is_empty() {
@@ -1897,9 +1913,9 @@ fn build_rg_sbbf(
         return Ok((sbbf, had_any));
     }
 
-    // Fast path for L0Fast Flat columns and unique ID columns (`span_id`, `score_id`):
+    // Fast path for L0Fast Flat columns and known-unique bloom columns:
     // estimate ndv = non-null count without sorting Vec<u64>.
-    if (profile == WriteProfile::L0Fast || matches!(col_name, "span_id" | "score_id"))
+    if (profile == WriteProfile::L0Fast || is_unique_bloom)
         && let Column::Flat(f) = col
     {
         let end = base_row_off + rg_rows;
@@ -1950,7 +1966,6 @@ struct EncodedScalarCol {
 
 struct EncodedShreddedMap {
     logical_col: usize,
-    is_metadata: bool,
     local_core_buf: Vec<u8>,
     sub_col_indices: Vec<usize>,
     sub_blocks: Vec<Vec<BlockEntry>>,
@@ -2074,28 +2089,28 @@ fn extract_rg0_shredded_keys(
     Ok(select_shredded_keys(map))
 }
 
-fn is_rg0_dict_candidate(field: &Field, locality: LocalityGroup, profile: WriteProfile) -> bool {
+fn is_rg0_dict_candidate(
+    field: &Field,
+    locality: LocalityGroup,
+    profile: WriteProfile,
+    dict_policy: DictPolicy,
+) -> bool {
     if locality == LocalityGroup::ExternalPayload {
         return false;
     }
     if DictValueKind::from_data_type(&field.data_type).is_none() {
         return false;
     }
-    if HIGH_CARDINALITY_ID_COLS.contains(&field.name.as_str()) {
-        return false;
+    match dict_policy {
+        DictPolicy::Skip => false,
+        DictPolicy::PreferLowCard => true,
+        DictPolicy::Auto => profile == WriteProfile::L1Compact,
     }
-    if profile == WriteProfile::L0Fast
-        && (!KNOWN_LOW_CARD_DICT_COLS.contains(&field.name.as_str())
-            || matches!(field.name.as_str(), "session_id" | "user_id"))
-    {
-        return false;
-    }
-    true
 }
 
 fn eval_rg0_dict_candidate(
     col: &Column,
-    field_name: &str,
+    dict_policy: DictPolicy,
     locality: LocalityGroup,
     profile: WriteProfile,
     base_row_off: usize,
@@ -2109,7 +2124,7 @@ fn eval_rg0_dict_candidate(
         &sliced_owned
     };
     let flat = as_flat_cow(col_ref)?;
-    let is_known_low_card = KNOWN_LOW_CARD_DICT_COLS.contains(&field_name);
+    let is_known_low_card = dict_policy == DictPolicy::PreferLowCard;
     let is_core = locality == LocalityGroup::Core;
     let is_wide_non_known = locality == LocalityGroup::WideRow && !is_known_low_card;
     let max_entries = match profile {
@@ -2126,7 +2141,8 @@ fn eval_rg0_dict_candidate(
     };
     let builder = match profile {
         WriteProfile::L0Fast => DictBuilder::l0_with_max(max_entries),
-        WriteProfile::L1Compact => DictBuilder::l1_with_max(max_entries),
+        WriteProfile::L1Compact => DictBuilder::l1_with_max(max_entries)
+            .with_high_card_early_abort(dict_policy == DictPolicy::Auto),
     };
     let Some((dict, codes)) = builder.build(&flat)? else {
         return Ok(None);
@@ -2443,10 +2459,8 @@ fn encode_scalar_or_nested_col_into(
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn encode_shredded_map_to_local(
     sm: &ShreddedMapDir,
-    is_metadata: bool,
     col: &Column,
     base_row_off: usize,
     rg_rows: usize,
@@ -2550,7 +2564,6 @@ fn encode_shredded_map_to_local(
 
     Ok(EncodedShreddedMap {
         logical_col,
-        is_metadata,
         local_core_buf,
         sub_col_indices,
         sub_blocks,

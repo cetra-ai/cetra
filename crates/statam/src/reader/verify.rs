@@ -1,7 +1,7 @@
 //! Whole-file and sibling `.stpk` chunk pack integrity verification.
 
 use crate::StatamError;
-use crate::format::{Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES, TableKind};
+use crate::format::{Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES};
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::{FLAT_REF_CHUNKS, decode_payload_refs_flat};
 use crate::writer::L0_LOCAL_PACK_IDX;
@@ -12,7 +12,7 @@ impl StatamReader {
     /// Performs full whole-file integrity verification of `.statam` and its optional sibling
     /// `.stpk` pack under 1:1 pack ownership:
     ///
-    /// - Validates `row_count == expected_rows` and `table_kind == expected_table`.
+    /// - Validates `row_count == expected_rows`.
     /// - Runs [`Self::verify_full`] (header, every data block CRC/decompress, every L0 payload
     ///   frame CRC, and every lazy index CRC).
     /// - When `pack` is `Some((expected_pack_id, pack_reader))`:
@@ -29,16 +29,10 @@ impl StatamReader {
         &self,
         pack: Option<([u8; 16], &ChunkPackReader)>,
         expected_rows: u64,
-        expected_table: TableKind,
     ) -> Result<(), StatamError> {
         if self.meta.postscript.row_count != expected_rows {
             return Err(StatamError::Corrupt {
                 reason: "row_count mismatch during verify_full_with_pack",
-            });
-        }
-        if self.meta.schema_meta.table_kind != expected_table {
-            return Err(StatamError::Corrupt {
-                reason: "table_kind mismatch during verify_full_with_pack",
             });
         }
 
@@ -130,11 +124,11 @@ mod tests {
     use statam_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
 
     use crate::codec::WriteProfile;
-    use crate::format::{PACK_HEADER_LEN, TableKind};
+    use crate::format::PACK_HEADER_LEN;
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
     use crate::reader::StatamReader;
-    use crate::writer::{StatamWriter, WriteOptions};
+    use crate::writer::{StatamWriter, test_spans_options};
 
     fn spans_test_schema() -> Arc<Schema> {
         Schema::try_new_arc(vec![
@@ -233,7 +227,7 @@ mod tests {
         } else {
             ChunkPackBuilder::new(pack_id, pack_opts)
         };
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_options(WriteProfile::L1Compact);
         opts.pack_id = Some(pack_id);
         opts.mini_block_size = 32;
         opts.row_group_size = 64;
@@ -273,34 +267,26 @@ mod tests {
 
         // 1. Healthy file + sibling pack passes.
         reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows)
             .unwrap();
 
         // 2. Wrong expected_rows fails.
         let err = reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows + 1, TableKind::Spans)
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows + 1)
             .unwrap_err();
         assert!(err.is_corrupt());
 
-        // 3. Wrong expected_table fails.
+        // 3. pack = None when .statam references pack_ids fails.
+        let err = reader.verify_full_with_pack(None, rows).unwrap_err();
+        assert!(err.is_corrupt());
+
+        // 4. Wrong expected_pack_id fails.
         let err = reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Traces)
+            .verify_full_with_pack(Some(([0xCDu8; 16], &pack_reader)), rows)
             .unwrap_err();
         assert!(err.is_corrupt());
 
-        // 4. pack = None when .statam references pack_ids fails.
-        let err = reader
-            .verify_full_with_pack(None, rows, TableKind::Spans)
-            .unwrap_err();
-        assert!(err.is_corrupt());
-
-        // 5. Wrong expected_pack_id fails.
-        let err = reader
-            .verify_full_with_pack(Some(([0xCDu8; 16], &pack_reader)), rows, TableKind::Spans)
-            .unwrap_err();
-        assert!(err.is_corrupt());
-
-        // 6. Corrupt PackHeader at offset 0 (pack_id byte flipped).
+        // 5. Corrupt PackHeader at offset 0 (pack_id byte flipped).
         {
             let mut bad_pack = pack_bytes.clone();
             bad_pack[16] ^= 0xFF;
@@ -311,57 +297,57 @@ mod tests {
             )
             .unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 7. Corrupt ChunkHashTable CRC.
+        // 6. Corrupt ChunkHashTable CRC.
         {
             let mut bad_pack = pack_bytes.clone();
             bad_pack[ps.hash_table_off as usize] ^= 0x55;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 8. Corrupt TrigramSkipSection CRC.
+        // 7. Corrupt TrigramSkipSection CRC.
         {
             let mut bad_pack = pack_bytes.clone();
             bad_pack[ps.trigram_off as usize + 12] ^= 0xAA;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 9. Corrupt EdgeTable CRC.
+        // 8. Corrupt EdgeTable CRC.
         {
             let mut bad_pack = pack_bytes.clone();
             bad_pack[ps.edge_table_off as usize + 16] ^= 0xFF;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 10. Corrupt .stpk frame payload byte.
+        // 9. Corrupt .stpk frame payload byte.
         {
             let mut bad_pack = pack_bytes;
             let f0 = &pack_reader.toc().frames[0];
             bad_pack[f0.offset as usize + 16] ^= 0x80;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 11. Out-of-bounds chunk_id: pack with same pack_id but fewer chunks than .statam references.
+        // 10. Out-of-bounds chunk_id: pack with same pack_id but fewer chunks than .statam references.
         {
             let mut small_pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
             small_pb.intern_chunk(b"only-one-chunk-payload").unwrap();
@@ -371,12 +357,12 @@ mod tests {
                 ChunkPackReader::open(Arc::new(SliceReader::new(small_pack_bytes))).unwrap();
             assert!(small_pr.toc().chunks.len() < pack_reader.toc().chunks.len());
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &small_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &small_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 12. Corrupt .statam header (opened via cached meta so open doesn't touch offset 0).
+        // 11. Corrupt .statam header (opened via cached meta so open doesn't touch offset 0).
         {
             let mut bad_statam = statam_bytes;
             bad_statam[0] ^= 0xFF;
@@ -387,12 +373,12 @@ mod tests {
             )
             .unwrap();
             let err = bad_r
-                .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &pack_reader)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
 
-        // 13. Healthy L0Fast file (no external pack) passes with pack = None.
+        // 12. Healthy L0Fast file (no external pack) passes with pack = None.
         {
             let schema = spans_test_schema();
             let batch = Batch::try_new_all(
@@ -426,7 +412,7 @@ mod tests {
                 2,
             )
             .unwrap();
-            let opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+            let opts = test_spans_options(WriteProfile::L0Fast);
             let mut l0_bytes = Vec::new();
             {
                 let mut w =
@@ -436,9 +422,7 @@ mod tests {
                 w.finish().unwrap();
             }
             let l0_reader = StatamReader::open(Arc::new(SliceReader::new(l0_bytes)), None).unwrap();
-            l0_reader
-                .verify_full_with_pack(None, 2, TableKind::Spans)
-                .unwrap();
+            l0_reader.verify_full_with_pack(None, 2).unwrap();
         }
     }
 
@@ -451,7 +435,7 @@ mod tests {
         let pack_reader =
             ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
         reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows)
             .unwrap();
 
         let ps = pack_reader.postscript();
@@ -466,7 +450,7 @@ mod tests {
             bad_pack[corrupt_off] ^= 0xFF;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
