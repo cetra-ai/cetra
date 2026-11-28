@@ -66,4 +66,6 @@ Issue sources are a count limit too: an org may have a number of enabled issue s
 
 The org's Plan page shows its monthly usage: spans and scores, bytes, and judge tokens and cost, by project and day. The same figures are available at `GET /api/v1/orgs/{org}/usage`.
 
+Owners and admins see a banner when the org has used 80% of its plan's included units this month, and again at 100%. It says whether new spans are being dropped or billed as overage. You can dismiss it until the next month or the next level, except when ingest has stopped. When a count limit blocks an action, the error names the plan's limit, for example "Free includes 1 enabled alert rule." If the instance sets `entitlements.upgrade_url`, the banner, the error and the Plan page link to it: **Upgrade** on the free plan and **Manage plan** on a paid one.
+
 For prices and cloud plans, see the cetra website.
