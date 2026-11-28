@@ -7,6 +7,8 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+## [0.1.0-rc.3] - 2026-11-28
+
 ### Upgrade notes
 
 - cetra now makes one outbound HTTPS request a day, an anonymous heartbeat to
