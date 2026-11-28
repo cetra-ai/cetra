@@ -73,8 +73,34 @@ it("shows the plan limit and the upgrade link when enabling is refused", async (
   await user.click(await screen.findByRole("switch", { name: "Enable Errors" }));
 
   expect(await screen.findByText("Your plan allows 1 active issue source.")).toBeInTheDocument();
-  expect(screen.getByText("Upgrade your plan or disable another source.")).toBeInTheDocument();
-  expect(await screen.findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(screen.getByText("Disable another source.")).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+});
+
+it("names the Free plan's active-source limit when enabling is refused", async () => {
+  listed();
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, name: "Free" },
+        limits: { max_active_issue_sources: 1 },
+      }),
+    ),
+  );
+  capturePatch(() =>
+    problemResponse(403, "plan_limit", { detail: "Your plan allows 1 active issue source." }),
+  );
+  const { user } = await renderApp(LIST_URL);
+
+  await user.click(await screen.findByRole("switch", { name: "Enable Errors" }));
+
+  expect(await screen.findByText("Free includes 1 active issue source.")).toBeInTheDocument();
+  expect(screen.getByText("Disable another source.")).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );

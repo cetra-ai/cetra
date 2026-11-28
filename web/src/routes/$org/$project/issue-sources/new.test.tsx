@@ -164,7 +164,35 @@ it("shows the plan limit with the upgrade link", async () => {
 
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText("Your plan allows 1 active issue source.")).toBeInTheDocument();
-  expect(await within(alert).findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+});
+
+it("names the Starter plan and its limit", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "starter", name: "Starter" },
+        limits: { ...entitlementsFixture.limits, max_active_issue_sources: 3 },
+      }),
+    ),
+  );
+  captureCreate(() =>
+    problemResponse(403, "plan_limit", { detail: "Your plan allows 3 active issue sources." }),
+  );
+  const { user } = await renderApp(NEW_URL);
+
+  await user.type(await screen.findByLabelText("Name"), "Errors");
+  await user.click(screen.getByRole("button", { name: "Create source" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(
+    await within(alert).findByText("Starter includes 3 active issue sources."),
+  ).toBeInTheDocument();
+  expect(within(alert).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );

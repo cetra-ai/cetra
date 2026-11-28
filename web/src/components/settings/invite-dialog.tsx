@@ -9,8 +9,7 @@ import { CopyButton } from "@/components/copy-button";
 import { FormError } from "@/components/form/form-error";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { TimeText } from "@/components/time-text";
 import { Button } from "@/components/ui/button";
 import {
@@ -110,7 +109,6 @@ function InviteForm({
   const [role, setRole] = useState<OrgRole>("member");
   const [emailError, setEmailError] = useState<string | undefined>();
   const [error, setError] = useState<string | undefined>();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const planLimited = problemOf(create.error)?.code === "plan_limit";
 
   function onSubmit(event: FormEvent) {
@@ -197,8 +195,15 @@ function InviteForm({
             </SelectContent>
           </Select>
         </div>
-        <FormError message={error} />
-        {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+        {planLimited ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_seats"
+            detail={problemMessage(create.error, "Your plan does not allow another seat.")}
+          />
+        ) : (
+          <FormError message={error} />
+        )}
         <DialogFooter>
           <Button type="button" variant="outline" disabled={create.isPending} onClick={onCancel}>
             Cancel

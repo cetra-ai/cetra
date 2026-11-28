@@ -7,6 +7,7 @@ import { orgUsageQuery } from "@/api/queries-settings";
 import type { Schema } from "@/api/types";
 import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
 import { type Feature, featureOffer } from "@/components/plan/feature-label";
+import { upgradeLabel } from "@/components/plan/plan-kind";
 import { UpgradeButton } from "@/components/plan/upgrade-button";
 import { day, numbers, UsageMeter } from "@/components/plan/usage-meter";
 import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
@@ -140,7 +141,7 @@ function PlanDetails({
       <SettingsCard
         title={name}
         description={plan.source === "defaults" ? "Instance defaults apply." : undefined}
-        actions={<UpgradeButton url={upgradeUrl} />}
+        actions={<UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />}
       >
         {status === "grace" && expires_at !== undefined && grace_ends_at !== undefined ? (
           <p role="alert" className="flex items-center gap-2 text-body text-status-warn">

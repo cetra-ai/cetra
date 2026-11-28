@@ -58,6 +58,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Changed
 
+- Upgrade prompts in the web UI. The usage banner names the plan and its included units, says whether new spans are dropped or billed as overage, and can be dismissed until the month or level changes. Plan-limit errors read "Free includes 1 enabled alert rule." with an "Upgrade for more" button. The Upgrade button reads "Manage plan" on paid plans. Instances without `entitlements.upgrade_url` show no button.
 - The web demo shows a bar above the top bar, "You're exploring a demo with sample data.", with a Start free button, in place of the small floating notice that covered the table's last row.
 
 - Tool calls in the Chat tab and the trace Transcript are one line each, `name(arguments) → result · duration`, with the tool's response folded into its call and a failed call's error shown on the line; select a line to open the arguments and result. The Transcript has a **Full width** toggle that hides the panel beside it.

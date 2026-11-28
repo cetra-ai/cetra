@@ -11,6 +11,8 @@ Vite + React + TypeScript. Spec: `docs/spec/11-ui.md`.
 
 MSW reads `fixtures/api/manifest.json`. An entry's path params must match. A missing `project`, and `org` when the entry omits it, matches any value. Query matching picks the entry with the largest matching subset.
 
+`?plan=<free|starter|pro|capped>-<50|85|100>` serves that plan at that share of its monthly units, for the usage banner, the Plan page and (on `free`) plan-limit errors on create. `capped` is Starter at its spend cap. Dev server only: the public demo build ignores `?plan=`. It is remembered for the tab's session; `?plan=none` clears it.
+
 ## API types
 
 `just openapi` regenerates `crates/server/openapi.json` and `web/src/api/schema.gen.ts`. `pnpm --dir web run check:api` fails when the generated file is stale.

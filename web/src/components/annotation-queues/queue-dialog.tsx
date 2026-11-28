@@ -9,8 +9,7 @@ import { DefinitionsPicker } from "@/components/annotation-queues/definitions-pi
 import { FormError } from "@/components/form/form-error";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import {
   Dialog,
@@ -139,7 +138,6 @@ function QueueForm({
 }) {
   const { org, project } = useProject();
   const queryClient = useQueryClient();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const [name, setName] = useState(queue?.name ?? "");
   const [description, setDescription] = useState(queue?.description ?? "");
   const [instructions, setInstructions] = useState(queue?.instructions ?? "");
@@ -341,8 +339,18 @@ function QueueForm({
           <p className="text-caption text-destructive">{errors.definition_ids}</p>
         ) : null}
       </div>
-      <FormError message={error} />
-      {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+      {planLimited ? (
+        <PlanLimitPrompt
+          org={org}
+          limit="max_annotation_queues"
+          detail={problemMessage(
+            queue === undefined ? create.error : patch.error,
+            "Could not save the queue.",
+          )}
+        />
+      ) : (
+        <FormError message={error} />
+      )}
       <DialogFooter>
         <SubmitButton pending={pending}>
           {queue === undefined ? "Create queue" : "Save"}

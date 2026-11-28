@@ -106,7 +106,7 @@ it("shows the plan, features, limits and upgrade link", async () => {
     "unlimited",
   );
 
-  expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(screen.getByRole("link", { name: "Manage plan" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -155,6 +155,28 @@ it("warns about the grace period", async () => {
   ).toBeInTheDocument();
 });
 
+it("labels the upgrade button Upgrade on Free", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "free", name: "Free", add_ons: [], source: "token" },
+        limits: { units_included: 100000, units_cap: 100000 },
+        usage: { ...entitlementsFixture.usage, units: 50000, notice: "none" },
+      }),
+    ),
+  );
+
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("heading", { name: "Free" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+    "href",
+    entitlementsFixture.upgrade_url,
+  );
+  expect(screen.getByText("50,000 of 100,000 units")).toBeInTheDocument();
+});
+
 it("has no upgrade link without an upgrade URL", async () => {
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () => {
@@ -167,6 +189,7 @@ it("has no upgrade link without an upgrade URL", async () => {
 
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Upgrade" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "Manage plan" })).toBeNull();
 });
 
 it("shows the audit retention: the instance default, kept forever, or the days", async () => {
