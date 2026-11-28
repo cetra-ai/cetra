@@ -15,7 +15,9 @@
  * @property {string | null} projects
  * @property {string} rules
  * @property {string | null} support
- * @property {string} cta the button label; the button goes to CLOUD.signup
+ * @property {string} cta the button label; the button goes to CLOUD.signup, which creates a Free org
+ * @property {string | null} ctaNote under the button of a paid plan: sign-up starts on Free (no plan
+ *   parameter on CLOUD.signup yet), so the note says how to get the plan
  * @property {string} blurb
  */
 
@@ -43,6 +45,7 @@ export const PLANS = [
     rules: "1 alert rule, 1 online evaluation rule, 1 annotation queue and 1 issue source",
     support: null,
     cta: "Start free",
+    ctaNote: null,
     blurb: "For trying cetra on a side project.",
   },
   {
@@ -56,7 +59,8 @@ export const PLANS = [
     projects: null,
     rules: "20 alert rules, 10 online evaluation rules, 3 annotation queues and 3 issue sources",
     support: null,
-    cta: "Start free",
+    cta: "Start on Free",
+    ctaNote: "Upgrade to Starter from Billing when you're ready.",
     blurb: "For a team shipping its first LLM features.",
   },
   {
@@ -70,7 +74,8 @@ export const PLANS = [
     projects: null,
     rules: "Unlimited rules",
     support: "Priority support",
-    cta: "Start free",
+    cta: "Start on Free",
+    ctaNote: "Upgrade to Pro from Billing when you're ready.",
     blurb: "For production apps: long history, retention controls, higher ingest limits.",
   },
 ];
