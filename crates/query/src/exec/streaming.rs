@@ -508,7 +508,7 @@ impl UnnestOp {
 
     fn plan_for(&mut self, input_schema: &Arc<Schema>) -> Result<UnnestSchemaPlan, QueryError> {
         if let Some(plan) = &self.cached_plan
-            && plan.input_schema.as_ref() == input_schema.as_ref()
+            && plan.input_schema.structural_eq(input_schema)
         {
             return Ok(plan.clone());
         }
@@ -792,7 +792,7 @@ impl ScanSource for UnionSource {
         for src in &self.sources {
             let effective_spec = self.effective_child_spec(src, spec);
             let child_proj_schema = src.projected_schema(effective_spec.as_ref())?;
-            let needs_retag = child_proj_schema.as_ref() != target_proj_schema.as_ref();
+            let needs_retag = !child_proj_schema.structural_eq(&target_proj_schema);
             for part in src.open_partitions(effective_spec.as_ref(), ctx)? {
                 if needs_retag {
                     all_parts.push(Box::new(RetagPartitionStream {
@@ -1030,7 +1030,7 @@ impl PartitionStream for RetagPartitionStream {
         let Some(batch) = self.inner.next_batch(cancel, res.as_deref_mut())? else {
             return Ok(None);
         };
-        if batch.schema().as_ref() == self.schema.as_ref() {
+        if batch.schema().structural_eq(&self.schema) {
             return Ok(Some(batch));
         }
         let (_old_schema, columns, raw_len, selection) = batch.into_parts();
@@ -1431,7 +1431,7 @@ impl TopKSink {
             return Ok(Vec::new());
         }
         for sink in &sinks {
-            if sink.schema.as_ref() != schema.as_ref() {
+            if !sink.schema.structural_eq(&schema) {
                 return Err(ColumnError::InvalidBatch {
                     reason: "TopKSink schema does not match merge schema",
                 }
@@ -1573,7 +1573,7 @@ impl PushSink for TopKSink {
         if self.ctx.eval.cancel.is_cancelled() {
             return Err(QueryError::Cancelled);
         }
-        if batch.schema().as_ref() != self.schema.as_ref() {
+        if !batch.schema().structural_eq(&self.schema) {
             return Err(ColumnError::InvalidBatch {
                 reason: "batch schema does not match TopKSink schema",
             }

@@ -10,7 +10,7 @@ use statam_column::{Batch, DataType, Reservation, ScalarValue, Schema, Selection
 use crate::eval::{
     bitmap_mem_bytes, eval_filter, pool_size, reconcile_output, rollback_to, try_reserve,
 };
-use crate::{BinaryOp, EvalContext, Expr, QueryError, UnaryOp};
+use crate::{BinaryOp, DataTypeDisplayExt, EvalContext, Expr, QueryError, UnaryOp};
 
 const COL_TRACE_ID: &str = "trace_id";
 const COL_USER_ID: &str = "user_id";

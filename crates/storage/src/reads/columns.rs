@@ -1,6 +1,7 @@
 //! Typed readers for `statam_column::Batch` across all four `Column` encodings
 //! (`Flat`, `Const`, `Dict`, `Rle`) and `Selection` variants.
 
+use cetra_query::DataTypeDisplayExt;
 use statam_column::{
     Batch, Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue, Selection,
 };

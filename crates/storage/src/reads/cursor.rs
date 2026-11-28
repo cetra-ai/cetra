@@ -8,7 +8,7 @@
 use std::fmt;
 
 use cetra_query::exec::SortKey;
-use cetra_query::{BinaryOp, Expr, UnaryOp};
+use cetra_query::{BinaryOp, DataTypeDisplayExt, Expr, UnaryOp};
 use serde_json::{Map, Value};
 use statam_column::{Batch, Column, DataType, FlatData, ScalarValue, Schema, Selection};
 

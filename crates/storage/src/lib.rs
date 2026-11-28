@@ -1976,7 +1976,7 @@ fn validate_batch(table: Table, project: &ProjectId, batch: &Batch) -> Result<()
         Table::Spans => cetra_core::schema::spans_schema(),
         Table::Scores => cetra_core::schema::scores_schema(),
     };
-    if batch.schema().as_ref() != expected_schema.as_ref() {
+    if !batch.schema().structural_eq(&expected_schema) {
         return Err(AppendError::InvalidBatch {
             reason: "batch schema does not match the table",
         });

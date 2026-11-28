@@ -3641,6 +3641,7 @@ fn prune_node(
                         .iter()
                         .chain(right_schema.fields().iter())
                         .cloned()
+                        .map(|f| f.with_field_id(0))
                         .collect(),
                 )?;
                 let mut combined_maps = BTreeMap::new();
@@ -3752,7 +3753,7 @@ fn prune_node(
                             name: field.name.clone(),
                             data_type: field.data_type.clone(),
                         });
-                        fields.push(field.clone());
+                        fields.push(field.clone().with_field_id(0));
                     }
                     let proj_schema = Arc::new(Schema::try_new(fields)?);
                     LogicalPlan::Project {

@@ -12,6 +12,7 @@ use crate::bind::can_cast;
 use crate::error::{InvalidQuery, Position, QueryError};
 use crate::eval::eval_expr;
 use crate::ir::{CastMode, EvalContext, Expr};
+use crate::sql::logical::DataTypeDisplayExt;
 use crate::text::position_of;
 
 /// One distinct `{name:Type}` placeholder in a SQL query, in first-appearance order.

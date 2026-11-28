@@ -786,7 +786,7 @@ impl PartitionStream for RetagStream {
         let Some(batch) = self.inner.next_batch(cancel, res.as_deref_mut())? else {
             return Ok(None);
         };
-        if batch.schema().as_ref() == self.target_schema.as_ref() {
+        if batch.schema().structural_eq(&self.target_schema) {
             return Ok(Some(batch));
         }
         let (_old_schema, columns, raw_len, selection) = batch.into_parts();

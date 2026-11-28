@@ -1083,7 +1083,7 @@ impl PushSink for HashPartitionedSortSink {
         if batch.is_empty() {
             return Ok(ControlFlow::Continue);
         }
-        if batch.schema().as_ref() != self.schema.as_ref() {
+        if !batch.schema().structural_eq(&self.schema) {
             return Err(ColumnError::InvalidBatch {
                 reason: "batch schema does not match HashPartitionedSortSink schema",
             }

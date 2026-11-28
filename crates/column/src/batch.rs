@@ -526,7 +526,7 @@ impl Batch {
     ) -> Result<Self, ColumnError> {
         let before = pool.as_ref().map_or(0, |p| p.size());
         for b in batches {
-            if b.schema().as_ref() != schema.as_ref() {
+            if !b.schema().structural_eq(schema.as_ref()) {
                 return Err(ColumnError::InvalidBatch {
                     reason: "schema mismatch in Batch::concat",
                 });
@@ -642,7 +642,7 @@ impl Batch {
 
     /// NaN-aware, encoding-independent semantic equality over active rows.
     pub fn semantic_eq(&self, other: &Self) -> bool {
-        if self.schema.as_ref() != other.schema.as_ref() || self.num_rows() != other.num_rows() {
+        if !self.schema.structural_eq(&other.schema) || self.num_rows() != other.num_rows() {
             return false;
         }
         if self.selection.is_all(self.raw_len) && other.selection.is_all(other.raw_len) {

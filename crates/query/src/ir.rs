@@ -15,6 +15,7 @@ use statam_column::{CancelToken, DataType, ScalarValue};
 use crate::error::QueryError;
 use crate::eval::{LiteralSet, f64_canonical_bits};
 use crate::fn_string::{LikeMatcher, REGEX_ESTIMATED_BYTES};
+use crate::sql::logical::DataTypeDisplayExt;
 
 /// Binary operators in [`Expr`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

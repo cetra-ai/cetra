@@ -321,7 +321,7 @@ impl BatchSource {
     /// Builds an in-memory [`BatchSource`], verifying every batch matches `schema`.
     pub fn new(schema: Arc<Schema>, batches: Vec<Batch>) -> Result<Self, QueryError> {
         for batch in &batches {
-            if batch.schema().as_ref() != schema.as_ref() {
+            if !batch.schema().structural_eq(&schema) {
                 return Err(ColumnError::InvalidBatch {
                     reason: "batch schema does not match BatchSource schema",
                 }

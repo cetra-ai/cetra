@@ -14,7 +14,9 @@ use statam_column::{DataType, MAX_DECIMAL_PRECISION, MAX_NESTING_DEPTH, ScalarVa
 use crate::filter::{FilterView, filter_planning_schema, parse_filter_ast};
 use crate::fn_time::{extract_return_type, parse_date_days, parse_interval, parse_timestamp_ns};
 use crate::text::{DENIED_FUNCTIONS, position_of};
-use crate::{BinaryOp, CastMode, Expr, InvalidQuery, Position, ScalarFn, UnaryOp};
+use crate::{
+    BinaryOp, CastMode, DataTypeDisplayExt, Expr, InvalidQuery, Position, ScalarFn, UnaryOp,
+};
 
 /// Maximum AST nesting depth accepted by [`bind_expr`] (left-deep binary spines are flattened iteratively).
 const MAX_BIND_DEPTH: usize = 64;

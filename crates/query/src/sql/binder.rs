@@ -35,7 +35,9 @@ use super::catalog::{
     raw_traces_schema, scores_view_schema, sessions_view_schema, spans_view_schema,
     traces_view_schema,
 };
-use super::logical::{LogicalJoinKind, LogicalPlan, explain_schema, unique_names};
+use super::logical::{
+    DataTypeDisplayExt, LogicalJoinKind, LogicalPlan, explain_schema, unique_names,
+};
 use super::params::{Placeholder, SqlParamValue, coerce_param_value};
 
 const MAX_AST_DEPTH: usize = 64;
@@ -2998,7 +3000,7 @@ fn combine_set_plans(
                     all: prev_all,
                     schema: prev_schema,
                     ..
-                } if *prev_all == all && *prev_schema == out_schema
+                } if *prev_all == all && prev_schema.structural_eq(&out_schema)
             );
             if can_merge && let LogicalPlan::Union { mut inputs, .. } = left {
                 let new_depth = left_depth.max(right_depth.saturating_add(1));

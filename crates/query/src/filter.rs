@@ -915,17 +915,24 @@ mod tests {
             assert_eq!(parsed.scores, vec!["q", "tone", "ok"]);
             let planning = filter_planning_schema(&schema, &parsed.scores).unwrap();
             assert_eq!(planning.len(), schema.len() + 9);
-            assert_eq!(
-                planning.fields()[schema.len()],
-                Field::new("__score_0_num", DataType::F64, true)
+            assert!(planning.fields()[schema.len()].structural_eq(&Field::new(
+                "__score_0_num",
+                DataType::F64,
+                true
+            )));
+            assert!(
+                planning.fields()[schema.len() + 1].structural_eq(&Field::new(
+                    "__score_0_str",
+                    DataType::Utf8,
+                    true
+                ))
             );
-            assert_eq!(
-                planning.fields()[schema.len() + 1],
-                Field::new("__score_0_str", DataType::Utf8, true)
-            );
-            assert_eq!(
-                planning.fields()[schema.len() + 2],
-                Field::new("__score_0_present", DataType::Bool, true)
+            assert!(
+                planning.fields()[schema.len() + 2].structural_eq(&Field::new(
+                    "__score_0_present",
+                    DataType::Bool,
+                    true
+                ))
             );
         }
 

@@ -3198,7 +3198,7 @@ impl HashAgg {
         ctx: &ExecContext,
     ) -> Result<Self, QueryError> {
         for sink in &sinks {
-            if sink.input_schema.as_ref() != input_schema {
+            if !sink.input_schema.structural_eq(input_schema) {
                 return Err(ColumnError::InvalidBatch {
                     reason: "HashAgg sink input schema does not match",
                 }
@@ -4327,7 +4327,7 @@ impl PushSink for HashAgg {
         if self.ctx.eval.cancel.is_cancelled() {
             return Err(QueryError::Cancelled);
         }
-        if batch.schema().as_ref() != self.input_schema.as_ref() {
+        if !batch.schema().structural_eq(&self.input_schema) {
             return Err(ColumnError::InvalidBatch {
                 reason: "batch schema does not match HashAgg input schema",
             }
