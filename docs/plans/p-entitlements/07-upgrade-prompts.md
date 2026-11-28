@@ -3,7 +3,7 @@
 **Summary.** The cell UI already has a usage banner (D-P-38), a Plan settings page (D-P-32), and Upgrade buttons on `plan_limit` errors (D-P-15). All of them link to `entitlements.upgrade_url`. This plan turns them into upgrade prompts for cetra Cloud:
 - the banner names the plan and its included units, says what happens past them, and can be dismissed per browser unless ingest is stopped;
 - a `plan_limit` error reads "Free includes 1 enabled alert rule." with an "Upgrade for more" button;
-- the Plan page's button reads "Upgrade" on a hard-capped plan and "Manage plan" otherwise;
+- the Plan page's button reads "Upgrade" on Free and "Manage plan" on a paid plan;
 - the dev mocks get plan scenarios (`?plan=free-85`, …).
 
 There is no server or API change.
@@ -41,17 +41,17 @@ Out of scope:
 
 **D-P-76 text** (added to `docs/mvp-decisions.md` by the main session):
 
-> Upgrade prompts (2026-11-28). A plan is *hard-capped* when `units_cap` and `units_included` are both set and `units_cap <= units_included` (Free). Otherwise it has overage.
+> Upgrade prompts (2026-11-28). A plan is *hard-capped* when `units_cap` and `units_included` are both set and `units_cap <= units_included`: Free, or a paid plan whose owner's spend cap buys no overage (D-Q-57). Otherwise it has overage. The org is *on Free* when `plan.id` is `free` or absent (the instance defaults; a cloud cell's defaults are Free, D-Q-23). Being on Free comes from the plan id, never from the numbers (Q, 2026-11-28).
 >
 > The banner names the plan and its included units:
-> - at `warning`: "You've used N% of your <plan> plan's <included> units this month.", followed by "New spans are dropped once you reach them." (hard-capped) or "Additional units are billed as overage.";
-> - at `reached`: "You've used all <included> units of your <plan> plan this month. New spans are being dropped until <date> (UTC)." (hard-capped), or "You've used all <included> units included in your <plan> plan this month. Additional units are billed as overage."
+> - at `warning`: "You've used N% of your <plan> plan's <included> units this month.", followed by "New spans are dropped once you reach them." (hard-capped, on Free), "Your spend cap stops new spans once you reach them." (hard-capped, paid) or "Additional units are billed as overage.";
+> - at `reached`: "You've used all <included> units of your <plan> plan this month. New spans are being dropped until <date> (UTC)." (hard-capped, on Free); "You've reached your spend cap on the <plan> plan this month. New spans are being dropped until <date> (UTC). Raise your spend cap to keep ingesting." (hard-capped, paid); or "You've used all <included> units included in your <plan> plan this month. Additional units are billed as overage."
 >
 > A browser can dismiss the banner for an org until the month or the notice level changes, except at `reached` on a hard-capped plan.
 >
 > A `plan_limit` error reads "<plan> includes <n> <noun>." with an "Upgrade for more" button. It falls back to the server's detail when the limit is not known.
 >
-> The Upgrade button reads "Upgrade" on a hard-capped plan and "Manage plan" otherwise, in the banner and on the Plan page.
+> The Upgrade button reads "Upgrade" on Free and "Manage plan" on a paid plan, in the banner and on the Plan page.
 >
 > The cell knows no prices.
 
@@ -67,7 +67,7 @@ P1 (plan helpers, PlanLimitPrompt) ──► P2 (alerts, online rules)
                                    ├─► P4 (seats, projects)
                                    ├─► P5 (banner)
                                    └─► P6 (Plan page)
-P7 (mock scenarios): independent of P2–P6, needs P1 only for nothing; run any time.
+P7 (mock scenarios): independent of every other phase; run any time.
 ```
 
 The phases run one after another in one worktree, P1 first. Their **Edit** lists do not overlap.
@@ -112,9 +112,18 @@ export function hardCapped(limits: Limits): boolean {
   );
 }
 
-/** The Upgrade button's label (D-P-76): "Upgrade" on a hard-capped plan, else "Manage plan". */
-export function upgradeLabel(limits: Limits): string {
-  return hardCapped(limits) ? "Upgrade" : "Manage plan";
+/**
+ * Whether the org is on Free (D-P-76): plan id `free`, or no id (the instance defaults, which
+ * are Free on a cloud cell). Decided by the plan, never by the limits: a paid org whose spend
+ * cap buys no overage is hard-capped but not on Free.
+ */
+export function onFree(plan: Schema<"OrgPlan">): boolean {
+  return plan.id === undefined || plan.id === "free";
+}
+
+/** The Upgrade button's label (D-P-76): "Upgrade" on Free, else "Manage plan". */
+export function upgradeLabel(plan: Schema<"OrgPlan">): string {
+  return onFree(plan) ? "Upgrade" : "Manage plan";
 }
 
 /** The count limits a `plan_limit` error can name, and how to say one or many of each. */
@@ -172,7 +181,7 @@ export function PlanLimitPrompt({
 - false with no cap;
 - false with no included;
 - false with neither;
-- `upgradeLabel` returns "Upgrade" and "Manage plan" for one case each.
+- `onFree` is true for `{id: "free"}` and for a plan with no id, false for `{id: "starter"}`; `upgradeLabel` returns "Upgrade" for `{id: "free"}`, "Upgrade" with no id, and "Manage plan" for `{id: "pro"}` (build plans as full `Schema<"OrgPlan">` values: `name`, `add_ons: []`, `source`).
 
 `plan-limit-prompt.test.tsx`: render the component alone inside `<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>`, as `web/src/components/annotation-queues/definitions-picker.test.tsx` does (MSW is already started by `web/src/test/setup.ts`). Override `GET /api/v1/orgs/:org/entitlements` with the fixture `fixtures/api/static/org-entitlements.json` modified per case. Cases:
 - **names the plan and the limit:** plan name "Free", `max_alert_rules: 1`, limit `max_alert_rules`. The text "Free includes 1 enabled alert rule." shows, and the link "Upgrade for more" has `href` = the fixture's `upgrade_url`.
@@ -230,6 +239,7 @@ export function PlanLimitPrompt({
       - "Disable another rule.";
       - the online rule form's `PLAN_HINT`, unchanged.
    3. Assertions on the server detail stay. The fixture's Pro plan has no `max_alert_rules`, so the detail is the fallback.
+   4. New "names the plan" tests must wait for the plan text with `await screen.findByText(...)`. `PlanLimitPrompt` shows the server detail until the entitlements load, then switches.
 
 **Tests** (add to the existing test file of each route, e.g. `routes/$org/$project/alerts/new.test.tsx` and `routes/$org/$project/online-rules/new.test.tsx`):
 - **alerts new: names the Free plan.** Entitlements with plan name "Free" and `max_alert_rules: 1`; the create answers 403 `plan_limit`. The page shows "Free includes 1 enabled alert rule.", the hint, and the link "Upgrade for more" with the fixture's URL.
@@ -325,19 +335,21 @@ export function PlanLimitPrompt({
 
 **Steps:**
 
-1. `usageMessage` becomes `usageMessage(entitlements: Schema<"OrgEntitlements">): string`, built from `usage.notice`, `usage.units`, `usage.resets_at`, `plan.name`, `limits.units_included` and `hardCapped(limits)`. With `included = limits.units_included`:
+1. `usageMessage` becomes `usageMessage(entitlements: Schema<"OrgEntitlements">): string`, built from `usage.notice`, `usage.units`, `usage.resets_at`, `plan.name`, `limits.units_included`, `hardCapped(limits)` and `onFree(plan)`. With `included = limits.units_included`:
    - `included === undefined` (a cap and no included value): the texts stay exactly as today:
      - warning: "This organization has used 80% of its monthly units.";
      - reached: "This organization used all units included in its plan; additional units are billed as overage.".
    - `warning`:
      - `pct = Math.max(80, Math.min(99, Math.floor((units / included) * 100)))`;
      - the text is `You've used ${pct}% of your ${plan} plan's ${numbers.format(included)} units this month. ` followed by:
-       - hard-capped: `New spans are dropped once you reach them.`;
+       - hard-capped and on Free: `New spans are dropped once you reach them.`;
+       - hard-capped and not on Free: `Your spend cap stops new spans once you reach them.`;
        - otherwise: `Additional units are billed as overage.`.
-   - `reached`, hard-capped: `You've used all ${numbers.format(included)} units of your ${plan} plan this month. New spans are being dropped until ${day(resets_at)} (UTC).`
+   - `reached`, hard-capped, on Free: `You've used all ${numbers.format(included)} units of your ${plan} plan this month. New spans are being dropped until ${day(resets_at)} (UTC).`
+   - `reached`, hard-capped, not on Free: `You've reached your spend cap on the ${plan} plan this month. New spans are being dropped until ${day(resets_at)} (UTC). Raise your spend cap to keep ingesting.`
    - `reached`, not hard-capped: `You've used all ${numbers.format(included)} units included in your ${plan} plan this month. Additional units are billed as overage.`
    - `plan` is `plan.name`. Import `numbers` and `day` from `./usage-meter`.
-2. The button is `<UpgradeButton url={upgradeUrl} label={upgradeLabel(limits)} />`.
+2. The button is `<UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />`.
 3. Dismissal:
    1. Storage key: `` `${STORAGE_PREFIX}usage-banner.${org}` `` (`STORAGE_PREFIX` from `@/product`).
    2. Stored value: `` `${usage.month}.${usage.notice}` ``.
@@ -351,10 +363,10 @@ export function PlanLimitPrompt({
 4. Keep `role="status"` and `aria-label="Usage"`, and the doc comment, updated to cite D-P-76.
 
 **Tests** (rewrite `usage-banner.test.tsx`; keep `ownerMe`):
-- Replace `entitlementsWith` with `entitlementsWith({ plan = "Pro", notice, units, limits, month = "2026-01" }: { plan?: string; notice: "none" | "warning" | "reached"; units: number; limits: Record<string, number>; month?: string })`. It spreads the fixture, sets `plan.name`, replaces `limits` entirely (no spread of the fixture's limits), and sets `usage.notice`, `usage.units` and `usage.month`. The fixture's `resets_at` (`2026-02-01T00:00:00.000000000Z`) stays.
+- Replace `entitlementsWith` with `entitlementsWith({ plan = { id: "pro", name: "Pro" }, notice, units, limits, month = "2026-01" }: { plan?: { id?: string; name: string }; notice: "none" | "warning" | "reached"; units: number; limits: Record<string, number>; month?: string })`. It spreads the fixture, sets `plan.name` and `plan.id` (removing `id` when undefined), replaces `limits` entirely (no spread of the fixture's limits), and sets `usage.notice`, `usage.units` and `usage.month`. The fixture's `resets_at` (`2026-02-01T00:00:00.000000000Z`) stays.
 - For "render the app again", `unmount()` the first `renderApp` result, then call `renderApp` again. Each call makes a fresh query client.
 - **Free at 85%:**
-  - Fixture plan name "Free", limits `{units_included: 100000, units_cap: 100000}`, usage `{notice: "warning", units: 85000}`.
+  - Plan `{id: "free", name: "Free"}`, limits `{units_included: 100000, units_cap: 100000}`, usage `{notice: "warning", units: 85000}`.
   - The text is "You've used 85% of your Free plan's 100,000 units this month. New spans are dropped once you reach them.".
   - The link "Upgrade" has the fixture's URL.
   - A "Dismiss" button exists.
@@ -362,12 +374,13 @@ export function PlanLimitPrompt({
   - Notice `reached`, units 100000, `resets_at` "2026-02-01T00:00:00.000000000Z".
   - The text is "You've used all 100,000 units of your Free plan this month. New spans are being dropped until 2026-02-01 (UTC).".
   - No "Dismiss" button.
+- **Starter at its spend cap:** plan `{id: "starter", name: "Starter"}`, limits `{units_included: 200000, units_cap: 200000}`, notice reached. The text is "You've reached your spend cap on the Starter plan this month. New spans are being dropped until 2026-02-01 (UTC). Raise your spend cap to keep ingesting.", the link is "Manage plan", and there is no Dismiss button. At warning (units 170000) the text ends "Your spend cap stops new spans once you reach them.".
 - **Starter at 85%:**
-  - Plan "Starter", `{units_included: 200000}` (no cap), units 170000.
+  - Plan `{id: "starter", name: "Starter"}`, `{units_included: 200000}` (no cap), units 170000.
   - The text is "… 85% of your Starter plan's 200,000 units this month. Additional units are billed as overage.".
   - The link is named "Manage plan".
 - **Pro at 100%:**
-  - Plan "Pro", `{units_included: 400000, units_cap: 1000000}`, notice reached.
+  - Plan `{id: "pro", name: "Pro"}`, `{units_included: 400000, units_cap: 1000000}`, notice reached.
   - The text is "You've used all 400,000 units included in your Pro plan this month. Additional units are billed as overage.".
   - It has a Dismiss button.
 - **percent is clamped:** warning with units 79000 of 100000 shows "80%"; warning with 99900 of 100000 shows "99%".
@@ -398,14 +411,14 @@ export function PlanLimitPrompt({
 
 **Steps:**
 
-1. In `PlanDetails`, change `actions={<UpgradeButton url={upgradeUrl} />}` to `actions={<UpgradeButton url={upgradeUrl} label={upgradeLabel(limits)} />}`. Import `upgradeLabel` from `@/components/plan/plan-kind`.
+1. In `PlanDetails`, change `actions={<UpgradeButton url={upgradeUrl} />}` to `actions={<UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />}`. Import `upgradeLabel` from `@/components/plan/plan-kind`.
 2. Fix the existing tests:
-   - `plan.test.tsx:109` looks up the link "Upgrade" on the Pro fixture (no cap). It becomes "Manage plan".
+   - `plan.test.tsx:109` looks up the link "Upgrade" on the Pro fixture (`id: "pro"`). It becomes "Manage plan".
    - `plan.test.tsx:169` asserts no "Upgrade" link. Make it assert that neither a link named "Upgrade" nor one named "Manage plan" exists.
 
 **Tests:**
 - **Free shows Upgrade:**
-  - Plan "Free", limits `{units_included: 100000, units_cap: 100000}`, usage units 50000.
+  - Plan `{id: "free", name: "Free"}`, limits `{units_included: 100000, units_cap: 100000}`, usage units 50000.
   - The link "Upgrade" has the fixture URL.
   - The text "50,000 of 100,000 units" shows.
 - **Pro shows Manage plan:** the fixture, with the link "Manage plan".
