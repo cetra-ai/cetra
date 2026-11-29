@@ -1,0 +1,7 @@
+{"id":"select-one","kind":"sql","text":"SELECT 1","params":{}}
+{"id":"count-by-model","kind":"sql","text":"SELECT model, count(*) FROM spans GROUP BY model ORDER BY 2 DESC LIMIT 3","params":{}}
+{"id":"param-string","kind":"sql","text":"SELECT name FROM spans WHERE model = {m:String}","params":{"m":"llm"}}
+{"id":"unknown-column","kind":"sql","text":"SELECT nope FROM spans","params":{}}
+{"id":"filter-status","kind":"filter","text":"status = 'error' AND duration_ns > 5e9"}
+{"id":"filter-unknown","kind":"filter","text":"nme = 'a'"}
+{"id":"shape-precedence","kind":"shape","text":"1 + 2 * 3","note":"D-SP-5: * binds tighter than +"}

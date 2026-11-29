@@ -1,0 +1,50 @@
+== select-one
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== count-by-model
+OK
+columns [(Field name="model" type=Utf8 nullable=true), (Field name="count(*)" type=I64 nullable=false)]
+(TopK keys=[(SortKey expr=(Column index=1 name="count(*)" data_type=I64) descending=true nulls_first=true)] limit=3 offset=0)
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="count(*)" type=I64 nullable=false)])
+    (Aggregate group_by=[<"model", (Column index=0 name="model" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+      (Project exprs=[(Column index=0 name="model" data_type=Utf8)] schema=[(Field name="model" type=Utf8 nullable=true)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([21]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="model" type=Utf8 nullable=true)])
+== param-string
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[(Binary left=(Column index=21 name="model" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== unknown-column
+ERR invalid 1:8 "unknown column `nope`"
+== filter-status
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) op=And right=(Binary left=(Cast expr=(Column index=3 name="duration_ns" data_type=I64) target=F64 mode=Strict) op=Gt right=(Literal 0=(F64 0=5000000000.0#41f2a05f20000000)) data_type=Bool) data_type=Bool)
+schema [(Field name="trace_id" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="end_time" type=TimestampNs { utc: true } nullable=false), (Field name="duration_ns" type=I64 nullable=false), (Field name="duration_ms" type=F64 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="root_span_id" type=Utf8 nullable=true), (Field name="has_root" type=Bool nullable=false), (Field name="status" type=Utf8 nullable=false), (Field name="session_id" type=Utf8 nullable=true), (Field name="user_id" type=Utf8 nullable=true), (Field name="environment" type=Utf8 nullable=true), (Field name="release" type=Utf8 nullable=true), (Field name="tags" type=List(Utf8) nullable=false), (Field name="metadata" type=MapUtf8 nullable=false), (Field name="input_preview" type=Utf8 nullable=true), (Field name="output_preview" type=Utf8 nullable=true), (Field name="span_count" type=I64 nullable=false), (Field name="error_count" type=I64 nullable=false), (Field name="llm_count" type=I64 nullable=false), (Field name="input_tokens" type=I64 nullable=true), (Field name="output_tokens" type=I64 nullable=true), (Field name="cache_read_tokens" type=I64 nullable=true), (Field name="cache_write_tokens" type=I64 nullable=true), (Field name="reasoning_tokens" type=I64 nullable=true), (Field name="total_tokens" type=I64 nullable=true), (Field name="cost_total" type=F64 nullable=true), (Field name="models" type=List(Utf8) nullable=false), (Field name="prompts" type=List(Utf8) nullable=false)]
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) op=And right=(Binary left=(Cast expr=(Column index=7 name="duration_ns" data_type=I64) target=F64 mode=Strict) op=Gt right=(Literal 0=(F64 0=5000000000.0#41f2a05f20000000)) data_type=Bool) data_type=Bool)
+schema [(Field name="trace_id" type=Utf8 nullable=false), (Field name="span_id" type=Utf8 nullable=false), (Field name="parent_span_id" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="span_kind" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="end_time" type=TimestampNs { utc: true } nullable=false), (Field name="duration_ns" type=I64 nullable=false), (Field name="duration_ms" type=F64 nullable=false), (Field name="status" type=Utf8 nullable=false), (Field name="status_message" type=Utf8 nullable=true), (Field name="service_name" type=Utf8 nullable=true), (Field name="session_id" type=Utf8 nullable=true), (Field name="user_id" type=Utf8 nullable=true), (Field name="environment" type=Utf8 nullable=true), (Field name="release" type=Utf8 nullable=true), (Field name="tags" type=List(Utf8) nullable=false), (Field name="metadata" type=MapUtf8 nullable=false), (Field name="provider" type=Utf8 nullable=true), (Field name="request_model" type=Utf8 nullable=true), (Field name="response_model" type=Utf8 nullable=true), (Field name="model" type=Utf8 nullable=true), (Field name="prompt_name" type=Utf8 nullable=true), (Field name="prompt_version" type=I64 nullable=true), (Field name="operation" type=Utf8 nullable=true), (Field name="input_tokens" type=I64 nullable=true), (Field name="output_tokens" type=I64 nullable=true), (Field name="cache_read_tokens" type=I64 nullable=true), (Field name="cache_write_tokens" type=I64 nullable=true), (Field name="reasoning_tokens" type=I64 nullable=true), (Field name="total_tokens" type=I64 nullable=true), (Field name="cost_input" type=F64 nullable=true), (Field name="cost_output" type=F64 nullable=true), (Field name="cost_total" type=F64 nullable=true), (Field name="cost_source" type=Utf8 nullable=true), (Field name="ttft_ns" type=I64 nullable=true), (Field name="request_params" type=Utf8 nullable=true), (Field name="input" type=Utf8 nullable=true), (Field name="input_format" type=Utf8 nullable=true), (Field name="output" type=Utf8 nullable=true), (Field name="output_format" type=Utf8 nullable=true), (Field name="input_preview" type=Utf8 nullable=true), (Field name="output_preview" type=Utf8 nullable=true), (Field name="system_instructions" type=Utf8 nullable=true), (Field name="tool_definitions" type=Utf8 nullable=true), (Field name="attributes" type=MapUtf8 nullable=false), (Field name="resource_attributes" type=MapUtf8 nullable=false), (Field name="scope_name" type=Utf8 nullable=true), (Field name="scope_version" type=Utf8 nullable=true), (Field name="events" type=Events nullable=false), (Field name="links" type=Links nullable=false), (Field name="media_refs" type=List(Utf8) nullable=false), (Field name="truncated" type=List(Utf8) nullable=false), (Field name="conventions" type=List(Utf8) nullable=false), (Field name="ingest_time" type=TimestampNs { utc: true } nullable=false), (Field name="schema_version" type=I64 nullable=false)]
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `status`"
+view scores
+ERR invalid 1:1 "unknown column `status`"
+== filter-unknown
+view traces
+ERR invalid 1:1 "unknown column `nme`"
+view spans
+ERR invalid 1:1 "unknown column `nme`"
+view sessions
+ERR invalid 1:1 "unknown column `nme`"
+view scores
+ERR invalid 1:1 "unknown column `nme`"
+== shape-precedence
+OK
+tree BinaryOp { left: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,1)..Location(1,2)) }), op: Plus, right: BinaryOp { left: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,5)..Location(1,6)) }), op: Multiply, right: Value(ValueWithSpan { value: Number("3", false), span: Span(Location(1,9)..Location(1,10)) }) } }
