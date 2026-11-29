@@ -41,6 +41,9 @@ use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, Tri
 /// Maximum head/tail edge bytes stored per chunk in `EdgeTable`.
 pub const EDGE_LEN: usize = 63;
 
+const EDGE_HEAD: u8 = 1;
+const EDGE_TAIL: u8 = 2;
+
 /// `(head_63, tail_63)` edge bytes for one chunk.
 pub type ChunkEdge = (Vec<u8>, Vec<u8>);
 
@@ -51,6 +54,7 @@ pub struct FlatEdgeTable {
     head_offs: Vec<u32>,
     tail_data: Vec<u8>,
     tail_offs: Vec<u32>,
+    min_middle_chunk_raw_len: u32,
 }
 
 impl fmt::Debug for FlatEdgeTable {
@@ -59,6 +63,7 @@ impl fmt::Debug for FlatEdgeTable {
             .field("chunk_count", &self.len())
             .field("head_bytes", &self.head_data.len())
             .field("tail_bytes", &self.tail_data.len())
+            .field("min_middle_chunk_raw_len", &self.min_middle_chunk_raw_len)
             .finish()
     }
 }
@@ -90,6 +95,11 @@ impl FlatEdgeTable {
             return &[];
         }
         &self.tail_data[self.tail_offs[idx] as usize..self.tail_offs[idx + 1] as usize]
+    }
+
+    #[inline]
+    pub(crate) fn min_middle_chunk_raw_len(&self) -> u32 {
+        self.min_middle_chunk_raw_len
     }
 
     pub(crate) fn memory_bytes(&self) -> usize {
@@ -352,7 +362,7 @@ pub struct ChunkPackBuilder<W: Write + Seek = Cursor<Vec<u8>>> {
     prefix_cache: Vec<Option<PackPrefixEntry>>,
     track_boundary_chunks: bool,
     has_any_boundary: bool,
-    boundary_chunks: Vec<bool>,
+    boundary_edges: Vec<u8>,
 }
 
 impl<W: Write + Seek> fmt::Debug for ChunkPackBuilder<W> {
@@ -433,6 +443,11 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
     ) -> Self {
         options.target_frame_raw_bytes =
             options.target_frame_raw_bytes.clamp(1, MAX_FRAME_RAW_BYTES);
+        let enable_dict = enable_dict
+            || (options
+                .max_frame_raw_bytes_cap
+                .is_some_and(|c| c <= 32 * 1024)
+                && default_dict_enabled(options.codec));
         let initial_effective = match options.max_frame_raw_bytes_cap {
             Some(cap) => options.target_frame_raw_bytes.min(cap.max(1)),
             None => options.target_frame_raw_bytes,
@@ -482,7 +497,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             prefix_cache: Vec::new(),
             track_boundary_chunks: false,
             has_any_boundary: false,
-            boundary_chunks: Vec::new(),
+            boundary_edges: Vec::new(),
         }
     }
 
@@ -506,42 +521,60 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 + self.cur_chunks.len();
             if existing > 0 {
                 self.has_any_boundary = true;
-                self.boundary_chunks.fill(true);
-                self.boundary_chunks.resize(existing, true);
+                self.boundary_edges.fill(EDGE_HEAD | EDGE_TAIL);
+                self.boundary_edges.resize(existing, EDGE_HEAD | EDGE_TAIL);
             }
             self.track_boundary_chunks = true;
         }
     }
 
-    /// Marks all `chunk_ids` as belonging to a multi-chunk row (`chunk_ids.len() > 1`).
+    /// Marks directional boundary flags for `chunk_ids` belonging to a multi-chunk row (`chunk_ids.len() > 1`).
     pub fn mark_boundary_chunks(&mut self, chunk_ids: &[u32]) {
         if chunk_ids.len() <= 1 {
             return;
         }
         self.has_any_boundary = true;
-        for &cid in chunk_ids {
+        for (i, &cid) in chunk_ids.iter().enumerate() {
             let idx = cid as usize;
             if idx >= MAX_PACK_CHUNKS {
                 continue;
             }
-            if idx >= self.boundary_chunks.len() {
-                self.boundary_chunks.resize(idx + 1, false);
+            if idx >= self.boundary_edges.len() {
+                self.boundary_edges.resize(idx + 1, 0);
             }
-            self.boundary_chunks[idx] = true;
+            if i + 1 < chunk_ids.len() {
+                self.boundary_edges[idx] |= EDGE_TAIL;
+            }
+            if i > 0 {
+                self.boundary_edges[idx] |= EDGE_HEAD;
+            }
         }
     }
 
-    /// Unconditionally marks a single `chunk_id` as belonging to a multi-chunk row.
+    /// Unconditionally marks a single `chunk_id` as needing both head and tail boundary edges.
     pub fn mark_boundary_chunk(&mut self, chunk_id: u32) {
+        self.mark_boundary_chunk_edges(chunk_id, true, true);
+    }
+
+    /// Marks directional boundary edge flags (`has_head`, `has_tail`) for `chunk_id`.
+    pub fn mark_boundary_chunk_edges(&mut self, chunk_id: u32, has_head: bool, has_tail: bool) {
+        if !has_head && !has_tail {
+            return;
+        }
         self.has_any_boundary = true;
         let idx = chunk_id as usize;
         if idx >= MAX_PACK_CHUNKS {
             return;
         }
-        if idx >= self.boundary_chunks.len() {
-            self.boundary_chunks.resize(idx + 1, false);
+        if idx >= self.boundary_edges.len() {
+            self.boundary_edges.resize(idx + 1, 0);
         }
-        self.boundary_chunks[idx] = true;
+        if has_head {
+            self.boundary_edges[idx] |= EDGE_HEAD;
+        }
+        if has_tail {
+            self.boundary_edges[idx] |= EDGE_TAIL;
+        }
     }
 
     /// Looks up a previously interned cumulative JSON-array prefix across batches/files.
@@ -1257,13 +1290,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                     let mut edge_tail_bloom = TrigramBloom::new(edge_bytes);
                     let mut edge_head_bloom = TrigramBloom::new(edge_bytes);
                     for (cid, (head, tail)) in self.edges.iter().enumerate() {
-                        if self.track_boundary_chunks
-                            && !self.boundary_chunks.get(cid).copied().unwrap_or(false)
-                        {
-                            continue;
+                        let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
+                        if !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0 {
+                            edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
                         }
-                        edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
-                        edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
+                        if !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0 {
+                            edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
+                        }
                     }
                     raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
                     raw_body.extend_from_slice(edge_head_bloom.as_bytes());
@@ -1362,18 +1395,20 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             };
             let mut raw_edges = Vec::with_capacity(cap);
             for (cid, (head, tail)) in self.edges.iter().enumerate() {
-                if self.track_boundary_chunks
-                    && !self.boundary_chunks.get(cid).copied().unwrap_or(false)
-                {
-                    raw_edges.push(0);
-                    raw_edges.push(0);
-                } else {
+                let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
+                if !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0 {
                     let hs = head.as_slice();
-                    let ts = tail.as_slice();
                     raw_edges.push(hs.len() as u8);
                     raw_edges.extend_from_slice(hs);
+                } else {
+                    raw_edges.push(0);
+                }
+                if !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0 {
+                    let ts = tail.as_slice();
                     raw_edges.push(ts.len() as u8);
                     raw_edges.extend_from_slice(ts);
+                } else {
+                    raw_edges.push(0);
                 }
             }
             let edge_codec = default_edge_codec();
@@ -1723,6 +1758,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             if default_dict_enabled(self.options.codec)
                 && !self.cur_is_bypass
                 && self.trained_dict.is_none()
+                && !self.enable_dict
             {
                 self.enable_dict = true;
                 self.dict_decided = false;
@@ -2171,7 +2207,7 @@ pub struct PackToc {
     /// Shared lazily-loaded `PB02` posting buckets across readers sharing this `Arc<PackToc>`.
     pub(crate) posting_buckets: Mutex<HashMap<u16, Arc<PostingBucket>>>,
     /// Shared lazily-loaded Zstd decoder dictionary across readers sharing this `Arc<PackToc>`.
-    pub(crate) dict_cache: OnceLock<Option<Arc<PackDecoderDict>>>,
+    pub(crate) dict_cache: OnceLock<Arc<PackDecoderDict>>,
     pub(crate) dict_init: Mutex<()>,
     /// Shared lazily-loaded `EdgeTable` across readers sharing this `Arc<PackToc>`.
     pub(crate) edge_table_cache: OnceLock<Arc<FlatEdgeTable>>,
@@ -2207,7 +2243,7 @@ impl Clone for PackToc {
         }
         let dict_cache = OnceLock::new();
         if let Some(dict) = self.dict_cache.get() {
-            let _ = dict_cache.set(dict.clone());
+            let _ = dict_cache.set(Arc::clone(dict));
         }
         let edge_table_cache = OnceLock::new();
         if let Some(et) = self.edge_table_cache.get() {
@@ -2302,7 +2338,7 @@ impl PackToc {
         if let Some(et) = self.edge_table_cache.get() {
             bytes = bytes.saturating_add(et.memory_bytes());
         }
-        if let Some(Some(_)) = self.dict_cache.get() {
+        if self.dict_cache.get().is_some() {
             bytes = bytes.saturating_add(self.postscript.dict_len as usize);
         }
         let buckets = self
@@ -2725,7 +2761,7 @@ impl ChunkPackReader {
                 reason: "short read on pack dict section",
             });
         }
-        if let Some(Some(cached)) = self.toc.dict_cache.get() {
+        if let Some(cached) = self.toc.dict_cache.get() {
             return Ok(Arc::clone(cached));
         }
         let (_, flags, dict_bytes) = read_framed_pack_frame(framed, MAX_PACK_DICT_BYTES)?;
@@ -2735,7 +2771,7 @@ impl ChunkPackReader {
             });
         }
         let decoder_dict = Arc::new(PackDecoderDict::new(&dict_bytes)?);
-        let _ = self.toc.dict_cache.set(Some(Arc::clone(&decoder_dict)));
+        let _ = self.toc.dict_cache.set(Arc::clone(&decoder_dict));
         Ok(decoder_dict)
     }
 
@@ -2749,7 +2785,7 @@ impl ChunkPackReader {
                 reason: "short read on pack dict section",
             });
         }
-        if let Some(Some(cached)) = self.toc.dict_cache.get() {
+        if let Some(cached) = self.toc.dict_cache.get() {
             return Ok(Arc::clone(cached));
         }
         let guard = self.toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
@@ -2765,7 +2801,7 @@ impl ChunkPackReader {
             return Ok((None, false));
         }
         if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok((cached.clone(), false));
+            return Ok((Some(Arc::clone(cached)), false));
         }
         if self.inline_dict_framed.is_some() {
             return Ok((self.load_decoder_dict()?, false));
@@ -2914,11 +2950,11 @@ impl ChunkPackReader {
             return Ok(None);
         }
         if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok(cached.clone());
+            return Ok(Some(Arc::clone(cached)));
         }
         let guard = self.toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok(cached.clone());
+            return Ok(Some(Arc::clone(cached)));
         }
         if let Some(ref inline) = self.inline_dict_framed {
             return Ok(Some(self.install_decoder_dict_locked(&guard, inline)?));
@@ -4435,6 +4471,7 @@ impl ChunkPackReader {
                 head_offs: vec![0],
                 tail_data: Vec::new(),
                 tail_offs: vec![0],
+                min_middle_chunk_raw_len: u32::MAX,
             });
         }
         if (ps.edge_table_len as usize) > MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN {
@@ -4490,7 +4527,8 @@ impl ChunkPackReader {
         tail_offs.push(0);
 
         let mut pos = 0usize;
-        for _ in 0..chunk_count {
+        let mut min_middle_chunk_raw_len = u32::MAX;
+        for cid in 0..chunk_count {
             let head_len = *raw.get(pos).ok_or(StatamError::Corrupt {
                 reason: "unexpected end of edge table head_len",
             })? as usize;
@@ -4536,6 +4574,11 @@ impl ChunkPackReader {
                 })?;
             tail_offs.push(tail_off);
             pos = tail_end;
+
+            if head_len > 0 && tail_len > 0 {
+                min_middle_chunk_raw_len =
+                    min_middle_chunk_raw_len.min(self.toc.chunks[cid].raw_len);
+            }
         }
 
         if pos != raw.len() {
@@ -4549,6 +4592,7 @@ impl ChunkPackReader {
             head_offs,
             tail_data,
             tail_offs,
+            min_middle_chunk_raw_len,
         })
     }
 
@@ -6259,16 +6303,13 @@ pub(crate) mod tests {
             assert!(flat_mixed.head(cid).is_empty());
             assert!(flat_mixed.tail(cid).is_empty());
         }
-        assert_eq!(flat_mixed.head(cid_l), &b_left.as_bytes()[..EDGE_LEN]);
+        assert!(flat_mixed.head(cid_l).is_empty());
         assert_eq!(
             flat_mixed.tail(cid_l),
             &b_left.as_bytes()[b_left.len() - EDGE_LEN..]
         );
         assert_eq!(flat_mixed.head(cid_r), &b_right.as_bytes()[..EDGE_LEN]);
-        assert_eq!(
-            flat_mixed.tail(cid_r),
-            &b_right.as_bytes()[b_right.len() - EDGE_LEN..]
-        );
+        assert!(flat_mixed.tail(cid_r).is_empty());
 
         let (tail_b, head_b) = mixed_reader.read_edge_trigram_blooms().unwrap().unwrap();
         assert!(!bloom_may_match(&head_b, b"NONBND"));
@@ -9456,5 +9497,66 @@ pub(crate) mod tests {
         assert_eq!(cloned, *toc);
         assert!(cloned.edge_table_cache.get().is_some());
         assert!(cloned.dict_cache.get().is_some());
+    }
+
+    #[test]
+    fn parse_mode_supports_16k_modes_and_enables_dict() {
+        assert_eq!(
+            PackPostingGranularity::parse_mode("frame16"),
+            (PackPostingGranularity::Frame, Some(16 * 1024), "frame16")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("block16_16"),
+            (
+                PackPostingGranularity::Block16,
+                Some(16 * 1024),
+                "block16_16"
+            )
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("chunk16"),
+            (PackPostingGranularity::Chunk, Some(16 * 1024), "chunk16")
+        );
+
+        let (granularity, cap, label) = PackPostingGranularity::parse_mode("chunk16");
+        assert_eq!(label, "chunk16");
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            target_frame_raw_bytes: cap.unwrap_or(256 * 1024),
+            max_frame_raw_bytes_cap: cap,
+            enable_trigram_skip: true,
+            posting_granularity: granularity,
+            compress_toc_lz4: false,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+        let mut cursor = Cursor::new(Vec::new());
+        let mut pb = ChunkPackBuilder::new_streaming([0xF1u8; 16], opts, &mut cursor).unwrap();
+        // Feed > 2 MiB of repetitive JSON chunks so dict training runs and produces a Zstd dict.
+        for i in 0..4_500u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"model\":\"gpt-4o\",\"trace\":\"{i:06}\",\"payload\":\"{}\"}}",
+                "structured_json_repeated_field_value_segment_".repeat(10)
+            );
+            pb.intern_chunk(chunk.as_bytes()).unwrap();
+        }
+        let (_, stats) = pb.finish_into_inner().unwrap();
+        let pack_bytes = cursor.into_inner();
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        assert_eq!(reader.postscript().chunk_count, stats.chunk_count);
+        for frame in &reader.toc().frames {
+            assert!(
+                frame.raw_len as usize <= 16 * 1024 + 1024,
+                "frame raw_len {} unexpectedly large for 16 KiB cap",
+                frame.raw_len
+            );
+        }
+        #[cfg(not(miri))]
+        assert_ne!(
+            reader.postscript().flags & PACK_FLAG_HAS_DICT,
+            0,
+            "new_streaming with max_frame_raw_bytes_cap <= 32 KiB must train a Zstd dictionary"
+        );
     }
 }

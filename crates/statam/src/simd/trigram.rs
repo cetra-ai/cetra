@@ -618,16 +618,30 @@ impl TrigramBloom {
         self.bits[p2 >> 3] |= 1u8 << (p2 & 7);
     }
 
-    /// Returns `true` if `h` may be present (`false` guarantees it is absent).
+    /// Zero-copy two-hash bit probe on a raw power-of-two `TrigramBloom` byte slice.
+    ///
+    /// Returns `true` if `slice` is empty or not a power of two (conservative fallback).
     #[inline]
-    pub fn may_contain_hash(&self, h: u32) -> bool {
-        let bit_mask = (self.bits.len() * 8) - 1;
+    pub fn slice_may_contain_hash(slice: &[u8], h: u32) -> bool {
+        if slice.is_empty() || !slice.len().is_power_of_two() {
+            return true;
+        }
+        let Some(bit_len) = slice.len().checked_mul(8) else {
+            return true;
+        };
+        let bit_mask = bit_len - 1;
         let p1 = (h as usize) & bit_mask;
-        if (self.bits[p1 >> 3] & (1u8 << (p1 & 7))) == 0 {
+        if (slice[p1 >> 3] & (1u8 << (p1 & 7))) == 0 {
             return false;
         }
         let p2 = (h.rotate_right(16) as usize) & bit_mask;
-        (self.bits[p2 >> 3] & (1u8 << (p2 & 7))) != 0
+        (slice[p2 >> 3] & (1u8 << (p2 & 7))) != 0
+    }
+
+    /// Returns `true` if `h` may be present (`false` guarantees it is absent).
+    #[inline]
+    pub fn may_contain_hash(&self, h: u32) -> bool {
+        Self::slice_may_contain_hash(&self.bits, h)
     }
 
     /// Returns `true` if all `hashes` may be present (`false` guarantees at least one is absent).
@@ -801,10 +815,26 @@ mod tests {
         let mut needle_hashes = Vec::new();
         extract_trigram_hashes(b"bearer secret", true, &mut needle_hashes);
         assert!(tb.may_contain_hashes(&needle_hashes));
+        assert!(
+            needle_hashes
+                .iter()
+                .all(|&h| TrigramBloom::slice_may_contain_hash(tb.as_bytes(), h))
+        );
 
         let mut missing_hashes = Vec::new();
         extract_trigram_hashes(b"nonexistent_xyz", true, &mut missing_hashes);
         assert!(!tb.may_contain_hashes(&missing_hashes));
+        assert!(
+            !missing_hashes
+                .iter()
+                .all(|&h| TrigramBloom::slice_may_contain_hash(tb.as_bytes(), h))
+        );
+        // Empty or non-power-of-two slices conservatively return true.
+        assert!(TrigramBloom::slice_may_contain_hash(&[], missing_hashes[0]));
+        assert!(TrigramBloom::slice_may_contain_hash(
+            &[0u8; 300],
+            missing_hashes[0]
+        ));
 
         let round = TrigramBloom::from_bytes(tb.as_bytes().to_vec()).unwrap();
         assert_eq!(round, tb);

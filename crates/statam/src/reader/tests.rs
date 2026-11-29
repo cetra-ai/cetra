@@ -3894,11 +3894,12 @@ fn b7_l0_aliased_chunks_budget_and_streaming_l0_substring_scan() {
     let info =
         crate::format::write_framed_pack_frame(&frame_raw, Codec::Lz4, 0, 3, &mut framed).unwrap();
     let chunk_count = 65u32;
-    let header_len = 12 + 16 + chunk_count as usize * 12;
+    let header_len = 16 + 16 + chunk_count as usize * 12;
     let mut l0_buf = Vec::with_capacity(header_len + framed.len());
     l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
     l0_buf.extend_from_slice(&1u32.to_le_bytes());
     l0_buf.extend_from_slice(&chunk_count.to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
     l0_buf.extend_from_slice(&(header_len as u64).to_le_bytes());
     l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
     l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
@@ -13774,11 +13775,12 @@ fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
         },
     ];
 
-    let header_len = 12 + frame_infos.len() * 16 + chunk_locs.len() * 12;
+    let header_len = 16 + frame_infos.len() * 16 + chunk_locs.len() * 12;
     let mut l0_buf = Vec::new();
     l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
     l0_buf.extend_from_slice(&(frame_infos.len() as u32).to_le_bytes());
     l0_buf.extend_from_slice(&(chunk_locs.len() as u32).to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
     let mut off = header_len as u64;
     for info in &frame_infos {
         l0_buf.extend_from_slice(&off.to_le_bytes());
@@ -13936,11 +13938,12 @@ fn l0_substring_batch_rejects_corrupt_chunk_id() {
 
     let mut framed = Vec::new();
     let info = write_framed_pack_frame(b"hello_world", Codec::Lz4, 0, 1, &mut framed).unwrap();
-    let header_len = 12 + 16 + 12;
+    let header_len = 16 + 16 + 12;
     let mut l0_buf = Vec::new();
     l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
     l0_buf.extend_from_slice(&1u32.to_le_bytes());
     l0_buf.extend_from_slice(&1u32.to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
     l0_buf.extend_from_slice(&(header_len as u64).to_le_bytes());
     l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
     l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
@@ -14138,5 +14141,205 @@ fn eval_payload_refs_substring_batch_preserves_inline_hits_and_multi_pack_parity
                 );
             }
         }
+    }
+}
+
+#[test]
+fn l0p2_per_frame_bloom_prunes_non_matching_frames_and_preserves_hits_and_tiny_flushes() {
+    use crate::format::write_framed_pack_frame;
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::simd::trigram::TrigramBloom;
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, false),
+        ])
+        .unwrap(),
+    );
+
+    let write_l0 = |bodies: Vec<&str>| -> (Vec<u8>, ParsedL0Payload) {
+        let ids: Vec<i64> = (0..bodies.len() as i64).collect();
+        let mut offs = Vec::with_capacity(bodies.len() + 1);
+        offs.push(0u32);
+        let mut raw_utf8 = Vec::new();
+        for b in &bodies {
+            raw_utf8.extend_from_slice(b.as_bytes());
+            offs.push(raw_utf8.len() as u32);
+        }
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_new(offs, raw_utf8).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            bodies.len(),
+        )
+        .unwrap();
+        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        opts.payload_cols = vec!["body".to_owned()];
+        opts.hot_bloom_col = None;
+        let mut buf = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        let reader = StatamReader::open(Arc::new(SliceReader::new(buf.clone())), None).unwrap();
+        let rg0 = &reader.meta().rg_dir[0];
+        let l0_buf = reader
+            .reader
+            .read_range(
+                rg0.l0_payload_offset..rg0.l0_payload_offset + u64::from(rg0.l0_payload_len),
+            )
+            .unwrap();
+        let l0 = ParsedL0Payload::parse(l0_buf).unwrap();
+        (buf, l0)
+    };
+
+    // 1. Tiny flush (< 1024 B raw) -> `frame_bloom_bytes == 0`.
+    let tiny_str = "t".repeat(320); // > 256 B inline threshold, < 1024 B total
+    let (_, l0_tiny) = write_l0(vec![&tiny_str]);
+    assert_eq!(l0_tiny.frame_bloom_bytes(), 0);
+
+    // 2. Small frames (1024..=65536 B max frame raw) -> `frame_bloom_bytes == 2048`.
+    let med_str = "m".repeat(2_048);
+    let (_, l0_small) = write_l0(vec![&med_str]);
+    assert_eq!(l0_small.frame_bloom_bytes(), 2048);
+
+    // 3. Large frame (> 64 KiB max frame raw) -> `frame_bloom_bytes == 8192`.
+    let big_str = "g".repeat(80 * 1024);
+    let (_, l0_big) = write_l0(vec![&big_str]);
+    assert_eq!(l0_big.frame_bloom_bytes(), 8192);
+
+    // 4. Construct a multi-frame L0P2 region with 8 KiB blooms where frame 0 has corrupt PF bytes
+    //    (proving `eval_l0_local_chunks_substring` skips decompressing frame 0 when its bloom
+    //    rejects the needle!), frame 1 has CJK + Cyrillic + Kelvin/long-s + ASCII, and frames 2+3
+    //    hold a 2-chunk boundary blob!
+    let c0_bytes = format!("frame0_alpha_only_{}", "x".repeat(400));
+    let c1_bytes = format!(
+        "frame1_日本語テスト_Привет_ᲀ_мир_Kelvin_K_long_ſ_TARGET_ASCII_{}",
+        "y".repeat(400)
+    );
+    let blob_part_a = format!("{}BOUNDARY_LEFT_", "z".repeat(400));
+    let blob_part_b = format!("BOUNDARY_RIGHT_{}", "w".repeat(400));
+
+    let chunks_raw: [&[u8]; 4] = [
+        c0_bytes.as_bytes(),
+        c1_bytes.as_bytes(),
+        blob_part_a.as_bytes(),
+        blob_part_b.as_bytes(),
+    ];
+    let mut framed_frames = Vec::with_capacity(4);
+    let mut frame_infos = Vec::with_capacity(4);
+    let mut blooms = Vec::with_capacity(4);
+    for &raw in &chunks_raw {
+        let mut framed = Vec::new();
+        let info = write_framed_pack_frame(raw, Codec::Lz4, 0, 1, &mut framed).unwrap();
+        let mut b = TrigramBloom::new(8192);
+        b.insert_bytes_ilike_folded(raw);
+        framed_frames.push(framed);
+        frame_infos.push(info);
+        blooms.push(b);
+    }
+    // Corrupt frame 0's payload bytes after building its bloom: any decompression attempt on frame 0
+    // will fail with ChecksumMismatch/Corrupt!
+    let f0_len = framed_frames[0].len();
+    framed_frames[0][f0_len - 1] ^= 0xFF;
+
+    let frame_bloom_bytes = 8192usize;
+    let dir_len = 16 + 4 * 16 + 4 * 12 + 4 * frame_bloom_bytes;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&4u32.to_le_bytes());
+    l0_buf.extend_from_slice(&4u32.to_le_bytes());
+    l0_buf.extend_from_slice(&(frame_bloom_bytes as u32).to_le_bytes());
+    let mut off = dir_len as u64;
+    for info in &frame_infos {
+        l0_buf.extend_from_slice(&off.to_le_bytes());
+        l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+        l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+        off += (crate::format::PACK_FRAME_HEADER_LEN as u64) + u64::from(info.stored_len);
+    }
+    for (fid, &raw) in chunks_raw.iter().enumerate() {
+        l0_buf.extend_from_slice(
+            &ChunkLoc {
+                frame_id: fid as u32,
+                offset_in_frame: 0,
+                raw_len: raw.len() as u32,
+            }
+            .encode(),
+        );
+    }
+    for b in &blooms {
+        l0_buf.extend_from_slice(b.as_bytes());
+    }
+    for framed in &framed_frames {
+        l0_buf.extend_from_slice(framed);
+    }
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+    assert_eq!(l0.frame_bloom_bytes(), 8192);
+
+    let ref_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 0)]), // row 0: corrupt frame 0
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 1)]), // row 1: CJK/Cyrillic/K/s/ASCII
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 2), (L0_LOCAL_PACK_IDX, 3)]), // row 2: multi-chunk
+    ];
+    let mut enc = Vec::new();
+    encode_payload_refs(&ref_rows, &mut enc).unwrap();
+    let flat_refs =
+        Arc::new(decode_payload_refs_flat(&enc, ref_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap());
+    let active = vec![Arc::new(vec![0usize, 1, 2])];
+
+    for (needle, ci, expected_rows) in [
+        ("target_ascii".as_bytes(), true, vec![1usize]),
+        ("日本語テスト".as_bytes(), false, vec![1usize]),
+        ("日本語テスト".as_bytes(), true, vec![1usize]),
+        ("привет".as_bytes(), true, vec![1usize]),
+        ("в_мир".as_bytes(), true, vec![1usize]), // ᲀ -> в
+        ("kelvin_k_long_s".as_bytes(), true, vec![1usize]), // K -> k, ſ -> s
+        (
+            "BOUNDARY_LEFT_BOUNDARY_RIGHT".as_bytes(),
+            false,
+            vec![2usize],
+        ),
+        (
+            "boundary_left_boundary_right".as_bytes(),
+            true,
+            vec![2usize],
+        ),
+        ("completely_absent_needle_xyz".as_bytes(), true, vec![]),
+    ] {
+        let mut matcher = NeedleMatcher::new(needle, ci);
+        let mut results = vec![Bitmap::new_zeroed(ref_rows.len())];
+        payload::eval_l0_local_chunks_substring(
+            &l0,
+            &[Arc::clone(&flat_refs)],
+            &active,
+            needle,
+            ci,
+            &mut matcher,
+            1,
+            None,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(
+            results[0].iter_ones().collect::<Vec<_>>(),
+            expected_rows,
+            "mismatch for needle {:?} ci={ci}",
+            String::from_utf8_lossy(needle)
+        );
     }
 }

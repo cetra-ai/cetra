@@ -14,8 +14,9 @@ use crate::StatamError;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackPostscript};
 use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSectionData};
 use crate::payload::posting::{
-    BLOCK16_SHIFT, DecodedDisjointEntry, PackPostingGranularity, PostingBucket, PostingEntryRef,
-    PostingIndexMeta, PostingIntersection, decode_disjoint_entry, intersect_posting_probes,
+    BITSET_PROMOTE_MIN_IDS, BLOCK16_SHIFT, DecodedDisjointEntry, MAX_FILTER_BITSET_UNITS,
+    PackPostingGranularity, PostingBucket, PostingEntryRef, PostingIndexMeta, PostingIntersection,
+    bitset_popcount_bytes, decode_disjoint_entry, ids_to_bitset, intersect_posting_probes,
     posting_bucket_for_key,
 };
 #[cfg(test)]
@@ -40,10 +41,6 @@ const MAX_REMOTE_POSTING_PROBES: usize = 8;
 const MAX_DISJOINT_LOCAL_PROBES: usize = 32;
 /// Maximum disjoint pigeonhole probes issued for long needles on remote/S3 packs.
 const MAX_DISJOINT_REMOTE_PROBES: usize = 16;
-/// Maximum unit/frame count for promoting a `BoundarySideFilter` ID list to a 256 KiB bitset.
-const MAX_FILTER_BITSET_UNITS: u32 = 2_097_152;
-/// Minimum matching ID count before promoting a `BoundarySideFilter` ID list to a bitset.
-const BITSET_PROMOTE_MIN_IDS: usize = 16;
 
 /// Thread-safe, strictly bounded cache of `.stpk` chunk bytes retained during Phase-1 substring
 /// evaluation so Phase-2 materialization can skip re-reading matched chunks from `.stpk`.
@@ -2754,7 +2751,12 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                                     })?;
                             let toc_chunks = &toc_ctx.chunks;
                             let mut local_kept = Vec::new();
-                            for &(m, r) in &rows_ctx[range] {
+                            for (local_i, &(m, r)) in rows_ctx[range].iter().enumerate() {
+                                if (local_i & 0xFFF) == 0
+                                    && cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled)
+                                {
+                                    return Err(StatamError::Cancelled);
+                                }
                                 let (ps, cs) = refs_ctx[m].chunk_refs(r);
                                 let survive = if ps.iter().all(|&p| p == pack_idx) {
                                     multi_chunk_row_survives_disjoint_postings(
@@ -3311,6 +3313,18 @@ impl NeedleTrigramProbes {
                     .any(|&k| bloom.may_contain_hash(trigram_hash_key(k)))
             })
     }
+
+    #[inline]
+    pub(crate) fn may_match_slice(&self, slice: &[u8]) -> bool {
+        self.exact
+            .iter()
+            .all(|&k| TrigramBloom::slice_may_contain_hash(slice, trigram_hash_key(k)))
+            && self.disjunctive.iter().all(|alt| {
+                alt.as_slice()
+                    .iter()
+                    .any(|&k| TrigramBloom::slice_may_contain_hash(slice, trigram_hash_key(k)))
+            })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3618,9 +3632,11 @@ impl DisjointPostingProbe {
         if probes.is_empty() {
             Ok(None)
         } else {
-            probes.sort_by_key(|alt| {
-                alt.iter()
-                    .fold(0usize, |acc, e| acc.saturating_add(e.estimated_hits()))
+            let frame_scale = (meta.unit_count.div_ceil(frame_count.max(1)) as usize).max(1);
+            probes.sort_by_cached_key(|alt| {
+                alt.iter().fold(0usize, |acc, e| {
+                    acc.saturating_add(e.estimated_hits(frame_scale))
+                })
             });
             Ok(Some(Self {
                 granularity: meta.granularity,
@@ -4706,6 +4722,16 @@ fn window_pair_rank_sum(w: &[u8]) -> u16 {
     min1.saturating_add(min2)
 }
 
+fn trigram_top3_rank_u32(probes: &NeedleTrigramProbes) -> u32 {
+    let mut ranks: Vec<u16> = probes.exact.iter().map(|&k| key_rank_sum(k)).collect();
+    ranks.sort_unstable();
+    let mut sum = 0u32;
+    for i in 0..3 {
+        sum += u32::from(ranks.get(i).copied().unwrap_or(u16::MAX));
+    }
+    sum
+}
+
 fn select_best_short_window<'a>(
     pack: &ChunkPackReader,
     needle: &'a [u8],
@@ -4737,6 +4763,7 @@ fn select_best_short_window<'a>(
                 !bloom_rejected,
                 !boundary_rejected,
                 probes.is_empty(),
+                trigram_top3_rank_u32(&probes),
                 window_pair_rank_sum(w),
                 usize::MAX - w.len(),
             );
@@ -4746,9 +4773,14 @@ fn select_best_short_window<'a>(
         }
         Ok(best.map(|(_, w)| w))
     } else {
-        Ok(candidates
-            .into_iter()
-            .min_by_key(|&w| (window_pair_rank_sum(w), usize::MAX - w.len())))
+        Ok(candidates.into_iter().min_by_key(|&w| {
+            let probes = extract_needle_trigram_probes(w, case_insensitive);
+            (
+                trigram_top3_rank_u32(&probes),
+                window_pair_rank_sum(w),
+                usize::MAX - w.len(),
+            )
+        }))
     }
 }
 
@@ -5036,15 +5068,12 @@ pub(crate) fn pack_short_circuits_all(
 
         for w in windows {
             let w_max_match = max_haystack_match_bytes(w, case_insensitive);
-            if ps.edge_table_len > 0 && min_chunk_raw_len < w_max_match {
-                continue;
-            }
             let probes = extract_needle_trigram_probes(w, case_insensitive);
             if probes.is_empty() {
                 continue;
             }
 
-            let (selected_exact, selected_disj) = if !probes.exact.is_empty() {
+            let selected_exact = if !probes.exact.is_empty() {
                 let mut ranked: Vec<(u16, usize, u32)> = probes
                     .exact
                     .iter()
@@ -5052,9 +5081,11 @@ pub(crate) fn pack_short_circuits_all(
                     .map(|(idx, &k)| (key_rank_sum(k), idx, k))
                     .collect();
                 ranked.sort_unstable_by_key(|&(rank, idx, _)| (rank, idx));
-                let exact: Vec<u32> = ranked.into_iter().take(4).map(|(_, _, k)| k).collect();
-                (exact, Vec::new())
+                ranked.into_iter().take(4).map(|(_, _, k)| k).collect()
             } else {
+                Vec::new()
+            };
+            let selected_disj = if !probes.disjunctive.is_empty() {
                 let mut ranked: Vec<(u16, usize, TrigramAlt)> = probes
                     .disjunctive
                     .iter()
@@ -5072,9 +5103,9 @@ pub(crate) fn pack_short_circuits_all(
                     })
                     .collect();
                 ranked.sort_unstable_by_key(|&(rank, idx, _)| (rank, idx));
-                let disj: Vec<TrigramAlt> =
-                    ranked.into_iter().take(2).map(|(_, _, alt)| alt).collect();
-                (Vec::new(), disj)
+                ranked.into_iter().take(2).map(|(_, _, alt)| alt).collect()
+            } else {
+                Vec::new()
             };
 
             let mut bids: Vec<u16> =
@@ -5101,17 +5132,14 @@ pub(crate) fn pack_short_circuits_all(
                 Ok(&buckets[idx])
             };
 
-            let absent = if !selected_exact.is_empty() {
-                let mut found_none = false;
-                for &k in &selected_exact {
-                    if bucket_for(k)?.lookup(k, meta.granularity)?.is_none() {
-                        found_none = true;
-                        break;
-                    }
+            let mut absent = false;
+            for &k in &selected_exact {
+                if bucket_for(k)?.lookup(k, meta.granularity)?.is_none() {
+                    absent = true;
+                    break;
                 }
-                found_none
-            } else {
-                let mut found_none = false;
+            }
+            if !absent && !selected_disj.is_empty() {
                 for alt in &selected_disj {
                     let slice = alt.as_slice();
                     if slice.is_empty() {
@@ -5125,23 +5153,27 @@ pub(crate) fn pack_short_circuits_all(
                         }
                     }
                     if all_none {
-                        found_none = true;
+                        absent = true;
                         break;
                     }
                 }
-                found_none
-            };
+            }
 
             if !absent {
                 continue;
             }
 
+            let tiny_middle_sound = ps.edge_table_len == 0
+                || min_chunk_raw_len >= w_max_match
+                || (pack.read_edge_table_flat()?.min_middle_chunk_raw_len() as usize)
+                    >= w_max_match;
+            if !tiny_middle_sound {
+                continue;
+            }
+
             if ps.edge_table_len == 0
                 || pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), w, case_insensitive)
-                || matches!(
-                    build_boundary_pair_filter(pack, w, case_insensitive)?,
-                    Some(BoundaryPairFilter::RejectAll)
-                )
+                || boundary_pair_rejects_all(pack, ts, meta, w, case_insensitive)?
             {
                 return Ok(true);
             }
@@ -5355,29 +5387,6 @@ fn load_and_intersect_probes(
     intersect_from_bucket_slice(pack, meta, &bids, &buckets, exact, disjunctive)
 }
 
-fn ids_to_bitset(ids: &[u32], unit_count: u32) -> Vec<u8> {
-    let mut bits = vec![0u8; (unit_count as usize).div_ceil(8)];
-    for &id in ids {
-        let idx = id as usize;
-        if let Some(b) = bits.get_mut(idx >> 3) {
-            *b |= 1u8 << (idx & 7);
-        }
-    }
-    bits
-}
-
-fn bitset_popcount(bits: &[u8]) -> usize {
-    let (chunks, rem) = bits.as_chunks::<8>();
-    let mut count = 0usize;
-    for chunk in chunks {
-        count += u64::from_le_bytes(*chunk).count_ones() as usize;
-    }
-    for &b in rem {
-        count += b.count_ones() as usize;
-    }
-    count
-}
-
 enum BoundarySideFilter {
     All,
     Empty,
@@ -5411,12 +5420,15 @@ impl BoundarySideFilter {
         }
     }
 
-    fn estimated_hits(&self) -> usize {
+    fn estimated_hits(&self, frame_scale: usize) -> usize {
+        let scale = frame_scale.max(1);
         match self {
             Self::Empty => 0,
             Self::All => usize::MAX,
-            Self::UnitIds(v) | Self::FrameIds(v) => v.len(),
-            Self::UnitBitset(b) | Self::FrameBitset(b) => bitset_popcount(b),
+            Self::UnitIds(v) => v.len(),
+            Self::UnitBitset(b) => bitset_popcount_bytes(b),
+            Self::FrameIds(v) => v.len().saturating_mul(scale),
+            Self::FrameBitset(b) => bitset_popcount_bytes(b).saturating_mul(scale),
         }
     }
 
@@ -5500,21 +5512,14 @@ impl BoundaryPairFilter {
     }
 }
 
-/// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
-/// boundary pairs on local packs, checking multiple `(prefix, suffix)` splits conjunctively.
-fn build_boundary_pair_filter(
-    pack: &ChunkPackReader,
+fn build_boundary_probe_splits(
     needle: &[u8],
     case_insensitive: bool,
-) -> Result<Option<BoundaryPairFilter>, StatamError> {
-    if !pack.supports_parallel_local_reads()
-        || pack.toc().postscript.trigram_len == 0
-        || needle.len() < 6
-    {
-        return Ok(None);
-    }
-
+) -> Vec<(NeedleTrigramProbes, NeedleTrigramProbes)> {
     let mut probe_splits: Vec<(NeedleTrigramProbes, NeedleTrigramProbes)> = Vec::new();
+    if needle.len() < 6 {
+        return probe_splits;
+    }
     if !case_insensitive || needle.is_ascii() {
         let mut ks = if needle.len() >= 9 {
             vec![needle.len() / 3, needle.len() / 2, (needle.len() * 2) / 3]
@@ -5536,7 +5541,7 @@ fn build_boundary_pair_filter(
         unicode_lowercase_context_free_into(s, &mut uni_lower);
         let nl = uni_lower.as_bytes();
         if nl.len() < 6 {
-            return Ok(None);
+            return probe_splits;
         }
         let targets: &[usize] = if nl.len() >= 9 {
             &[nl.len() / 3, nl.len() / 2, (nl.len() * 2) / 3]
@@ -5557,10 +5562,122 @@ fn build_boundary_pair_filter(
                 probe_splits.push((p, s));
             }
         }
+    }
+    probe_splits
+}
+
+enum BoundarySidePlan {
+    BloomRejected,
+    Probes(Vec<u32>, Vec<TrigramAlt>),
+}
+
+fn plan_boundary_splits(
+    ts: &TrigramSectionData,
+    num_buckets: u16,
+    probe_splits: &[(NeedleTrigramProbes, NeedleTrigramProbes)],
+) -> (Vec<(BoundarySidePlan, BoundarySidePlan)>, Vec<u16>, bool) {
+    let mut all_bids: Vec<u16> = Vec::new();
+    let mut split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)> =
+        Vec::with_capacity(probe_splits.len());
+    for (p_probes, s_probes) in probe_splits {
+        let mut plan_side = |probes: &NeedleTrigramProbes| -> BoundarySidePlan {
+            if pack_bloom_rejects_probes(ts, probes) {
+                BoundarySidePlan::BloomRejected
+            } else {
+                let (exact, disj) = select_probe_subset(probes, MAX_LOCAL_POSTING_PROBES);
+                for &k in &exact {
+                    all_bids.push(posting_bucket_for_key(k, num_buckets));
+                }
+                for alt in &disj {
+                    for &k in alt.as_slice() {
+                        all_bids.push(posting_bucket_for_key(k, num_buckets));
+                    }
+                }
+                BoundarySidePlan::Probes(exact, disj)
+            }
+        };
+        let lp = plan_side(p_probes);
+        let rp = plan_side(s_probes);
+        if matches!(lp, BoundarySidePlan::BloomRejected)
+            && matches!(rp, BoundarySidePlan::BloomRejected)
+            && ts.unindexed_frames.is_empty()
+        {
+            return (Vec::new(), Vec::new(), true);
+        }
+        split_plans.push((lp, rp));
+    }
+    all_bids.sort_unstable();
+    all_bids.dedup();
+    (split_plans, all_bids, false)
+}
+
+/// Lightweight check whether any boundary split rejects all boundary pairs via blooms or `PB02`
+/// without promoting bitsets or allocating `BoundaryPairFilter::Sides`.
+pub(crate) fn boundary_pair_rejects_all(
+    pack: &ChunkPackReader,
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    window: &[u8],
+    case_insensitive: bool,
+) -> Result<bool, StatamError> {
+    if !pack.supports_parallel_local_reads() || !ts.unindexed_frames.is_empty() || window.len() < 6
+    {
+        return Ok(false);
+    }
+    let probe_splits = build_boundary_probe_splits(window, case_insensitive);
+    if probe_splits.is_empty() {
+        return Ok(false);
+    }
+    let (split_plans, all_bids, both_bloom_rejected) =
+        plan_boundary_splits(ts, meta.num_buckets, &probe_splits);
+    if both_bloom_rejected {
+        return Ok(true);
+    }
+    let buckets = if all_bids.is_empty() {
+        Vec::new()
     } else {
+        pack.load_posting_buckets(&all_bids)?
+    };
+    let side_is_empty = |plan: BoundarySidePlan| -> Result<bool, StatamError> {
+        match plan {
+            BoundarySidePlan::BloomRejected => Ok(true),
+            BoundarySidePlan::Probes(exact, disj) => {
+                if exact.is_empty() && disj.is_empty() {
+                    Ok(false)
+                } else {
+                    Ok(matches!(
+                        intersect_from_bucket_slice(
+                            pack, meta, &all_bids, &buckets, &exact, &disj
+                        )?,
+                        PostingIntersection::Empty
+                    ))
+                }
+            }
+        }
+    };
+    for (lp, rp) in split_plans {
+        if side_is_empty(lp)? && side_is_empty(rp)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
+/// boundary pairs on local packs, checking multiple `(prefix, suffix)` splits conjunctively.
+fn build_boundary_pair_filter(
+    pack: &ChunkPackReader,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> Result<Option<BoundaryPairFilter>, StatamError> {
+    if !pack.supports_parallel_local_reads()
+        || pack.toc().postscript.trigram_len == 0
+        || needle.len() < 6
+    {
         return Ok(None);
     }
 
+    let probe_splits = build_boundary_probe_splits(needle, case_insensitive);
     if probe_splits.is_empty() {
         return Ok(None);
     }
@@ -5570,37 +5687,12 @@ fn build_boundary_pair_filter(
         return Ok(None);
     };
 
-    enum SidePlan {
-        BloomRejected,
-        Probes(Vec<u32>, Vec<TrigramAlt>),
+    let (split_plans, all_bids, both_bloom_rejected) =
+        plan_boundary_splits(ts, meta.num_buckets, &probe_splits);
+    if both_bloom_rejected {
+        return Ok(Some(BoundaryPairFilter::RejectAll));
     }
 
-    let mut all_bids: Vec<u16> = Vec::new();
-    let mut split_plans: Vec<(SidePlan, SidePlan)> = Vec::with_capacity(probe_splits.len());
-    for (p_probes, s_probes) in &probe_splits {
-        let mut plan_side = |probes: &NeedleTrigramProbes| -> SidePlan {
-            if pack_bloom_rejects_probes(ts, probes) {
-                SidePlan::BloomRejected
-            } else {
-                let (exact, disj) = select_probe_subset(probes, MAX_LOCAL_POSTING_PROBES);
-                for &k in &exact {
-                    all_bids.push(posting_bucket_for_key(k, meta.num_buckets));
-                }
-                for alt in &disj {
-                    for &k in alt.as_slice() {
-                        all_bids.push(posting_bucket_for_key(k, meta.num_buckets));
-                    }
-                }
-                SidePlan::Probes(exact, disj)
-            }
-        };
-        let lp = plan_side(p_probes);
-        let rp = plan_side(s_probes);
-        split_plans.push((lp, rp));
-    }
-
-    all_bids.sort_unstable();
-    all_bids.dedup();
     let buckets = if all_bids.is_empty() {
         Vec::new()
     } else {
@@ -5608,13 +5700,16 @@ fn build_boundary_pair_filter(
     };
 
     let frame_count = pack.postscript().frame_count;
+    let frame_scale = meta
+        .unit_count
+        .div_ceil(pack.toc().frames.len().max(1) as u32) as usize;
     let mut scored_splits: Vec<(usize, BoundarySideFilter, BoundarySideFilter)> =
         Vec::with_capacity(split_plans.len());
     for (lp, rp) in split_plans {
-        let eval_side = |plan: SidePlan| -> Result<BoundarySideFilter, StatamError> {
+        let eval_side = |plan: BoundarySidePlan| -> Result<BoundarySideFilter, StatamError> {
             match plan {
-                SidePlan::BloomRejected => Ok(BoundarySideFilter::Empty),
-                SidePlan::Probes(exact, disj) => {
+                BoundarySidePlan::BloomRejected => Ok(BoundarySideFilter::Empty),
+                BoundarySidePlan::Probes(exact, disj) => {
                     let inter = if exact.is_empty() && disj.is_empty() {
                         PostingIntersection::All
                     } else {
@@ -5639,7 +5734,9 @@ fn build_boundary_pair_filter(
         if matches!(left, BoundarySideFilter::All) || matches!(right, BoundarySideFilter::All) {
             continue;
         }
-        let score = left.estimated_hits().saturating_add(right.estimated_hits());
+        let score = left
+            .estimated_hits(frame_scale)
+            .saturating_add(right.estimated_hits(frame_scale));
         scored_splits.push((score, left, right));
     }
 
@@ -12118,13 +12215,13 @@ mod tests {
         assert_eq!(probe.probes.len(), 3);
         assert!(probe.probes[0].is_empty(), "absent alt must sort first");
         assert_eq!(probe.probes[1].len(), 1);
-        assert_eq!(probe.probes[1][0].estimated_hits(), 2);
+        assert_eq!(probe.probes[1][0].estimated_hits(1), 2);
         assert!(matches!(
             probe.probes[1][0],
             DecodedDisjointEntry::UnitIds(_)
         ));
         assert_eq!(probe.probes[2].len(), 1);
-        assert_eq!(probe.probes[2][0].estimated_hits(), 22);
+        assert_eq!(probe.probes[2][0].estimated_hits(1), 22);
         assert!(matches!(
             probe.probes[2][0],
             DecodedDisjointEntry::UnitBitset(_)
@@ -12266,5 +12363,230 @@ mod tests {
             let bm = search_pack_rows(&pack_tiny, &rows_tiny, 0, tiny_needle, ci).unwrap();
             assert_eq!(bm.iter_ones().collect::<Vec<_>>(), vec![0]);
         }
+    }
+
+    #[test]
+    fn pack_short_circuits_all_succeeds_with_trailing_tiny_chunks_and_rejects_middle_tiny_chunk() {
+        let alphabet = b"abcdefghijklmnop0123456789";
+        let make_base_chunks = |pb: &mut ChunkPackBuilder<std::io::Cursor<Vec<u8>>>, seed: u64| {
+            let mut lfsr = seed;
+            let mut cids = Vec::with_capacity(320);
+            for _ in 0..320 {
+                let mut chunk = vec![0u8; 256];
+                for b in &mut chunk {
+                    lfsr ^= lfsr << 13;
+                    lfsr ^= lfsr >> 7;
+                    lfsr ^= lfsr << 17;
+                    *b = alphabet[(lfsr as usize) % alphabet.len()];
+                }
+                cids.push(pb.intern_chunk(&chunk).unwrap());
+            }
+            cids
+        };
+
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            target_frame_raw_bytes: 16 * 1024,
+            enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Chunk,
+            compress_toc_lz4: false,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+
+        // 1. Pack with 300+ chunks and a 2-chunk row `[c_big, c_4b]` where `c_4b` is a 4 B trailing
+        //    chunk -> gets `EDGE_HEAD` only (`head > 0, tail == 0`).
+        let mut pb_trailing = ChunkPackBuilder::new([0xE6u8; 16], opts);
+        pb_trailing.enable_boundary_tracking();
+        let _base_cids = make_base_chunks(&mut pb_trailing, 0xCAFE_BABE_1234_5678);
+        let c_big = pb_trailing.intern_chunk(&vec![b'a'; 256]).unwrap();
+        let c_4b = pb_trailing.intern_chunk(b"tiny").unwrap();
+        pb_trailing.mark_boundary_chunks(&[c_big, c_4b]);
+        let mut pack_bytes = Vec::new();
+        pb_trailing.finish(&mut pack_bytes).unwrap();
+
+        let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        assert_eq!(pack.toc().min_chunk_raw_len, 4);
+        let edge_table = pack.read_edge_table_flat().unwrap();
+        assert!(edge_table.head(c_4b).len() == 4);
+        assert!(edge_table.tail(c_4b).is_empty());
+        assert!(edge_table.min_middle_chunk_raw_len() >= 256);
+
+        let absent_84 =
+            b"qxzwqxzw_absent_84_byte_needle_qxzwqxzw_0123456789_qxzwqxzw_abcdefghijklmnopqrstuvwx";
+        assert_eq!(absent_84.len(), 84);
+        for &ci in &[false, true] {
+            assert!(
+                pack_short_circuits_all(&pack, absent_84, ci).unwrap(),
+                "trailing 4 B chunk has no tail edge, so absent 84 B needle must short-circuit (ci={ci})"
+            );
+        }
+
+        // 2. Pack with a 3-chunk row `[c_a, c_16b_mid, c_b]` where `c_16b_mid` is 16 B in the
+        //    middle -> gets `EDGE_HEAD | EDGE_TAIL` -> `min_middle_chunk_raw_len() == 16`!
+        let tiny_needle =
+            b"qxzw_TINY_16B_MID_CHUNK_NEEDLE_SPANNING_THREE_CHUNKS_0123456789_ABCDEFGHIJKLMNOPQRST";
+        assert_eq!(tiny_needle.len(), 84);
+        let mut pb_mid = ChunkPackBuilder::new([0xE7u8; 16], opts);
+        pb_mid.enable_boundary_tracking();
+        let _base_mid = make_base_chunks(&mut pb_mid, 0x1234_5678_9ABC_DEF0);
+        let mut c_a = vec![b'~'; 80];
+        c_a.extend_from_slice(&tiny_needle[..30]);
+        let c_16b_mid = tiny_needle[30..46].to_vec(); // 16 B middle chunk
+        let mut c_b = tiny_needle[46..].to_vec();
+        c_b.extend_from_slice(&[b'!'; 80]);
+        let cid_a = pb_mid.intern_chunk(&c_a).unwrap();
+        let cid_mid = pb_mid.intern_chunk(&c_16b_mid).unwrap();
+        let cid_b = pb_mid.intern_chunk(&c_b).unwrap();
+        pb_mid.mark_boundary_chunks(&[cid_a, cid_mid, cid_b]);
+        let mut mid_bytes = Vec::new();
+        pb_mid.finish(&mut mid_bytes).unwrap();
+
+        let pack_mid = ChunkPackReader::open(Arc::new(SliceReader::new(mid_bytes))).unwrap();
+        let mid_et = pack_mid.read_edge_table_flat().unwrap();
+        assert_eq!(mid_et.min_middle_chunk_raw_len(), 16);
+        assert!(!mid_et.head(cid_mid).is_empty());
+        assert!(!mid_et.tail(cid_mid).is_empty());
+
+        let rows_mid = vec![PayloadRefRow::Chunks(vec![
+            (0, cid_a),
+            (0, cid_mid),
+            (0, cid_b),
+        ])];
+        for &ci in &[false, true] {
+            assert!(
+                !pack_short_circuits_all(&pack_mid, tiny_needle, ci).unwrap(),
+                "16 B middle chunk must prevent false short-circuit (ci={ci})"
+            );
+            let bm = search_pack_rows(&pack_mid, &rows_mid, 0, tiny_needle, ci).unwrap();
+            assert_eq!(bm.iter_ones().collect::<Vec<_>>(), vec![0]);
+        }
+    }
+
+    #[test]
+    fn parallel_multi_rows_disjoint_filter_matches_sequential_and_respects_cancel() {
+        let mut pb = ChunkPackBuilder::new(
+            [0xE8u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+
+        let long_needle =
+            b"LONG_PARITY_NEEDLE_ALPHA_0123456789_BRAVO_0123456789_CHARLIE_0123456789_DELTA_END";
+        assert!(long_needle.len() > MAX_EDGE_NEEDLE_LEN);
+
+        let mut hit_l = b"pad_left_".repeat(30);
+        hit_l.extend_from_slice(&long_needle[..40]);
+        let mut hit_r = long_needle[40..].to_vec();
+        hit_r.extend_from_slice(&b"_pad_right".repeat(30));
+
+        let miss_l = b"unrelated_chunk_left_padding_without_target_trigrams_".repeat(6);
+        let miss_r = b"unrelated_chunk_right_padding_without_target_trigrams_".repeat(6);
+
+        let cid_hit_l = pb.intern_chunk(&hit_l).unwrap();
+        let cid_hit_r = pb.intern_chunk(&hit_r).unwrap();
+        let cid_miss_l = pb.intern_chunk(&miss_l).unwrap();
+        let cid_miss_r = pb.intern_chunk(&miss_r).unwrap();
+        pb.mark_boundary_chunks(&[cid_hit_l, cid_hit_r]);
+        pb.mark_boundary_chunks(&[cid_miss_l, cid_miss_r]);
+
+        // Add enough filler chunks so PB02 has rich entries and bloom doesn't saturate.
+        for i in 0..80u32 {
+            let filler = format!("filler_chunk_{i:04}_{}", "xy_noise_".repeat(30));
+            let c0 = pb.intern_chunk(filler.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[c0, cid_miss_r]);
+        }
+
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+
+        // Build 4 slices x 4,500 rows = 18,000 multi-chunk rows (>= MULTI_MB_PARALLEL_MIN_ROWS).
+        let rows_per_slice = 4_500usize;
+        let mut mb_refs = Vec::with_capacity(4);
+        let mut mb_chunk_rows = Vec::with_capacity(4);
+        let mut expected_hits: Vec<Vec<usize>> = vec![Vec::new(); 4];
+        for (s, hits) in expected_hits.iter_mut().enumerate() {
+            let mut rows = Vec::with_capacity(rows_per_slice);
+            for r in 0..rows_per_slice {
+                if (s * rows_per_slice + r) % 751 == 17 {
+                    rows.push(PayloadRefRow::Chunks(vec![(0, cid_hit_l), (0, cid_hit_r)]));
+                    hits.push(r);
+                } else {
+                    rows.push(PayloadRefRow::Chunks(vec![
+                        (0, cid_miss_l),
+                        (0, cid_miss_r),
+                    ]));
+                }
+            }
+            let mut enc = Vec::new();
+            crate::payload::encode_payload_refs(&rows, &mut enc).unwrap();
+            let flat = Arc::new(
+                crate::payload::decode_payload_refs_flat(&enc, rows.len(), usize::MAX).unwrap(),
+            );
+            mb_refs.push(flat);
+            mb_chunk_rows.push(Arc::new((0..rows_per_slice).collect::<Vec<usize>>()));
+        }
+
+        for &ci in &[false, true] {
+            let bms_seq = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                &pack,
+                &mb_refs,
+                &mb_chunk_rows,
+                0,
+                long_needle,
+                ci,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+            let bms_par = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                &pack,
+                &mb_refs,
+                &mb_chunk_rows,
+                0,
+                long_needle,
+                ci,
+                4,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(bms_seq.len(), 4);
+            assert_eq!(bms_par.len(), 4);
+            for s in 0..4usize {
+                let got_seq: Vec<usize> = bms_seq[s].iter_ones().collect();
+                let got_par: Vec<usize> = bms_par[s].iter_ones().collect();
+                assert_eq!(got_seq, expected_hits[s]);
+                assert_eq!(got_par, got_seq);
+            }
+        }
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let err = search_pack_rows_flat_multi_chunk_rows_with_threads(
+            &pack,
+            &mb_refs,
+            &mb_chunk_rows,
+            0,
+            long_needle,
+            false,
+            4,
+            None,
+            Some(&cancel),
+        )
+        .unwrap_err();
+        assert!(matches!(err, StatamError::Cancelled));
     }
 }

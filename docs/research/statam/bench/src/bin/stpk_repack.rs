@@ -288,8 +288,9 @@ fn replay_chunk<W: Write + Seek>(
     unindexed: &HashSet<u32>,
     edge_table: Option<&FlatEdgeTable>,
 ) -> DynResult<()> {
-    let is_boundary =
-        edge_table.is_some_and(|et| !et.head(cid).is_empty() || !et.tail(cid).is_empty());
+    let has_head = edge_table.is_some_and(|et| !et.head(cid).is_empty());
+    let has_tail = edge_table.is_some_and(|et| !et.tail(cid).is_empty());
+    let is_boundary = has_head || has_tail;
     let new_cid = if unindexed.contains(&fid) {
         builder.append_raw_bypass_with_edge(chunk_bytes, is_boundary)?
     } else {
@@ -301,7 +302,7 @@ fn replay_chunk<W: Write + Seek>(
         );
     }
     if is_boundary {
-        builder.mark_boundary_chunk(new_cid);
+        builder.mark_boundary_chunk_edges(new_cid, has_head, has_tail);
     }
     Ok(())
 }

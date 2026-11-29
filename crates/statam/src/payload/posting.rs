@@ -28,8 +28,13 @@ pub(crate) const PB02_TAG_FRAME_BITSET: u8 = 4;
 pub(crate) const PB02_ZSTD_LEVEL: i32 = 1;
 pub(crate) const MAX_PB02_ENTRY_COUNT: usize = 1_048_576;
 pub(crate) const BLOCK16_SHIFT: u32 = 4;
+pub(crate) const FRAME16_CAP_BYTES: usize = 16 * 1024;
 pub(crate) const FRAME64_CAP_BYTES: usize = 64 * 1024;
 pub(crate) const HIGH_DENSITY_FRAME_TRIGRAMS: usize = 4_200;
+/// Minimum matching ID count before promoting a posting ID list to a bitset.
+pub(crate) const BITSET_PROMOTE_MIN_IDS: usize = 16;
+/// Maximum unit/frame count for promoting a posting ID list to a 256 KiB bitset.
+pub(crate) const MAX_FILTER_BITSET_UNITS: u32 = 2_097_152;
 
 /// Posting-list unit granularity stored in a `.stpk` pack's `TS03` + `PB02` index.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -72,10 +77,13 @@ impl PackPostingGranularity {
     /// Returns `(granularity, max_frame_raw_bytes_cap, canonical_label)`.
     pub fn parse_mode(raw: &str) -> (Self, Option<usize>, &'static str) {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "frame16" => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
             "frame64" => (Self::Frame, Some(FRAME64_CAP_BYTES), "frame64"),
             "block16" => (Self::Block16, None, "block16"),
+            "block16_16" => (Self::Block16, Some(FRAME16_CAP_BYTES), "block16_16"),
             "hybrid" => (Self::Hybrid, None, "hybrid"),
             "chunk" => (Self::Chunk, None, "chunk"),
+            "chunk16" => (Self::Chunk, Some(FRAME16_CAP_BYTES), "chunk16"),
             _ => (Self::Frame, None, "frame"),
         }
     }
@@ -618,7 +626,7 @@ pub(crate) enum DecodedDisjointEntry {
     FrameBitset(Vec<u8>),
 }
 
-fn bitset_popcount_bytes(bits: &[u8]) -> usize {
+pub(crate) fn bitset_popcount_bytes(bits: &[u8]) -> usize {
     let (chunks, rem) = bits.as_chunks::<8>();
     let mut count = 0usize;
     for chunk in chunks {
@@ -630,6 +638,14 @@ fn bitset_popcount_bytes(bits: &[u8]) -> usize {
     count
 }
 
+pub(crate) fn ids_to_bitset(ids: &[u32], unit_count: u32) -> Vec<u8> {
+    let mut bits = vec![0u8; (unit_count as usize).div_ceil(8)];
+    for &id in ids {
+        bitset_set_bytes(&mut bits, id as usize);
+    }
+    bits
+}
+
 /// Decodes and validates a [`PostingEntryRef`] once per pack for [`DecodedDisjointEntry::contains_any`].
 pub(crate) fn decode_disjoint_entry(
     entry: PostingEntryRef<'_>,
@@ -637,18 +653,14 @@ pub(crate) fn decode_disjoint_entry(
     frame_count: u32,
     granularity: PackPostingGranularity,
 ) -> Result<DecodedDisjointEntry, StatamError> {
-    const BITSET_PROMOTE_MIN_IDS: usize = 16;
-    const MAX_BITSET_UNITS: u32 = 2_097_152;
     match entry {
         PostingEntryRef::All => Ok(DecodedDisjointEntry::All),
         PostingEntryRef::UnitDelta(slice) => {
             let ids = decode_delta_list(slice, unit_count)?;
-            if ids.len() > BITSET_PROMOTE_MIN_IDS && unit_count <= MAX_BITSET_UNITS {
-                let mut bits = vec![0u8; (unit_count as usize).div_ceil(8)];
-                for &id in &ids {
-                    bitset_set_bytes(&mut bits, id as usize);
-                }
-                Ok(DecodedDisjointEntry::UnitBitset(bits))
+            if ids.len() > BITSET_PROMOTE_MIN_IDS && unit_count <= MAX_FILTER_BITSET_UNITS {
+                Ok(DecodedDisjointEntry::UnitBitset(ids_to_bitset(
+                    &ids, unit_count,
+                )))
             } else {
                 Ok(DecodedDisjointEntry::UnitIds(ids))
             }
@@ -664,12 +676,11 @@ pub(crate) fn decode_disjoint_entry(
                 });
             }
             let ids = decode_delta_list(slice, frame_count)?;
-            if ids.len() > BITSET_PROMOTE_MIN_IDS && frame_count <= MAX_BITSET_UNITS {
-                let mut bits = vec![0u8; (frame_count as usize).div_ceil(8)];
-                for &id in &ids {
-                    bitset_set_bytes(&mut bits, id as usize);
-                }
-                Ok(DecodedDisjointEntry::FrameBitset(bits))
+            if ids.len() > BITSET_PROMOTE_MIN_IDS && frame_count <= MAX_FILTER_BITSET_UNITS {
+                Ok(DecodedDisjointEntry::FrameBitset(ids_to_bitset(
+                    &ids,
+                    frame_count,
+                )))
             } else {
                 Ok(DecodedDisjointEntry::FrameIds(ids))
             }
@@ -687,13 +698,16 @@ pub(crate) fn decode_disjoint_entry(
 }
 
 impl DecodedDisjointEntry {
-    /// Returns the number of set unit/frame IDs in this decoded entry (`usize::MAX` for `All`).
+    /// Returns the estimated number of unit hits in this decoded entry (`usize::MAX` for `All`).
     #[inline]
-    pub(crate) fn estimated_hits(&self) -> usize {
+    pub(crate) fn estimated_hits(&self, frame_scale: usize) -> usize {
+        let scale = frame_scale.max(1);
         match self {
             Self::All => usize::MAX,
-            Self::UnitIds(v) | Self::FrameIds(v) => v.len(),
-            Self::UnitBitset(b) | Self::FrameBitset(b) => bitset_popcount_bytes(b),
+            Self::UnitIds(v) => v.len(),
+            Self::UnitBitset(b) => bitset_popcount_bytes(b),
+            Self::FrameIds(v) => v.len().saturating_mul(scale),
+            Self::FrameBitset(b) => bitset_popcount_bytes(b).saturating_mul(scale),
         }
     }
 
@@ -1929,6 +1943,14 @@ mod tests {
             (PackPostingGranularity::Frame, None, "frame")
         );
         assert_eq!(
+            PackPostingGranularity::parse_mode("frame16"),
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
+        );
+        assert_eq!(
             PackPostingGranularity::parse_mode("frame64"),
             (
                 PackPostingGranularity::Frame,
@@ -1941,12 +1963,28 @@ mod tests {
             (PackPostingGranularity::Block16, None, "block16")
         );
         assert_eq!(
+            PackPostingGranularity::parse_mode("block16_16"),
+            (
+                PackPostingGranularity::Block16,
+                Some(FRAME16_CAP_BYTES),
+                "block16_16"
+            )
+        );
+        assert_eq!(
             PackPostingGranularity::parse_mode("Hybrid"),
             (PackPostingGranularity::Hybrid, None, "hybrid")
         );
         assert_eq!(
             PackPostingGranularity::parse_mode("chunk"),
             (PackPostingGranularity::Chunk, None, "chunk")
+        );
+        assert_eq!(
+            PackPostingGranularity::parse_mode("chunk16"),
+            (
+                PackPostingGranularity::Chunk,
+                Some(FRAME16_CAP_BYTES),
+                "chunk16"
+            )
         );
         assert_eq!(
             PackPostingGranularity::parse_mode("unknown-mode"),
@@ -2689,7 +2727,8 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(decoded_unit, DecodedDisjointEntry::UnitBitset(_)));
-        assert_eq!(decoded_unit.estimated_hits(), 20);
+        assert_eq!(decoded_unit.estimated_hits(1), 20);
+        assert_eq!(decoded_unit.estimated_hits(4), 20);
         assert!(decoded_unit.contains_any(&[4], &[]));
         assert!(!decoded_unit.contains_any(&[0, 2, 3], &[]));
 
@@ -2707,7 +2746,8 @@ mod tests {
             decoded_frame,
             DecodedDisjointEntry::FrameBitset(_)
         ));
-        assert_eq!(decoded_frame.estimated_hits(), 18);
+        assert_eq!(decoded_frame.estimated_hits(1), 18);
+        assert_eq!(decoded_frame.estimated_hits(2), 36);
         assert!(decoded_frame.contains_any(&[], &[6]));
         assert!(!decoded_frame.contains_any(&[], &[1, 3, 5]));
     }

@@ -28,13 +28,15 @@ use crate::parallel::{
 };
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::search::{
-    MULTI_MB_PARALLEL_MIN_ROWS, NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
+    MULTI_MB_PARALLEL_MIN_ROWS, NeedleMatcher, NeedleTrigramProbes, RetainedPackChunks,
+    extract_needle_trigram_probes, pack_short_circuits_all,
     search_pack_rows_flat_multi_chunk_rows_with_threads,
 };
 use crate::payload::{
     FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL, FlatPayloadRefs, PayloadRefRow,
     decode_payload_refs_flat, decode_payload_refs_selected,
 };
+use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES};
 use crate::writer::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 
 use super::materialize::{
@@ -3430,6 +3432,14 @@ impl L0FrameBuckets {
         Ok(())
     }
 
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Flat(buckets) => buckets.iter().all(Vec::is_empty),
+            Self::Map(buckets) => buckets.is_empty(),
+        }
+    }
+
     fn into_tasks(self, frames: &[(u64, u32, u32)]) -> (Vec<L0FrameTask>, usize) {
         let mut frame_tasks = Vec::new();
         let mut total_raw_bytes = 0usize;
@@ -3513,7 +3523,7 @@ fn scan_l0_single_frame(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn eval_l0_local_chunks_substring(
+pub(super) fn eval_l0_local_chunks_substring(
     l0: &ParsedL0Payload,
     mb_refs: &[Arc<FlatPayloadRefs>],
     active_chunk_rows: &[Arc<Vec<usize>>],
@@ -3524,11 +3534,19 @@ fn eval_l0_local_chunks_substring(
     cancel: Option<&CancelToken>,
     results: &mut [Bitmap],
 ) -> Result<(), StatamError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(StatamError::Cancelled);
+    }
     if mb_refs.len() != active_chunk_rows.len() || mb_refs.len() != results.len() {
         return Err(StatamError::Corrupt {
             reason: "L0 local substring input length mismatch",
         });
     }
+
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    let frame_ok: Vec<bool> = (0..l0.frame_count())
+        .map(|fid| l0.frame_may_match(fid as u32, &probes))
+        .collect();
 
     let candidate_rows: usize = active_chunk_rows.iter().map(|v| v.len()).sum();
     let use_flat = !l0.frames.is_empty()
@@ -3563,11 +3581,17 @@ fn eval_l0_local_chunks_substring(
             if cs.len() == 1 {
                 let cid = cs[0];
                 let fid = l0.chunks[cid as usize].frame_id;
-                buckets.push(fid, (cid, m, r))?;
+                if frame_ok[fid as usize] {
+                    buckets.push(fid, (cid, m, r))?;
+                }
             } else if cs.len() > 1 {
                 multi_chunk_rows.push((m, r));
             }
         }
+    }
+
+    if buckets.is_empty() && multi_chunk_rows.is_empty() {
+        return Ok(());
     }
 
     let (frame_tasks, total_raw_bytes) = buckets.into_tasks(&l0.frames);
@@ -4152,17 +4176,28 @@ pub(super) struct ParsedL0Payload {
     buf: Bytes,
     frames: Arc<[(u64, u32, u32)]>,
     chunks: Arc<[ChunkLoc]>,
+    frame_bloom_bytes: usize,
+    frame_blooms_off: usize,
 }
 
 impl ParsedL0Payload {
     pub(super) fn parse(buf: Bytes) -> Result<Self, StatamError> {
-        if buf.len() < 12 || buf[0..4] != L0_PAYLOAD_DIR_MAGIC {
+        if buf.len() < 16 || buf[0..4] != L0_PAYLOAD_DIR_MAGIC {
             return Err(StatamError::Corrupt {
                 reason: "invalid L0 payload directory header",
             });
         }
         let frame_count = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
         let chunk_count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
+        let frame_bloom_bytes = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+        if frame_bloom_bytes != 0
+            && (!(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&frame_bloom_bytes)
+                || !frame_bloom_bytes.is_power_of_two())
+        {
+            return Err(StatamError::Corrupt {
+                reason: "invalid L0 payload frame bloom size",
+            });
+        }
         let frames_bytes = frame_count
             .checked_mul(16)
             .ok_or(StatamError::BoundsExceeded {
@@ -4173,12 +4208,24 @@ impl ParsedL0Payload {
             .ok_or(StatamError::BoundsExceeded {
                 reason: "L0 payload chunk table overflow",
             })?;
-        let dir_bytes = 12usize
+        let blooms_bytes =
+            frame_count
+                .checked_mul(frame_bloom_bytes)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload frame bloom table overflow",
+                })?;
+        let frame_blooms_off = 16usize
             .checked_add(frames_bytes)
             .and_then(|v| v.checked_add(chunks_bytes))
             .ok_or(StatamError::BoundsExceeded {
                 reason: "L0 payload directory size overflow",
             })?;
+        let dir_bytes =
+            frame_blooms_off
+                .checked_add(blooms_bytes)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload directory size overflow",
+                })?;
         if dir_bytes > buf.len() {
             return Err(StatamError::Corrupt {
                 reason: "truncated L0 payload directory",
@@ -4186,7 +4233,7 @@ impl ParsedL0Payload {
         }
 
         let mut frames = Vec::with_capacity(frame_count);
-        let mut pos = 12usize;
+        let mut pos = 16usize;
         for _ in 0..frame_count {
             let rel_off = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap_or([0; 8]));
             let stored_len =
@@ -4238,7 +4285,41 @@ impl ParsedL0Payload {
             buf,
             frames: frames.into(),
             chunks: chunks.into(),
+            frame_bloom_bytes,
+            frame_blooms_off,
         })
+    }
+
+    #[inline]
+    pub(crate) fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn frame_bloom_bytes(&self) -> usize {
+        self.frame_bloom_bytes
+    }
+
+    /// Zero-copy per-frame trigram bloom probe for `fid` (`true` if bloom is absent or probes match).
+    #[inline]
+    pub(crate) fn frame_may_match(&self, fid: u32, probes: &NeedleTrigramProbes) -> bool {
+        if self.frame_bloom_bytes == 0 || probes.is_empty() {
+            return true;
+        }
+        let Some(rel) = (fid as usize).checked_mul(self.frame_bloom_bytes) else {
+            return true;
+        };
+        let Some(off) = self.frame_blooms_off.checked_add(rel) else {
+            return true;
+        };
+        let Some(end) = off.checked_add(self.frame_bloom_bytes) else {
+            return true;
+        };
+        let Some(slice) = self.buf.get(off..end) else {
+            return true;
+        };
+        probes.may_match_slice(slice)
     }
 
     pub(super) fn verify_all_frames(&self) -> Result<(), StatamError> {
@@ -4511,7 +4592,7 @@ mod tests {
         let mut frame_entries = Vec::with_capacity(frame_count as usize);
         let mut chunk_locs = Vec::with_capacity(frame_count as usize);
 
-        let header_len = 12 + (frame_count as usize) * 16 + (frame_count as usize) * 12;
+        let header_len = 16 + (frame_count as usize) * 16 + (frame_count as usize) * 12;
         let mut rel_off = header_len as u64;
         for fid in 0..frame_count {
             let mut framed = Vec::new();
@@ -4531,6 +4612,7 @@ mod tests {
         l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
         l0_buf.extend_from_slice(&frame_count.to_le_bytes());
         l0_buf.extend_from_slice(&frame_count.to_le_bytes());
+        l0_buf.extend_from_slice(&0u32.to_le_bytes());
         for (off, stored_len, raw_len) in frame_entries {
             l0_buf.extend_from_slice(&off.to_le_bytes());
             l0_buf.extend_from_slice(&stored_len.to_le_bytes());
