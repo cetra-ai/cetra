@@ -1445,6 +1445,26 @@ export interface paths {
         patch: operations["patch_org_model_price"];
         trace?: never;
     };
+    "/api/v1/orgs/{org}/offers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the plans the org can buy
+         * @description On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.
+         */
+        get: operations["get_org_offers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/orgs/{org}/projects": {
         parameters: {
             query?: never;
@@ -4343,6 +4363,22 @@ export interface components {
              */
             version: number;
         };
+        /** @description An add-on on sale. */
+        AddOnOffer: {
+            /** @description Omitted when `can_buy` is false. */
+            checkout_url?: string;
+            features: components["schemas"]["Feature"][];
+            id: string;
+            name: string;
+            /** @description The plan ids it can be added to. */
+            plans: string[];
+            points: string[];
+            /**
+             * Format: int64
+             * @description USD cents a month, tax excluded.
+             */
+            price_cents: number;
+        };
         /** @description `POST /api/v1/orgs/{org}/sso/domains`. */
         AddOrgSsoDomain: {
             /** @description The email domain, e.g. `acme.com`. Punycode for internationalized names. */
@@ -5596,6 +5632,18 @@ export interface components {
             /** @description Any JSON value. */
             input: unknown;
         };
+        /** @description One comparison cell. */
+        ComparisonCell: {
+            plan: string;
+            text: string;
+        };
+        /** @description One row of the plan comparison. */
+        ComparisonRow: {
+            /** @description One cell per plan, in the order of `plans`. */
+            cells: components["schemas"]["ComparisonCell"][];
+            key: string;
+            label: string;
+        };
         /**
          * @description Whether the connection's last test reached the provider.
          * @enum {string}
@@ -6122,6 +6170,39 @@ export interface components {
             secret: string;
             /** @description The stored token, without the secret. */
             token: components["schemas"]["ScimToken"];
+        };
+        /** @description One usage price tier. */
+        CreditTier: {
+            /**
+             * Format: double
+             * @description US cents per 1,000 units.
+             */
+            cents_per_1000: number;
+            /**
+             * Format: int64
+             * @description The month's total units this tier ends at. Omitted: no end.
+             */
+            up_to?: number;
+        };
+        /** @description The text of one credit tier. */
+        CreditTierRow: {
+            /** @description "$0.04 per 1,000". */
+            price: string;
+            /** @description "Up to 10M". */
+            range: string;
+        };
+        /** @description The usage credits on sale. */
+        CreditsOffer: {
+            /** @description The amount picker on cetra-control. Omitted when `can_buy` is false. */
+            buy_url?: string;
+            /** Format: int64 */
+            max_dollars: number;
+            /** Format: int64 */
+            min_dollars: number;
+            /** @description cetra-control's texts of `tiers`, one per tier. */
+            rows: components["schemas"]["CreditTierRow"][];
+            /** @description The usage price's tiers above the included units, in order; the last has no `up_to`. */
+            tiers: components["schemas"]["CreditTier"][];
         };
         /** @description A dashboard with its definition. */
         Dashboard: {
@@ -8847,6 +8928,32 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * @description A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:
+         *     not `ingest_burst` nor `audit_retention_days` (the cards do not show them).
+         */
+        OfferLimits: {
+            /** Format: int64 */
+            data_access_days?: number;
+            /** Format: int64 */
+            ingest_spans_per_sec?: number;
+            /** Format: int64 */
+            max_active_issue_sources?: number;
+            /** Format: int64 */
+            max_active_online_rules?: number;
+            /** Format: int64 */
+            max_alert_rules?: number;
+            /** Format: int64 */
+            max_annotation_queues?: number;
+            /** Format: int64 */
+            max_projects?: number;
+            /** Format: int64 */
+            max_seats?: number;
+            /** Format: int64 */
+            units_cap?: number;
+            /** Format: int64 */
+            units_included?: number;
+        };
         /** @description An online rule. Spec 09 § Evaluation & alerts. */
         OnlineRule: {
             /** @description Period of the budget. Present exactly when `budget_usd` is. */
@@ -9133,6 +9240,22 @@ export interface components {
              */
             units: number;
         };
+        /** @description `GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page. */
+        OrgOffers: {
+            add_ons: components["schemas"]["AddOnOffer"][];
+            /** @description The org's billing page on cetra-control: card, invoices, credit balance. */
+            billing_url: string;
+            /** @description Whether the caller may buy (an org owner). The checkout links are omitted otherwise. */
+            can_buy: boolean;
+            /** @description cetra-control's comparison rows, one cell per plan in `plans` order. */
+            comparison: components["schemas"]["ComparisonRow"][];
+            /** @description Omitted while cetra-control sells no credits. */
+            credits?: components["schemas"]["CreditsOffer"];
+            /** @description Free first, then the plans on sale, in display order. */
+            plans: components["schemas"]["PlanOffer"][];
+            /** @description The plan cetra-control marks Recommended. Omitted for none. */
+            recommended_plan?: string;
+        };
         /** @description One page of results. `next_cursor` is null when there is no next page. */
         OrgPage: {
             /** @description Items in this page. */
@@ -9392,6 +9515,25 @@ export interface components {
          * @enum {string}
          */
         PersonalTokenScope: "read" | "write";
+        /** @description A plan on sale, or Free. */
+        PlanOffer: {
+            /** @description Omitted for Free and when `can_buy` is false. */
+            checkout_url?: string;
+            /** @description The cell features the plan grants; names the cell does not know are dropped. */
+            features: components["schemas"]["Feature"][];
+            id: string;
+            limits: components["schemas"]["OfferLimits"];
+            name: string;
+            /** @description False for Free. */
+            paid: boolean;
+            /** @description cetra-control's feature lines. */
+            points: string[];
+            /**
+             * Format: int64
+             * @description USD cents a month, tax excluded; 0 for Free.
+             */
+            price_cents: number;
+        };
         /**
          * @description Where the org's plan comes from.
          * @enum {string}
@@ -18214,6 +18356,74 @@ export interface operations {
             };
             /** @description Too many requests. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_org_offers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Org UUID or slug. */
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plans the org can buy. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgOffers"];
+                };
+            };
+            /** @description No credentials, or the credentials are invalid. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The credentials do not allow this operation, or the organization's plan does not include it (code plan_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server is busy or a dependency is unavailable. Retry later. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

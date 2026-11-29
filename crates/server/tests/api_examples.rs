@@ -40,7 +40,7 @@ use cetra_server::api::datasets::{
 };
 use cetra_server::api::deletions::{Deletion, DeletionPreview};
 use cetra_server::api::device::DeviceRequest;
-use cetra_server::api::entitlements::OrgEntitlements;
+use cetra_server::api::entitlements::{OrgEntitlements, OrgOffers};
 use cetra_server::api::eval_jobs::{EvalJob, RunEvaluatorRequest};
 use cetra_server::api::evaluators::{
     CreateEvaluatorRequest, Evaluator, EvaluatorStatsResponse, EvaluatorTemplateList,
@@ -815,6 +815,7 @@ fn generated_files_roundtrip() {
             | "get_admin_settings"
             | "get_admin_license" => {}
             "get_device_request" => roundtrip::<DeviceRequest>(&example.file),
+            "get_org_offers" => roundtrip::<OrgOffers>(&example.file),
             "get_org_sso" => roundtrip::<OrgSso>(&example.file),
             "get_org_scim" => roundtrip::<ScimSettings>(&example.file),
             "create_org_scim_token" => roundtrip::<CreatedScimToken>(&example.file),

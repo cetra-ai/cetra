@@ -494,6 +494,7 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
     ));
     let limits = Limits::new(&config.demo);
     let (analytics, analytics_worker) = crate::analytics::Analytics::new(&config);
+    let offers = crate::entitlements::offers::Offers::new(&config);
     let state = AppState::new(AppInner {
         config,
         meta,
@@ -524,6 +525,7 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
         eval_runner,
         connections: crate::eval::connection::ConnectionCache::default(),
         entitlements,
+        offers,
         ingest_rate: crate::entitlements::rate::IngestRate::default(),
         trace_loads: crate::eval::trace_load::TraceLoads::default(),
         definitions: crate::eval::definitions::DefinitionCache::default(),
