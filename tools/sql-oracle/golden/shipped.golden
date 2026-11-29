@@ -1,0 +1,490 @@
+== ui-example-1
+OK
+columns [(Field name="day" type=TimestampNs { utc: true } nullable=true), (Field name="model" type=Utf8 nullable=true), (Field name="cost" type=F64 nullable=true)]
+(Sort keys=[(SortKey expr=(Column index=0 name="day" data_type=TimestampNs { utc: true }) descending=false nulls_first=false), (SortKey expr=(Column index=2 name="cost" data_type=F64) descending=true nulls_first=true)])
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=TimestampNs { utc: true }), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=F64)] schema=[(Field name="day" type=TimestampNs { utc: true } nullable=true), (Field name="model" type=Utf8 nullable=true), (Field name="cost" type=F64 nullable=true)])
+    (Aggregate group_by=[<"date_trunc('day', start_time)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="day")), (Column index=0 name="start_time" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>, <"model", (Column index=1 name="model" data_type=Utf8)>] aggs=[(AggExpr func=(Sum 0=(Column index=2 name="cost_total" data_type=F64)) filter=none output_name="__agg_0")] schema=[(Field name="date_trunc('day', start_time)" type=TimestampNs { utc: true } nullable=true), (Field name="model" type=Utf8 nullable=true), (Field name="__agg_0" type=F64 nullable=true)])
+      (Project exprs=[(Column index=0 name="start_time" data_type=TimestampNs { utc: true }), (Column index=1 name="model" data_type=Utf8), (Column index=2 name="cost_total" data_type=F64)] schema=[(Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="model" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([6, 21, 33]) filters=[(Binary left=(Column index=5 name="span_kind" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool), (Unary op=IsNotNull expr=(Column index=21 name="model" data_type=Utf8) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="model" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+== ui-example-2
+OK
+columns [(Field name="model" type=Utf8 nullable=true), (Field name="p50_ms" type=F64 nullable=true), (Field name="p95_ms" type=F64 nullable=true), (Field name="p99_ms" type=F64 nullable=true), (Field name="calls" type=I64 nullable=false)]
+(Sort keys=[(SortKey expr=(Column index=4 name="calls" data_type=I64) descending=true nulls_first=true)])
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=F64), (Column index=2 name="__cetra_agg_1" data_type=F64), (Column index=3 name="__cetra_agg_2" data_type=F64), (Column index=4 name="__cetra_agg_3" data_type=I64)] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="p50_ms" type=F64 nullable=true), (Field name="p95_ms" type=F64 nullable=true), (Field name="p99_ms" type=F64 nullable=true), (Field name="calls" type=I64 nullable=false)])
+    (Aggregate group_by=[<"model", (Column index=1 name="model" data_type=Utf8)>] aggs=[(AggExpr func=(ApproxPercentileCont expr=(Column index=0 name="duration_ms" data_type=F64) quantile=0.5#3fe0000000000000) filter=none output_name="__agg_0"), (AggExpr func=(ApproxPercentileCont expr=(Column index=0 name="duration_ms" data_type=F64) quantile=0.95#3fee666666666666) filter=none output_name="__agg_1"), (AggExpr func=(ApproxPercentileCont expr=(Column index=0 name="duration_ms" data_type=F64) quantile=0.99#3fefae147ae147ae) filter=none output_name="__agg_2"), (AggExpr func=(CountStar) filter=none output_name="__agg_3")] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="__agg_0" type=F64 nullable=true), (Field name="__agg_1" type=F64 nullable=true), (Field name="__agg_2" type=F64 nullable=true), (Field name="__agg_3" type=I64 nullable=false)])
+      (Project exprs=[(Binary left=(Cast expr=(Column index=0 name="duration_ns" data_type=I64) target=F64 mode=Strict) op=Div right=(Literal 0=(F64 0=1000000.0#412e848000000000)) data_type=F64), (Column index=1 name="model" data_type=Utf8)] schema=[(Field name="duration_ms" type=F64 nullable=false), (Field name="model" type=Utf8 nullable=true)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([8, 21]) filters=[(Binary left=(Column index=5 name="span_kind" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool), (Unary op=IsNotNull expr=(Column index=21 name="model" data_type=Utf8) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="duration_ns" type=I64 nullable=false), (Field name="model" type=Utf8 nullable=true)])
+== ui-example-3
+OK
+columns [(Field name="trace_id" type=Utf8 nullable=false), (Field name="tool_calls" type=I64 nullable=false)]
+(TopK keys=[(SortKey expr=(Column index=1 name="tool_calls" data_type=I64) descending=true nulls_first=true)] limit=50 offset=0)
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="tool_calls" type=I64 nullable=false)])
+    (Aggregate group_by=[<"trace_id", (Column index=0 name="trace_id" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="__agg_0" type=I64 nullable=false)])
+      (Project exprs=[(Call func=Encode args=[(Column index=0 name="trace_id" data_type=FixedBytes16), (Literal 0=(Utf8 0="hex"))] data_type=Utf8)] schema=[(Field name="trace_id" type=Utf8 nullable=false)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([1]) filters=[(Binary left=(Column index=5 name="span_kind" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="tool")) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="trace_id" type=FixedBytes16 nullable=false)])
+== ui-example-4
+OK
+columns [(Field name="release" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="avg_score" type=F64 nullable=true), (Field name="scores" type=I64 nullable=false)]
+(Sort keys=[(SortKey expr=(Column index=0 name="release" data_type=Utf8) descending=false nulls_first=false), (SortKey expr=(Column index=1 name="name" data_type=Utf8) descending=false nulls_first=false)])
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=F64), (Column index=3 name="__cetra_agg_1" data_type=I64)] schema=[(Field name="release" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="avg_score" type=F64 nullable=true), (Field name="scores" type=I64 nullable=false)])
+    (Aggregate group_by=[<"release", (Column index=4 name="release" data_type=Utf8)>, <"name", (Column index=1 name="name" data_type=Utf8)>] aggs=[(AggExpr func=(Avg 0=(Column index=2 name="value_num" data_type=F64)) filter=none output_name="__agg_0"), (AggExpr func=(CountStar) filter=none output_name="__agg_1")] schema=[(Field name="release" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="__agg_0" type=F64 nullable=true), (Field name="__agg_1" type=I64 nullable=false)])
+      (Join kind=Inner left_keys=[(Column index=0 name="trace_id" data_type=Utf8)] right_keys=[(Column index=0 name="trace_id" data_type=Utf8)] null_equals_null=false residual=none schema=[(Field name="trace_id" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true), (Field name="trace_id" type=Utf8 nullable=false), (Field name="release" type=Utf8 nullable=true)])
+        (Project exprs=[(Call func=Encode args=[(Column index=0 name="trace_id" data_type=FixedBytes16), (Literal 0=(Utf8 0="hex"))] data_type=Utf8), (Column index=1 name="name" data_type=Utf8), (Column index=2 name="value_num" data_type=F64)] schema=[(Field name="trace_id" type=Utf8 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true)])
+          (Filter predicate=(Binary left=(Binary left=(Column index=3 name="source" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm_judge")) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=2 name="value_num" data_type=F64) data_type=Bool) data_type=Bool))
+            (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([3, 7, 9, 12]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="trace_id" type=FixedBytes16 nullable=true), (Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true), (Field name="source" type=Utf8 nullable=false)])
+        (Project exprs=[(Call func=Encode args=[(Column index=0 name="trace_id" data_type=FixedBytes16), (Literal 0=(Utf8 0="hex"))] data_type=Utf8), (Column index=1 name="release" data_type=Utf8)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="release" type=Utf8 nullable=true)])
+          (Scan table="traces" kind=Traces full_schema=#290f4b73e84c1a2b/30 projection=some([1, 11]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="trace_id" type=FixedBytes16 nullable=false), (Field name="release" type=Utf8 nullable=true)])
+== ui-example-5
+OK
+columns [(Field name="user_id" type=Utf8 nullable=true), (Field name="traces" type=I64 nullable=false), (Field name="cost" type=F64 nullable=true)]
+(TopK keys=[(SortKey expr=(Column index=2 name="cost" data_type=F64) descending=true nulls_first=true)] limit=50 offset=0)
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=I64), (Column index=2 name="__cetra_agg_1" data_type=F64)] schema=[(Field name="user_id" type=Utf8 nullable=true), (Field name="traces" type=I64 nullable=false), (Field name="cost" type=F64 nullable=true)])
+    (Aggregate group_by=[<"user_id", (Column index=0 name="user_id" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Sum 0=(Column index=1 name="cost_total" data_type=F64)) filter=none output_name="__agg_1")] schema=[(Field name="user_id" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=F64 nullable=true)])
+      (Project exprs=[(Column index=0 name="user_id" data_type=Utf8), (Column index=1 name="cost_total" data_type=F64)] schema=[(Field name="user_id" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+        (Filter predicate=(Unary op=IsNotNull expr=(Column index=0 name="user_id" data_type=Utf8) data_type=Bool))
+          (Scan table="traces" kind=Traces full_schema=#290f4b73e84c1a2b/30 projection=some([9, 25]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="user_id" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+== docs-sql-1
+OK
+columns [(Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8), (Column index=1 name="value_num" data_type=F64)] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8), (Column index=1 name="value_num" data_type=F64)] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true)])
+    (Filter predicate=(Binary left=(Column index=2 name="queue_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="<QUEUE_ID>")) data_type=Bool))
+      (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([7, 9, 17]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false), (Field name="value_num" type=F64 nullable=true), (Field name="queue_id" type=Utf8 nullable=true)])
+== docs-score-filter-1
+view traces
+OK
+expr (Binary left=(Column index=29 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #f12554c5300f5c05/29 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["correct"]
+view spans
+OK
+expr (Binary left=(Column index=56 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #2dd558132570786b/56 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["correct"]
+view sessions
+OK
+expr (Binary left=(Column index=11 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #5cceb9f48d15eaf5/11 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["correct"]
+view scores
+ERR invalid 1:1 "score functions are not available on the scores view"
+== docs-score-filter-2
+view traces
+OK
+expr (Binary left=(Column index=30 name="__score_0_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="friendly")) data_type=Bool)
+schema #f12554c5300f5c05/29 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["tone"]
+view spans
+OK
+expr (Binary left=(Column index=57 name="__score_0_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="friendly")) data_type=Bool)
+schema #2dd558132570786b/56 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["tone"]
+view sessions
+OK
+expr (Binary left=(Column index=12 name="__score_0_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="friendly")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["tone"]
+view scores
+ERR invalid 1:1 "score functions are not available on the scores view"
+== docs-score-filter-3
+view traces
+OK
+expr (Unary op=IsTrue expr=(Column index=31 name="__score_0_present" data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view spans
+OK
+expr (Unary op=IsTrue expr=(Column index=58 name="__score_0_present" data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view sessions
+OK
+expr (Unary op=IsTrue expr=(Column index=13 name="__score_0_present" data_type=Bool) data_type=Bool)
+schema #5cceb9f48d15eaf5/11 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view scores
+ERR invalid 1:1 "score functions are not available on the scores view"
+== docs-sql-3
+OK
+columns [(Field name="trace_id" type=Utf8 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="span_count" type=I64 nullable=false), (Field name="llm_count" type=I64 nullable=false), (Field name="error_count" type=I64 nullable=false)]
+(TopK keys=[(SortKey expr=(Column index=2 name="start_time" data_type=TimestampNs { utc: true }) descending=true nulls_first=true)] limit=5 offset=0)
+  (Project exprs=[(Column index=0 name="trace_id" data_type=Utf8), (Column index=2 name="name" data_type=Utf8), (Column index=1 name="start_time" data_type=TimestampNs { utc: true }), (Column index=3 name="span_count" data_type=I64), (Column index=5 name="llm_count" data_type=I64), (Column index=4 name="error_count" data_type=I64)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="span_count" type=I64 nullable=false), (Field name="llm_count" type=I64 nullable=false), (Field name="error_count" type=I64 nullable=false)])
+    (Project exprs=[(Call func=Encode args=[(Column index=0 name="trace_id" data_type=FixedBytes16), (Literal 0=(Utf8 0="hex"))] data_type=Utf8), (Column index=1 name="start_time" data_type=TimestampNs { utc: true }), (Column index=2 name="name" data_type=Utf8), (Column index=3 name="span_count" data_type=I64), (Column index=4 name="error_count" data_type=I64), (Column index=5 name="llm_count" data_type=I64)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="span_count" type=I64 nullable=false), (Field name="error_count" type=I64 nullable=false), (Field name="llm_count" type=I64 nullable=false)])
+      (Scan table="traces" kind=Traces full_schema=#290f4b73e84c1a2b/30 projection=some([1, 2, 4, 16, 17, 18]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="trace_id" type=FixedBytes16 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="span_count" type=I64 nullable=false), (Field name="error_count" type=I64 nullable=false), (Field name="llm_count" type=I64 nullable=false)])
+== docs-sql-10
+OK
+columns [(Field name="trace_id" type=Utf8 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="cost_total" type=F64 nullable=true)]
+(Sort keys=[(SortKey expr=(Column index=2 name="cost_total" data_type=F64) descending=true nulls_first=true)])
+  (Project exprs=[(Column index=0 name="trace_id" data_type=Utf8), (Column index=1 name="name" data_type=Utf8), (Column index=2 name="cost_total" data_type=F64)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="cost_total" type=F64 nullable=true)])
+    (Project exprs=[(Call func=Encode args=[(Column index=0 name="trace_id" data_type=FixedBytes16), (Literal 0=(Utf8 0="hex"))] data_type=Utf8), (Column index=1 name="name" data_type=Utf8), (Column index=3 name="cost_total" data_type=F64)] schema=[(Field name="trace_id" type=Utf8 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="cost_total" type=F64 nullable=true)])
+      (Filter predicate=(Binary left=(Binary left=(Column index=2 name="user_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool) op=And right=(Binary left=(Column index=3 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool) data_type=Bool))
+        (Scan table="traces" kind=Traces full_schema=#290f4b73e84c1a2b/30 projection=some([1, 4, 9, 25]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="trace_id" type=FixedBytes16 nullable=false), (Field name="name" type=Utf8 nullable=false), (Field name="user_id" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+== docs-filter-13
+view traces
+ERR invalid 1:22 "unknown column `model`"
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) op=And right=(Like expr=(Column index=21 name="model" data_type=Utf8) pattern=(Literal 0=(Utf8 0="gpt-5%")) escape=some('\\') case_insensitive=false negated=false) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `status`"
+view scores
+ERR invalid 1:1 "unknown column `status`"
+== docs-filter-14
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=26 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.1#3fb999999999999a)) data_type=Bool) op=And right=(Binary left=(Column index=13 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=33 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.1#3fb999999999999a)) data_type=Bool) op=And right=(Binary left=(Column index=16 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Binary left=(Column index=8 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.1#3fb999999999999a)) data_type=Bool) op=And right=(Binary left=(Column index=10 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `cost_total`"
+== docs-filter-15
+view traces
+OK
+expr (Binary left=(Binary left=(MapIndex map=(Column index=14 name="metadata" data_type=MapUtf8) key=(Literal 0=(Utf8 0="customer"))) op=Eq right=(Literal 0=(Utf8 0="acme")) data_type=Bool) op=And right=(Binary left=(Cast expr=(Column index=3 name="duration_ns" data_type=I64) target=F64 mode=Strict) op=Gt right=(Literal 0=(F64 0=5000000000.0#41f2a05f20000000)) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(MapIndex map=(Column index=17 name="metadata" data_type=MapUtf8) key=(Literal 0=(Utf8 0="customer"))) op=Eq right=(Literal 0=(Utf8 0="acme")) data_type=Bool) op=And right=(Binary left=(Cast expr=(Column index=7 name="duration_ns" data_type=I64) target=F64 mode=Strict) op=Gt right=(Literal 0=(F64 0=5000000000.0#41f2a05f20000000)) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `metadata`"
+view scores
+ERR invalid 1:35 "unknown column `duration_ns`"
+== docs-filter-16
+view traces
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=0 nanos=3600000000000))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=5 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=0 nanos=3600000000000))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=0 nanos=3600000000000))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `start_time`"
+== docs-filter-17
+view traces
+OK
+expr (Binary left=(Column index=29 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #f12554c5300f5c05/29 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view spans
+OK
+expr (Binary left=(Column index=56 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #2dd558132570786b/56 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view sessions
+OK
+expr (Binary left=(Column index=11 name="__score_0_num" data_type=F64) op=GtEq right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool)
+schema #5cceb9f48d15eaf5/11 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true)
+references_environment false
+scores ["hallucination"]
+view scores
+ERR invalid 1:1 "score functions are not available on the scores view"
+== docs-filter-18
+view traces
+ERR invalid 1:1 "unknown column `input`"
+view spans
+OK
+expr (Like expr=(Column index=37 name="input" data_type=Utf8) pattern=(Literal 0=(Utf8 0="%refund%")) escape=some('\\') case_insensitive=true negated=false)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `input`"
+view scores
+ERR invalid 1:1 "unknown column `input`"
+== docs-filter-19
+view traces
+ERR invalid 1:1 "unknown column `span_kind`"
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=4 name="span_kind" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="tool")) data_type=Bool) op=And right=(Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `span_kind`"
+view scores
+ERR invalid 1:1 "unknown column `span_kind`"
+== docs-filter-20
+view traces
+OK
+expr (Binary left=(InList expr=(Column index=11 name="environment" data_type=Utf8) list=[(Literal 0=(Utf8 0="production")), (Literal 0=(Utf8 0="staging"))] negated=false redacted=false) op=And right=(Binary left=(Column index=12 name="release" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="1.4.2")) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment true
+scores []
+view spans
+OK
+expr (Binary left=(InList expr=(Column index=14 name="environment" data_type=Utf8) list=[(Literal 0=(Utf8 0="production")), (Literal 0=(Utf8 0="staging"))] negated=false redacted=false) op=And right=(Binary left=(Column index=15 name="release" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="1.4.2")) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment true
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `environment`"
+view scores
+ERR invalid 1:1 "unknown column `environment`"
+== docs-filter-21
+view traces
+OK
+expr (Unary op=IsNull expr=(Column index=10 name="user_id" data_type=Utf8) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNull expr=(Column index=13 name="user_id" data_type=Utf8) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Unary op=IsNull expr=(Column index=9 name="user_id" data_type=Utf8) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Unary op=IsNull expr=(Column index=5 name="user_id" data_type=Utf8) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== docs-filter-22
+view traces
+OK
+expr (Between expr=(Column index=4 name="duration_ms" data_type=F64) low=(Literal 0=(F64 0=1000.0#408f400000000000)) high=(Literal 0=(F64 0=5000.0#40b3880000000000)) negated=false)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Between expr=(Column index=8 name="duration_ms" data_type=F64) low=(Literal 0=(F64 0=1000.0#408f400000000000)) high=(Literal 0=(F64 0=5000.0#40b3880000000000)) negated=false)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Between expr=(Column index=4 name="duration_ms" data_type=F64) low=(Literal 0=(F64 0=1000.0#408f400000000000)) high=(Literal 0=(F64 0=5000.0#40b3880000000000)) negated=false)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `duration_ms`"
+== docs-filter-23
+view traces
+OK
+expr (Call func=ArrayHas args=[(Column index=27 name="models" data_type=List(Utf8)), (Literal 0=(Utf8 0="gpt-5"))] data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:11 "unknown column `models`"
+view sessions
+ERR invalid 1:11 "unknown column `models`"
+view scores
+ERR invalid 1:11 "unknown column `models`"
+== docs-filter-24
+view traces
+OK
+expr (Binary left=(Unary op=IsTrue expr=(Column index=31 name="__score_0_present" data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=33 name="__score_1_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="negative")) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true) (Field name="__score_1_num" type=F64 nullable=true) (Field name="__score_1_str" type=Utf8 nullable=true) (Field name="__score_1_present" type=Bool nullable=true)
+references_environment false
+scores ["user_feedback", "sentiment"]
+view spans
+OK
+expr (Binary left=(Unary op=IsTrue expr=(Column index=58 name="__score_0_present" data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=60 name="__score_1_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="negative")) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true) (Field name="__score_1_num" type=F64 nullable=true) (Field name="__score_1_str" type=Utf8 nullable=true) (Field name="__score_1_present" type=Bool nullable=true)
+references_environment false
+scores ["user_feedback", "sentiment"]
+view sessions
+OK
+expr (Binary left=(Unary op=IsTrue expr=(Column index=13 name="__score_0_present" data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=15 name="__score_1_str" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="negative")) data_type=Bool) data_type=Bool)
+schema #5cceb9f48d15eaf5/11 (Field name="__score_0_num" type=F64 nullable=true) (Field name="__score_0_str" type=Utf8 nullable=true) (Field name="__score_0_present" type=Bool nullable=true) (Field name="__score_1_num" type=F64 nullable=true) (Field name="__score_1_str" type=Utf8 nullable=true) (Field name="__score_1_present" type=Bool nullable=true)
+references_environment false
+scores ["user_feedback", "sentiment"]
+view scores
+ERR invalid 1:1 "score functions are not available on the scores view"
+== docs-filter-25
+view traces
+ERR invalid 1:1 "unknown column `trace_count`"
+view spans
+ERR invalid 1:1 "unknown column `trace_count`"
+view sessions
+OK
+expr (Binary left=(Binary left=(Column index=5 name="trace_count" data_type=I64) op=Gt right=(Literal 0=(I64 0=10)) data_type=Bool) op=And right=(Binary left=(Column index=8 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=1.0#3ff0000000000000)) data_type=Bool) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `trace_count`"
+== fixture-1
+view traces
+OK
+expr (Binary left=(Column index=5 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="support-agent")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=3 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="support-agent")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+OK
+expr (Binary left=(Column index=6 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="support-agent")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== fixture-2
+view traces
+OK
+expr (Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `status`"
+view scores
+ERR invalid 1:1 "unknown column `status`"
+== fixture-3
+view traces
+OK
+expr (Binary left=(Column index=18 name="error_count" data_type=I64) op=Gt right=(Literal 0=(I64 0=0)) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:1 "unknown column `error_count`"
+view sessions
+OK
+expr (Binary left=(Column index=6 name="error_count" data_type=I64) op=Gt right=(Literal 0=(I64 0=0)) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `error_count`"
+== fixture-4
+view traces
+OK
+expr (Binary left=(Column index=11 name="environment" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="production")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment true
+scores []
+view spans
+OK
+expr (Binary left=(Column index=14 name="environment" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="production")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment true
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `environment`"
+view scores
+ERR invalid 1:1 "unknown column `environment`"
+== fixture-6
+view traces
+OK
+expr (Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="ok")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="ok")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `status`"
+view scores
+ERR invalid 1:1 "unknown column `status`"
+== fixture-8
+OK
+columns [(Field name="span_kind" type=Utf8 nullable=false), (Field name="spans" type=I64 nullable=false), (Field name="first_start" type=TimestampNs { utc: true } nullable=true)]
+(Sort keys=[(SortKey expr=(Column index=0 name="span_kind" data_type=Utf8) descending=false nulls_first=false)])
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=I64), (Column index=2 name="__cetra_agg_1" data_type=TimestampNs { utc: true })] schema=[(Field name="span_kind" type=Utf8 nullable=false), (Field name="spans" type=I64 nullable=false), (Field name="first_start" type=TimestampNs { utc: true } nullable=true)])
+    (Aggregate group_by=[<"span_kind", (Column index=0 name="span_kind" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Min 0=(Column index=1 name="start_time" data_type=TimestampNs { utc: true })) filter=none output_name="__agg_1")] schema=[(Field name="span_kind" type=Utf8 nullable=false), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=TimestampNs { utc: true } nullable=true)])
+      (Project exprs=[(Column index=0 name="span_kind" data_type=Utf8), (Column index=1 name="start_time" data_type=TimestampNs { utc: true })] schema=[(Field name="span_kind" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([5, 6]) filters=[(Binary left=(Column index=14 name="environment" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="span_kind" type=Utf8 nullable=false), (Field name="start_time" type=TimestampNs { utc: true } nullable=false)])
+== fixture-10
+OK
+columns [(Field name="name" type=Utf8 nullable=false), (Field name="errors" type=I64 nullable=false)]
+(TopK keys=[(SortKey expr=(Column index=1 name="errors" data_type=I64) descending=true nulls_first=true)] limit=5 offset=0)
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="errors" type=I64 nullable=false)])
+    (Aggregate group_by=[<"name", (Column index=0 name="name" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="__agg_0" type=I64 nullable=false)])
+      (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+        (Filter predicate=(Binary left=(Column index=1 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool))
+          (Scan table="traces" kind=Traces full_schema=#290f4b73e84c1a2b/30 projection=some([4, 7]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false), (Field name="status" type=Utf8 nullable=false)])
+== fixture-11
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=5 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="checkout")) data_type=Bool) op=And right=(Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=3 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="checkout")) data_type=Bool) op=And right=(Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+ERR invalid 1:23 "unknown column `status`"
+== fixture-22
+OK
+columns [(Field name="model" type=Utf8 nullable=true), (Field name="day" type=TimestampNs { utc: true } nullable=true), (Field name="cost" type=F64 nullable=true)]
+(Sort keys=[(SortKey expr=(Column index=1 name="day" data_type=TimestampNs { utc: true }) descending=false nulls_first=false), (SortKey expr=(Column index=2 name="cost" data_type=F64) descending=true nulls_first=true)])
+  (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=F64)] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="day" type=TimestampNs { utc: true } nullable=true), (Field name="cost" type=F64 nullable=true)])
+    (Aggregate group_by=[<"model", (Column index=1 name="model" data_type=Utf8)>, <"date_trunc('day', start_time)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="day")), (Column index=0 name="start_time" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(Sum 0=(Column index=2 name="cost_total" data_type=F64)) filter=none output_name="__agg_0")] schema=[(Field name="model" type=Utf8 nullable=true), (Field name="date_trunc('day', start_time)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=F64 nullable=true)])
+      (Project exprs=[(Column index=0 name="start_time" data_type=TimestampNs { utc: true }), (Column index=1 name="model" data_type=Utf8), (Column index=2 name="cost_total" data_type=F64)] schema=[(Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="model" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([6, 21, 33]) filters=[(Binary left=(Column index=5 name="span_kind" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="llm")) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="start_time" type=TimestampNs { utc: true } nullable=false), (Field name="model" type=Utf8 nullable=true), (Field name="cost_total" type=F64 nullable=true)])

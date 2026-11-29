@@ -1,0 +1,33 @@
+{"id":"ui-example-1","kind":"sql","text":"SELECT date_trunc('day', start_time) AS day, model, sum(cost_total) AS cost\nFROM spans\nWHERE span_kind = 'llm' AND model IS NOT NULL\nGROUP BY day, model\nORDER BY day, cost DESC","params":{},"note":"web/src/lib/sql/examples.ts"}
+{"id":"ui-example-2","kind":"sql","text":"SELECT model,\n  approx_percentile_cont(duration_ms, 0.5) AS p50_ms,\n  approx_percentile_cont(duration_ms, 0.95) AS p95_ms,\n  approx_percentile_cont(duration_ms, 0.99) AS p99_ms,\n  count(*) AS calls\nFROM spans\nWHERE span_kind = 'llm' AND model IS NOT NULL\nGROUP BY model\nORDER BY calls DESC","params":{},"note":"web/src/lib/sql/examples.ts"}
+{"id":"ui-example-3","kind":"sql","text":"SELECT trace_id, count(*) AS tool_calls\nFROM spans\nWHERE span_kind = 'tool'\nGROUP BY trace_id\nORDER BY tool_calls DESC\nLIMIT 50","params":{},"note":"web/src/lib/sql/examples.ts"}
+{"id":"ui-example-4","kind":"sql","text":"SELECT t.release, s.name, avg(s.value_num) AS avg_score, count(*) AS scores\nFROM scores s\nJOIN traces t ON s.trace_id = t.trace_id\nWHERE s.source = 'llm_judge' AND s.value_num IS NOT NULL\nGROUP BY t.release, s.name\nORDER BY t.release, s.name","params":{},"note":"web/src/lib/sql/examples.ts"}
+{"id":"ui-example-5","kind":"sql","text":"SELECT user_id, count(*) AS traces, sum(cost_total) AS cost\nFROM traces\nWHERE user_id IS NOT NULL\nGROUP BY user_id\nORDER BY cost DESC\nLIMIT 50","params":{},"note":"web/src/lib/sql/examples.ts"}
+{"id":"docs-sql-1","kind":"sql","text":"SELECT name, value_num FROM scores WHERE queue_id = '<QUEUE_ID>'","params":{},"note":"website/src/content/docs/docs/evaluation/annotation-queues.mdx"}
+{"id":"docs-score-filter-1","kind":"filter","text":"score('correct') >= 0.5","note":"website/src/content/docs/docs/evaluation/scores.mdx"}
+{"id":"docs-score-filter-2","kind":"filter","text":"score_label('tone') = 'friendly'","note":"website/src/content/docs/docs/evaluation/scores.mdx"}
+{"id":"docs-score-filter-3","kind":"filter","text":"has_score('hallucination')","note":"website/src/content/docs/docs/evaluation/scores.mdx"}
+{"id":"docs-sql-3","kind":"sql","text":"SELECT trace_id, name, start_time, span_count, llm_count, error_count FROM traces ORDER BY start_time DESC LIMIT 5","params":{},"note":"website/src/content/docs/docs/get-started/coding-agent.mdx (cli)"}
+{"id":"docs-sql-10","kind":"sql","text":"SELECT trace_id, name, cost_total\nFROM traces\nWHERE user_id = {user:String} AND cost_total > {min_cost:Float}\nORDER BY cost_total DESC","params":{"user":"llm","min_cost":0.5},"note":"website/src/content/docs/docs/tracing/sql-console.mdx"}
+{"id":"docs-filter-13","kind":"filter","text":"status = 'error' AND model LIKE 'gpt-5%'","note":"reference/filter-language.md"}
+{"id":"docs-filter-14","kind":"filter","text":"cost_total > 0.10 AND tags @> ['beta']","note":"reference/filter-language.md"}
+{"id":"docs-filter-15","kind":"filter","text":"metadata['customer'] = 'acme' AND duration_ns > 5e9","note":"reference/filter-language.md"}
+{"id":"docs-filter-16","kind":"filter","text":"start_time > now() - INTERVAL '1 hour'","note":"reference/filter-language.md"}
+{"id":"docs-filter-17","kind":"filter","text":"score('hallucination') >= 0.5","note":"reference/filter-language.md"}
+{"id":"docs-filter-18","kind":"filter","text":"input ILIKE '%refund%'","note":"reference/filter-language.md"}
+{"id":"docs-filter-19","kind":"filter","text":"span_kind = 'tool' AND status = 'error'","note":"reference/filter-language.md"}
+{"id":"docs-filter-20","kind":"filter","text":"environment IN ('production', 'staging') AND release = '1.4.2'","note":"reference/filter-language.md"}
+{"id":"docs-filter-21","kind":"filter","text":"user_id IS NULL","note":"reference/filter-language.md"}
+{"id":"docs-filter-22","kind":"filter","text":"duration_ms BETWEEN 1000 AND 5000","note":"reference/filter-language.md"}
+{"id":"docs-filter-23","kind":"filter","text":"array_has(models, 'gpt-5')","note":"reference/filter-language.md"}
+{"id":"docs-filter-24","kind":"filter","text":"has_score('user_feedback') AND score_label('sentiment') = 'negative'","note":"reference/filter-language.md"}
+{"id":"docs-filter-25","kind":"filter","text":"trace_count > 10 AND cost_total > 1","note":"reference/filter-language.md"}
+{"id":"fixture-1","kind":"filter","text":"name = 'support-agent'","note":"fixtures/api/requests/annotation-queue-matching.json"}
+{"id":"fixture-2","kind":"filter","text":"status = 'error'","note":"fixtures/api/requests/assistant-turn.json"}
+{"id":"fixture-3","kind":"filter","text":"error_count > 0","note":"fixtures/api/requests/dashboard-query-series.json"}
+{"id":"fixture-4","kind":"filter","text":"environment = 'production'","note":"fixtures/api/requests/issue-source-create-topic.json"}
+{"id":"fixture-6","kind":"filter","text":"status = 'ok'","note":"fixtures/api/requests/online-rule-create.json"}
+{"id":"fixture-8","kind":"sql","text":"SELECT span_kind, count(*) AS spans, min(start_time) AS first_start FROM spans WHERE environment = {env:String} GROUP BY span_kind ORDER BY span_kind","params":{"env":"llm"},"note":"fixtures/api/requests/sql-query.json"}
+{"id":"fixture-10","kind":"sql","text":"SELECT name, count(*) AS errors FROM traces WHERE status = 'error' GROUP BY name ORDER BY errors DESC LIMIT 5","params":{},"note":"fixtures/api/responses/assistant-conversations/01900000-0000-7000-8000-000000001a01.json"}
+{"id":"fixture-11","kind":"filter","text":"name = 'checkout' AND status = 'error'","note":"fixtures/api/responses/assistant-conversations/01900000-0000-7000-8000-000000001a01.json"}
+{"id":"fixture-22","kind":"sql","text":"SELECT model, date_trunc('day', start_time) AS day, sum(cost_total) AS cost FROM spans WHERE span_kind = 'llm' GROUP BY model, day ORDER BY day, cost DESC","params":{},"note":"fixtures/api/static/saved-view.json"}
