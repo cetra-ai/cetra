@@ -219,6 +219,40 @@ pub const MAX_BLOOM_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_PACK_FRAMES: usize = 4_194_304;
 /// Maximum chunks in a `.stpk` pack.
 pub const MAX_PACK_CHUNKS: usize = 16_777_216;
+/// Maximum length in bytes of a single chunk head or tail edge stored in a pack `EdgeTable`.
+pub const PACK_EDGE_LEN: usize = 63;
+/// Maximum raw bytes per chunk entry in an `EdgeTable`: `head_len (1) + head (63) + tail_len (1) + tail (63) = 128`.
+pub const MAX_EDGE_ENTRY_RAW_BYTES: usize = 2 + 2 * PACK_EDGE_LEN;
+
+/// Maximum number of back-to-back `PF` frames a valid `EdgeTable` for `chunk_count` chunks can occupy.
+///
+/// Each frame carries up to `MAX_BLOCK_RAW_BYTES` (64 MiB) raw bytes and flushes before adding an
+/// entry (`<= MAX_EDGE_ENTRY_RAW_BYTES = 128 B`) that would exceed `MAX_BLOCK_RAW_BYTES`, so every
+/// non-final frame carries at least `MAX_BLOCK_RAW_BYTES - MAX_EDGE_ENTRY_RAW_BYTES + 1` raw bytes.
+/// Uses saturating arithmetic so unbounded inputs cannot overflow.
+pub const fn max_edge_table_frames(chunk_count: usize) -> usize {
+    if chunk_count == 0 {
+        return 0;
+    }
+    let max_raw = chunk_count.saturating_mul(MAX_EDGE_ENTRY_RAW_BYTES);
+    let min_full_frame_raw = MAX_BLOCK_RAW_BYTES - MAX_EDGE_ENTRY_RAW_BYTES + 1;
+    max_raw.div_ceil(min_full_frame_raw)
+}
+
+/// Maximum valid stored byte length of a multi-frame `EdgeTable` for `chunk_count` chunks.
+///
+/// With worst-case incompressible `Codec::None` fallback, stored bytes per frame never exceed
+/// `raw_len + PACK_FRAME_HEADER_LEN`. At `chunk_count == MAX_PACK_CHUNKS` (`16_777_216`),
+/// `max_frames == 33` and `max_stored == 2_147_484_176 <= u32::MAX`.
+pub const fn max_edge_table_stored_bytes(chunk_count: usize) -> usize {
+    if chunk_count == 0 {
+        return 0;
+    }
+    let max_raw = chunk_count.saturating_mul(MAX_EDGE_ENTRY_RAW_BYTES);
+    let max_frames = max_edge_table_frames(chunk_count);
+    max_raw.saturating_add(max_frames.saturating_mul(PACK_FRAME_HEADER_LEN))
+}
+
 /// Maximum pack references in a single `.statam` file.
 pub const MAX_PACK_REFS: usize = 65_535;
 
@@ -1137,6 +1171,11 @@ impl PackPostscript {
                 reason: "non-zero edge_table_off when edge_table_len is 0",
             });
         }
+        if chunk_count == 0 && edge_table_len != 0 {
+            return Err(StatamError::Corrupt {
+                reason: "non-zero edge_table_len when chunk_count is 0",
+            });
+        }
         if dict_len == 0 && dict_off != 0 {
             return Err(StatamError::Corrupt {
                 reason: "non-zero dict_off when dict_len is 0",
@@ -1152,9 +1191,9 @@ impl PackPostscript {
                 reason: "pack trigram_len exceeds MAX_BLOOM_BYTES",
             });
         }
-        if (edge_table_len as usize) > MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN {
+        if (edge_table_len as usize) > max_edge_table_stored_bytes(chunk_count as usize) {
             return Err(StatamError::BoundsExceeded {
-                reason: "pack edge_table_len exceeds MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN",
+                reason: "pack edge_table_len exceeds maximum for chunk_count",
             });
         }
 
@@ -4104,7 +4143,11 @@ mod tests {
             Err(StatamError::BoundsExceeded { .. })
         ));
 
-        // 7. PackPostscript trigram_len > MAX_BLOOM_BYTES and edge_table_len > MAX_BLOCK_RAW_BYTES rejected.
+        // 7. PackPostscript trigram_len > MAX_BLOOM_BYTES and aligned multi-frame edge_table_len bounds.
+        assert_eq!(max_edge_table_frames(MAX_PACK_CHUNKS), 33);
+        assert_eq!(max_edge_table_stored_bytes(MAX_PACK_CHUNKS), 2_147_484_176);
+        assert!(u32::try_from(max_edge_table_stored_bytes(MAX_PACK_CHUNKS)).is_ok());
+
         let base_pps = PackPostscript {
             toc_stored_len: PACK_POSTSCRIPT_LEN as u32,
             toc_raw_len: 0,
@@ -4136,11 +4179,31 @@ mod tests {
             ),
             Err(StatamError::BoundsExceeded { .. })
         ));
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    chunk_count: 0,
+                    edge_table_len: 1,
+                    ..base_pps
+                }
+                .encode()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        let pps_100 = PackPostscript {
+            chunk_count: 100,
+            toc_raw_len: 100 * CHUNK_LOC_LEN as u32,
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32 + 100 * CHUNK_LOC_LEN as u32,
+            ..base_pps
+        };
+        let max_100 = max_edge_table_stored_bytes(100);
+        assert_eq!(max_100, 12_816);
         assert!(
             PackPostscript::decode(
                 &PackPostscript {
-                    edge_table_len: (MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN) as u32,
-                    ..base_pps
+                    edge_table_len: max_100 as u32,
+                    ..pps_100
                 }
                 .encode()
             )
@@ -4149,8 +4212,39 @@ mod tests {
         assert!(matches!(
             PackPostscript::decode(
                 &PackPostscript {
-                    edge_table_len: (MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN + 1) as u32,
-                    ..base_pps
+                    edge_table_len: (max_100 + 1) as u32,
+                    ..pps_100
+                }
+                .encode()
+            ),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        let toc_raw_1m = 1_000_000 * CHUNK_LOC_LEN as u32;
+        let pps_1m = PackPostscript {
+            chunk_count: 1_000_000,
+            toc_raw_len: toc_raw_1m,
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32 + toc_raw_1m,
+            ..base_pps
+        };
+        let max_1m = max_edge_table_stored_bytes(1_000_000);
+        assert_eq!(max_1m, 128_000_032);
+        assert!(max_1m > MAX_BLOCK_RAW_BYTES);
+        assert!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    edge_table_len: max_1m as u32,
+                    ..pps_1m
+                }
+                .encode()
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    edge_table_len: (max_1m + 1) as u32,
+                    ..pps_1m
                 }
                 .encode()
             ),

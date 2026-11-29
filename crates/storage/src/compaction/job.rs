@@ -310,7 +310,7 @@ impl Compactor {
                             kind,
                             inputs,
                             error = error.label(),
-                            source = error.read_source(),
+                            source = error.source_label(),
                             "compaction job failed"
                         );
                     }
@@ -1885,6 +1885,142 @@ pub(crate) mod tests {
         );
 
         // The day is closed: nothing more to do.
+        let again = storage.compact(now).await.unwrap();
+        assert_eq!((again.jobs, again.failed), (0, 0), "{again:?}");
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_day_close_merges_l1_packs_over_524k_chunks() {
+        use std::fmt::Write as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let compaction = CompactionConfig {
+            l0_files: 2,
+            size_ratio: 100,
+            ..quiet_compaction(2)
+        };
+        let config = config_in(dir.path(), compaction, Duration::from_secs(3_600));
+        let mut storage = Storage::open(config.clone()).await.unwrap();
+
+        let pad = "x".repeat(240);
+        let make_span = |span_idx: usize, start: i64| {
+            let mut input = String::with_capacity(1_000 * 262 + 2);
+            input.push('[');
+            for elem_idx in 0..1_000_usize {
+                if elem_idx > 0 {
+                    input.push(',');
+                }
+                let global_idx = span_idx * 1_000 + elem_idx;
+                write!(input, "\"h{global_idx:07}_{pad}_t{global_idx:07}\"").unwrap();
+            }
+            input.push(']');
+            let mut span = span_row(
+                u16::try_from(span_idx).unwrap(),
+                0,
+                start,
+                start + 1_000_000_000,
+            );
+            span.input = Some(input);
+            span
+        };
+
+        // Round 1: 2 L0 flushes (135 spans each) -> L1_a (~270k boundary chunks).
+        for batch_idx in 0..2_usize {
+            let base = at(10, i64::try_from(batch_idx).unwrap(), 0);
+            let spans: Vec<_> = (0..135_usize)
+                .map(|j| {
+                    let span_idx = batch_idx * 135 + j;
+                    make_span(span_idx, base + i64::try_from(j).unwrap() * 1_000_000)
+                })
+                .collect();
+            storage = flush_cycle(&config, storage, span_rows(&spans)).await;
+        }
+        let r1 = storage.compact(at(11, 0, 0)).await.unwrap();
+        assert_eq!((r1.jobs, r1.failed), (1, 0), "{r1:?}");
+
+        // Round 2: 2 L0 flushes (135 spans each) -> L1_b (~270k boundary chunks).
+        // `size_ratio = 100` keeps L1_a out of this L0 merge.
+        for batch_idx in 2..4_usize {
+            let base = at(10, i64::try_from(batch_idx).unwrap(), 0);
+            let spans: Vec<_> = (0..135_usize)
+                .map(|j| {
+                    let span_idx = batch_idx * 135 + j;
+                    make_span(span_idx, base + i64::try_from(j).unwrap() * 1_000_000)
+                })
+                .collect();
+            storage = flush_cycle(&config, storage, span_rows(&spans)).await;
+        }
+        let r2 = storage.compact(at(11, 30, 0)).await.unwrap();
+        assert_eq!((r2.jobs, r2.failed), (1, 0), "{r2:?}");
+
+        let l1_before = storage.catalog_files(crate::wal::Table::Spans);
+        assert_eq!(
+            l1_before.len(),
+            2,
+            "expected 2 L1 spans files before day close"
+        );
+        assert!(l1_before.iter().all(|f| f.level == 1), "{l1_before:?}");
+        let total_bytes: u64 = l1_before.iter().map(|f| f.total_bytes()).sum();
+        assert!(
+            total_bytes <= config.compaction.target_file_size.as_u64(),
+            "partition bytes {total_bytes} exceeded target_file_size {}",
+            config.compaction.target_file_size
+        );
+
+        let mut combined_chunks = 0_u64;
+        for file in &l1_before {
+            let pack = file
+                .pack
+                .as_ref()
+                .expect("L1 spans file with large JSON arrays must own a sibling .stpk pack");
+            let reader = cetra_statam::ChunkPackReader::open(Arc::new(
+                cetra_statam::FileReader::open(dir.path().join("objects").join(&pack.path))
+                    .unwrap(),
+            ))
+            .unwrap();
+            combined_chunks += u64::from(reader.postscript().chunk_count);
+        }
+        assert!(
+            combined_chunks > 524_288,
+            "combined L1 chunk count {combined_chunks} must exceed 524,288"
+        );
+
+        // Day close merges both L1 packs into one multi-frame EdgeTable pack (>524k chunks).
+        let now = midnight(day().succ_opt().unwrap()) + (2 * 3_600) * 1_000_000_000 + 1;
+        let report = storage.compact(now).await.unwrap();
+        assert_eq!((report.jobs, report.failed), (1, 0), "{report:?}");
+
+        let files_after = storage.catalog_files(crate::wal::Table::Spans);
+        assert_eq!(
+            files_after.len(),
+            1,
+            "expected 1 merged L1 spans file after day close"
+        );
+        assert_eq!(files_after[0].level, 1);
+        assert!(files_after[0].fully_merged);
+
+        let merged_pack = files_after[0]
+            .pack
+            .as_ref()
+            .expect("merged L1 spans file must own a sibling .stpk pack");
+        let merged_reader = cetra_statam::ChunkPackReader::open(Arc::new(
+            cetra_statam::FileReader::open(dir.path().join("objects").join(&merged_pack.path))
+                .unwrap(),
+        ))
+        .unwrap();
+        assert!(
+            merged_reader.postscript().chunk_count > 524_288,
+            "merged pack chunk count {} must exceed 524,288",
+            merged_reader.postscript().chunk_count
+        );
+        merged_reader.verify_full(merged_pack.id).unwrap();
+        assert!(merged_reader.postscript().edge_table_len > 0);
+        assert_eq!(
+            merged_reader.read_edge_table_flat().unwrap().len(),
+            merged_reader.postscript().chunk_count as usize
+        );
+
         let again = storage.compact(now).await.unwrap();
         assert_eq!((again.jobs, again.failed), (0, 0), "{again:?}");
         storage.shutdown().await.unwrap();
