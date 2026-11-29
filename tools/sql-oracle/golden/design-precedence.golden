@@ -1,0 +1,224 @@
+== precedence-1
+OK
+tree BinaryOp { left: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,1)..Location(1,2)) }), op: Plus, right: BinaryOp { left: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,5)..Location(1,6)) }), op: Multiply, right: Value(ValueWithSpan { value: Number("3", false), span: Span(Location(1,9)..Location(1,10)) }) } }
+== precedence-2
+OK
+tree BinaryOp { left: BinaryOp { left: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,1)..Location(1,2)) }), op: Multiply, right: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,5)..Location(1,6)) }) }, op: Plus, right: Value(ValueWithSpan { value: Number("3", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== precedence-3
+OK
+tree BinaryOp { left: BinaryOp { left: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,1)..Location(1,2)) }), op: Minus, right: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,5)..Location(1,6)) }) }, op: Minus, right: Value(ValueWithSpan { value: Number("3", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== precedence-4
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: StringConcat, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: Multiply, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-5
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: StringConcat, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-6
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Plus, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }), op: StringConcat, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) } }
+== precedence-7
+OK
+tree UnaryOp { op: Minus, expr: Cast { kind: DoubleColon, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) }), data_type: Int(None), format: None } }
+== precedence-8
+OK
+tree BinaryOp { left: UnaryOp { op: Minus, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) }) }, op: Multiply, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-9
+OK
+tree BinaryOp { left: UnaryOp { op: Minus, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) }) }, op: Plus, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-10
+OK
+tree BinaryOp { left: UnaryOp { op: Minus, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) }) }, op: StringConcat, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,7)..Location(1,8)) }) }
+== precedence-11
+OK
+tree UnaryOp { op: Not, expr: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }), op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }) } }
+== precedence-12
+OK
+tree BinaryOp { left: UnaryOp { op: Not, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, op: And, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }) }
+== precedence-13
+OK
+tree UnaryOp { op: Not, expr: IsNull(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,5)..Location(1,6)) })) }
+== precedence-14
+OK
+tree BinaryOp { left: BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, op: And, right: BinaryOp { left: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }), op: Eq, right: Identifier(Ident { value: "d", quote_style: None, span: Span(Location(1,15)..Location(1,16)) }) } }, op: Or, right: BinaryOp { left: Identifier(Ident { value: "e", quote_style: None, span: Span(Location(1,20)..Location(1,21)) }), op: Eq, right: Identifier(Ident { value: "f", quote_style: None, span: Span(Location(1,24)..Location(1,25)) }) } }
+== precedence-15
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Or, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }), op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,12)..Location(1,13)) }) } }
+== precedence-16
+OK
+tree Like { negated: false, any: false, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), pattern: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,8)..Location(1,9)) }), op: Eq, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,12)..Location(1,13)) }) }, escape_char: None }
+== precedence-17
+OK
+tree Like { negated: false, any: false, expr: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, pattern: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,12)..Location(1,13)) }), escape_char: None }
+== precedence-18
+OK
+tree ILike { negated: false, any: false, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), pattern: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }), op: StringConcat, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,14)..Location(1,15)) }) }, escape_char: None }
+== precedence-19
+OK
+tree BinaryOp { left: Like { negated: true, any: false, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), pattern: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,12)..Location(1,13)) }), escape_char: None }, op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,18)..Location(1,19)) }) }
+== precedence-20
+OK
+tree BinaryOp { left: Between { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), negated: false, low: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }), high: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,17)..Location(1,18)) }) }, op: And, right: Identifier(Ident { value: "d", quote_style: None, span: Span(Location(1,23)..Location(1,24)) }) }
+== precedence-21
+OK
+tree Between { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), negated: false, low: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }), op: Gt, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,15)..Location(1,16)) }) }, high: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,21)..Location(1,22)) }) }
+== precedence-22
+OK
+tree Between { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), negated: false, low: BinaryOp { left: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,11)..Location(1,12)) }), op: Plus, right: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,15)..Location(1,16)) }) }, high: BinaryOp { left: Value(ValueWithSpan { value: Number("3", false), span: Span(Location(1,21)..Location(1,22)) }), op: Multiply, right: Value(ValueWithSpan { value: Number("4", false), span: Span(Location(1,25)..Location(1,26)) }) } }
+== precedence-23
+OK
+tree Between { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), negated: true, low: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,15)..Location(1,16)) }), high: Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,21)..Location(1,22)) }) }
+== precedence-24
+OK
+tree BinaryOp { left: In { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), target: List([Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,7)..Location(1,8)) }), Value(ValueWithSpan { value: Number("2", false), span: Span(Location(1,10)..Location(1,11)) })]), negated: false, global: false }, op: Eq, right: Value(ValueWithSpan { value: Boolean(true), span: Span(Location(1,15)..Location(1,19)) }) }
+== precedence-25
+OK
+tree BinaryOp { left: In { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), target: List([Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,11)..Location(1,12)) })]), negated: true, global: false }, op: And, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,18)..Location(1,19)) }) }
+== precedence-26
+OK
+tree BinaryOp { left: IsNull(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) })), op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,13)..Location(1,14)) }) }
+== precedence-27
+OK
+tree IsNull(BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) })
+== precedence-28
+OK
+tree IsNotDistinctFrom(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,24)..Location(1,25)) }), op: Eq, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,28)..Location(1,29)) }) })
+== precedence-29
+OK
+tree BinaryOp { left: IsDistinctFrom(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,20)..Location(1,21)) })), op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,26)..Location(1,27)) }) }
+== precedence-30
+OK
+tree IsNotNull(Identifier(Ident { value: "x", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }))
+== precedence-31
+OK
+tree BinaryOp { left: IsNotNull(Identifier(Ident { value: "x", quote_style: None, span: Span(Location(1,1)..Location(1,2)) })), op: And, right: Identifier(Ident { value: "y", quote_style: None, span: Span(Location(1,16)..Location(1,17)) }) }
+== precedence-32
+OK
+tree CompoundFieldAccess { root: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), access_chain: [Subscript(Index { index: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,3)..Location(1,4)) }), op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,7)..Location(1,8)) }) } })] }
+== precedence-33
+ERR invalid 1:5 "Expected: :, found: ="
+== precedence-34
+ERR invalid 1:10 "No infix parser for token LBracket"
+== precedence-35
+OK
+tree CompoundFieldAccess { root: Identifier(Ident { value: "m", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), access_chain: [Subscript(Index { index: Value(ValueWithSpan { value: SingleQuotedString("k"), span: Span(Location(1,3)..Location(1,6)) }) }), Subscript(Index { index: Value(ValueWithSpan { value: SingleQuotedString("j"), span: Span(Location(1,8)..Location(1,11)) }) })] }
+== precedence-36
+OK
+tree BinaryOp { left: CompoundFieldAccess { root: Identifier(Ident { value: "m", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), access_chain: [Subscript(Index { index: Value(ValueWithSpan { value: SingleQuotedString("k"), span: Span(Location(1,3)..Location(1,6)) }) })] }, op: Eq, right: Value(ValueWithSpan { value: SingleQuotedString("v"), span: Span(Location(1,10)..Location(1,13)) }) }
+== precedence-37
+OK
+tree Cast { kind: DoubleColon, expr: Cast { kind: DoubleColon, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), data_type: Int(None), format: None }, data_type: Text, format: None }
+== precedence-38
+OK
+tree BinaryOp { left: Cast { kind: DoubleColon, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), data_type: Int(None), format: None }, op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-39
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Arrow, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }), op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) } }
+== precedence-40
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Plus, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, op: Arrow, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-41
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: LongArrow, right: Value(ValueWithSpan { value: SingleQuotedString("k"), span: Span(Location(1,7)..Location(1,10)) }) }, op: Eq, right: Value(ValueWithSpan { value: SingleQuotedString("v"), span: Span(Location(1,13)..Location(1,16)) }) }
+== precedence-42
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: AtArrow, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: Eq, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-43
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: AtArrow, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,12)..Location(1,13)) }) }
+== precedence-44
+OK
+tree BinaryOp { left: JsonAccess { value: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), path: JsonPath { path: [Dot { key: "b", quoted: false }, Dot { key: "c", quoted: false }] } }, op: Eq, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== precedence-45
+ERR invalid 1:3 "unexpected text after the expression"
+== precedence-46
+ERR invalid 1:2 "unexpected text after the expression"
+== precedence-47
+OK
+tree CompoundIdentifier([Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }, Ident { value: "b", quote_style: None, span: Span(Location(1,3)..Location(1,4)) }, Ident { value: "c", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }])
+== precedence-48
+OK
+tree BinaryOp { left: CompoundIdentifier([Ident { value: "t", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }, Ident { value: "a", quote_style: None, span: Span(Location(1,3)..Location(1,4)) }]), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,7)..Location(1,8)) }) }
+== precedence-49
+OK
+tree CompoundFieldAccess { root: Function(Function { name: ObjectName([Identifier(Ident { value: "f", quote_style: None, span: Span(Location(1,1)..Location(1,2)) })]), uses_odbc_syntax: false, parameters: None, args: List(FunctionArgumentList { duplicate_treatment: None, args: [Unnamed(Expr(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,3)..Location(1,4)) })))], clauses: [] }), within_group: [], filter: None, null_treatment: None, over: None }), access_chain: [Subscript(Index { index: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,6)..Location(1,7)) }) })] }
+== precedence-50
+OK
+tree CompoundFieldAccess { root: Nested(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) })), access_chain: [Subscript(Index { index: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,5)..Location(1,6)) }) })] }
+== precedence-51
+OK
+tree BinaryOp { left: Cast { kind: Cast, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }), data_type: Int(None), format: None }, op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,18)..Location(1,19)) }) }
+== precedence-52
+OK
+tree BinaryOp { left: Case { case_token: TokenWithSpan { token: Word(Word { value: "CASE", quote_style: None, keyword: CASE }), span: Span(Location(1,1)..Location(1,5)) }, end_token: TokenWithSpan { token: Word(Word { value: "END", quote_style: None, keyword: END }), span: Span(Location(1,27)..Location(1,30)) }, operand: None, conditions: [CaseWhen { condition: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }), result: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,18)..Location(1,19)) }) }], else_result: Some(Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,25)..Location(1,26)) })) }, op: Eq, right: Identifier(Ident { value: "d", quote_style: None, span: Span(Location(1,33)..Location(1,34)) }) }
+== precedence-53
+OK
+tree BinaryOp { left: Interval(Interval { value: Value(ValueWithSpan { value: SingleQuotedString("1 day"), span: Span(Location(1,10)..Location(1,17)) }), leading_field: None, leading_precision: None, last_field: None, fractional_seconds_precision: None }), op: Plus, right: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,20)..Location(1,21)) }) }
+== precedence-54
+ERR invalid 1:16 "unexpected text after the expression"
+== precedence-55
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: BitwiseXor, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }), op: Multiply, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }) } }
+== precedence-56
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: BitwiseAnd, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }), op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }) } }
+== precedence-57
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: BitwiseOr, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, op: Eq, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }) }
+== precedence-58
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: PGBitwiseShiftLeft, right: BinaryOp { left: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }), op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) } }
+== precedence-59
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Xor, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,7)..Location(1,8)) }) }, op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,13)..Location(1,14)) }) }
+== precedence-60
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Spaceship, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,7)..Location(1,8)) }) }, op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,13)..Location(1,14)) }) }
+== precedence-61
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: PGRegexMatch, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) }, op: And, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }) }
+== precedence-62
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: PGLikeMatch, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-63
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: DuckIntegerDivide, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: Plus, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-64
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: ArrowAt, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: Eq, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,10)..Location(1,11)) }) }
+== precedence-65
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: HashArrow, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-66
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: PGStartsWith, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-67
+OK
+tree BinaryOp { left: AtTimeZone { timestamp: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), time_zone: Value(ValueWithSpan { value: SingleQuotedString("UTC"), span: Span(Location(1,16)..Location(1,21)) }) }, op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,24)..Location(1,25)) }) }
+== precedence-68
+OK
+tree BinaryOp { left: Collate { expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), collation: ObjectName([Identifier(Ident { value: "x", quote_style: None, span: Span(Location(1,11)..Location(1,12)) })]) }, op: Eq, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,15)..Location(1,16)) }) }
+== precedence-69
+OK
+tree BinaryOp { left: BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: PGOverlap, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }, op: PGOverlap, right: Identifier(Ident { value: "c", quote_style: None, span: Span(Location(1,11)..Location(1,12)) }) }
+== precedence-70
+ERR invalid 1:3 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== precedence-71
+ERR invalid 1:3 "No infix parser for token Sharp"
+== precedence-72
+OK
+tree BinaryOp { left: UnaryOp { op: Plus, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,2)..Location(1,3)) }) }, op: Multiply, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,6)..Location(1,7)) }) }
+== precedence-73
+OK
+tree UnaryOp { op: Minus, expr: UnaryOp { op: Minus, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,5)..Location(1,6)) }) } }
+== precedence-74
+OK
+tree UnaryOp { op: Not, expr: UnaryOp { op: Not, expr: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,9)..Location(1,10)) }) } }
+== precedence-75
+OK
+tree BinaryOp { left: Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }), op: Eq, right: UnaryOp { op: Minus, expr: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,7)..Location(1,8)) }) } }
+== precedence-76
+OK
+tree BinaryOp { left: IsNotTrue(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) })), op: And, right: Identifier(Ident { value: "b", quote_style: None, span: Span(Location(1,19)..Location(1,20)) }) }
+== precedence-77
+OK
+tree IsUnknown(Identifier(Ident { value: "a", quote_style: None, span: Span(Location(1,1)..Location(1,2)) }))

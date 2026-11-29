@@ -1,0 +1,45 @@
+{"id":"no-effect-1","kind":"sql","text":"VALUES ROW(1, 2)","params":{},"note":"VALUES ROW"}
+{"id":"no-effect-2","kind":"sql","text":"VALUES (1, 2)","params":{},"note":"VALUES"}
+{"id":"no-effect-3","kind":"sql","text":"SELECT name FROM spans LIMIT 5 OFFSET 2 ROWS","params":{},"note":"OFFSET ROWS"}
+{"id":"no-effect-4","kind":"sql","text":"SELECT name FROM spans OFFSET 2 ROW LIMIT 5","params":{},"note":"OFFSET ROW before LIMIT"}
+{"id":"no-effect-5","kind":"sql","text":"SELECT name FROM spans OFFSET 2 LIMIT 5","params":{},"note":"OFFSET before LIMIT"}
+{"id":"no-effect-6","kind":"sql","text":"SELECT name FROM spans LIMIT ALL","params":{},"note":"LIMIT ALL"}
+{"id":"no-effect-7","kind":"sql","text":"SELECT name FROM spans LIMIT 5, 10","params":{},"note":"LIMIT a, b"}
+{"id":"no-effect-8","kind":"sql","text":"SELECT a.name FROM spans a GLOBAL JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"GLOBAL JOIN"}
+{"id":"no-effect-9","kind":"sql","text":"SELECT now() - INTERVAL '1' SECOND(3)","params":{},"note":"SECOND(3)"}
+{"id":"no-effect-10","kind":"sql","text":"SELECT now() - INTERVAL 5 DAY","params":{},"note":"INTERVAL number"}
+{"id":"no-effect-11","kind":"sql","text":"SELECT now() - INTERVAL '5' DAY","params":{},"note":"INTERVAL string unit"}
+{"id":"no-effect-12","kind":"sql","text":"SELECT now() - INTERVAL -5 DAY","params":{},"note":"INTERVAL negative"}
+{"id":"no-effect-13","kind":"sql","text":"SELECT x FROM (SELECT 1 AS a) AS t (x INT)","params":{},"note":"typed alias column"}
+{"id":"no-effect-14","kind":"sql","text":"SELECT x FROM (SELECT 1 AS a) AS t (x)","params":{},"note":"alias column"}
+{"id":"no-effect-15","kind":"sql","text":"SELECT name FROM spans WHERE model IS UNKNOWN","params":{},"note":"IS UNKNOWN"}
+{"id":"no-effect-16","kind":"sql","text":"SELECT name FROM spans WHERE model IS NOT UNKNOWN","params":{},"note":"IS NOT UNKNOWN"}
+{"id":"no-effect-17","kind":"sql","text":"SELECT name FROM spans WHERE model NOT NULL","params":{},"note":"NOT NULL postfix"}
+{"id":"no-effect-18","kind":"sql","text":"SELECT name, model, FROM spans","params":{},"note":"trailing comma"}
+{"id":"no-effect-19","kind":"sql","text":"SELECT EXTRACT('year' FROM start_time) FROM spans","params":{},"note":"EXTRACT quoted"}
+{"id":"no-effect-20","kind":"sql","text":"SELECT EXTRACT(year, start_time) FROM spans","params":{},"note":"EXTRACT comma"}
+{"id":"no-effect-21","kind":"sql","text":"SELECT EXTRACT(\"year\" FROM start_time) FROM spans","params":{},"note":"EXTRACT double-quoted"}
+{"id":"no-effect-22","kind":"sql","text":"SELECT SUBSTR(name FROM 1 FOR 2) FROM spans","params":{},"note":"SUBSTR FROM FOR"}
+{"id":"no-effect-23","kind":"sql","text":"SELECT SUBSTRING(name, 1, 2) FROM spans","params":{},"note":"SUBSTRING commas"}
+{"id":"no-effect-24","kind":"sql","text":"SELECT TRIM(name, 'a') FROM spans","params":{},"note":"TRIM comma"}
+{"id":"no-effect-25","kind":"sql","text":"SELECT TRIM(BOTH 'a' FROM name) FROM spans","params":{},"note":"TRIM BOTH"}
+{"id":"no-effect-26","kind":"sql","text":"SELECT TRIM(LEADING FROM name) FROM spans","params":{},"note":"TRIM LEADING FROM"}
+{"id":"no-effect-27","kind":"sql","text":"SELECT 1L","params":{},"note":"1L"}
+{"id":"no-effect-28","kind":"sql","text":"SELECT 0xFF","params":{},"note":"0xFF"}
+{"id":"no-effect-29","kind":"sql","text":"SELECT X'00ff'","params":{},"note":"X''"}
+{"id":"no-effect-30","kind":"sql","text":"SELECT SAFE_CAST(name AS BIGINT) FROM spans","params":{},"note":"SAFE_CAST"}
+{"id":"no-effect-31","kind":"sql","text":"SELECT count(ALL name) FROM spans","params":{},"note":"count(ALL)"}
+{"id":"no-effect-32","kind":"sql","text":"WITH x (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"CTE without AS"}
+{"id":"no-effect-33","kind":"sql","text":"WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"CTE with AS"}
+{"id":"no-effect-34","kind":"sql","text":"SELECT count(*) FILTER (name = 'a') FROM spans","params":{},"note":"FILTER without WHERE"}
+{"id":"no-effect-35","kind":"sql","text":"SELECT count(*) FILTER (WHERE name = 'a') FROM spans","params":{},"note":"FILTER WHERE"}
+{"id":"no-effect-36","kind":"sql","text":"FROM spans SELECT name","params":{},"note":"from-first"}
+{"id":"no-effect-37","kind":"sql","text":"FROM spans","params":{},"note":"FROM alone"}
+{"id":"no-effect-38","kind":"sql","text":"SELECT FROM spans","params":{},"note":"empty projection"}
+{"id":"no-effect-39","kind":"sql","text":"SELECT name FROM spans UNION DISTINCT SELECT name FROM traces","params":{},"note":"UNION DISTINCT"}
+{"id":"no-effect-40","kind":"sql","text":"SELECT name FROM spans MINUS SELECT name FROM traces","params":{},"note":"MINUS"}
+{"id":"no-effect-41","kind":"sql","text":"SELECT /*+ hint */ name FROM spans","params":{},"note":"optimizer hint"}
+{"id":"no-effect-42","kind":"sql","text":"SELECT * FROM (VALUES (1), (2)) AS v (x)","params":{},"note":"FROM VALUES"}
+{"id":"no-effect-43","kind":"sql","text":"SELECT a.name FROM spans a, traces b ON a.trace_id = b.trace_id","params":{},"note":"FROM a, b ON"}
+{"id":"no-effect-44","kind":"sql","text":"SELECT {fn now()}","params":{},"note":"ODBC fn"}
+{"id":"no-effect-45","kind":"sql","text":"SELECT name FROM spans WHERE name = 'a' ;","params":{},"note":"trailing semicolon"}

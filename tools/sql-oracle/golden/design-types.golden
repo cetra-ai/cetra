@@ -1,0 +1,2048 @@
+== types-1
+OK
+columns [(Field name="CAST(name AS BOOLEAN)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Strict)] schema=[(Field name="CAST(name AS BOOLEAN)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-2
+OK
+columns [(Field name="name::BOOLEAN" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Strict)] schema=[(Field name="name::BOOLEAN" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-3
+OK
+columns [(Field name="TRY_CAST(name AS BOOLEAN)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Try)] schema=[(Field name="TRY_CAST(name AS BOOLEAN)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-4
+OK
+columns [(Field name="SAFE_CAST(name AS BOOLEAN)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Try)] schema=[(Field name="SAFE_CAST(name AS BOOLEAN)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-5
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-6
+OK
+columns [(Field name="BOOLEAN '2026-01-01'" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=Bool mode=Strict)] schema=[(Field name="BOOLEAN '2026-01-01'" type=Bool nullable=true)])
+  (EmptyRow schema=[])
+== types-7
+OK
+columns [(Field name="CAST(name AS BOOL)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Strict)] schema=[(Field name="CAST(name AS BOOL)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-8
+OK
+columns [(Field name="name::BOOL" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Strict)] schema=[(Field name="name::BOOL" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-9
+OK
+columns [(Field name="TRY_CAST(name AS BOOL)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Try)] schema=[(Field name="TRY_CAST(name AS BOOL)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-10
+OK
+columns [(Field name="SAFE_CAST(name AS BOOL)" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Bool mode=Try)] schema=[(Field name="SAFE_CAST(name AS BOOL)" type=Bool nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-11
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Bool mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-12
+OK
+columns [(Field name="BOOL '2026-01-01'" type=Bool nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=Bool mode=Strict)] schema=[(Field name="BOOL '2026-01-01'" type=Bool nullable=true)])
+  (EmptyRow schema=[])
+== types-13
+OK
+columns [(Field name="CAST(name AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS BIGINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-14
+OK
+columns [(Field name="name::BIGINT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::BIGINT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-15
+OK
+columns [(Field name="TRY_CAST(name AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS BIGINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-16
+OK
+columns [(Field name="SAFE_CAST(name AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS BIGINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-17
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=I64 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=I64 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=I64 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-18
+OK
+columns [(Field name="BIGINT '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="BIGINT '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-19
+ERR invalid 1:13 "unsupported type `BIGINT(5)`"
+== types-20
+ERR invalid 1:8 "unsupported type `BIGINT(5)`"
+== types-21
+OK
+columns [(Field name="CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-22
+OK
+columns [(Field name="name::INT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-23
+OK
+columns [(Field name="TRY_CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-24
+OK
+columns [(Field name="SAFE_CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-25
+view traces
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT` are not allowed"
+== types-26
+OK
+columns [(Field name="INT '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-27
+ERR invalid 1:13 "unsupported type `INT(5)`"
+== types-28
+ERR invalid 1:8 "unsupported type `INT(5)`"
+== types-29
+OK
+columns [(Field name="CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-30
+OK
+columns [(Field name="name::INT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-31
+ERR invalid 1:13 "unsupported type `INT UNSIGNED`"
+== types-32
+ERR invalid 1:8 "unsupported type `INT UNSIGNED`"
+== types-33
+OK
+columns [(Field name="CAST(name AS INTEGER)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INTEGER)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-34
+OK
+columns [(Field name="name::INTEGER" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INTEGER" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-35
+OK
+columns [(Field name="TRY_CAST(name AS INTEGER)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INTEGER)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-36
+OK
+columns [(Field name="SAFE_CAST(name AS INTEGER)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INTEGER)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-37
+view traces
+ERR invalid 1:6 "casts to `INTEGER` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INTEGER` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INTEGER` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INTEGER` are not allowed"
+== types-38
+OK
+columns [(Field name="INTEGER '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INTEGER '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-39
+OK
+columns [(Field name="CAST(name AS SMALLINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS SMALLINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-40
+OK
+columns [(Field name="name::SMALLINT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::SMALLINT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-41
+OK
+columns [(Field name="TRY_CAST(name AS SMALLINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS SMALLINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-42
+OK
+columns [(Field name="SAFE_CAST(name AS SMALLINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS SMALLINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-43
+view traces
+ERR invalid 1:6 "casts to `SMALLINT` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `SMALLINT` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `SMALLINT` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `SMALLINT` are not allowed"
+== types-44
+OK
+columns [(Field name="SMALLINT '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="SMALLINT '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-45
+OK
+columns [(Field name="CAST(name AS TINYINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS TINYINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-46
+OK
+columns [(Field name="name::TINYINT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::TINYINT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-47
+OK
+columns [(Field name="TRY_CAST(name AS TINYINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS TINYINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-48
+OK
+columns [(Field name="SAFE_CAST(name AS TINYINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS TINYINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-49
+view traces
+ERR invalid 1:6 "casts to `TINYINT` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `TINYINT` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `TINYINT` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `TINYINT` are not allowed"
+== types-50
+OK
+columns [(Field name="TINYINT '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="TINYINT '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-51
+OK
+columns [(Field name="CAST(name AS INT2)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT2)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-52
+OK
+columns [(Field name="name::INT2" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT2" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-53
+OK
+columns [(Field name="TRY_CAST(name AS INT2)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT2)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-54
+OK
+columns [(Field name="SAFE_CAST(name AS INT2)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT2)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-55
+view traces
+ERR invalid 1:6 "casts to `INT2` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT2` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT2` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT2` are not allowed"
+== types-56
+OK
+columns [(Field name="INT2 '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT2 '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-57
+OK
+columns [(Field name="CAST(name AS INT4)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT4)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-58
+OK
+columns [(Field name="name::INT4" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT4" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-59
+OK
+columns [(Field name="TRY_CAST(name AS INT4)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT4)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-60
+OK
+columns [(Field name="SAFE_CAST(name AS INT4)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT4)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-61
+view traces
+ERR invalid 1:6 "casts to `INT4` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT4` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT4` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT4` are not allowed"
+== types-62
+OK
+columns [(Field name="INT4 '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT4 '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-63
+OK
+columns [(Field name="CAST(name AS INT8)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT8)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-64
+OK
+columns [(Field name="name::INT8" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT8" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-65
+OK
+columns [(Field name="TRY_CAST(name AS INT8)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT8)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-66
+OK
+columns [(Field name="SAFE_CAST(name AS INT8)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT8)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-67
+view traces
+ERR invalid 1:6 "casts to `INT8` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT8` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT8` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT8` are not allowed"
+== types-68
+OK
+columns [(Field name="INT8 '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT8 '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-69
+OK
+columns [(Field name="CAST(name AS INT64)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT64)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-70
+OK
+columns [(Field name="name::INT64" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT64" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-71
+OK
+columns [(Field name="TRY_CAST(name AS INT64)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT64)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-72
+OK
+columns [(Field name="SAFE_CAST(name AS INT64)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT64)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-73
+view traces
+ERR invalid 1:6 "casts to `INT64` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT64` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT64` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT64` are not allowed"
+== types-74
+OK
+columns [(Field name="INT64 '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT64 '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-75
+OK
+columns [(Field name="CAST(name AS DOUBLE)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS DOUBLE)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-76
+OK
+columns [(Field name="name::DOUBLE" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::DOUBLE" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-77
+OK
+columns [(Field name="TRY_CAST(name AS DOUBLE)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS DOUBLE)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-78
+OK
+columns [(Field name="SAFE_CAST(name AS DOUBLE)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS DOUBLE)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-79
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-80
+OK
+columns [(Field name="DOUBLE '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="DOUBLE '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-81
+ERR invalid 1:13 "unsupported type `DOUBLE(10,2)`"
+== types-82
+ERR invalid 1:8 "unsupported type `DOUBLE(10,2)`"
+== types-83
+OK
+columns [(Field name="CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-84
+OK
+columns [(Field name="name::DOUBLE PRECISION" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::DOUBLE PRECISION" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-85
+OK
+columns [(Field name="TRY_CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-86
+OK
+columns [(Field name="SAFE_CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS DOUBLE PRECISION)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-87
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=F64 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-88
+OK
+columns [(Field name="DOUBLE PRECISION '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="DOUBLE PRECISION '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-89
+OK
+columns [(Field name="CAST(name AS FLOAT)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS FLOAT)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-90
+OK
+columns [(Field name="name::FLOAT" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::FLOAT" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-91
+OK
+columns [(Field name="TRY_CAST(name AS FLOAT)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS FLOAT)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-92
+OK
+columns [(Field name="SAFE_CAST(name AS FLOAT)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS FLOAT)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-93
+view traces
+ERR invalid 1:6 "casts to `FLOAT` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `FLOAT` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `FLOAT` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `FLOAT` are not allowed"
+== types-94
+OK
+columns [(Field name="FLOAT '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="FLOAT '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-95
+ERR invalid 1:13 "unsupported type `FLOAT(24)`"
+== types-96
+ERR invalid 1:8 "unsupported type `FLOAT(24)`"
+== types-97
+OK
+columns [(Field name="CAST(name AS FLOAT4)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS FLOAT4)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-98
+OK
+columns [(Field name="name::FLOAT4" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::FLOAT4" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-99
+OK
+columns [(Field name="TRY_CAST(name AS FLOAT4)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS FLOAT4)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-100
+OK
+columns [(Field name="SAFE_CAST(name AS FLOAT4)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS FLOAT4)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-101
+view traces
+ERR invalid 1:6 "casts to `FLOAT4` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `FLOAT4` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `FLOAT4` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `FLOAT4` are not allowed"
+== types-102
+OK
+columns [(Field name="FLOAT4 '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="FLOAT4 '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-103
+OK
+columns [(Field name="CAST(name AS FLOAT8)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS FLOAT8)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-104
+OK
+columns [(Field name="name::FLOAT8" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::FLOAT8" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-105
+OK
+columns [(Field name="TRY_CAST(name AS FLOAT8)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS FLOAT8)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-106
+OK
+columns [(Field name="SAFE_CAST(name AS FLOAT8)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS FLOAT8)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-107
+view traces
+ERR invalid 1:6 "casts to `FLOAT8` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `FLOAT8` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `FLOAT8` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `FLOAT8` are not allowed"
+== types-108
+OK
+columns [(Field name="FLOAT8 '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="FLOAT8 '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-109
+OK
+columns [(Field name="CAST(name AS Float32)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS Float32)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-110
+OK
+columns [(Field name="name::Float32" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::Float32" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-111
+OK
+columns [(Field name="TRY_CAST(name AS Float32)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS Float32)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-112
+OK
+columns [(Field name="SAFE_CAST(name AS Float32)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS Float32)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-113
+view traces
+ERR invalid 1:6 "casts to `Float32` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `Float32` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `Float32` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `Float32` are not allowed"
+== types-114
+OK
+columns [(Field name="Float32 '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="Float32 '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-115
+OK
+columns [(Field name="CAST(name AS FLOAT64)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS FLOAT64)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-116
+OK
+columns [(Field name="name::FLOAT64" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::FLOAT64" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-117
+OK
+columns [(Field name="TRY_CAST(name AS FLOAT64)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS FLOAT64)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-118
+OK
+columns [(Field name="SAFE_CAST(name AS FLOAT64)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS FLOAT64)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-119
+view traces
+ERR invalid 1:6 "casts to `FLOAT64` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `FLOAT64` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `FLOAT64` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `FLOAT64` are not allowed"
+== types-120
+OK
+columns [(Field name="FLOAT64 '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="FLOAT64 '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-121
+OK
+columns [(Field name="CAST(name AS REAL)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="CAST(name AS REAL)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-122
+OK
+columns [(Field name="name::REAL" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Strict)] schema=[(Field name="name::REAL" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-123
+OK
+columns [(Field name="TRY_CAST(name AS REAL)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="TRY_CAST(name AS REAL)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-124
+OK
+columns [(Field name="SAFE_CAST(name AS REAL)" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=F64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS REAL)" type=F64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-125
+view traces
+ERR invalid 1:6 "casts to `REAL` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `REAL` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `REAL` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `REAL` are not allowed"
+== types-126
+OK
+columns [(Field name="REAL '2026-01-01'" type=F64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=F64 mode=Strict)] schema=[(Field name="REAL '2026-01-01'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== types-127
+OK
+columns [(Field name="CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-128
+OK
+columns [(Field name="name::DECIMAL" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="name::DECIMAL" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-129
+OK
+columns [(Field name="TRY_CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="TRY_CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-130
+OK
+columns [(Field name="SAFE_CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="SAFE_CAST(name AS DECIMAL)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-131
+view traces
+ERR invalid 1:6 "casts to `DECIMAL` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `DECIMAL` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `DECIMAL` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `DECIMAL` are not allowed"
+== types-132
+OK
+columns [(Field name="DECIMAL '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="DECIMAL '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (EmptyRow schema=[])
+== types-133
+OK
+columns [(Field name="CAST(name AS DECIMAL(10))" type=Decimal128 { precision: 10, scale: 0 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 0 } mode=Strict)] schema=[(Field name="CAST(name AS DECIMAL(10))" type=Decimal128 { precision: 10, scale: 0 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-134
+OK
+columns [(Field name="name::DECIMAL(10)" type=Decimal128 { precision: 10, scale: 0 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 0 } mode=Strict)] schema=[(Field name="name::DECIMAL(10)" type=Decimal128 { precision: 10, scale: 0 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-135
+OK
+columns [(Field name="CAST(name AS DECIMAL(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="CAST(name AS DECIMAL(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-136
+OK
+columns [(Field name="name::DECIMAL(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="name::DECIMAL(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-137
+OK
+columns [(Field name="CAST(name AS DECIMAL(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="CAST(name AS DECIMAL(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-138
+OK
+columns [(Field name="name::DECIMAL(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="name::DECIMAL(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-139
+ERR invalid 1:13 "invalid column or batch: decimal precision out of range (1..=38)"
+== types-140
+ERR invalid 1:8 "invalid column or batch: decimal precision out of range (1..=38)"
+== types-141
+OK
+columns [(Field name="CAST(name AS DECIMAL(10,-1))" type=Decimal128 { precision: 10, scale: -1 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: -1 } mode=Strict)] schema=[(Field name="CAST(name AS DECIMAL(10,-1))" type=Decimal128 { precision: 10, scale: -1 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-142
+OK
+columns [(Field name="name::DECIMAL(10,-1)" type=Decimal128 { precision: 10, scale: -1 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: -1 } mode=Strict)] schema=[(Field name="name::DECIMAL(10,-1)" type=Decimal128 { precision: 10, scale: -1 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-143
+OK
+columns [(Field name="CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-144
+OK
+columns [(Field name="name::NUMERIC" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="name::NUMERIC" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-145
+OK
+columns [(Field name="TRY_CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="TRY_CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-146
+OK
+columns [(Field name="SAFE_CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="SAFE_CAST(name AS NUMERIC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-147
+view traces
+ERR invalid 1:6 "casts to `NUMERIC` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `NUMERIC` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `NUMERIC` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `NUMERIC` are not allowed"
+== types-148
+OK
+columns [(Field name="NUMERIC '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="NUMERIC '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (EmptyRow schema=[])
+== types-149
+OK
+columns [(Field name="CAST(name AS NUMERIC(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="CAST(name AS NUMERIC(10,2))" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-150
+OK
+columns [(Field name="name::NUMERIC(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 10, scale: 2 } mode=Strict)] schema=[(Field name="name::NUMERIC(10,2)" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-151
+OK
+columns [(Field name="CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-152
+OK
+columns [(Field name="name::DEC" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="name::DEC" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-153
+OK
+columns [(Field name="TRY_CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="TRY_CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-154
+OK
+columns [(Field name="SAFE_CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 38, scale: 10 } mode=Try)] schema=[(Field name="SAFE_CAST(name AS DEC)" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-155
+view traces
+ERR invalid 1:6 "casts to `DEC` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `DEC` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `DEC` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `DEC` are not allowed"
+== types-156
+OK
+columns [(Field name="DEC '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=Decimal128 { precision: 38, scale: 10 } mode=Strict)] schema=[(Field name="DEC '2026-01-01'" type=Decimal128 { precision: 38, scale: 10 } nullable=true)])
+  (EmptyRow schema=[])
+== types-157
+OK
+columns [(Field name="CAST(name AS DEC(5))" type=Decimal128 { precision: 5, scale: 0 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 5, scale: 0 } mode=Strict)] schema=[(Field name="CAST(name AS DEC(5))" type=Decimal128 { precision: 5, scale: 0 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-158
+OK
+columns [(Field name="name::DEC(5)" type=Decimal128 { precision: 5, scale: 0 } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Decimal128 { precision: 5, scale: 0 } mode=Strict)] schema=[(Field name="name::DEC(5)" type=Decimal128 { precision: 5, scale: 0 } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-159
+OK
+columns [(Field name="CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-160
+OK
+columns [(Field name="name::VARCHAR" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-161
+OK
+columns [(Field name="TRY_CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-162
+OK
+columns [(Field name="SAFE_CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-163
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-164
+OK
+columns [(Field name="VARCHAR '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="VARCHAR '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-165
+OK
+columns [(Field name="CAST(name AS VARCHAR(10))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR(10))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-166
+OK
+columns [(Field name="name::VARCHAR(10)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR(10)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-167
+OK
+columns [(Field name="CAST(name AS VARCHAR(MAX))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR(MAX))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-168
+OK
+columns [(Field name="name::VARCHAR(MAX)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR(MAX)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-169
+OK
+columns [(Field name="CAST(name AS VARCHAR(10 CHARACTERS))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR(10 CHARACTERS))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-170
+OK
+columns [(Field name="name::VARCHAR(10 CHARACTERS)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR(10 CHARACTERS)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-171
+OK
+columns [(Field name="CAST(name AS VARCHAR(10 OCTETS))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR(10 OCTETS))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-172
+OK
+columns [(Field name="name::VARCHAR(10 OCTETS)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR(10 OCTETS)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-173
+OK
+columns [(Field name="CAST(name AS CHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-174
+OK
+columns [(Field name="name::CHAR" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHAR" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-175
+OK
+columns [(Field name="TRY_CAST(name AS CHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS CHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-176
+OK
+columns [(Field name="SAFE_CAST(name AS CHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS CHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-177
+view traces
+ERR invalid 1:6 "casts to `CHAR` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `CHAR` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `CHAR` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `CHAR` are not allowed"
+== types-178
+OK
+columns [(Field name="CHAR '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="CHAR '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-179
+OK
+columns [(Field name="CAST(name AS CHAR(3))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHAR(3))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-180
+OK
+columns [(Field name="name::CHAR(3)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHAR(3)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-181
+OK
+columns [(Field name="CAST(name AS CHARACTER)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHARACTER)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-182
+OK
+columns [(Field name="name::CHARACTER" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHARACTER" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-183
+OK
+columns [(Field name="TRY_CAST(name AS CHARACTER)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS CHARACTER)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-184
+OK
+columns [(Field name="SAFE_CAST(name AS CHARACTER)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS CHARACTER)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-185
+view traces
+ERR invalid 1:6 "casts to `CHARACTER` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `CHARACTER` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `CHARACTER` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `CHARACTER` are not allowed"
+== types-186
+OK
+columns [(Field name="CHARACTER '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="CHARACTER '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-187
+OK
+columns [(Field name="CAST(name AS CHARACTER(3))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHARACTER(3))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-188
+OK
+columns [(Field name="name::CHARACTER(3)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHARACTER(3)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-189
+OK
+columns [(Field name="CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-190
+OK
+columns [(Field name="name::CHARACTER VARYING" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHARACTER VARYING" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-191
+OK
+columns [(Field name="TRY_CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-192
+OK
+columns [(Field name="SAFE_CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS CHARACTER VARYING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-193
+view traces
+ERR invalid 1:6 "casts to `CHARACTER VARYING` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `CHARACTER VARYING` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `CHARACTER VARYING` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `CHARACTER VARYING` are not allowed"
+== types-194
+OK
+columns [(Field name="CHARACTER VARYING '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="CHARACTER VARYING '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-195
+OK
+columns [(Field name="CAST(name AS CHARACTER VARYING(10))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS CHARACTER VARYING(10))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-196
+OK
+columns [(Field name="name::CHARACTER VARYING(10)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::CHARACTER VARYING(10)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-197
+OK
+columns [(Field name="CAST(name AS STRING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS STRING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-198
+OK
+columns [(Field name="name::STRING" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::STRING" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-199
+OK
+columns [(Field name="TRY_CAST(name AS STRING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS STRING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-200
+OK
+columns [(Field name="SAFE_CAST(name AS STRING)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS STRING)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-201
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-202
+OK
+columns [(Field name="STRING '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="STRING '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-203
+OK
+columns [(Field name="CAST(name AS STRING(10))" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS STRING(10))" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-204
+OK
+columns [(Field name="name::STRING(10)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::STRING(10)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-205
+OK
+columns [(Field name="CAST(name AS TEXT)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS TEXT)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-206
+OK
+columns [(Field name="name::TEXT" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::TEXT" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-207
+OK
+columns [(Field name="TRY_CAST(name AS TEXT)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS TEXT)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-208
+OK
+columns [(Field name="SAFE_CAST(name AS TEXT)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS TEXT)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-209
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-210
+OK
+columns [(Field name="TEXT '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="TEXT '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-211
+OK
+columns [(Field name="CAST(name AS BYTEA)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS BYTEA)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-212
+OK
+columns [(Field name="name::BYTEA" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::BYTEA" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-213
+OK
+columns [(Field name="TRY_CAST(name AS BYTEA)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="TRY_CAST(name AS BYTEA)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-214
+OK
+columns [(Field name="SAFE_CAST(name AS BYTEA)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="SAFE_CAST(name AS BYTEA)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-215
+view traces
+ERR invalid 1:6 "casts to `BYTEA` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `BYTEA` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `BYTEA` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `BYTEA` are not allowed"
+== types-216
+OK
+columns [(Field name="BYTEA '2026-01-01'" type=Binary nullable=true)]
+(Project exprs=[(Literal 0=(Binary 0=x323032362d30312d3031))] schema=[(Field name="BYTEA '2026-01-01'" type=Binary nullable=true)])
+  (EmptyRow schema=[])
+== types-217
+OK
+columns [(Field name="CAST(name AS BINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS BINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-218
+OK
+columns [(Field name="name::BINARY" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::BINARY" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-219
+OK
+columns [(Field name="TRY_CAST(name AS BINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="TRY_CAST(name AS BINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-220
+OK
+columns [(Field name="SAFE_CAST(name AS BINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="SAFE_CAST(name AS BINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-221
+view traces
+ERR invalid 1:6 "casts to `BINARY` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `BINARY` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `BINARY` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `BINARY` are not allowed"
+== types-222
+OK
+columns [(Field name="BINARY '2026-01-01'" type=Binary nullable=true)]
+(Project exprs=[(Literal 0=(Binary 0=x323032362d30312d3031))] schema=[(Field name="BINARY '2026-01-01'" type=Binary nullable=true)])
+  (EmptyRow schema=[])
+== types-223
+OK
+columns [(Field name="CAST(name AS BINARY(4))" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS BINARY(4))" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-224
+OK
+columns [(Field name="name::BINARY(4)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::BINARY(4)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-225
+OK
+columns [(Field name="CAST(name AS VARBINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS VARBINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-226
+OK
+columns [(Field name="name::VARBINARY" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::VARBINARY" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-227
+OK
+columns [(Field name="TRY_CAST(name AS VARBINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="TRY_CAST(name AS VARBINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-228
+OK
+columns [(Field name="SAFE_CAST(name AS VARBINARY)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="SAFE_CAST(name AS VARBINARY)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-229
+view traces
+ERR invalid 1:6 "casts to `VARBINARY` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `VARBINARY` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `VARBINARY` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `VARBINARY` are not allowed"
+== types-230
+OK
+columns [(Field name="VARBINARY '2026-01-01'" type=Binary nullable=true)]
+(Project exprs=[(Literal 0=(Binary 0=x323032362d30312d3031))] schema=[(Field name="VARBINARY '2026-01-01'" type=Binary nullable=true)])
+  (EmptyRow schema=[])
+== types-231
+OK
+columns [(Field name="CAST(name AS VARBINARY(4))" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS VARBINARY(4))" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-232
+OK
+columns [(Field name="name::VARBINARY(4)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::VARBINARY(4)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-233
+OK
+columns [(Field name="CAST(name AS BLOB)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS BLOB)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-234
+OK
+columns [(Field name="name::BLOB" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::BLOB" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-235
+OK
+columns [(Field name="TRY_CAST(name AS BLOB)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="TRY_CAST(name AS BLOB)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-236
+OK
+columns [(Field name="SAFE_CAST(name AS BLOB)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Try)] schema=[(Field name="SAFE_CAST(name AS BLOB)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-237
+view traces
+ERR invalid 1:6 "casts to `BLOB` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `BLOB` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `BLOB` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `BLOB` are not allowed"
+== types-238
+OK
+columns [(Field name="BLOB '2026-01-01'" type=Binary nullable=true)]
+(Project exprs=[(Literal 0=(Binary 0=x323032362d30312d3031))] schema=[(Field name="BLOB '2026-01-01'" type=Binary nullable=true)])
+  (EmptyRow schema=[])
+== types-239
+OK
+columns [(Field name="CAST(name AS BLOB(4))" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="CAST(name AS BLOB(4))" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-240
+OK
+columns [(Field name="name::BLOB(4)" type=Binary nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Binary mode=Strict)] schema=[(Field name="name::BLOB(4)" type=Binary nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-241
+OK
+columns [(Field name="CAST(name AS DATE)" type=Date nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Date mode=Strict)] schema=[(Field name="CAST(name AS DATE)" type=Date nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-242
+OK
+columns [(Field name="name::DATE" type=Date nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Date mode=Strict)] schema=[(Field name="name::DATE" type=Date nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-243
+OK
+columns [(Field name="TRY_CAST(name AS DATE)" type=Date nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Date mode=Try)] schema=[(Field name="TRY_CAST(name AS DATE)" type=Date nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-244
+OK
+columns [(Field name="SAFE_CAST(name AS DATE)" type=Date nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Date mode=Try)] schema=[(Field name="SAFE_CAST(name AS DATE)" type=Date nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-245
+view traces
+ERR invalid 1:6 "casts to `DATE` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `DATE` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `DATE` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `DATE` are not allowed"
+== types-246
+OK
+columns [(Field name="DATE '2026-01-01'" type=Date nullable=false)]
+(Project exprs=[(Literal 0=(Date 0=20454))] schema=[(Field name="DATE '2026-01-01'" type=Date nullable=false)])
+  (EmptyRow schema=[])
+== types-247
+OK
+columns [(Field name="CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-248
+OK
+columns [(Field name="name::TIMESTAMP" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="name::TIMESTAMP" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-249
+OK
+columns [(Field name="TRY_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try)] schema=[(Field name="TRY_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-250
+OK
+columns [(Field name="SAFE_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try)] schema=[(Field name="SAFE_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-251
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-252
+OK
+columns [(Field name="TIMESTAMP '2026-01-01'" type=TimestampNs { utc: false } nullable=false)]
+(Project exprs=[(Literal 0=(TimestampNs value=1767225600000000000 utc=false))] schema=[(Field name="TIMESTAMP '2026-01-01'" type=TimestampNs { utc: false } nullable=false)])
+  (EmptyRow schema=[])
+== types-253
+OK
+columns [(Field name="CAST(name AS TIMESTAMP(9))" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP(9))" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-254
+OK
+columns [(Field name="name::TIMESTAMP(9)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="name::TIMESTAMP(9)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-255
+ERR invalid 1:13 "unsupported type `TIMESTAMP(3)`"
+== types-256
+ERR invalid 1:8 "unsupported type `TIMESTAMP(3)`"
+== types-257
+OK
+columns [(Field name="CAST(name AS TIMESTAMP(9) WITH TIME ZONE)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP(9) WITH TIME ZONE)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-258
+OK
+columns [(Field name="name::TIMESTAMP(9) WITH TIME ZONE" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="name::TIMESTAMP(9) WITH TIME ZONE" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-259
+OK
+columns [(Field name="CAST(name AS TIMESTAMP WITH TIME ZONE)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP WITH TIME ZONE)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-260
+OK
+columns [(Field name="name::TIMESTAMP WITH TIME ZONE" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="name::TIMESTAMP WITH TIME ZONE" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-261
+OK
+columns [(Field name="CAST(name AS TIMESTAMP WITHOUT TIME ZONE)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP WITHOUT TIME ZONE)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-262
+OK
+columns [(Field name="name::TIMESTAMP WITHOUT TIME ZONE" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="name::TIMESTAMP WITHOUT TIME ZONE" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-263
+OK
+columns [(Field name="CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-264
+OK
+columns [(Field name="name::TIMESTAMPTZ" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="name::TIMESTAMPTZ" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-265
+OK
+columns [(Field name="TRY_CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Try)] schema=[(Field name="TRY_CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-266
+OK
+columns [(Field name="SAFE_CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Try)] schema=[(Field name="SAFE_CAST(name AS TIMESTAMPTZ)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-267
+view traces
+ERR invalid 1:6 "casts to `TIMESTAMPTZ` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `TIMESTAMPTZ` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `TIMESTAMPTZ` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `TIMESTAMPTZ` are not allowed"
+== types-268
+OK
+columns [(Field name="TIMESTAMPTZ '2026-01-01'" type=TimestampNs { utc: true } nullable=false)]
+(Project exprs=[(Literal 0=(TimestampNs value=1767225600000000000 utc=true))] schema=[(Field name="TIMESTAMPTZ '2026-01-01'" type=TimestampNs { utc: true } nullable=false)])
+  (EmptyRow schema=[])
+== types-269
+OK
+columns [(Field name="CAST(name AS TIMESTAMPTZ(9))" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMPTZ(9))" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-270
+OK
+columns [(Field name="name::TIMESTAMPTZ(9)" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: true } mode=Strict)] schema=[(Field name="name::TIMESTAMPTZ(9)" type=TimestampNs { utc: true } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-271
+ERR invalid 1:13 "unsupported type `TIME`"
+== types-272
+ERR invalid 1:8 "unsupported type `TIME`"
+== types-273
+ERR invalid 1:17 "unsupported type `TIME`"
+== types-274
+ERR invalid 1:18 "unsupported type `TIME`"
+== types-275
+view traces
+ERR invalid 1:6 "casts to `TIME` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `TIME` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `TIME` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `TIME` are not allowed"
+== types-276
+ERR invalid 1:13 "unsupported type `TIME`"
+== types-277
+ERR invalid 1:13 "unsupported type `JSON`"
+== types-278
+ERR invalid 1:8 "unsupported type `JSON`"
+== types-279
+ERR invalid 1:17 "unsupported type `JSON`"
+== types-280
+ERR invalid 1:18 "unsupported type `JSON`"
+== types-281
+view traces
+ERR invalid 1:6 "casts to `JSON` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `JSON` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `JSON` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `JSON` are not allowed"
+== types-282
+ERR invalid 1:13 "unsupported type `JSON`"
+== types-283
+ERR invalid 1:13 "unsupported type `UUID`"
+== types-284
+ERR invalid 1:8 "unsupported type `UUID`"
+== types-285
+ERR invalid 1:17 "unsupported type `UUID`"
+== types-286
+ERR invalid 1:18 "unsupported type `UUID`"
+== types-287
+view traces
+ERR invalid 1:6 "casts to `UUID` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `UUID` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `UUID` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `UUID` are not allowed"
+== types-288
+ERR invalid 1:13 "unsupported type `UUID`"
+== types-289
+ERR invalid 1:13 "unsupported type `DATETIME`"
+== types-290
+ERR invalid 1:8 "unsupported type `DATETIME`"
+== types-291
+ERR invalid 1:17 "unsupported type `DATETIME`"
+== types-292
+ERR invalid 1:18 "unsupported type `DATETIME`"
+== types-293
+view traces
+ERR invalid 1:6 "casts to `DATETIME` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `DATETIME` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `DATETIME` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `DATETIME` are not allowed"
+== types-294
+ERR invalid 1:17 "unsupported type `DATETIME`"
+== types-295
+ERR invalid 1:13 "unsupported type `INTERVAL`"
+== types-296
+ERR invalid 1:8 "unsupported type `INTERVAL`"
+== types-297
+ERR invalid 1:17 "unsupported type `INTERVAL`"
+== types-298
+ERR invalid 1:18 "unsupported type `INTERVAL`"
+== types-299
+view traces
+ERR invalid 1:6 "casts to `INTERVAL` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INTERVAL` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INTERVAL` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INTERVAL` are not allowed"
+== types-300
+ERR invalid 1:17 "invalid interval amount"
+== types-301
+ERR invalid 1:13 "unsupported type `UNSIGNED`"
+== types-302
+ERR invalid 1:8 "unsupported type `UNSIGNED`"
+== types-303
+ERR invalid 1:17 "unsupported type `UNSIGNED`"
+== types-304
+ERR invalid 1:18 "unsupported type `UNSIGNED`"
+== types-305
+view traces
+ERR invalid 1:6 "casts to `UNSIGNED` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `UNSIGNED` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `UNSIGNED` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `UNSIGNED` are not allowed"
+== types-306
+ERR invalid 1:17 "unsupported type `UNSIGNED`"
+== types-307
+ERR invalid 1:13 "unsupported type `myType`"
+== types-308
+ERR invalid 1:8 "unsupported type `myType`"
+== types-309
+ERR invalid 1:17 "unsupported type `myType`"
+== types-310
+ERR invalid 1:18 "unsupported type `myType`"
+== types-311
+view traces
+ERR invalid 1:6 "casts to `myType` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `myType` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `myType` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `myType` are not allowed"
+== types-312
+ERR invalid 1:8 "unknown column `mytype`"
+== types-313
+OK
+columns [(Field name="CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-314
+OK
+columns [(Field name="name::INT" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="name::INT" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-315
+OK
+columns [(Field name="TRY_CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="TRY_CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-316
+OK
+columns [(Field name="SAFE_CAST(name AS INT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Try)] schema=[(Field name="SAFE_CAST(name AS INT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-317
+view traces
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view spans
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view sessions
+ERR invalid 1:6 "casts to `INT` are not allowed"
+view scores
+ERR invalid 1:6 "casts to `INT` are not allowed"
+== types-318
+OK
+columns [(Field name="INT '2026-01-01'" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Literal 0=(Utf8 0="2026-01-01")) target=I64 mode=Strict)] schema=[(Field name="INT '2026-01-01'" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== types-319
+OK
+columns [(Field name="CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-320
+OK
+columns [(Field name="name::VARCHAR" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Strict)] schema=[(Field name="name::VARCHAR" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-321
+OK
+columns [(Field name="TRY_CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="TRY_CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-322
+OK
+columns [(Field name="SAFE_CAST(name AS VARCHAR)" type=Utf8 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=Utf8 mode=Try)] schema=[(Field name="SAFE_CAST(name AS VARCHAR)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-323
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=Utf8 mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-324
+OK
+columns [(Field name="VARCHAR '2026-01-01'" type=Utf8 nullable=true)]
+(Project exprs=[(Literal 0=(Utf8 0="2026-01-01"))] schema=[(Field name="VARCHAR '2026-01-01'" type=Utf8 nullable=true)])
+  (EmptyRow schema=[])
+== types-325
+OK
+columns [(Field name="CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-326
+OK
+columns [(Field name="name::TIMESTAMP" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Strict)] schema=[(Field name="name::TIMESTAMP" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-327
+OK
+columns [(Field name="TRY_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try)] schema=[(Field name="TRY_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-328
+OK
+columns [(Field name="SAFE_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try)] schema=[(Field name="SAFE_CAST(name AS TIMESTAMP)" type=TimestampNs { utc: false } nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== types-329
+view traces
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=5 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=3 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:6 "unknown column `name`"
+view scores
+OK
+expr (Unary op=IsNotNull expr=(Cast expr=(Column index=6 name="name" data_type=Utf8) target=TimestampNs { utc: false } mode=Try) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== types-330
+OK
+columns [(Field name="TIMESTAMP '2026-01-01'" type=TimestampNs { utc: false } nullable=false)]
+(Project exprs=[(Literal 0=(TimestampNs value=1767225600000000000 utc=false))] schema=[(Field name="TIMESTAMP '2026-01-01'" type=TimestampNs { utc: false } nullable=false)])
+  (EmptyRow schema=[])
+== types-331
+ERR invalid 1:13 "unsupported type `INT[]`"
+== types-332
+ERR invalid 1:13 "unsupported type `ARRAY<INT>`"
+== types-333
+ERR invalid 1:13 "unsupported type `STRUCT<a INT>`"
+== types-334
+ERR invalid 1:13 "unsupported type `Map(VARCHAR, INT)`"
+== types-335
+ERR invalid 1:13 "unsupported type `ENUM('a')`"
+== types-336
+ERR invalid 1:13 "unsupported type `\"INT\"`"
+== types-337
+ERR invalid 1:13 "unsupported type `pg.int`"
+== types-338
+ERR invalid 1:13 "unsupported type `INT ARRAY`"
+== types-339
+ERR invalid 1:18 "typed literal value must be a single-quoted string"
+== types-340
+ERR invalid 1:13 "typed literal value must be a single-quoted string"
+== types-341
+ERR invalid 1:18 "typed literal value must be a single-quoted string"
+== types-342
+ERR invalid 1:12 "unsupported type `XML`"
+== types-343
+ERR invalid 1:13 "unsupported type `JSON`"
+== types-344
+ERR invalid 1:13 "unsupported type `UUID`"
+== types-345
+OK
+columns [(Field name="INTERVAL '1 day'" type=Interval nullable=false)]
+(Project exprs=[(Literal 0=(Interval 0=(Interval months=0 days=1 nanos=0)))] schema=[(Field name="INTERVAL '1 day'" type=Interval nullable=false)])
+  (EmptyRow schema=[])
+== types-346
+ERR invalid 1:8 "unknown column `name`"

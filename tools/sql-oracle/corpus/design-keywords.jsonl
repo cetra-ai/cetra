@@ -1,0 +1,248 @@
+{"id":"keywords-1","kind":"sql","text":"WITH t AS (SELECT 1 AS \"case\") SELECT case FROM t","params":{},"note":"case as a column name"}
+{"id":"keywords-2","kind":"sql","text":"WITH t AS (SELECT 1 AS \"case\") SELECT 1 FROM t WHERE case = 1","params":{},"note":"case in WHERE"}
+{"id":"keywords-3","kind":"sql","text":"SELECT 1 AS case","params":{},"note":"case as an alias with AS"}
+{"id":"keywords-4","kind":"sql","text":"SELECT 1 case","params":{},"note":"case as a bare alias"}
+{"id":"keywords-5","kind":"sql","text":"SELECT case.name FROM spans case","params":{},"note":"case as a bare table alias"}
+{"id":"keywords-6","kind":"sql","text":"SELECT case.name FROM spans AS case","params":{},"note":"case as a table alias with AS"}
+{"id":"keywords-7","kind":"sql","text":"SELECT case(name) FROM spans","params":{},"note":"case as a function name"}
+{"id":"keywords-8","kind":"shape","text":"case + 1","note":"case as an operand"}
+{"id":"keywords-9","kind":"shape","text":"case","note":"case alone"}
+{"id":"keywords-10","kind":"sql","text":"WITH t AS (SELECT 1 AS \"cast\") SELECT cast FROM t","params":{},"note":"cast as a column name"}
+{"id":"keywords-11","kind":"sql","text":"WITH t AS (SELECT 1 AS \"cast\") SELECT 1 FROM t WHERE cast = 1","params":{},"note":"cast in WHERE"}
+{"id":"keywords-12","kind":"sql","text":"SELECT 1 AS cast","params":{},"note":"cast as an alias with AS"}
+{"id":"keywords-13","kind":"sql","text":"SELECT 1 cast","params":{},"note":"cast as a bare alias"}
+{"id":"keywords-14","kind":"sql","text":"SELECT cast.name FROM spans cast","params":{},"note":"cast as a bare table alias"}
+{"id":"keywords-15","kind":"sql","text":"SELECT cast.name FROM spans AS cast","params":{},"note":"cast as a table alias with AS"}
+{"id":"keywords-16","kind":"sql","text":"SELECT cast(name) FROM spans","params":{},"note":"cast as a function name"}
+{"id":"keywords-17","kind":"shape","text":"cast + 1","note":"cast as an operand"}
+{"id":"keywords-18","kind":"shape","text":"cast","note":"cast alone"}
+{"id":"keywords-19","kind":"sql","text":"WITH t AS (SELECT 1 AS \"exists\") SELECT exists FROM t","params":{},"note":"exists as a column name"}
+{"id":"keywords-20","kind":"sql","text":"WITH t AS (SELECT 1 AS \"exists\") SELECT 1 FROM t WHERE exists = 1","params":{},"note":"exists in WHERE"}
+{"id":"keywords-21","kind":"sql","text":"SELECT 1 AS exists","params":{},"note":"exists as an alias with AS"}
+{"id":"keywords-22","kind":"sql","text":"SELECT 1 exists","params":{},"note":"exists as a bare alias"}
+{"id":"keywords-23","kind":"sql","text":"SELECT exists.name FROM spans exists","params":{},"note":"exists as a bare table alias"}
+{"id":"keywords-24","kind":"sql","text":"SELECT exists.name FROM spans AS exists","params":{},"note":"exists as a table alias with AS"}
+{"id":"keywords-25","kind":"sql","text":"SELECT exists(name) FROM spans","params":{},"note":"exists as a function name"}
+{"id":"keywords-26","kind":"shape","text":"exists + 1","note":"exists as an operand"}
+{"id":"keywords-27","kind":"shape","text":"exists","note":"exists alone"}
+{"id":"keywords-28","kind":"sql","text":"WITH t AS (SELECT 1 AS \"extract\") SELECT extract FROM t","params":{},"note":"extract as a column name"}
+{"id":"keywords-29","kind":"sql","text":"WITH t AS (SELECT 1 AS \"extract\") SELECT 1 FROM t WHERE extract = 1","params":{},"note":"extract in WHERE"}
+{"id":"keywords-30","kind":"sql","text":"SELECT 1 AS extract","params":{},"note":"extract as an alias with AS"}
+{"id":"keywords-31","kind":"sql","text":"SELECT 1 extract","params":{},"note":"extract as a bare alias"}
+{"id":"keywords-32","kind":"sql","text":"SELECT extract.name FROM spans extract","params":{},"note":"extract as a bare table alias"}
+{"id":"keywords-33","kind":"sql","text":"SELECT extract.name FROM spans AS extract","params":{},"note":"extract as a table alias with AS"}
+{"id":"keywords-34","kind":"sql","text":"SELECT extract(name) FROM spans","params":{},"note":"extract as a function name"}
+{"id":"keywords-35","kind":"shape","text":"extract + 1","note":"extract as an operand"}
+{"id":"keywords-36","kind":"shape","text":"extract","note":"extract alone"}
+{"id":"keywords-37","kind":"sql","text":"WITH t AS (SELECT 1 AS \"substring\") SELECT substring FROM t","params":{},"note":"substring as a column name"}
+{"id":"keywords-38","kind":"sql","text":"WITH t AS (SELECT 1 AS \"substring\") SELECT 1 FROM t WHERE substring = 1","params":{},"note":"substring in WHERE"}
+{"id":"keywords-39","kind":"sql","text":"SELECT 1 AS substring","params":{},"note":"substring as an alias with AS"}
+{"id":"keywords-40","kind":"sql","text":"SELECT 1 substring","params":{},"note":"substring as a bare alias"}
+{"id":"keywords-41","kind":"sql","text":"SELECT substring.name FROM spans substring","params":{},"note":"substring as a bare table alias"}
+{"id":"keywords-42","kind":"sql","text":"SELECT substring.name FROM spans AS substring","params":{},"note":"substring as a table alias with AS"}
+{"id":"keywords-43","kind":"sql","text":"SELECT substring(name) FROM spans","params":{},"note":"substring as a function name"}
+{"id":"keywords-44","kind":"shape","text":"substring + 1","note":"substring as an operand"}
+{"id":"keywords-45","kind":"shape","text":"substring","note":"substring alone"}
+{"id":"keywords-46","kind":"sql","text":"WITH t AS (SELECT 1 AS \"trim\") SELECT trim FROM t","params":{},"note":"trim as a column name"}
+{"id":"keywords-47","kind":"sql","text":"WITH t AS (SELECT 1 AS \"trim\") SELECT 1 FROM t WHERE trim = 1","params":{},"note":"trim in WHERE"}
+{"id":"keywords-48","kind":"sql","text":"SELECT 1 AS trim","params":{},"note":"trim as an alias with AS"}
+{"id":"keywords-49","kind":"sql","text":"SELECT 1 trim","params":{},"note":"trim as a bare alias"}
+{"id":"keywords-50","kind":"sql","text":"SELECT trim.name FROM spans trim","params":{},"note":"trim as a bare table alias"}
+{"id":"keywords-51","kind":"sql","text":"SELECT trim.name FROM spans AS trim","params":{},"note":"trim as a table alias with AS"}
+{"id":"keywords-52","kind":"sql","text":"SELECT trim(name) FROM spans","params":{},"note":"trim as a function name"}
+{"id":"keywords-53","kind":"shape","text":"trim + 1","note":"trim as an operand"}
+{"id":"keywords-54","kind":"shape","text":"trim","note":"trim alone"}
+{"id":"keywords-55","kind":"sql","text":"WITH t AS (SELECT 1 AS \"position\") SELECT position FROM t","params":{},"note":"position as a column name"}
+{"id":"keywords-56","kind":"sql","text":"WITH t AS (SELECT 1 AS \"position\") SELECT 1 FROM t WHERE position = 1","params":{},"note":"position in WHERE"}
+{"id":"keywords-57","kind":"sql","text":"SELECT 1 AS position","params":{},"note":"position as an alias with AS"}
+{"id":"keywords-58","kind":"sql","text":"SELECT 1 position","params":{},"note":"position as a bare alias"}
+{"id":"keywords-59","kind":"sql","text":"SELECT position.name FROM spans position","params":{},"note":"position as a bare table alias"}
+{"id":"keywords-60","kind":"sql","text":"SELECT position.name FROM spans AS position","params":{},"note":"position as a table alias with AS"}
+{"id":"keywords-61","kind":"sql","text":"SELECT position(name) FROM spans","params":{},"note":"position as a function name"}
+{"id":"keywords-62","kind":"shape","text":"position + 1","note":"position as an operand"}
+{"id":"keywords-63","kind":"shape","text":"position","note":"position alone"}
+{"id":"keywords-64","kind":"sql","text":"WITH t AS (SELECT 1 AS \"ceil\") SELECT ceil FROM t","params":{},"note":"ceil as a column name"}
+{"id":"keywords-65","kind":"sql","text":"WITH t AS (SELECT 1 AS \"ceil\") SELECT 1 FROM t WHERE ceil = 1","params":{},"note":"ceil in WHERE"}
+{"id":"keywords-66","kind":"sql","text":"SELECT 1 AS ceil","params":{},"note":"ceil as an alias with AS"}
+{"id":"keywords-67","kind":"sql","text":"SELECT 1 ceil","params":{},"note":"ceil as a bare alias"}
+{"id":"keywords-68","kind":"sql","text":"SELECT ceil.name FROM spans ceil","params":{},"note":"ceil as a bare table alias"}
+{"id":"keywords-69","kind":"sql","text":"SELECT ceil.name FROM spans AS ceil","params":{},"note":"ceil as a table alias with AS"}
+{"id":"keywords-70","kind":"sql","text":"SELECT ceil(name) FROM spans","params":{},"note":"ceil as a function name"}
+{"id":"keywords-71","kind":"shape","text":"ceil + 1","note":"ceil as an operand"}
+{"id":"keywords-72","kind":"shape","text":"ceil","note":"ceil alone"}
+{"id":"keywords-73","kind":"sql","text":"WITH t AS (SELECT 1 AS \"floor\") SELECT floor FROM t","params":{},"note":"floor as a column name"}
+{"id":"keywords-74","kind":"sql","text":"WITH t AS (SELECT 1 AS \"floor\") SELECT 1 FROM t WHERE floor = 1","params":{},"note":"floor in WHERE"}
+{"id":"keywords-75","kind":"sql","text":"SELECT 1 AS floor","params":{},"note":"floor as an alias with AS"}
+{"id":"keywords-76","kind":"sql","text":"SELECT 1 floor","params":{},"note":"floor as a bare alias"}
+{"id":"keywords-77","kind":"sql","text":"SELECT floor.name FROM spans floor","params":{},"note":"floor as a bare table alias"}
+{"id":"keywords-78","kind":"sql","text":"SELECT floor.name FROM spans AS floor","params":{},"note":"floor as a table alias with AS"}
+{"id":"keywords-79","kind":"sql","text":"SELECT floor(name) FROM spans","params":{},"note":"floor as a function name"}
+{"id":"keywords-80","kind":"shape","text":"floor + 1","note":"floor as an operand"}
+{"id":"keywords-81","kind":"shape","text":"floor","note":"floor alone"}
+{"id":"keywords-82","kind":"sql","text":"WITH t AS (SELECT 1 AS \"interval\") SELECT interval FROM t","params":{},"note":"interval as a column name"}
+{"id":"keywords-83","kind":"sql","text":"WITH t AS (SELECT 1 AS \"interval\") SELECT 1 FROM t WHERE interval = 1","params":{},"note":"interval in WHERE"}
+{"id":"keywords-84","kind":"sql","text":"SELECT 1 AS interval","params":{},"note":"interval as an alias with AS"}
+{"id":"keywords-85","kind":"sql","text":"SELECT 1 interval","params":{},"note":"interval as a bare alias"}
+{"id":"keywords-86","kind":"sql","text":"SELECT interval.name FROM spans interval","params":{},"note":"interval as a bare table alias"}
+{"id":"keywords-87","kind":"sql","text":"SELECT interval.name FROM spans AS interval","params":{},"note":"interval as a table alias with AS"}
+{"id":"keywords-88","kind":"sql","text":"SELECT interval(name) FROM spans","params":{},"note":"interval as a function name"}
+{"id":"keywords-89","kind":"shape","text":"interval + 1","note":"interval as an operand"}
+{"id":"keywords-90","kind":"shape","text":"interval","note":"interval alone"}
+{"id":"keywords-91","kind":"sql","text":"WITH t AS (SELECT 1 AS \"array\") SELECT array FROM t","params":{},"note":"array as a column name"}
+{"id":"keywords-92","kind":"sql","text":"WITH t AS (SELECT 1 AS \"array\") SELECT 1 FROM t WHERE array = 1","params":{},"note":"array in WHERE"}
+{"id":"keywords-93","kind":"sql","text":"SELECT 1 AS array","params":{},"note":"array as an alias with AS"}
+{"id":"keywords-94","kind":"sql","text":"SELECT 1 array","params":{},"note":"array as a bare alias"}
+{"id":"keywords-95","kind":"sql","text":"SELECT array.name FROM spans array","params":{},"note":"array as a bare table alias"}
+{"id":"keywords-96","kind":"sql","text":"SELECT array.name FROM spans AS array","params":{},"note":"array as a table alias with AS"}
+{"id":"keywords-97","kind":"sql","text":"SELECT array(name) FROM spans","params":{},"note":"array as a function name"}
+{"id":"keywords-98","kind":"shape","text":"array + 1","note":"array as an operand"}
+{"id":"keywords-99","kind":"shape","text":"array","note":"array alone"}
+{"id":"keywords-100","kind":"sql","text":"WITH t AS (SELECT 1 AS \"not\") SELECT not FROM t","params":{},"note":"not as a column name"}
+{"id":"keywords-101","kind":"sql","text":"WITH t AS (SELECT 1 AS \"not\") SELECT 1 FROM t WHERE not = 1","params":{},"note":"not in WHERE"}
+{"id":"keywords-102","kind":"sql","text":"SELECT 1 AS not","params":{},"note":"not as an alias with AS"}
+{"id":"keywords-103","kind":"sql","text":"SELECT 1 not","params":{},"note":"not as a bare alias"}
+{"id":"keywords-104","kind":"sql","text":"SELECT not.name FROM spans not","params":{},"note":"not as a bare table alias"}
+{"id":"keywords-105","kind":"sql","text":"SELECT not.name FROM spans AS not","params":{},"note":"not as a table alias with AS"}
+{"id":"keywords-106","kind":"sql","text":"SELECT not(name) FROM spans","params":{},"note":"not as a function name"}
+{"id":"keywords-107","kind":"shape","text":"not + 1","note":"not as an operand"}
+{"id":"keywords-108","kind":"shape","text":"not","note":"not alone"}
+{"id":"keywords-109","kind":"sql","text":"WITH t AS (SELECT 1 AS \"date\") SELECT date FROM t","params":{},"note":"date as a column name"}
+{"id":"keywords-110","kind":"sql","text":"WITH t AS (SELECT 1 AS \"date\") SELECT 1 FROM t WHERE date = 1","params":{},"note":"date in WHERE"}
+{"id":"keywords-111","kind":"sql","text":"SELECT 1 AS date","params":{},"note":"date as an alias with AS"}
+{"id":"keywords-112","kind":"sql","text":"SELECT 1 date","params":{},"note":"date as a bare alias"}
+{"id":"keywords-113","kind":"sql","text":"SELECT date.name FROM spans date","params":{},"note":"date as a bare table alias"}
+{"id":"keywords-114","kind":"sql","text":"SELECT date.name FROM spans AS date","params":{},"note":"date as a table alias with AS"}
+{"id":"keywords-115","kind":"sql","text":"SELECT date(name) FROM spans","params":{},"note":"date as a function name"}
+{"id":"keywords-116","kind":"shape","text":"date + 1","note":"date as an operand"}
+{"id":"keywords-117","kind":"shape","text":"date","note":"date alone"}
+{"id":"keywords-118","kind":"sql","text":"WITH t AS (SELECT 1 AS \"timestamp\") SELECT timestamp FROM t","params":{},"note":"timestamp as a column name"}
+{"id":"keywords-119","kind":"sql","text":"WITH t AS (SELECT 1 AS \"timestamp\") SELECT 1 FROM t WHERE timestamp = 1","params":{},"note":"timestamp in WHERE"}
+{"id":"keywords-120","kind":"sql","text":"SELECT 1 AS timestamp","params":{},"note":"timestamp as an alias with AS"}
+{"id":"keywords-121","kind":"sql","text":"SELECT 1 timestamp","params":{},"note":"timestamp as a bare alias"}
+{"id":"keywords-122","kind":"sql","text":"SELECT timestamp.name FROM spans timestamp","params":{},"note":"timestamp as a bare table alias"}
+{"id":"keywords-123","kind":"sql","text":"SELECT timestamp.name FROM spans AS timestamp","params":{},"note":"timestamp as a table alias with AS"}
+{"id":"keywords-124","kind":"sql","text":"SELECT timestamp(name) FROM spans","params":{},"note":"timestamp as a function name"}
+{"id":"keywords-125","kind":"shape","text":"timestamp + 1","note":"timestamp as an operand"}
+{"id":"keywords-126","kind":"shape","text":"timestamp","note":"timestamp alone"}
+{"id":"keywords-127","kind":"sql","text":"WITH t AS (SELECT 1 AS \"left\") SELECT left FROM t","params":{},"note":"left as a column name"}
+{"id":"keywords-128","kind":"sql","text":"WITH t AS (SELECT 1 AS \"left\") SELECT 1 FROM t WHERE left = 1","params":{},"note":"left in WHERE"}
+{"id":"keywords-129","kind":"sql","text":"SELECT 1 AS left","params":{},"note":"left as an alias with AS"}
+{"id":"keywords-130","kind":"sql","text":"SELECT 1 left","params":{},"note":"left as a bare alias"}
+{"id":"keywords-131","kind":"sql","text":"SELECT left.name FROM spans left","params":{},"note":"left as a bare table alias"}
+{"id":"keywords-132","kind":"sql","text":"SELECT left.name FROM spans AS left","params":{},"note":"left as a table alias with AS"}
+{"id":"keywords-133","kind":"sql","text":"SELECT left(name) FROM spans","params":{},"note":"left as a function name"}
+{"id":"keywords-134","kind":"shape","text":"left + 1","note":"left as an operand"}
+{"id":"keywords-135","kind":"shape","text":"left","note":"left alone"}
+{"id":"keywords-136","kind":"sql","text":"WITH t AS (SELECT 1 AS \"right\") SELECT right FROM t","params":{},"note":"right as a column name"}
+{"id":"keywords-137","kind":"sql","text":"WITH t AS (SELECT 1 AS \"right\") SELECT 1 FROM t WHERE right = 1","params":{},"note":"right in WHERE"}
+{"id":"keywords-138","kind":"sql","text":"SELECT 1 AS right","params":{},"note":"right as an alias with AS"}
+{"id":"keywords-139","kind":"sql","text":"SELECT 1 right","params":{},"note":"right as a bare alias"}
+{"id":"keywords-140","kind":"sql","text":"SELECT right.name FROM spans right","params":{},"note":"right as a bare table alias"}
+{"id":"keywords-141","kind":"sql","text":"SELECT right.name FROM spans AS right","params":{},"note":"right as a table alias with AS"}
+{"id":"keywords-142","kind":"sql","text":"SELECT right(name) FROM spans","params":{},"note":"right as a function name"}
+{"id":"keywords-143","kind":"shape","text":"right + 1","note":"right as an operand"}
+{"id":"keywords-144","kind":"shape","text":"right","note":"right alone"}
+{"id":"keywords-145","kind":"sql","text":"WITH t AS (SELECT 1 AS \"user\") SELECT user FROM t","params":{},"note":"user as a column name"}
+{"id":"keywords-146","kind":"sql","text":"WITH t AS (SELECT 1 AS \"user\") SELECT 1 FROM t WHERE user = 1","params":{},"note":"user in WHERE"}
+{"id":"keywords-147","kind":"sql","text":"SELECT 1 AS user","params":{},"note":"user as an alias with AS"}
+{"id":"keywords-148","kind":"sql","text":"SELECT 1 user","params":{},"note":"user as a bare alias"}
+{"id":"keywords-149","kind":"sql","text":"SELECT user.name FROM spans user","params":{},"note":"user as a bare table alias"}
+{"id":"keywords-150","kind":"sql","text":"SELECT user.name FROM spans AS user","params":{},"note":"user as a table alias with AS"}
+{"id":"keywords-151","kind":"sql","text":"SELECT user(name) FROM spans","params":{},"note":"user as a function name"}
+{"id":"keywords-152","kind":"shape","text":"user + 1","note":"user as an operand"}
+{"id":"keywords-153","kind":"shape","text":"user","note":"user alone"}
+{"id":"keywords-154","kind":"sql","text":"WITH t AS (SELECT 1 AS \"values\") SELECT values FROM t","params":{},"note":"values as a column name"}
+{"id":"keywords-155","kind":"sql","text":"WITH t AS (SELECT 1 AS \"values\") SELECT 1 FROM t WHERE values = 1","params":{},"note":"values in WHERE"}
+{"id":"keywords-156","kind":"sql","text":"SELECT 1 AS values","params":{},"note":"values as an alias with AS"}
+{"id":"keywords-157","kind":"sql","text":"SELECT 1 values","params":{},"note":"values as a bare alias"}
+{"id":"keywords-158","kind":"sql","text":"SELECT values.name FROM spans values","params":{},"note":"values as a bare table alias"}
+{"id":"keywords-159","kind":"sql","text":"SELECT values.name FROM spans AS values","params":{},"note":"values as a table alias with AS"}
+{"id":"keywords-160","kind":"sql","text":"SELECT values(name) FROM spans","params":{},"note":"values as a function name"}
+{"id":"keywords-161","kind":"shape","text":"values + 1","note":"values as an operand"}
+{"id":"keywords-162","kind":"shape","text":"values","note":"values alone"}
+{"id":"keywords-163","kind":"sql","text":"WITH t AS (SELECT 1 AS \"end\") SELECT end FROM t","params":{},"note":"end as a column name"}
+{"id":"keywords-164","kind":"sql","text":"WITH t AS (SELECT 1 AS \"end\") SELECT 1 FROM t WHERE end = 1","params":{},"note":"end in WHERE"}
+{"id":"keywords-165","kind":"sql","text":"SELECT 1 AS end","params":{},"note":"end as an alias with AS"}
+{"id":"keywords-166","kind":"sql","text":"SELECT 1 end","params":{},"note":"end as a bare alias"}
+{"id":"keywords-167","kind":"sql","text":"SELECT end.name FROM spans end","params":{},"note":"end as a bare table alias"}
+{"id":"keywords-168","kind":"sql","text":"SELECT end.name FROM spans AS end","params":{},"note":"end as a table alias with AS"}
+{"id":"keywords-169","kind":"sql","text":"SELECT end(name) FROM spans","params":{},"note":"end as a function name"}
+{"id":"keywords-170","kind":"shape","text":"end + 1","note":"end as an operand"}
+{"id":"keywords-171","kind":"shape","text":"end","note":"end alone"}
+{"id":"keywords-172","kind":"sql","text":"WITH t AS (SELECT 1 AS \"limit\") SELECT limit FROM t","params":{},"note":"limit as a column name"}
+{"id":"keywords-173","kind":"sql","text":"WITH t AS (SELECT 1 AS \"limit\") SELECT 1 FROM t WHERE limit = 1","params":{},"note":"limit in WHERE"}
+{"id":"keywords-174","kind":"sql","text":"SELECT 1 AS limit","params":{},"note":"limit as an alias with AS"}
+{"id":"keywords-175","kind":"sql","text":"SELECT 1 limit","params":{},"note":"limit as a bare alias"}
+{"id":"keywords-176","kind":"sql","text":"SELECT limit.name FROM spans limit","params":{},"note":"limit as a bare table alias"}
+{"id":"keywords-177","kind":"sql","text":"SELECT limit.name FROM spans AS limit","params":{},"note":"limit as a table alias with AS"}
+{"id":"keywords-178","kind":"sql","text":"SELECT limit(name) FROM spans","params":{},"note":"limit as a function name"}
+{"id":"keywords-179","kind":"shape","text":"limit + 1","note":"limit as an operand"}
+{"id":"keywords-180","kind":"shape","text":"limit","note":"limit alone"}
+{"id":"keywords-181","kind":"sql","text":"WITH t AS (SELECT 1 AS \"top\") SELECT top FROM t","params":{},"note":"top as a column name"}
+{"id":"keywords-182","kind":"sql","text":"WITH t AS (SELECT 1 AS \"top\") SELECT 1 FROM t WHERE top = 1","params":{},"note":"top in WHERE"}
+{"id":"keywords-183","kind":"sql","text":"SELECT 1 AS top","params":{},"note":"top as an alias with AS"}
+{"id":"keywords-184","kind":"sql","text":"SELECT 1 top","params":{},"note":"top as a bare alias"}
+{"id":"keywords-185","kind":"sql","text":"SELECT top.name FROM spans top","params":{},"note":"top as a bare table alias"}
+{"id":"keywords-186","kind":"sql","text":"SELECT top.name FROM spans AS top","params":{},"note":"top as a table alias with AS"}
+{"id":"keywords-187","kind":"sql","text":"SELECT top(name) FROM spans","params":{},"note":"top as a function name"}
+{"id":"keywords-188","kind":"shape","text":"top + 1","note":"top as an operand"}
+{"id":"keywords-189","kind":"shape","text":"top","note":"top alone"}
+{"id":"keywords-190","kind":"sql","text":"WITH t AS (SELECT 1 AS \"select\") SELECT select FROM t","params":{},"note":"select as a column name"}
+{"id":"keywords-191","kind":"sql","text":"WITH t AS (SELECT 1 AS \"select\") SELECT 1 FROM t WHERE select = 1","params":{},"note":"select in WHERE"}
+{"id":"keywords-192","kind":"sql","text":"SELECT 1 AS select","params":{},"note":"select as an alias with AS"}
+{"id":"keywords-193","kind":"sql","text":"SELECT 1 select","params":{},"note":"select as a bare alias"}
+{"id":"keywords-194","kind":"sql","text":"SELECT select.name FROM spans select","params":{},"note":"select as a bare table alias"}
+{"id":"keywords-195","kind":"sql","text":"SELECT select.name FROM spans AS select","params":{},"note":"select as a table alias with AS"}
+{"id":"keywords-196","kind":"sql","text":"SELECT select(name) FROM spans","params":{},"note":"select as a function name"}
+{"id":"keywords-197","kind":"shape","text":"select + 1","note":"select as an operand"}
+{"id":"keywords-198","kind":"shape","text":"select","note":"select alone"}
+{"id":"keywords-199","kind":"sql","text":"WITH t AS (SELECT 1 AS \"from\") SELECT from FROM t","params":{},"note":"from as a column name"}
+{"id":"keywords-200","kind":"sql","text":"WITH t AS (SELECT 1 AS \"from\") SELECT 1 FROM t WHERE from = 1","params":{},"note":"from in WHERE"}
+{"id":"keywords-201","kind":"sql","text":"SELECT 1 AS from","params":{},"note":"from as an alias with AS"}
+{"id":"keywords-202","kind":"sql","text":"SELECT 1 from","params":{},"note":"from as a bare alias"}
+{"id":"keywords-203","kind":"sql","text":"SELECT from.name FROM spans from","params":{},"note":"from as a bare table alias"}
+{"id":"keywords-204","kind":"sql","text":"SELECT from.name FROM spans AS from","params":{},"note":"from as a table alias with AS"}
+{"id":"keywords-205","kind":"sql","text":"SELECT from(name) FROM spans","params":{},"note":"from as a function name"}
+{"id":"keywords-206","kind":"shape","text":"from + 1","note":"from as an operand"}
+{"id":"keywords-207","kind":"shape","text":"from","note":"from alone"}
+{"id":"keywords-208","kind":"sql","text":"WITH t AS (SELECT 1 AS \"current_date\") SELECT current_date FROM t","params":{},"note":"current_date as a column name"}
+{"id":"keywords-209","kind":"sql","text":"WITH t AS (SELECT 1 AS \"current_date\") SELECT 1 FROM t WHERE current_date = 1","params":{},"note":"current_date in WHERE"}
+{"id":"keywords-210","kind":"sql","text":"SELECT 1 AS current_date","params":{},"note":"current_date as an alias with AS"}
+{"id":"keywords-211","kind":"sql","text":"SELECT 1 current_date","params":{},"note":"current_date as a bare alias"}
+{"id":"keywords-212","kind":"sql","text":"SELECT current_date.name FROM spans current_date","params":{},"note":"current_date as a bare table alias"}
+{"id":"keywords-213","kind":"sql","text":"SELECT current_date.name FROM spans AS current_date","params":{},"note":"current_date as a table alias with AS"}
+{"id":"keywords-214","kind":"sql","text":"SELECT current_date(name) FROM spans","params":{},"note":"current_date as a function name"}
+{"id":"keywords-215","kind":"shape","text":"current_date + 1","note":"current_date as an operand"}
+{"id":"keywords-216","kind":"shape","text":"current_date","note":"current_date alone"}
+{"id":"keywords-217","kind":"sql","text":"WITH t AS (SELECT 1 AS \"name\") SELECT name FROM t","params":{},"note":"name as a column name"}
+{"id":"keywords-218","kind":"sql","text":"WITH t AS (SELECT 1 AS \"name\") SELECT 1 FROM t WHERE name = 1","params":{},"note":"name in WHERE"}
+{"id":"keywords-219","kind":"sql","text":"SELECT 1 AS name","params":{},"note":"name as an alias with AS"}
+{"id":"keywords-220","kind":"sql","text":"SELECT 1 name","params":{},"note":"name as a bare alias"}
+{"id":"keywords-221","kind":"sql","text":"SELECT name.name FROM spans name","params":{},"note":"name as a bare table alias"}
+{"id":"keywords-222","kind":"sql","text":"SELECT name.name FROM spans AS name","params":{},"note":"name as a table alias with AS"}
+{"id":"keywords-223","kind":"sql","text":"SELECT name(name) FROM spans","params":{},"note":"name as a function name"}
+{"id":"keywords-224","kind":"shape","text":"name + 1","note":"name as an operand"}
+{"id":"keywords-225","kind":"shape","text":"name","note":"name alone"}
+{"id":"keywords-226","kind":"sql","text":"WITH t AS (SELECT 1 AS \"type\") SELECT type FROM t","params":{},"note":"type as a column name"}
+{"id":"keywords-227","kind":"sql","text":"WITH t AS (SELECT 1 AS \"type\") SELECT 1 FROM t WHERE type = 1","params":{},"note":"type in WHERE"}
+{"id":"keywords-228","kind":"sql","text":"SELECT 1 AS type","params":{},"note":"type as an alias with AS"}
+{"id":"keywords-229","kind":"sql","text":"SELECT 1 type","params":{},"note":"type as a bare alias"}
+{"id":"keywords-230","kind":"sql","text":"SELECT type.name FROM spans type","params":{},"note":"type as a bare table alias"}
+{"id":"keywords-231","kind":"sql","text":"SELECT type.name FROM spans AS type","params":{},"note":"type as a table alias with AS"}
+{"id":"keywords-232","kind":"sql","text":"SELECT type(name) FROM spans","params":{},"note":"type as a function name"}
+{"id":"keywords-233","kind":"shape","text":"type + 1","note":"type as an operand"}
+{"id":"keywords-234","kind":"shape","text":"type","note":"type alone"}
+{"id":"keywords-235","kind":"sql","text":"WITH t AS (SELECT 1 AS \"value\") SELECT value FROM t","params":{},"note":"value as a column name"}
+{"id":"keywords-236","kind":"sql","text":"WITH t AS (SELECT 1 AS \"value\") SELECT 1 FROM t WHERE value = 1","params":{},"note":"value in WHERE"}
+{"id":"keywords-237","kind":"sql","text":"SELECT 1 AS value","params":{},"note":"value as an alias with AS"}
+{"id":"keywords-238","kind":"sql","text":"SELECT 1 value","params":{},"note":"value as a bare alias"}
+{"id":"keywords-239","kind":"sql","text":"SELECT value.name FROM spans value","params":{},"note":"value as a bare table alias"}
+{"id":"keywords-240","kind":"sql","text":"SELECT value.name FROM spans AS value","params":{},"note":"value as a table alias with AS"}
+{"id":"keywords-241","kind":"sql","text":"SELECT value(name) FROM spans","params":{},"note":"value as a function name"}
+{"id":"keywords-242","kind":"shape","text":"value + 1","note":"value as an operand"}
+{"id":"keywords-243","kind":"shape","text":"value","note":"value alone"}
+{"id":"keywords-244","kind":"sql","text":"SELECT left(name, 2), right(name, 2) FROM spans","params":{},"note":"left/right functions"}
+{"id":"keywords-245","kind":"sql","text":"SELECT position('a' IN name) FROM spans","params":{},"note":"POSITION form"}
+{"id":"keywords-246","kind":"sql","text":"SELECT date '2026-01-01'","params":{},"note":"typed literal lowercase"}
+{"id":"keywords-247","kind":"sql","text":"SELECT interval FROM spans","params":{},"note":"SELECT interval FROM (accident)"}
+{"id":"keywords-248","kind":"sql","text":"SELECT 1 end garbage (((","params":{},"note":"END accident"}

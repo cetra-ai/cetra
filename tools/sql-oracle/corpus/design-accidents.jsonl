@@ -1,0 +1,28 @@
+{"id":"accidents-1","kind":"sql","text":"SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a","params":{},"note":"NOT x45"}
+{"id":"accidents-2","kind":"sql","text":"WITH t AS (SELECT true AS \"not\", true AS a) SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a FROM t","params":{},"note":"NOT x45 with a column named not"}
+{"id":"accidents-3","kind":"sql","text":"SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a","params":{},"note":"NOT x46"}
+{"id":"accidents-4","kind":"sql","text":"WITH t AS (SELECT true AS \"not\", true AS a) SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a FROM t","params":{},"note":"NOT x46 with a column named not"}
+{"id":"accidents-5","kind":"sql","text":"SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a","params":{},"note":"NOT x47"}
+{"id":"accidents-6","kind":"sql","text":"WITH t AS (SELECT true AS \"not\", true AS a) SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a FROM t","params":{},"note":"NOT x47 with a column named not"}
+{"id":"accidents-7","kind":"sql","text":"SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a","params":{},"note":"NOT x48"}
+{"id":"accidents-8","kind":"sql","text":"WITH t AS (SELECT true AS \"not\", true AS a) SELECT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a FROM t","params":{},"note":"NOT x48 with a column named not"}
+{"id":"accidents-9","kind":"sql","text":"SELECT 1 /*! hint */","params":{},"note":"/*! hint */ alias"}
+{"id":"accidents-10","kind":"sql","text":"SELECT 1 /*! a b */","params":{},"note":"/*! a b */"}
+{"id":"accidents-11","kind":"sql","text":"SELECT name /*! FROM spans */","params":{},"note":"/*! hides FROM */"}
+{"id":"accidents-12","kind":"sql","text":"SELECT 1abc","params":{},"note":"1abc"}
+{"id":"accidents-13","kind":"sql","text":"SELECT 1_000","params":{},"note":"1_000"}
+{"id":"accidents-14","kind":"sql","text":"SELECT 0b101","params":{},"note":"0b101"}
+{"id":"accidents-15","kind":"sql","text":"SELECT 1e","params":{},"note":"1e"}
+{"id":"accidents-16","kind":"sql","text":"SELECT 0X1F","params":{},"note":"0X1F"}
+{"id":"accidents-17","kind":"sql","text":"SELECT 1 end","params":{},"note":"END"}
+{"id":"accidents-18","kind":"sql","text":"SELECT 1 end garbage","params":{},"note":"END garbage"}
+{"id":"accidents-19","kind":"sql","text":"SELECT name FROM spans end","params":{},"note":"FROM then END"}
+{"id":"accidents-20","kind":"sql","text":"SELECT now() - INTERVAL DAY '1'","params":{},"note":"INTERVAL DAY '1'"}
+{"id":"accidents-21","kind":"sql","text":"SELECT interval FROM spans","params":{},"note":"SELECT interval FROM"}
+{"id":"accidents-22","kind":"sql","text":"SELECT 1 && 1","params":{},"note":"&&"}
+{"id":"accidents-23","kind":"sql","text":"SELECT 1 && 1 && 1","params":{},"note":"&& chain"}
+{"id":"accidents-24","kind":"sql","text":"SELECT a := 1","params":{},"note":"assignment"}
+{"id":"accidents-25","kind":"sql","text":"SELECT a.5","params":{},"note":"a.5"}
+{"id":"accidents-26","kind":"sql","text":"SELECT 1.2.3","params":{},"note":"1.2.3"}
+{"id":"accidents-27","kind":"filter","text":"name = 'a' /*! OR 1 = 1 */","note":"filter hint"}
+{"id":"accidents-28","kind":"filter","text":"1abc = 1","note":"filter 1abc"}

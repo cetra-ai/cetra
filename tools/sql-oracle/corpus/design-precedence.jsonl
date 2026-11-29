@@ -1,0 +1,77 @@
+{"id":"precedence-1","kind":"shape","text":"1 + 2 * 3","note":"* over +"}
+{"id":"precedence-2","kind":"shape","text":"1 * 2 + 3","note":"* over + (left)"}
+{"id":"precedence-3","kind":"shape","text":"1 - 2 - 3","note":"left assoc"}
+{"id":"precedence-4","kind":"shape","text":"a || b * c","note":"|| at * level"}
+{"id":"precedence-5","kind":"shape","text":"a || b + c","note":"|| over +"}
+{"id":"precedence-6","kind":"shape","text":"a + b || c","note":"|| over + right"}
+{"id":"precedence-7","kind":"shape","text":"-a::int","note":"unary - takes :: operand"}
+{"id":"precedence-8","kind":"shape","text":"-a * b","note":"(-a)*b"}
+{"id":"precedence-9","kind":"shape","text":"-a + b","note":"(-a)+b"}
+{"id":"precedence-10","kind":"shape","text":"-a || b","note":"(-a)||b"}
+{"id":"precedence-11","kind":"shape","text":"NOT a = b","note":"NOT over ="}
+{"id":"precedence-12","kind":"shape","text":"NOT a AND b","note":"NOT then AND"}
+{"id":"precedence-13","kind":"shape","text":"NOT a IS NULL","note":"NOT over IS"}
+{"id":"precedence-14","kind":"shape","text":"a = b AND c = d OR e = f","note":"AND over OR"}
+{"id":"precedence-15","kind":"shape","text":"a OR b AND c","note":"AND over OR right"}
+{"id":"precedence-16","kind":"shape","text":"a LIKE b = c","note":"LIKE rhs at 19"}
+{"id":"precedence-17","kind":"shape","text":"a = b LIKE c","note":"= then LIKE"}
+{"id":"precedence-18","kind":"shape","text":"a ILIKE b || c","note":"ILIKE rhs"}
+{"id":"precedence-19","kind":"shape","text":"a NOT LIKE b AND c","note":"NOT LIKE"}
+{"id":"precedence-20","kind":"shape","text":"a BETWEEN b AND c AND d","note":"BETWEEN then AND"}
+{"id":"precedence-21","kind":"shape","text":"a BETWEEN b > 1 AND c","note":"comparison in BETWEEN low bound"}
+{"id":"precedence-22","kind":"shape","text":"a BETWEEN 1 + 2 AND 3 * 4","note":"arith in bounds"}
+{"id":"precedence-23","kind":"shape","text":"a NOT BETWEEN 1 AND 2","note":"NOT BETWEEN"}
+{"id":"precedence-24","kind":"shape","text":"a IN (1, 2) = true","note":"IN then ="}
+{"id":"precedence-25","kind":"shape","text":"a NOT IN (1) AND b","note":"NOT IN"}
+{"id":"precedence-26","kind":"shape","text":"a IS NULL = b","note":"IS then ="}
+{"id":"precedence-27","kind":"shape","text":"a = b IS NULL","note":"= then IS"}
+{"id":"precedence-28","kind":"shape","text":"a IS NOT DISTINCT FROM b = c","note":"IS DISTINCT FROM rhs at 17"}
+{"id":"precedence-29","kind":"shape","text":"a IS DISTINCT FROM b AND c","note":"IS DISTINCT FROM then AND"}
+{"id":"precedence-30","kind":"shape","text":"x NOT NULL","note":"x NOT NULL"}
+{"id":"precedence-31","kind":"shape","text":"x NOT NULL AND y","note":"x NOT NULL then AND"}
+{"id":"precedence-32","kind":"shape","text":"a[b + c]","note":"subscript index arith"}
+{"id":"precedence-33","kind":"shape","text":"a[b = 1]","note":"subscript index comparison (error expected)"}
+{"id":"precedence-34","kind":"shape","text":"a IS NULL[1]","note":"subscript after IS (error expected)"}
+{"id":"precedence-35","kind":"shape","text":"m['k']['j']","note":"subscript chain"}
+{"id":"precedence-36","kind":"shape","text":"m['k'] = 'v'","note":"subscript then ="}
+{"id":"precedence-37","kind":"shape","text":"a::int::text","note":"cast chain"}
+{"id":"precedence-38","kind":"shape","text":"a::int + 1","note":"cast then +"}
+{"id":"precedence-39","kind":"shape","text":"a -> b + c","note":"-> looser than +"}
+{"id":"precedence-40","kind":"shape","text":"a + b -> c","note":"+ then ->"}
+{"id":"precedence-41","kind":"shape","text":"a ->> 'k' = 'v'","note":"->> then ="}
+{"id":"precedence-42","kind":"shape","text":"a @> b = c","note":"@> then ="}
+{"id":"precedence-43","kind":"shape","text":"a @> b AND c","note":"@> then AND"}
+{"id":"precedence-44","kind":"shape","text":"a:b.c = 1","note":"JSON : access"}
+{"id":"precedence-45","kind":"shape","text":"a : 'k'","note":"colon before string"}
+{"id":"precedence-46","kind":"shape","text":"a:1","note":"colon before number"}
+{"id":"precedence-47","kind":"shape","text":"a.b.c","note":"dotted name"}
+{"id":"precedence-48","kind":"shape","text":"t.a + 1","note":"qualified then +"}
+{"id":"precedence-49","kind":"shape","text":"f(a)[1]","note":"subscript on call"}
+{"id":"precedence-50","kind":"shape","text":"(a)[1]","note":"subscript on parens"}
+{"id":"precedence-51","kind":"shape","text":"CAST(a AS INT) + 1","note":"cast form then +"}
+{"id":"precedence-52","kind":"shape","text":"CASE WHEN a THEN b ELSE c END = d","note":"CASE then ="}
+{"id":"precedence-53","kind":"shape","text":"INTERVAL '1 day' + a","note":"interval then +"}
+{"id":"precedence-54","kind":"shape","text":"INTERVAL 1 + 1 HOUR","note":"interval value is one prefix"}
+{"id":"precedence-55","kind":"shape","text":"a ^ b * c","note":"tier2 ^ vs *"}
+{"id":"precedence-56","kind":"shape","text":"a & b + c","note":"tier2 & vs +"}
+{"id":"precedence-57","kind":"shape","text":"a | b = c","note":"tier2 | vs ="}
+{"id":"precedence-58","kind":"shape","text":"a << b + c","note":"tier2 <<"}
+{"id":"precedence-59","kind":"shape","text":"a XOR b AND c","note":"tier2 XOR"}
+{"id":"precedence-60","kind":"shape","text":"a <=> b AND c","note":"tier2 <=>"}
+{"id":"precedence-61","kind":"shape","text":"a ~ b AND c","note":"tier2 ~"}
+{"id":"precedence-62","kind":"shape","text":"a ~~ b","note":"tier2 ~~"}
+{"id":"precedence-63","kind":"shape","text":"a // b + c","note":"tier2 //"}
+{"id":"precedence-64","kind":"shape","text":"a <@ b = c","note":"tier2 <@"}
+{"id":"precedence-65","kind":"shape","text":"a #> b","note":"tier2 #>"}
+{"id":"precedence-66","kind":"shape","text":"a ^@ b","note":"tier2 ^@"}
+{"id":"precedence-67","kind":"shape","text":"a AT TIME ZONE 'UTC' = b","note":"AT TIME ZONE"}
+{"id":"precedence-68","kind":"shape","text":"a COLLATE x = b","note":"COLLATE"}
+{"id":"precedence-69","kind":"shape","text":"a && b && c","note":"&& chain (tier 3)"}
+{"id":"precedence-70","kind":"shape","text":"a DIV b","note":"DIV (expected not an operator)"}
+{"id":"precedence-71","kind":"shape","text":"a # b","note":"# (expected error)"}
+{"id":"precedence-72","kind":"shape","text":"+a * b","note":"unary +"}
+{"id":"precedence-73","kind":"shape","text":"- - a","note":"double minus"}
+{"id":"precedence-74","kind":"shape","text":"NOT NOT a","note":"double NOT"}
+{"id":"precedence-75","kind":"shape","text":"a = - b","note":"minus after ="}
+{"id":"precedence-76","kind":"shape","text":"a IS NOT TRUE AND b","note":"IS NOT TRUE"}
+{"id":"precedence-77","kind":"shape","text":"a IS UNKNOWN","note":"IS UNKNOWN"}

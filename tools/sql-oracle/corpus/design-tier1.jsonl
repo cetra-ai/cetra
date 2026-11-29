@@ -1,0 +1,134 @@
+{"id":"tier1-1","kind":"sql","text":"SELECT name, count(*) OVER w FROM spans WINDOW w AS (PARTITION BY name)","params":{},"note":"tier 1 production"}
+{"id":"tier1-2","kind":"sql","text":"SELECT name, sum(duration_ns) OVER (w ORDER BY start_time) FROM spans WINDOW w AS (PARTITION BY name)","params":{},"note":"tier 1 production"}
+{"id":"tier1-3","kind":"sql","text":"SELECT name FROM spans INTERSECT SELECT name FROM traces","params":{},"note":"tier 1 production"}
+{"id":"tier1-4","kind":"sql","text":"SELECT name FROM spans EXCEPT SELECT name FROM traces","params":{},"note":"tier 1 production"}
+{"id":"tier1-5","kind":"sql","text":"SELECT name FROM spans UNION SELECT name FROM traces","params":{},"note":"tier 1 production"}
+{"id":"tier1-6","kind":"sql","text":"(SELECT name FROM spans) UNION (SELECT name FROM traces)","params":{},"note":"tier 1 production"}
+{"id":"tier1-7","kind":"sql","text":"SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-8","kind":"sql","text":"SELECT percentile_cont(0.9) WITHIN GROUP (ORDER BY duration_ms DESC) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-9","kind":"sql","text":"VALUES (1, 'a'), (2, 'b')","params":{},"note":"tier 1 production"}
+{"id":"tier1-10","kind":"sql","text":"SELECT column1 FROM (VALUES (1), (2)) AS v","params":{},"note":"tier 1 production"}
+{"id":"tier1-11","kind":"sql","text":"SELECT x FROM UNNEST(['a', 'b']) AS u (x)","params":{},"note":"tier 1 production"}
+{"id":"tier1-12","kind":"sql","text":"SELECT unnest(tags) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-13","kind":"sql","text":"SELECT t.name, x FROM traces t, UNNEST(t.tags) AS u (x)","params":{},"note":"tier 1 production"}
+{"id":"tier1-14","kind":"sql","text":"SELECT name FROM spans CROSS JOIN UNNEST(tags) AS u (x)","params":{},"note":"tier 1 production"}
+{"id":"tier1-15","kind":"sql","text":"SELECT a.name FROM spans a LEFT JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-16","kind":"sql","text":"SELECT a.name FROM spans a RIGHT JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-17","kind":"sql","text":"SELECT a.name FROM spans a FULL JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-18","kind":"sql","text":"SELECT a.name FROM spans a FULL OUTER JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-19","kind":"sql","text":"SELECT a.name FROM spans a LEFT OUTER JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-20","kind":"sql","text":"SELECT a.name FROM spans a INNER JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-21","kind":"sql","text":"SELECT a.name FROM spans a CROSS JOIN traces b","params":{},"note":"tier 1 production"}
+{"id":"tier1-22","kind":"sql","text":"SELECT name FROM spans JOIN traces USING (trace_id)","params":{},"note":"tier 1 production"}
+{"id":"tier1-23","kind":"sql","text":"SELECT a.name FROM spans a, traces b WHERE a.trace_id = b.trace_id","params":{},"note":"tier 1 production"}
+{"id":"tier1-24","kind":"sql","text":"SELECT a.name FROM (spans a JOIN traces b ON a.trace_id = b.trace_id)","params":{},"note":"tier 1 production"}
+{"id":"tier1-25","kind":"sql","text":"SELECT j.name FROM (spans JOIN traces USING (trace_id)) AS j","params":{},"note":"tier 1 production"}
+{"id":"tier1-26","kind":"sql","text":"SELECT d.x FROM (SELECT name AS n FROM spans) AS d (x)","params":{},"note":"tier 1 production"}
+{"id":"tier1-27","kind":"sql","text":"SELECT name FROM spans WHERE NOT EXISTS (SELECT 1 FROM traces WHERE traces.trace_id = 'a')","params":{},"note":"tier 1 production"}
+{"id":"tier1-28","kind":"sql","text":"SELECT name FROM spans WHERE trace_id NOT IN (SELECT trace_id FROM traces)","params":{},"note":"tier 1 production"}
+{"id":"tier1-29","kind":"sql","text":"SELECT name FROM spans WHERE EXISTS (SELECT 1 FROM traces)","params":{},"note":"tier 1 production"}
+{"id":"tier1-30","kind":"sql","text":"SELECT lag(name) OVER (ORDER BY start_time), lead(name, 2, 'x') OVER (ORDER BY start_time), first_value(name) OVER (ORDER BY start_time), last_value(name) OVER (ORDER BY start_time) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-31","kind":"sql","text":"SELECT rank() OVER (ORDER BY duration_ns), dense_rank() OVER (ORDER BY duration_ns) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-32","kind":"sql","text":"SELECT sum(duration_ns) OVER (ORDER BY start_time RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-33","kind":"sql","text":"SELECT sum(duration_ns) OVER (ORDER BY start_time ROWS UNBOUNDED PRECEDING) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-34","kind":"sql","text":"SELECT sum(duration_ns) OVER (PARTITION BY name RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-35","kind":"sql","text":"SELECT attributes:'k' FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-36","kind":"sql","text":"SELECT input:a.b FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-37","kind":"sql","text":"SELECT input -> 'a' FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-38","kind":"sql","text":"SELECT input ->> 'a' FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-39","kind":"sql","text":"SELECT json_get(input, 'a') FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-40","kind":"sql","text":"SELECT EXTRACT(epoch FROM start_time) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-41","kind":"sql","text":"SELECT EXTRACT(dow FROM start_time) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-42","kind":"sql","text":"SELECT date_part('hour', start_time) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-43","kind":"sql","text":"SELECT POSITION('a' IN name) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-44","kind":"sql","text":"SELECT TRIM(TRAILING 'x' FROM name), TRIM(name), LTRIM(name), RTRIM(name, 'x') FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-45","kind":"sql","text":"SELECT CEIL(duration_ms), FLOOR(duration_ms), ceiling(duration_ms) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-46","kind":"sql","text":"SELECT name IS TRUE, name IS NOT FALSE FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-47","kind":"sql","text":"SELECT x'00ff', X'AB' FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-48","kind":"sql","text":"SELECT \"name\", `name` FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-49","kind":"sql","text":"SELECT \"Name\" FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-50","kind":"sql","text":"SELECT NAME FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-51","kind":"sql","text":"SELECT name -- comment\nFROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-52","kind":"sql","text":"SELECT /* a /* nested */ b */ name FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-53","kind":"sql","text":"SELECT name FROM spans -- trailing","params":{},"note":"tier 1 production"}
+{"id":"tier1-54","kind":"sql","text":"SELECT count(DISTINCT name), count(name), sum(duration_ns), avg(duration_ms), min(start_time), max(end_time), bool_and(true), array_agg(name), array_agg(DISTINCT name) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-55","kind":"sql","text":"SELECT name FROM spans WHERE metadata['k'] = 'v' AND attributes['a.b'] IS NOT NULL","params":{},"note":"tier 1 production"}
+{"id":"tier1-56","kind":"sql","text":"SELECT tags[1] FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-57","kind":"sql","text":"SELECT name FROM spans ORDER BY 1 DESC NULLS FIRST","params":{},"note":"tier 1 production"}
+{"id":"tier1-58","kind":"sql","text":"SELECT name FROM spans ORDER BY name ASC NULLS LAST LIMIT 1 OFFSET 1","params":{},"note":"tier 1 production"}
+{"id":"tier1-59","kind":"sql","text":"SELECT name, count(*) FROM spans GROUP BY 1 HAVING count(*) > 1 ORDER BY 2","params":{},"note":"tier 1 production"}
+{"id":"tier1-60","kind":"sql","text":"SELECT DISTINCT name, model FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-61","kind":"sql","text":"SELECT * FROM spans s WHERE s.trace_id = '0123456789abcdef0123456789abcdef'","params":{},"note":"tier 1 production"}
+{"id":"tier1-62","kind":"sql","text":"SELECT * FROM spans WHERE span_id IN ('0123456789abcdef', '0123456789ABCDEF')","params":{},"note":"tier 1 production"}
+{"id":"tier1-63","kind":"sql","text":"SELECT * FROM traces WHERE trace_id <> 'zz'","params":{},"note":"tier 1 production"}
+{"id":"tier1-64","kind":"sql","text":"SELECT * FROM experiment_items","params":{},"note":"tier 1 production"}
+{"id":"tier1-65","kind":"sql","text":"SELECT * FROM dataset_items","params":{},"note":"tier 1 production"}
+{"id":"tier1-66","kind":"sql","text":"SELECT session_id, trace_count FROM sessions","params":{},"note":"tier 1 production"}
+{"id":"tier1-67","kind":"sql","text":"SELECT 9223372036854775807, -9223372036854775808, 1e308, 1.5e-3, .5, 5.","params":{},"note":"tier 1 production"}
+{"id":"tier1-68","kind":"sql","text":"SELECT 'it''s', '', 'é'","params":{},"note":"tier 1 production"}
+{"id":"tier1-69","kind":"sql","text":"SELECT NULL, TRUE, FALSE","params":{},"note":"tier 1 production"}
+{"id":"tier1-70","kind":"sql","text":"SELECT DATE '2026-01-01', TIMESTAMP '2026-01-01 00:00:00', TIMESTAMP '2026-01-01T00:00:00Z'","params":{},"note":"tier 1 production"}
+{"id":"tier1-71","kind":"sql","text":"SELECT CASE name WHEN 'a' THEN 1 WHEN 'b' THEN 2 END FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-72","kind":"sql","text":"SELECT coalesce(model, name), nullif(name, 'a'), greatest(1, 2), least(1, 2) FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-73","kind":"sql","text":"SELECT name, {n:Int} FROM spans LIMIT {n:Int}","params":{"n":1},"note":"tier 1 production"}
+{"id":"tier1-74","kind":"sql","text":"SELECT name FROM spans WHERE start_time > {t:Timestamp} AND {b:Bool} AND duration_ms > {f:Float}","params":{"t":"2026-01-01T00:00:00Z","b":true,"f":0.5},"note":"tier 1 production"}
+{"id":"tier1-75","kind":"sql","text":"WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT x FROM b","params":{},"note":"tier 1 production"}
+{"id":"tier1-76","kind":"sql","text":"EXPLAIN SELECT name FROM spans","params":{},"note":"tier 1 production"}
+{"id":"tier1-77","kind":"sql","text":"EXPLAIN WITH a AS (SELECT 1 AS x) SELECT x FROM a","params":{},"note":"tier 1 production"}
+{"id":"tier1-78","kind":"sql","text":"SELECT 1 WHERE true","params":{},"note":"tier 1 production"}
+{"id":"tier1-79","kind":"sql","text":"SELECT 1","params":{},"note":"tier 1 production"}
+{"id":"tier1-80","kind":"filter","text":"score('a') > 0.5","note":"score function (traces schema)"}
+{"id":"tier1-81","kind":"filter","text":"score_label('a') = 'x'","note":"score function (traces schema)"}
+{"id":"tier1-82","kind":"filter","text":"has_score('a')","note":"score function (traces schema)"}
+{"id":"tier1-83","kind":"filter","text":"score('a') > 0.5 AND score('b') < 1","note":"score function (traces schema)"}
+{"id":"tier1-84","kind":"filter","text":"score('a') > 0.5","note":"score function (spans schema)"}
+{"id":"tier1-85","kind":"filter","text":"score_label('a') = 'x'","note":"score function (spans schema)"}
+{"id":"tier1-86","kind":"filter","text":"has_score('a')","note":"score function (spans schema)"}
+{"id":"tier1-87","kind":"filter","text":"score('a') > 0.5 AND score('b') < 1","note":"score function (spans schema)"}
+{"id":"tier1-88","kind":"filter","text":"score('a') > 0.5","note":"score function (sessions schema)"}
+{"id":"tier1-89","kind":"filter","text":"score_label('a') = 'x'","note":"score function (sessions schema)"}
+{"id":"tier1-90","kind":"filter","text":"has_score('a')","note":"score function (sessions schema)"}
+{"id":"tier1-91","kind":"filter","text":"score('a') > 0.5 AND score('b') < 1","note":"score function (sessions schema)"}
+{"id":"tier1-92","kind":"filter","text":"score('a') > 0.5","note":"score function (scores schema)"}
+{"id":"tier1-93","kind":"filter","text":"score_label('a') = 'x'","note":"score function (scores schema)"}
+{"id":"tier1-94","kind":"filter","text":"has_score('a')","note":"score function (scores schema)"}
+{"id":"tier1-95","kind":"filter","text":"score('a') > 0.5 AND score('b') < 1","note":"score function (scores schema)"}
+{"id":"tier1-96","kind":"filter","text":"name = 'a'","note":"filter form"}
+{"id":"tier1-97","kind":"filter","text":"\"name\" = 'a'","note":"filter form"}
+{"id":"tier1-98","kind":"filter","text":"NAME = 'a'","note":"filter form"}
+{"id":"tier1-99","kind":"filter","text":"\"NAME\" = 'a'","note":"filter form"}
+{"id":"tier1-100","kind":"filter","text":"tags @> ['a']","note":"filter form"}
+{"id":"tier1-101","kind":"filter","text":"tags @> ARRAY['a']","note":"filter form"}
+{"id":"tier1-102","kind":"filter","text":"metadata['k'] = 'v'","note":"filter form"}
+{"id":"tier1-103","kind":"filter","text":"metadata[1] = 'v'","note":"filter form"}
+{"id":"tier1-104","kind":"filter","text":"name['k'] = 'v'","note":"filter form"}
+{"id":"tier1-105","kind":"filter","text":"start_time > now() - INTERVAL '1 day'","note":"filter form"}
+{"id":"tier1-106","kind":"filter","text":"CAST(duration_ns AS DOUBLE PRECISION) > 1","note":"filter form"}
+{"id":"tier1-107","kind":"filter","text":"duration_ns::VARCHAR = '1'","note":"filter form"}
+{"id":"tier1-108","kind":"filter","text":"name::TEXT = 'a'","note":"filter form"}
+{"id":"tier1-109","kind":"filter","text":"name::STRING = 'a'","note":"filter form"}
+{"id":"tier1-110","kind":"filter","text":"has_root::BOOLEAN","note":"filter form"}
+{"id":"tier1-111","kind":"filter","text":"start_time::TIMESTAMP > now()","note":"filter form"}
+{"id":"tier1-112","kind":"filter","text":"CAST(name AS INT) = 1","note":"filter form"}
+{"id":"tier1-113","kind":"filter","text":"lower(DISTINCT name) = 'a'","note":"filter form"}
+{"id":"tier1-114","kind":"filter","text":"row_number() OVER () = 1","note":"filter form"}
+{"id":"tier1-115","kind":"filter","text":"count(*) > 1","note":"filter form"}
+{"id":"tier1-116","kind":"filter","text":"sleep(1) = 1","note":"filter form"}
+{"id":"tier1-117","kind":"filter","text":"name LIKE ANY ('a')","note":"filter form"}
+{"id":"tier1-118","kind":"filter","text":"+10 > duration_ns","note":"filter form"}
+{"id":"tier1-119","kind":"filter","text":"-duration_ns < 0","note":"filter form"}
+{"id":"tier1-120","kind":"filter","text":"NOT has_root","note":"filter form"}
+{"id":"tier1-121","kind":"filter","text":"environment = 'production'","note":"filter form"}
+{"id":"tier1-122","kind":"filter","text":"metadata['environment'] = 'x'","note":"filter form"}
+{"id":"tier1-123","kind":"filter","text":"name IS DISTINCT FROM 'a'","note":"filter form"}
+{"id":"tier1-124","kind":"filter","text":"duration_ms BETWEEN 1 AND 2","note":"filter form"}
+{"id":"tier1-125","kind":"filter","text":"array_length(tags) > 0","note":"filter form"}
+{"id":"tier1-126","kind":"filter","text":"date_trunc('day', start_time) = start_time","note":"filter form"}
+{"id":"tier1-127","kind":"filter","text":"abs(duration_ns) > 0","note":"filter form"}
+{"id":"tier1-128","kind":"filter","text":"coalesce(model, name) = 'a'","note":"filter form"}
+{"id":"tier1-129","kind":"filter","text":"length(name) > 1","note":"filter form"}
+{"id":"tier1-130","kind":"filter","text":"upper(name) = 'A'","note":"filter form"}
+{"id":"tier1-131","kind":"filter","text":"now() > start_time","note":"filter form"}
+{"id":"tier1-132","kind":"filter","text":" ","note":"filter form"}
+{"id":"tier1-133","kind":"filter","text":"","note":"filter form"}
+{"id":"tier1-134","kind":"filter","text":"name = 'a' AND (status = 'error' OR status = 'ok')","note":"filter form"}

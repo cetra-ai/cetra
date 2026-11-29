@@ -1,0 +1,930 @@
+== explain-1
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== explain-2
+ERR invalid 1:16 "unexpected text after the expression"
+== explain-3
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-4
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-5
+ERR invalid 1:25 "Explain must be root of the plan"
+== explain-6
+ERR invalid 1:19 "Expected: identifier, found: EOF"
+== explain-7
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="a" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="a" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== explain-8
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Values schema=[(Field name="column1" type=I64 nullable=false)] rows=[[(Literal 0=(I64 0=1))]])
+== explain-9
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== explain-10
+ERR invalid 1:8 "Expected: identifier, found: EOF"
+== explain-11
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-12
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-13
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-14
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-15
+ERR invalid 1:33 "Explain must be root of the plan"
+== explain-16
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-17
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-18
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-19
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-20
+ERR invalid 1:16 "Expected: identifier, found: EOF"
+== explain-21
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-22
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-23
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-24
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-25
+ERR invalid 1:33 "Explain must be root of the plan"
+== explain-26
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-27
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-28
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-29
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-30
+ERR invalid 1:16 "Expected: identifier, found: EOF"
+== explain-31
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-32
+ERR invalid 1:32 "unexpected text after the expression"
+== explain-33
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-34
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-35
+ERR invalid 1:41 "Explain must be root of the plan"
+== explain-36
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-37
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-38
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-39
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-40
+ERR invalid 1:24 "Expected: identifier, found: EOF"
+== explain-41
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-42
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-43
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-44
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-45
+ERR invalid 1:36 "Explain must be root of the plan"
+== explain-46
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-47
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-48
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-49
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-50
+ERR invalid 1:19 "Expected: identifier, found: EOF"
+== explain-51
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-52
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-53
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-54
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-55
+ERR invalid 1:34 "Explain must be root of the plan"
+== explain-56
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-57
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-58
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-59
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-60
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-61
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-62
+ERR invalid 1:28 "unexpected text after the expression"
+== explain-63
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-64
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-65
+ERR invalid 1:37 "Explain must be root of the plan"
+== explain-66
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-67
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-68
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-69
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-70
+ERR invalid 1:20 "Expected: identifier, found: EOF"
+== explain-71
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-72
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-73
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-74
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-75
+ERR invalid 1:35 "Explain must be root of the plan"
+== explain-76
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-77
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-78
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-79
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-80
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-81
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-82
+ERR invalid 1:35 "unexpected text after the expression"
+== explain-83
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-84
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-85
+ERR invalid 1:44 "Explain must be root of the plan"
+== explain-86
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-87
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-88
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-89
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-90
+ERR invalid 1:27 "Expected: identifier, found: EOF"
+== explain-91
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-92
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-93
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-94
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-95
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-96
+ERR invalid 1:18 "Expected: identifier, found: ("
+== explain-97
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-98
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-99
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-100
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-101
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-102
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-103
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-104
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-105
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-106
+ERR invalid 1:19 "Expected: identifier, found: ("
+== explain-107
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-108
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-109
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-110
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-111
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-112
+ERR invalid 1:17 "unexpected text after the expression"
+== explain-113
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-114
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-115
+ERR invalid 1:26 "Explain must be root of the plan"
+== explain-116
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-117
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-118
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-119
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-120
+ERR invalid 1:9 "Expected: identifier, found: EOF"
+== explain-121
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-122
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-123
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-124
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-125
+ERR invalid 1:34 "Explain must be root of the plan"
+== explain-126
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-127
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-128
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-129
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-130
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-131
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-132
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-133
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-134
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-135
+ERR invalid 1:34 "Explain must be root of the plan"
+== explain-136
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-137
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-138
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-139
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-140
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-141
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-142
+ERR invalid 1:33 "unexpected text after the expression"
+== explain-143
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-144
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-145
+ERR invalid 1:42 "Explain must be root of the plan"
+== explain-146
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-147
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-148
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-149
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-150
+ERR invalid 1:25 "Expected: identifier, found: EOF"
+== explain-151
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-152
+ERR invalid 1:28 "unexpected text after the expression"
+== explain-153
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-154
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-155
+ERR invalid 1:37 "Explain must be root of the plan"
+== explain-156
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-157
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-158
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-159
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-160
+ERR invalid 1:20 "Expected: identifier, found: EOF"
+== explain-161
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-162
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-163
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-164
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-165
+ERR invalid 1:35 "Explain must be root of the plan"
+== explain-166
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-167
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-168
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-169
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-170
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-171
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-172
+ERR invalid 1:29 "unexpected text after the expression"
+== explain-173
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-174
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-175
+ERR invalid 1:38 "Explain must be root of the plan"
+== explain-176
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-177
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-178
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-179
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-180
+ERR invalid 1:21 "Expected: identifier, found: EOF"
+== explain-181
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-182
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-183
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-184
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-185
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-186
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-187
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-188
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-189
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-190
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-191
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-192
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-193
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-194
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-195
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-196
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-197
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-198
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-199
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-200
+ERR invalid 1:10 "Expected: identifier, found: ("
+== explain-201
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-202
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-203
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-204
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-205
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-206
+ERR invalid 1:19 "Expected: identifier, found: ("
+== explain-207
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-208
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-209
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-210
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-211
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-212
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-213
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-214
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-215
+ERR invalid 1:28 "unexpected text after the expression"
+== explain-216
+ERR invalid 1:20 "Expected: identifier, found: ("
+== explain-217
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-218
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-219
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-220
+ERR invalid 1:19 "Expected: identifier, found: EOF"
+== explain-221
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-222
+ERR invalid 1:13 "unexpected text after the expression"
+== explain-223
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-224
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-225
+ERR invalid 1:22 "Explain must be root of the plan"
+== explain-226
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-227
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-228
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-229
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-230
+ERR invalid 1:5 "Expected: identifier, found: EOF"
+== explain-231
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-232
+ERR invalid 1:21 "unexpected text after the expression"
+== explain-233
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-234
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-235
+ERR invalid 1:30 "Explain must be root of the plan"
+== explain-236
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-237
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-238
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-239
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-240
+ERR invalid 1:13 "Expected: identifier, found: EOF"
+== explain-241
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-242
+ERR invalid 1:21 "unexpected text after the expression"
+== explain-243
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-244
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-245
+ERR invalid 1:30 "Explain must be root of the plan"
+== explain-246
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-247
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-248
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-249
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-250
+ERR invalid 1:13 "Expected: identifier, found: EOF"
+== explain-251
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-252
+ERR invalid 1:29 "unexpected text after the expression"
+== explain-253
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-254
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-255
+ERR invalid 1:38 "Explain must be root of the plan"
+== explain-256
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-257
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-258
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-259
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-260
+ERR invalid 1:21 "Expected: identifier, found: EOF"
+== explain-261
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-262
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-263
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-264
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-265
+ERR invalid 1:33 "Explain must be root of the plan"
+== explain-266
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-267
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-268
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-269
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-270
+ERR invalid 1:16 "Expected: identifier, found: EOF"
+== explain-271
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-272
+ERR invalid 1:22 "unexpected text after the expression"
+== explain-273
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-274
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-275
+ERR invalid 1:31 "Explain must be root of the plan"
+== explain-276
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-277
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-278
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-279
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-280
+ERR invalid 1:14 "Expected: identifier, found: EOF"
+== explain-281
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-282
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-283
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-284
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-285
+ERR invalid 1:34 "Explain must be root of the plan"
+== explain-286
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-287
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-288
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-289
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-290
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-291
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-292
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-293
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-294
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-295
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-296
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-297
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-298
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-299
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-300
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-301
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-302
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-303
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-304
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-305
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-306
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-307
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-308
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-309
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-310
+ERR invalid 1:6 "Expected: identifier, found: ("
+== explain-311
+ERR invalid 1:22 "unexpected text after the expression"
+== explain-312
+ERR invalid 1:22 "unexpected text after the expression"
+== explain-313
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-314
+ERR invalid 1:22 "unexpected text after the expression"
+== explain-315
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-316
+ERR invalid 1:15 "Expected: identifier, found: ("
+== explain-317
+ERR invalid 1:20 "unexpected text after the expression"
+== explain-318
+ERR invalid 1:22 "unexpected text after the expression"
+== explain-319
+ERR invalid 1:20 "unexpected text after the expression"
+== explain-320
+ERR invalid 1:14 "Expected: identifier, found: EOF"
+== explain-321
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-322
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-323
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-324
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-325
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-326
+ERR invalid 1:16 "Expected: identifier, found: ("
+== explain-327
+ERR invalid 1:21 "unexpected text after the expression"
+== explain-328
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-329
+ERR invalid 1:21 "unexpected text after the expression"
+== explain-330
+ERR invalid 1:15 "Expected: identifier, found: EOF"
+== explain-331
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== explain-332
+ERR invalid 1:16 "unexpected text after the expression"
+== explain-333
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-334
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-335
+ERR invalid 1:25 "Explain must be root of the plan"
+== explain-336
+ERR invalid 1:19 "Expected: identifier, found: EOF"
+== explain-337
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="a" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="a" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== explain-338
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Values schema=[(Field name="column1" type=I64 nullable=false)] rows=[[(Literal 0=(I64 0=1))]])
+== explain-339
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== explain-340
+ERR invalid 1:8 "Expected: identifier, found: EOF"
+== explain-341
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-342
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-343
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-344
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-345
+ERR invalid 1:33 "Explain must be root of the plan"
+== explain-346
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-347
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-348
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-349
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-350
+ERR invalid 1:16 "Expected: identifier, found: EOF"
+== explain-351
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-352
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-353
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-354
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-355
+ERR invalid 1:33 "Explain must be root of the plan"
+== explain-356
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-357
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-358
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-359
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-360
+ERR invalid 1:16 "Expected: identifier, found: EOF"
+== explain-361
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-362
+ERR invalid 1:32 "unexpected text after the expression"
+== explain-363
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-364
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-365
+ERR invalid 1:41 "Explain must be root of the plan"
+== explain-366
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-367
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-368
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-369
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-370
+ERR invalid 1:24 "Expected: identifier, found: EOF"
+== explain-371
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-372
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-373
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-374
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-375
+ERR invalid 1:36 "Explain must be root of the plan"
+== explain-376
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-377
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-378
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-379
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-380
+ERR invalid 1:19 "Expected: identifier, found: EOF"
+== explain-381
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-382
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-383
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-384
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-385
+ERR invalid 1:34 "Explain must be root of the plan"
+== explain-386
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-387
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-388
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-389
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-390
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-391
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-392
+ERR invalid 1:28 "unexpected text after the expression"
+== explain-393
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-394
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-395
+ERR invalid 1:37 "Explain must be root of the plan"
+== explain-396
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-397
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-398
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-399
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-400
+ERR invalid 1:20 "Expected: identifier, found: EOF"
+== explain-401
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-402
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-403
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-404
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-405
+ERR invalid 1:35 "Explain must be root of the plan"
+== explain-406
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-407
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-408
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-409
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-410
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-411
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-412
+ERR invalid 1:35 "unexpected text after the expression"
+== explain-413
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-414
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-415
+ERR invalid 1:44 "Explain must be root of the plan"
+== explain-416
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-417
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-418
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-419
+ERR invalid 1:1 "only plain EXPLAIN of a query is allowed"
+== explain-420
+ERR invalid 1:27 "Expected: identifier, found: EOF"
+== explain-421
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-422
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-423
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-424
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-425
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-426
+ERR invalid 1:18 "Expected: identifier, found: ("
+== explain-427
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-428
+ERR invalid 1:25 "unexpected text after the expression"
+== explain-429
+ERR invalid 1:23 "unexpected text after the expression"
+== explain-430
+ERR invalid 1:17 "Expected: identifier, found: EOF"
+== explain-431
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-432
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-433
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-434
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-435
+ERR invalid 1:27 "unexpected text after the expression"
+== explain-436
+ERR invalid 1:19 "Expected: identifier, found: ("
+== explain-437
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-438
+ERR invalid 1:26 "unexpected text after the expression"
+== explain-439
+ERR invalid 1:24 "unexpected text after the expression"
+== explain-440
+ERR invalid 1:18 "Expected: identifier, found: EOF"
+== explain-441
+ERR invalid 1:15 "unexpected text after the expression"
+== explain-442
+ERR invalid 1:16 "only one statement is allowed"
+== explain-443
+OK
+columns [(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)]
+(Explain schema=[(Field name="plan_type" type=Utf8 nullable=false), (Field name="plan" type=Utf8 nullable=false)])
+  (Project exprs=[] schema=[])
+    (EmptyRow schema=[])
+== explain-444
+ERR invalid 1:1 "only SELECT queries are allowed"
+== explain-445
+ERR invalid 1:1 "only SELECT queries are allowed"

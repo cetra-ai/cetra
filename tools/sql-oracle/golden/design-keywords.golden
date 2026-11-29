@@ -1,0 +1,1018 @@
+== keywords-1
+OK
+columns [(Field name="case" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="case" data_type=I64)] schema=[(Field name="case" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="case" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-2
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-3
+OK
+columns [(Field name="case" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="case" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-4
+OK
+columns [(Field name="case" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="case" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-5
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-6
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-7
+ERR invalid 1:8 "unknown function `case`"
+== keywords-8
+OK
+tree BinaryOp { left: Identifier(Ident { value: "case", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-9
+OK
+tree Identifier(Ident { value: "case", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-10
+OK
+columns [(Field name="cast" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="cast" data_type=I64)] schema=[(Field name="cast" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="cast" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-11
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-12
+OK
+columns [(Field name="cast" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="cast" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-13
+OK
+columns [(Field name="cast" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="cast" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-14
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-15
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-16
+ERR invalid 1:8 "unknown function `cast`"
+== keywords-17
+OK
+tree BinaryOp { left: Identifier(Ident { value: "cast", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-18
+OK
+tree Identifier(Ident { value: "cast", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-19
+ERR invalid 1:48 "Expected: (, found: FROM"
+== keywords-20
+ERR invalid 1:63 "Expected: (, found: ="
+== keywords-21
+OK
+columns [(Field name="exists" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="exists" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-22
+OK
+columns [(Field name="exists" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="exists" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-23
+ERR invalid 1:14 "Expected: (, found: ."
+== keywords-24
+ERR invalid 1:14 "Expected: (, found: ."
+== keywords-25
+ERR invalid 1:15 "Expected: SELECT, VALUES, or a subquery in the query body, found: name"
+== keywords-26
+ERR invalid 1:8 "Expected: (, found: +"
+== keywords-27
+ERR invalid 1:7 "Expected: (, found: EOF"
+== keywords-28
+OK
+columns [(Field name="extract" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="extract" data_type=I64)] schema=[(Field name="extract" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="extract" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-29
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-30
+OK
+columns [(Field name="extract" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="extract" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-31
+OK
+columns [(Field name="extract" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="extract" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-32
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-33
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-34
+ERR invalid 1:8 "extract() takes 2 arguments, got 1"
+== keywords-35
+OK
+tree BinaryOp { left: Identifier(Ident { value: "extract", quote_style: None, span: Span(Location(1,1)..Location(1,8)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,11)..Location(1,12)) }) }
+== keywords-36
+OK
+tree Identifier(Ident { value: "extract", quote_style: None, span: Span(Location(1,1)..Location(1,8)) })
+== keywords-37
+OK
+columns [(Field name="substring" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="substring" data_type=I64)] schema=[(Field name="substring" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="substring" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-38
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-39
+OK
+columns [(Field name="substring" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="substring" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-40
+OK
+columns [(Field name="substring" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="substring" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-41
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-42
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-43
+ERR invalid 1:18 "substring requires a start position"
+== keywords-44
+OK
+tree BinaryOp { left: Identifier(Ident { value: "substring", quote_style: None, span: Span(Location(1,1)..Location(1,10)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,13)..Location(1,14)) }) }
+== keywords-45
+OK
+tree Identifier(Ident { value: "substring", quote_style: None, span: Span(Location(1,1)..Location(1,10)) })
+== keywords-46
+ERR invalid 1:44 "Expected: (, found: FROM"
+== keywords-47
+ERR invalid 1:59 "Expected: (, found: ="
+== keywords-48
+OK
+columns [(Field name="trim" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="trim" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-49
+OK
+columns [(Field name="trim" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="trim" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-50
+ERR invalid 1:12 "Expected: (, found: ."
+== keywords-51
+ERR invalid 1:12 "Expected: (, found: ."
+== keywords-52
+OK
+columns [(Field name="TRIM(name)" type=Utf8 nullable=true)]
+(Project exprs=[(Call func=Trim args=[(Column index=0 name="name" data_type=Utf8)] data_type=Utf8)] schema=[(Field name="TRIM(name)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-53
+ERR invalid 1:6 "Expected: (, found: +"
+== keywords-54
+ERR invalid 1:5 "Expected: (, found: EOF"
+== keywords-55
+OK
+columns [(Field name="position" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="position" data_type=I64)] schema=[(Field name="position" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="position" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-56
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-57
+OK
+columns [(Field name="position" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="position" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-58
+OK
+columns [(Field name="position" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="position" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-59
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-60
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-61
+ERR invalid 1:8 "strpos() takes 2 arguments, got 1"
+== keywords-62
+OK
+tree BinaryOp { left: Identifier(Ident { value: "position", quote_style: None, span: Span(Location(1,1)..Location(1,9)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,12)..Location(1,13)) }) }
+== keywords-63
+OK
+tree Identifier(Ident { value: "position", quote_style: None, span: Span(Location(1,1)..Location(1,9)) })
+== keywords-64
+OK
+columns [(Field name="ceil" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="ceil" data_type=I64)] schema=[(Field name="ceil" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="ceil" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-65
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-66
+OK
+columns [(Field name="ceil" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="ceil" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-67
+OK
+columns [(Field name="ceil" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="ceil" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-68
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-69
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-70
+ERR invalid 1:13 "ceil() requires numeric argument, got `string`"
+== keywords-71
+OK
+tree BinaryOp { left: Identifier(Ident { value: "ceil", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-72
+OK
+tree Identifier(Ident { value: "ceil", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-73
+OK
+columns [(Field name="floor" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="floor" data_type=I64)] schema=[(Field name="floor" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="floor" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-74
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-75
+OK
+columns [(Field name="floor" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="floor" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-76
+OK
+columns [(Field name="floor" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="floor" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-77
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-78
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-79
+ERR invalid 1:14 "floor() requires numeric argument, got `string`"
+== keywords-80
+OK
+tree BinaryOp { left: Identifier(Ident { value: "floor", quote_style: None, span: Span(Location(1,1)..Location(1,6)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== keywords-81
+OK
+tree Identifier(Ident { value: "floor", quote_style: None, span: Span(Location(1,1)..Location(1,6)) })
+== keywords-82
+ERR invalid 1:52 "interval values must be string literals"
+== keywords-83
+ERR invalid 1:67 "Expected: an expression, found: ="
+== keywords-84
+OK
+columns [(Field name="interval" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="interval" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-85
+OK
+columns [(Field name="interval" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="interval" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-86
+ERR invalid 1:16 "Expected: an expression, found: ."
+== keywords-87
+ERR invalid 1:16 "Expected: an expression, found: ."
+== keywords-88
+ERR invalid 1:17 "interval values must be string literals"
+== keywords-89
+OK
+tree Interval(Interval { value: UnaryOp { op: Plus, expr: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,12)..Location(1,13)) }) }, leading_field: None, leading_precision: None, last_field: None, fractional_seconds_precision: None })
+== keywords-90
+ERR invalid 1:9 "Expected: an expression, found: EOF"
+== keywords-91
+OK
+columns [(Field name="array" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="array" data_type=I64)] schema=[(Field name="array" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="array" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-92
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-93
+OK
+columns [(Field name="array" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="array" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-94
+OK
+columns [(Field name="array" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="array" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-95
+ERR invalid 1:30 "unexpected text after the expression"
+== keywords-96
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-97
+ERR invalid 1:8 "unknown function `array`"
+== keywords-98
+OK
+tree BinaryOp { left: Identifier(Ident { value: "array", quote_style: None, span: Span(Location(1,1)..Location(1,6)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== keywords-99
+OK
+tree Identifier(Ident { value: "array", quote_style: None, span: Span(Location(1,1)..Location(1,6)) })
+== keywords-100
+ERR invalid 1:42 "unknown column `from`"
+== keywords-101
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-102
+OK
+columns [(Field name="not" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="not" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-103
+OK
+columns [(Field name="not" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="not" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-104
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-105
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-106
+ERR invalid 1:12 "NOT requires boolean operand, got `string`"
+== keywords-107
+OK
+tree UnaryOp { op: Not, expr: UnaryOp { op: Plus, expr: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,7)..Location(1,8)) }) } }
+== keywords-108
+OK
+tree Identifier(Ident { value: "not", quote_style: None, span: Span(Location(1,1)..Location(1,4)) })
+== keywords-109
+OK
+columns [(Field name="date" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="date" data_type=I64)] schema=[(Field name="date" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="date" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-110
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-111
+OK
+columns [(Field name="date" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="date" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-112
+OK
+columns [(Field name="date" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="date" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-113
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-114
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-115
+ERR invalid 1:8 "unknown function `date`"
+== keywords-116
+OK
+tree BinaryOp { left: Identifier(Ident { value: "date", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-117
+OK
+tree Identifier(Ident { value: "date", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-118
+OK
+columns [(Field name="timestamp" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="timestamp" data_type=I64)] schema=[(Field name="timestamp" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="timestamp" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-119
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-120
+OK
+columns [(Field name="timestamp" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="timestamp" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-121
+OK
+columns [(Field name="timestamp" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="timestamp" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-122
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-123
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-124
+ERR invalid 1:8 "unknown function `timestamp`"
+== keywords-125
+OK
+tree BinaryOp { left: Identifier(Ident { value: "timestamp", quote_style: None, span: Span(Location(1,1)..Location(1,10)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,13)..Location(1,14)) }) }
+== keywords-126
+OK
+tree Identifier(Ident { value: "timestamp", quote_style: None, span: Span(Location(1,1)..Location(1,10)) })
+== keywords-127
+OK
+columns [(Field name="left" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="left" data_type=I64)] schema=[(Field name="left" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="left" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-128
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-129
+OK
+columns [(Field name="left" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="left" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-130
+OK
+columns [(Field name="left" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="left" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-131
+ERR invalid 1:33 "expected OUTER, SEMI, ANTI or JOIN after LEFT"
+== keywords-132
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-133
+ERR invalid 1:8 "left() takes 2 arguments, got 1"
+== keywords-134
+OK
+tree BinaryOp { left: Identifier(Ident { value: "left", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-135
+OK
+tree Identifier(Ident { value: "left", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-136
+OK
+columns [(Field name="right" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="right" data_type=I64)] schema=[(Field name="right" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="right" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-137
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-138
+OK
+columns [(Field name="right" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="right" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-139
+OK
+columns [(Field name="right" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="right" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-140
+ERR invalid 1:35 "expected OUTER, SEMI, ANTI or JOIN after RIGHT"
+== keywords-141
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-142
+ERR invalid 1:8 "right() takes 2 arguments, got 1"
+== keywords-143
+OK
+tree BinaryOp { left: Identifier(Ident { value: "right", quote_style: None, span: Span(Location(1,1)..Location(1,6)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== keywords-144
+OK
+tree Identifier(Ident { value: "right", quote_style: None, span: Span(Location(1,1)..Location(1,6)) })
+== keywords-145
+ERR invalid 1:39 "function calls require parentheses"
+== keywords-146
+ERR invalid 1:54 "function calls require parentheses"
+== keywords-147
+OK
+columns [(Field name="user" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="user" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-148
+OK
+columns [(Field name="user" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="user" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-149
+ERR invalid 1:8 "function calls require parentheses"
+== keywords-150
+ERR invalid 1:8 "function calls require parentheses"
+== keywords-151
+ERR invalid 1:12 "unexpected text after the expression"
+== keywords-152
+OK
+tree BinaryOp { left: Function(Function { name: ObjectName([Identifier(Ident { value: "user", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })]), uses_odbc_syntax: false, parameters: None, args: None, within_group: [], filter: None, null_treatment: None, over: None }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-153
+OK
+tree Function(Function { name: ObjectName([Identifier(Ident { value: "user", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })]), uses_odbc_syntax: false, parameters: None, args: None, within_group: [], filter: None, null_treatment: None, over: None })
+== keywords-154
+OK
+columns [(Field name="values" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="values" data_type=I64)] schema=[(Field name="values" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="values" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-155
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-156
+OK
+columns [(Field name="values" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="values" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-157
+ERR invalid 1:10 "unexpected text after the expression"
+== keywords-158
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-159
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-160
+ERR invalid 1:8 "unknown function `values`"
+== keywords-161
+OK
+tree BinaryOp { left: Identifier(Ident { value: "values", quote_style: None, span: Span(Location(1,1)..Location(1,7)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,10)..Location(1,11)) }) }
+== keywords-162
+OK
+tree Identifier(Ident { value: "values", quote_style: None, span: Span(Location(1,1)..Location(1,7)) })
+== keywords-163
+OK
+columns [(Field name="end" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="end" data_type=I64)] schema=[(Field name="end" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="end" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-164
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-165
+OK
+columns [(Field name="end" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="end" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-166
+ERR invalid 1:10 "unexpected text after the expression"
+== keywords-167
+ERR invalid 1:28 "unexpected text after the expression"
+== keywords-168
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-169
+ERR invalid 1:8 "unknown function `end`"
+== keywords-170
+OK
+tree BinaryOp { left: Identifier(Ident { value: "end", quote_style: None, span: Span(Location(1,1)..Location(1,4)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,7)..Location(1,8)) }) }
+== keywords-171
+OK
+tree Identifier(Ident { value: "end", quote_style: None, span: Span(Location(1,1)..Location(1,4)) })
+== keywords-172
+ERR invalid 1:51 "unexpected text after the expression"
+== keywords-173
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-174
+OK
+columns [(Field name="limit" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="limit" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-175
+ERR invalid 1:15 "Expected: an expression, found: EOF"
+== keywords-176
+ERR invalid 1:13 "Expected: an expression, found: ."
+== keywords-177
+ERR invalid 1:13 "Expected: an expression, found: ."
+== keywords-178
+ERR invalid 1:20 "unexpected text after the expression"
+== keywords-179
+OK
+tree BinaryOp { left: Identifier(Ident { value: "limit", quote_style: None, span: Span(Location(1,1)..Location(1,6)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== keywords-180
+OK
+tree Identifier(Ident { value: "limit", quote_style: None, span: Span(Location(1,1)..Location(1,6)) })
+== keywords-181
+ERR invalid 1:42 "Expected: literal int, found: FROM"
+== keywords-182
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-183
+OK
+columns [(Field name="top" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="top" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-184
+ERR invalid 1:10 "unexpected text after the expression"
+== keywords-185
+ERR invalid 1:11 "Expected: literal int, found: ."
+== keywords-186
+ERR invalid 1:11 "Expected: literal int, found: ."
+== keywords-187
+ERR invalid 1:1 "unsupported SELECT clause"
+== keywords-188
+OK
+tree BinaryOp { left: Identifier(Ident { value: "top", quote_style: None, span: Span(Location(1,1)..Location(1,4)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,7)..Location(1,8)) }) }
+== keywords-189
+OK
+tree Identifier(Ident { value: "top", quote_style: None, span: Span(Location(1,1)..Location(1,4)) })
+== keywords-190
+OK
+columns [(Field name="select" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="select" data_type=I64)] schema=[(Field name="select" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="select" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-191
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-192
+OK
+columns [(Field name="select" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="select" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-193
+ERR invalid 1:10 "unexpected text after the expression"
+== keywords-194
+ERR invalid 1:31 "unexpected text after the expression"
+== keywords-195
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-196
+ERR invalid 1:8 "unknown function `select`"
+== keywords-197
+OK
+tree BinaryOp { left: Identifier(Ident { value: "select", quote_style: None, span: Span(Location(1,1)..Location(1,7)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,10)..Location(1,11)) }) }
+== keywords-198
+OK
+tree Identifier(Ident { value: "select", quote_style: None, span: Span(Location(1,1)..Location(1,7)) })
+== keywords-199
+ERR invalid 1:44 "unknown table `FROM`"
+== keywords-200
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-201
+OK
+columns [(Field name="from" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="from" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-202
+ERR invalid 1:14 "Expected: identifier, found: EOF"
+== keywords-203
+ERR invalid 1:12 "Expected: identifier, found: ."
+== keywords-204
+ERR invalid 1:12 "Expected: identifier, found: ."
+== keywords-205
+ERR invalid 1:19 "unexpected text after the expression"
+== keywords-206
+OK
+tree BinaryOp { left: Identifier(Ident { value: "from", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-207
+OK
+tree Identifier(Ident { value: "from", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-208
+ERR invalid 1:47 "function calls require parentheses"
+== keywords-209
+ERR invalid 1:62 "function calls require parentheses"
+== keywords-210
+OK
+columns [(Field name="current_date" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="current_date" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-211
+OK
+columns [(Field name="current_date" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="current_date" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-212
+ERR invalid 1:8 "function calls require parentheses"
+== keywords-213
+ERR invalid 1:8 "function calls require parentheses"
+== keywords-214
+ERR invalid 1:8 "unknown function `current_date`"
+== keywords-215
+OK
+tree BinaryOp { left: Function(Function { name: ObjectName([Identifier(Ident { value: "current_date", quote_style: None, span: Span(Location(1,1)..Location(1,13)) })]), uses_odbc_syntax: false, parameters: None, args: None, within_group: [], filter: None, null_treatment: None, over: None }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,16)..Location(1,17)) }) }
+== keywords-216
+OK
+tree Function(Function { name: ObjectName([Identifier(Ident { value: "current_date", quote_style: None, span: Span(Location(1,1)..Location(1,13)) })]), uses_odbc_syntax: false, parameters: None, args: None, within_group: [], filter: None, null_treatment: None, over: None })
+== keywords-217
+OK
+columns [(Field name="name" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=I64)] schema=[(Field name="name" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="name" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-218
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-219
+OK
+columns [(Field name="name" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="name" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-220
+OK
+columns [(Field name="name" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="name" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-221
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-222
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-223
+ERR invalid 1:8 "unknown function `name`"
+== keywords-224
+OK
+tree BinaryOp { left: Identifier(Ident { value: "name", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-225
+OK
+tree Identifier(Ident { value: "name", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-226
+OK
+columns [(Field name="type" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="type" data_type=I64)] schema=[(Field name="type" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="type" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-227
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-228
+OK
+columns [(Field name="type" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="type" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-229
+OK
+columns [(Field name="type" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="type" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-230
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-231
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-232
+ERR invalid 1:8 "unknown function `type`"
+== keywords-233
+OK
+tree BinaryOp { left: Identifier(Ident { value: "type", quote_style: None, span: Span(Location(1,1)..Location(1,5)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,8)..Location(1,9)) }) }
+== keywords-234
+OK
+tree Identifier(Ident { value: "type", quote_style: None, span: Span(Location(1,1)..Location(1,5)) })
+== keywords-235
+OK
+columns [(Field name="value" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="value" data_type=I64)] schema=[(Field name="value" type=I64 nullable=false)])
+  (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="value" type=I64 nullable=false)])
+    (EmptyRow schema=[])
+== keywords-236
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (EmptyRow schema=[])
+== keywords-237
+OK
+columns [(Field name="value" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="value" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-238
+OK
+columns [(Field name="value" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="value" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== keywords-239
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-240
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-241
+ERR invalid 1:8 "unknown function `value`"
+== keywords-242
+OK
+tree BinaryOp { left: Identifier(Ident { value: "value", quote_style: None, span: Span(Location(1,1)..Location(1,6)) }), op: Plus, right: Value(ValueWithSpan { value: Number("1", false), span: Span(Location(1,9)..Location(1,10)) }) }
+== keywords-243
+OK
+tree Identifier(Ident { value: "value", quote_style: None, span: Span(Location(1,1)..Location(1,6)) })
+== keywords-244
+OK
+columns [(Field name="left(name, 2)" type=Utf8 nullable=true), (Field name="right(name, 2)" type=Utf8 nullable=true)]
+(Project exprs=[(Call func=Left args=[(Column index=0 name="name" data_type=Utf8), (Literal 0=(I64 0=2))] data_type=Utf8), (Call func=Right args=[(Column index=0 name="name" data_type=Utf8), (Literal 0=(I64 0=2))] data_type=Utf8)] schema=[(Field name="left(name, 2)" type=Utf8 nullable=true), (Field name="right(name, 2)" type=Utf8 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-245
+OK
+columns [(Field name="POSITION('a' IN name)" type=I64 nullable=true)]
+(Project exprs=[(Call func=Strpos args=[(Column index=0 name="name" data_type=Utf8), (Literal 0=(Utf8 0="a"))] data_type=I64)] schema=[(Field name="POSITION('a' IN name)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== keywords-246
+OK
+columns [(Field name="DATE '2026-01-01'" type=Date nullable=false)]
+(Project exprs=[(Literal 0=(Date 0=20454))] schema=[(Field name="DATE '2026-01-01'" type=Date nullable=false)])
+  (EmptyRow schema=[])
+== keywords-247
+ERR invalid 1:17 "interval values must be string literals"
+== keywords-248
+ERR invalid 1:10 "unexpected text after the expression"

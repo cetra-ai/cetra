@@ -1,0 +1,445 @@
+{"id":"explain-1","kind":"sql","text":"EXPLAIN SELECT name FROM spans","params":{},"note":"EXPLAIN / no option / query"}
+{"id":"explain-2","kind":"sql","text":"EXPLAIN SELECT name FROM","params":{},"note":"EXPLAIN / no option / broken"}
+{"id":"explain-3","kind":"sql","text":"EXPLAIN spans","params":{},"note":"EXPLAIN / no option / table"}
+{"id":"explain-4","kind":"sql","text":"EXPLAIN DELETE FROM spans","params":{},"note":"EXPLAIN / no option / nonquery"}
+{"id":"explain-5","kind":"sql","text":"EXPLAIN EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / no option / nested"}
+{"id":"explain-6","kind":"sql","text":"EXPLAIN (SELECT 1)","params":{},"note":"EXPLAIN / no option / paren"}
+{"id":"explain-7","kind":"sql","text":"EXPLAIN WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / no option / with"}
+{"id":"explain-8","kind":"sql","text":"EXPLAIN VALUES (1)","params":{},"note":"EXPLAIN / no option / values"}
+{"id":"explain-9","kind":"sql","text":"EXPLAIN FROM spans SELECT name","params":{},"note":"EXPLAIN / no option / from"}
+{"id":"explain-10","kind":"sql","text":"EXPLAIN","params":{},"note":"EXPLAIN / no option / empty"}
+{"id":"explain-11","kind":"sql","text":"EXPLAIN ANALYZE SELECT name FROM spans","params":{},"note":"EXPLAIN / ANALYZE / query"}
+{"id":"explain-12","kind":"sql","text":"EXPLAIN ANALYZE SELECT name FROM","params":{},"note":"EXPLAIN / ANALYZE / broken"}
+{"id":"explain-13","kind":"sql","text":"EXPLAIN ANALYZE spans","params":{},"note":"EXPLAIN / ANALYZE / table"}
+{"id":"explain-14","kind":"sql","text":"EXPLAIN ANALYZE DELETE FROM spans","params":{},"note":"EXPLAIN / ANALYZE / nonquery"}
+{"id":"explain-15","kind":"sql","text":"EXPLAIN ANALYZE EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / ANALYZE / nested"}
+{"id":"explain-16","kind":"sql","text":"EXPLAIN ANALYZE (SELECT 1)","params":{},"note":"EXPLAIN / ANALYZE / paren"}
+{"id":"explain-17","kind":"sql","text":"EXPLAIN ANALYZE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / ANALYZE / with"}
+{"id":"explain-18","kind":"sql","text":"EXPLAIN ANALYZE VALUES (1)","params":{},"note":"EXPLAIN / ANALYZE / values"}
+{"id":"explain-19","kind":"sql","text":"EXPLAIN ANALYZE FROM spans SELECT name","params":{},"note":"EXPLAIN / ANALYZE / from"}
+{"id":"explain-20","kind":"sql","text":"EXPLAIN ANALYZE","params":{},"note":"EXPLAIN / ANALYZE / empty"}
+{"id":"explain-21","kind":"sql","text":"EXPLAIN VERBOSE SELECT name FROM spans","params":{},"note":"EXPLAIN / VERBOSE / query"}
+{"id":"explain-22","kind":"sql","text":"EXPLAIN VERBOSE SELECT name FROM","params":{},"note":"EXPLAIN / VERBOSE / broken"}
+{"id":"explain-23","kind":"sql","text":"EXPLAIN VERBOSE spans","params":{},"note":"EXPLAIN / VERBOSE / table"}
+{"id":"explain-24","kind":"sql","text":"EXPLAIN VERBOSE DELETE FROM spans","params":{},"note":"EXPLAIN / VERBOSE / nonquery"}
+{"id":"explain-25","kind":"sql","text":"EXPLAIN VERBOSE EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / VERBOSE / nested"}
+{"id":"explain-26","kind":"sql","text":"EXPLAIN VERBOSE (SELECT 1)","params":{},"note":"EXPLAIN / VERBOSE / paren"}
+{"id":"explain-27","kind":"sql","text":"EXPLAIN VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / VERBOSE / with"}
+{"id":"explain-28","kind":"sql","text":"EXPLAIN VERBOSE VALUES (1)","params":{},"note":"EXPLAIN / VERBOSE / values"}
+{"id":"explain-29","kind":"sql","text":"EXPLAIN VERBOSE FROM spans SELECT name","params":{},"note":"EXPLAIN / VERBOSE / from"}
+{"id":"explain-30","kind":"sql","text":"EXPLAIN VERBOSE","params":{},"note":"EXPLAIN / VERBOSE / empty"}
+{"id":"explain-31","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE SELECT name FROM spans","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / query"}
+{"id":"explain-32","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE SELECT name FROM","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / broken"}
+{"id":"explain-33","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE spans","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / table"}
+{"id":"explain-34","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE DELETE FROM spans","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / nonquery"}
+{"id":"explain-35","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / nested"}
+{"id":"explain-36","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE (SELECT 1)","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / paren"}
+{"id":"explain-37","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / with"}
+{"id":"explain-38","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE VALUES (1)","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / values"}
+{"id":"explain-39","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE FROM spans SELECT name","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / from"}
+{"id":"explain-40","kind":"sql","text":"EXPLAIN ANALYZE VERBOSE","params":{},"note":"EXPLAIN / ANALYZE VERBOSE / empty"}
+{"id":"explain-41","kind":"sql","text":"EXPLAIN QUERY PLAN SELECT name FROM spans","params":{},"note":"EXPLAIN / QUERY PLAN / query"}
+{"id":"explain-42","kind":"sql","text":"EXPLAIN QUERY PLAN SELECT name FROM","params":{},"note":"EXPLAIN / QUERY PLAN / broken"}
+{"id":"explain-43","kind":"sql","text":"EXPLAIN QUERY PLAN spans","params":{},"note":"EXPLAIN / QUERY PLAN / table"}
+{"id":"explain-44","kind":"sql","text":"EXPLAIN QUERY PLAN DELETE FROM spans","params":{},"note":"EXPLAIN / QUERY PLAN / nonquery"}
+{"id":"explain-45","kind":"sql","text":"EXPLAIN QUERY PLAN EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / QUERY PLAN / nested"}
+{"id":"explain-46","kind":"sql","text":"EXPLAIN QUERY PLAN (SELECT 1)","params":{},"note":"EXPLAIN / QUERY PLAN / paren"}
+{"id":"explain-47","kind":"sql","text":"EXPLAIN QUERY PLAN WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / QUERY PLAN / with"}
+{"id":"explain-48","kind":"sql","text":"EXPLAIN QUERY PLAN VALUES (1)","params":{},"note":"EXPLAIN / QUERY PLAN / values"}
+{"id":"explain-49","kind":"sql","text":"EXPLAIN QUERY PLAN FROM spans SELECT name","params":{},"note":"EXPLAIN / QUERY PLAN / from"}
+{"id":"explain-50","kind":"sql","text":"EXPLAIN QUERY PLAN","params":{},"note":"EXPLAIN / QUERY PLAN / empty"}
+{"id":"explain-51","kind":"sql","text":"EXPLAIN ESTIMATE SELECT name FROM spans","params":{},"note":"EXPLAIN / ESTIMATE / query"}
+{"id":"explain-52","kind":"sql","text":"EXPLAIN ESTIMATE SELECT name FROM","params":{},"note":"EXPLAIN / ESTIMATE / broken"}
+{"id":"explain-53","kind":"sql","text":"EXPLAIN ESTIMATE spans","params":{},"note":"EXPLAIN / ESTIMATE / table"}
+{"id":"explain-54","kind":"sql","text":"EXPLAIN ESTIMATE DELETE FROM spans","params":{},"note":"EXPLAIN / ESTIMATE / nonquery"}
+{"id":"explain-55","kind":"sql","text":"EXPLAIN ESTIMATE EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / ESTIMATE / nested"}
+{"id":"explain-56","kind":"sql","text":"EXPLAIN ESTIMATE (SELECT 1)","params":{},"note":"EXPLAIN / ESTIMATE / paren"}
+{"id":"explain-57","kind":"sql","text":"EXPLAIN ESTIMATE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / ESTIMATE / with"}
+{"id":"explain-58","kind":"sql","text":"EXPLAIN ESTIMATE VALUES (1)","params":{},"note":"EXPLAIN / ESTIMATE / values"}
+{"id":"explain-59","kind":"sql","text":"EXPLAIN ESTIMATE FROM spans SELECT name","params":{},"note":"EXPLAIN / ESTIMATE / from"}
+{"id":"explain-60","kind":"sql","text":"EXPLAIN ESTIMATE","params":{},"note":"EXPLAIN / ESTIMATE / empty"}
+{"id":"explain-61","kind":"sql","text":"EXPLAIN FORMAT JSON SELECT name FROM spans","params":{},"note":"EXPLAIN / FORMAT JSON / query"}
+{"id":"explain-62","kind":"sql","text":"EXPLAIN FORMAT JSON SELECT name FROM","params":{},"note":"EXPLAIN / FORMAT JSON / broken"}
+{"id":"explain-63","kind":"sql","text":"EXPLAIN FORMAT JSON spans","params":{},"note":"EXPLAIN / FORMAT JSON / table"}
+{"id":"explain-64","kind":"sql","text":"EXPLAIN FORMAT JSON DELETE FROM spans","params":{},"note":"EXPLAIN / FORMAT JSON / nonquery"}
+{"id":"explain-65","kind":"sql","text":"EXPLAIN FORMAT JSON EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / FORMAT JSON / nested"}
+{"id":"explain-66","kind":"sql","text":"EXPLAIN FORMAT JSON (SELECT 1)","params":{},"note":"EXPLAIN / FORMAT JSON / paren"}
+{"id":"explain-67","kind":"sql","text":"EXPLAIN FORMAT JSON WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / FORMAT JSON / with"}
+{"id":"explain-68","kind":"sql","text":"EXPLAIN FORMAT JSON VALUES (1)","params":{},"note":"EXPLAIN / FORMAT JSON / values"}
+{"id":"explain-69","kind":"sql","text":"EXPLAIN FORMAT JSON FROM spans SELECT name","params":{},"note":"EXPLAIN / FORMAT JSON / from"}
+{"id":"explain-70","kind":"sql","text":"EXPLAIN FORMAT JSON","params":{},"note":"EXPLAIN / FORMAT JSON / empty"}
+{"id":"explain-71","kind":"sql","text":"EXPLAIN (ANALYZE) SELECT name FROM spans","params":{},"note":"EXPLAIN / (ANALYZE) / query"}
+{"id":"explain-72","kind":"sql","text":"EXPLAIN (ANALYZE) SELECT name FROM","params":{},"note":"EXPLAIN / (ANALYZE) / broken"}
+{"id":"explain-73","kind":"sql","text":"EXPLAIN (ANALYZE) spans","params":{},"note":"EXPLAIN / (ANALYZE) / table"}
+{"id":"explain-74","kind":"sql","text":"EXPLAIN (ANALYZE) DELETE FROM spans","params":{},"note":"EXPLAIN / (ANALYZE) / nonquery"}
+{"id":"explain-75","kind":"sql","text":"EXPLAIN (ANALYZE) EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / (ANALYZE) / nested"}
+{"id":"explain-76","kind":"sql","text":"EXPLAIN (ANALYZE) (SELECT 1)","params":{},"note":"EXPLAIN / (ANALYZE) / paren"}
+{"id":"explain-77","kind":"sql","text":"EXPLAIN (ANALYZE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / (ANALYZE) / with"}
+{"id":"explain-78","kind":"sql","text":"EXPLAIN (ANALYZE) VALUES (1)","params":{},"note":"EXPLAIN / (ANALYZE) / values"}
+{"id":"explain-79","kind":"sql","text":"EXPLAIN (ANALYZE) FROM spans SELECT name","params":{},"note":"EXPLAIN / (ANALYZE) / from"}
+{"id":"explain-80","kind":"sql","text":"EXPLAIN (ANALYZE)","params":{},"note":"EXPLAIN / (ANALYZE) / empty"}
+{"id":"explain-81","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) SELECT name FROM spans","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / query"}
+{"id":"explain-82","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) SELECT name FROM","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / broken"}
+{"id":"explain-83","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) spans","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / table"}
+{"id":"explain-84","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) DELETE FROM spans","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / nonquery"}
+{"id":"explain-85","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / nested"}
+{"id":"explain-86","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) (SELECT 1)","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / paren"}
+{"id":"explain-87","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / with"}
+{"id":"explain-88","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) VALUES (1)","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / values"}
+{"id":"explain-89","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE) FROM spans SELECT name","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / from"}
+{"id":"explain-90","kind":"sql","text":"EXPLAIN (ANALYZE, VERBOSE)","params":{},"note":"EXPLAIN / (ANALYZE, VERBOSE) / empty"}
+{"id":"explain-91","kind":"sql","text":"EXPLAIN EXTENDED SELECT name FROM spans","params":{},"note":"EXPLAIN / EXTENDED / query"}
+{"id":"explain-92","kind":"sql","text":"EXPLAIN EXTENDED SELECT name FROM","params":{},"note":"EXPLAIN / EXTENDED / broken"}
+{"id":"explain-93","kind":"sql","text":"EXPLAIN EXTENDED spans","params":{},"note":"EXPLAIN / EXTENDED / table"}
+{"id":"explain-94","kind":"sql","text":"EXPLAIN EXTENDED DELETE FROM spans","params":{},"note":"EXPLAIN / EXTENDED / nonquery"}
+{"id":"explain-95","kind":"sql","text":"EXPLAIN EXTENDED EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / EXTENDED / nested"}
+{"id":"explain-96","kind":"sql","text":"EXPLAIN EXTENDED (SELECT 1)","params":{},"note":"EXPLAIN / EXTENDED / paren"}
+{"id":"explain-97","kind":"sql","text":"EXPLAIN EXTENDED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / EXTENDED / with"}
+{"id":"explain-98","kind":"sql","text":"EXPLAIN EXTENDED VALUES (1)","params":{},"note":"EXPLAIN / EXTENDED / values"}
+{"id":"explain-99","kind":"sql","text":"EXPLAIN EXTENDED FROM spans SELECT name","params":{},"note":"EXPLAIN / EXTENDED / from"}
+{"id":"explain-100","kind":"sql","text":"EXPLAIN EXTENDED","params":{},"note":"EXPLAIN / EXTENDED / empty"}
+{"id":"explain-101","kind":"sql","text":"EXPLAIN FORMATTED SELECT name FROM spans","params":{},"note":"EXPLAIN / FORMATTED / query"}
+{"id":"explain-102","kind":"sql","text":"EXPLAIN FORMATTED SELECT name FROM","params":{},"note":"EXPLAIN / FORMATTED / broken"}
+{"id":"explain-103","kind":"sql","text":"EXPLAIN FORMATTED spans","params":{},"note":"EXPLAIN / FORMATTED / table"}
+{"id":"explain-104","kind":"sql","text":"EXPLAIN FORMATTED DELETE FROM spans","params":{},"note":"EXPLAIN / FORMATTED / nonquery"}
+{"id":"explain-105","kind":"sql","text":"EXPLAIN FORMATTED EXPLAIN SELECT 1","params":{},"note":"EXPLAIN / FORMATTED / nested"}
+{"id":"explain-106","kind":"sql","text":"EXPLAIN FORMATTED (SELECT 1)","params":{},"note":"EXPLAIN / FORMATTED / paren"}
+{"id":"explain-107","kind":"sql","text":"EXPLAIN FORMATTED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"EXPLAIN / FORMATTED / with"}
+{"id":"explain-108","kind":"sql","text":"EXPLAIN FORMATTED VALUES (1)","params":{},"note":"EXPLAIN / FORMATTED / values"}
+{"id":"explain-109","kind":"sql","text":"EXPLAIN FORMATTED FROM spans SELECT name","params":{},"note":"EXPLAIN / FORMATTED / from"}
+{"id":"explain-110","kind":"sql","text":"EXPLAIN FORMATTED","params":{},"note":"EXPLAIN / FORMATTED / empty"}
+{"id":"explain-111","kind":"sql","text":"DESCRIBE SELECT name FROM spans","params":{},"note":"DESCRIBE / no option / query"}
+{"id":"explain-112","kind":"sql","text":"DESCRIBE SELECT name FROM","params":{},"note":"DESCRIBE / no option / broken"}
+{"id":"explain-113","kind":"sql","text":"DESCRIBE spans","params":{},"note":"DESCRIBE / no option / table"}
+{"id":"explain-114","kind":"sql","text":"DESCRIBE DELETE FROM spans","params":{},"note":"DESCRIBE / no option / nonquery"}
+{"id":"explain-115","kind":"sql","text":"DESCRIBE EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / no option / nested"}
+{"id":"explain-116","kind":"sql","text":"DESCRIBE (SELECT 1)","params":{},"note":"DESCRIBE / no option / paren"}
+{"id":"explain-117","kind":"sql","text":"DESCRIBE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / no option / with"}
+{"id":"explain-118","kind":"sql","text":"DESCRIBE VALUES (1)","params":{},"note":"DESCRIBE / no option / values"}
+{"id":"explain-119","kind":"sql","text":"DESCRIBE FROM spans SELECT name","params":{},"note":"DESCRIBE / no option / from"}
+{"id":"explain-120","kind":"sql","text":"DESCRIBE","params":{},"note":"DESCRIBE / no option / empty"}
+{"id":"explain-121","kind":"sql","text":"DESCRIBE ANALYZE SELECT name FROM spans","params":{},"note":"DESCRIBE / ANALYZE / query"}
+{"id":"explain-122","kind":"sql","text":"DESCRIBE ANALYZE SELECT name FROM","params":{},"note":"DESCRIBE / ANALYZE / broken"}
+{"id":"explain-123","kind":"sql","text":"DESCRIBE ANALYZE spans","params":{},"note":"DESCRIBE / ANALYZE / table"}
+{"id":"explain-124","kind":"sql","text":"DESCRIBE ANALYZE DELETE FROM spans","params":{},"note":"DESCRIBE / ANALYZE / nonquery"}
+{"id":"explain-125","kind":"sql","text":"DESCRIBE ANALYZE EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / ANALYZE / nested"}
+{"id":"explain-126","kind":"sql","text":"DESCRIBE ANALYZE (SELECT 1)","params":{},"note":"DESCRIBE / ANALYZE / paren"}
+{"id":"explain-127","kind":"sql","text":"DESCRIBE ANALYZE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / ANALYZE / with"}
+{"id":"explain-128","kind":"sql","text":"DESCRIBE ANALYZE VALUES (1)","params":{},"note":"DESCRIBE / ANALYZE / values"}
+{"id":"explain-129","kind":"sql","text":"DESCRIBE ANALYZE FROM spans SELECT name","params":{},"note":"DESCRIBE / ANALYZE / from"}
+{"id":"explain-130","kind":"sql","text":"DESCRIBE ANALYZE","params":{},"note":"DESCRIBE / ANALYZE / empty"}
+{"id":"explain-131","kind":"sql","text":"DESCRIBE VERBOSE SELECT name FROM spans","params":{},"note":"DESCRIBE / VERBOSE / query"}
+{"id":"explain-132","kind":"sql","text":"DESCRIBE VERBOSE SELECT name FROM","params":{},"note":"DESCRIBE / VERBOSE / broken"}
+{"id":"explain-133","kind":"sql","text":"DESCRIBE VERBOSE spans","params":{},"note":"DESCRIBE / VERBOSE / table"}
+{"id":"explain-134","kind":"sql","text":"DESCRIBE VERBOSE DELETE FROM spans","params":{},"note":"DESCRIBE / VERBOSE / nonquery"}
+{"id":"explain-135","kind":"sql","text":"DESCRIBE VERBOSE EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / VERBOSE / nested"}
+{"id":"explain-136","kind":"sql","text":"DESCRIBE VERBOSE (SELECT 1)","params":{},"note":"DESCRIBE / VERBOSE / paren"}
+{"id":"explain-137","kind":"sql","text":"DESCRIBE VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / VERBOSE / with"}
+{"id":"explain-138","kind":"sql","text":"DESCRIBE VERBOSE VALUES (1)","params":{},"note":"DESCRIBE / VERBOSE / values"}
+{"id":"explain-139","kind":"sql","text":"DESCRIBE VERBOSE FROM spans SELECT name","params":{},"note":"DESCRIBE / VERBOSE / from"}
+{"id":"explain-140","kind":"sql","text":"DESCRIBE VERBOSE","params":{},"note":"DESCRIBE / VERBOSE / empty"}
+{"id":"explain-141","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE SELECT name FROM spans","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / query"}
+{"id":"explain-142","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE SELECT name FROM","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / broken"}
+{"id":"explain-143","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE spans","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / table"}
+{"id":"explain-144","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE DELETE FROM spans","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / nonquery"}
+{"id":"explain-145","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / nested"}
+{"id":"explain-146","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE (SELECT 1)","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / paren"}
+{"id":"explain-147","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / with"}
+{"id":"explain-148","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE VALUES (1)","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / values"}
+{"id":"explain-149","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE FROM spans SELECT name","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / from"}
+{"id":"explain-150","kind":"sql","text":"DESCRIBE ANALYZE VERBOSE","params":{},"note":"DESCRIBE / ANALYZE VERBOSE / empty"}
+{"id":"explain-151","kind":"sql","text":"DESCRIBE QUERY PLAN SELECT name FROM spans","params":{},"note":"DESCRIBE / QUERY PLAN / query"}
+{"id":"explain-152","kind":"sql","text":"DESCRIBE QUERY PLAN SELECT name FROM","params":{},"note":"DESCRIBE / QUERY PLAN / broken"}
+{"id":"explain-153","kind":"sql","text":"DESCRIBE QUERY PLAN spans","params":{},"note":"DESCRIBE / QUERY PLAN / table"}
+{"id":"explain-154","kind":"sql","text":"DESCRIBE QUERY PLAN DELETE FROM spans","params":{},"note":"DESCRIBE / QUERY PLAN / nonquery"}
+{"id":"explain-155","kind":"sql","text":"DESCRIBE QUERY PLAN EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / QUERY PLAN / nested"}
+{"id":"explain-156","kind":"sql","text":"DESCRIBE QUERY PLAN (SELECT 1)","params":{},"note":"DESCRIBE / QUERY PLAN / paren"}
+{"id":"explain-157","kind":"sql","text":"DESCRIBE QUERY PLAN WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / QUERY PLAN / with"}
+{"id":"explain-158","kind":"sql","text":"DESCRIBE QUERY PLAN VALUES (1)","params":{},"note":"DESCRIBE / QUERY PLAN / values"}
+{"id":"explain-159","kind":"sql","text":"DESCRIBE QUERY PLAN FROM spans SELECT name","params":{},"note":"DESCRIBE / QUERY PLAN / from"}
+{"id":"explain-160","kind":"sql","text":"DESCRIBE QUERY PLAN","params":{},"note":"DESCRIBE / QUERY PLAN / empty"}
+{"id":"explain-161","kind":"sql","text":"DESCRIBE ESTIMATE SELECT name FROM spans","params":{},"note":"DESCRIBE / ESTIMATE / query"}
+{"id":"explain-162","kind":"sql","text":"DESCRIBE ESTIMATE SELECT name FROM","params":{},"note":"DESCRIBE / ESTIMATE / broken"}
+{"id":"explain-163","kind":"sql","text":"DESCRIBE ESTIMATE spans","params":{},"note":"DESCRIBE / ESTIMATE / table"}
+{"id":"explain-164","kind":"sql","text":"DESCRIBE ESTIMATE DELETE FROM spans","params":{},"note":"DESCRIBE / ESTIMATE / nonquery"}
+{"id":"explain-165","kind":"sql","text":"DESCRIBE ESTIMATE EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / ESTIMATE / nested"}
+{"id":"explain-166","kind":"sql","text":"DESCRIBE ESTIMATE (SELECT 1)","params":{},"note":"DESCRIBE / ESTIMATE / paren"}
+{"id":"explain-167","kind":"sql","text":"DESCRIBE ESTIMATE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / ESTIMATE / with"}
+{"id":"explain-168","kind":"sql","text":"DESCRIBE ESTIMATE VALUES (1)","params":{},"note":"DESCRIBE / ESTIMATE / values"}
+{"id":"explain-169","kind":"sql","text":"DESCRIBE ESTIMATE FROM spans SELECT name","params":{},"note":"DESCRIBE / ESTIMATE / from"}
+{"id":"explain-170","kind":"sql","text":"DESCRIBE ESTIMATE","params":{},"note":"DESCRIBE / ESTIMATE / empty"}
+{"id":"explain-171","kind":"sql","text":"DESCRIBE FORMAT JSON SELECT name FROM spans","params":{},"note":"DESCRIBE / FORMAT JSON / query"}
+{"id":"explain-172","kind":"sql","text":"DESCRIBE FORMAT JSON SELECT name FROM","params":{},"note":"DESCRIBE / FORMAT JSON / broken"}
+{"id":"explain-173","kind":"sql","text":"DESCRIBE FORMAT JSON spans","params":{},"note":"DESCRIBE / FORMAT JSON / table"}
+{"id":"explain-174","kind":"sql","text":"DESCRIBE FORMAT JSON DELETE FROM spans","params":{},"note":"DESCRIBE / FORMAT JSON / nonquery"}
+{"id":"explain-175","kind":"sql","text":"DESCRIBE FORMAT JSON EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / FORMAT JSON / nested"}
+{"id":"explain-176","kind":"sql","text":"DESCRIBE FORMAT JSON (SELECT 1)","params":{},"note":"DESCRIBE / FORMAT JSON / paren"}
+{"id":"explain-177","kind":"sql","text":"DESCRIBE FORMAT JSON WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / FORMAT JSON / with"}
+{"id":"explain-178","kind":"sql","text":"DESCRIBE FORMAT JSON VALUES (1)","params":{},"note":"DESCRIBE / FORMAT JSON / values"}
+{"id":"explain-179","kind":"sql","text":"DESCRIBE FORMAT JSON FROM spans SELECT name","params":{},"note":"DESCRIBE / FORMAT JSON / from"}
+{"id":"explain-180","kind":"sql","text":"DESCRIBE FORMAT JSON","params":{},"note":"DESCRIBE / FORMAT JSON / empty"}
+{"id":"explain-181","kind":"sql","text":"DESCRIBE (ANALYZE) SELECT name FROM spans","params":{},"note":"DESCRIBE / (ANALYZE) / query"}
+{"id":"explain-182","kind":"sql","text":"DESCRIBE (ANALYZE) SELECT name FROM","params":{},"note":"DESCRIBE / (ANALYZE) / broken"}
+{"id":"explain-183","kind":"sql","text":"DESCRIBE (ANALYZE) spans","params":{},"note":"DESCRIBE / (ANALYZE) / table"}
+{"id":"explain-184","kind":"sql","text":"DESCRIBE (ANALYZE) DELETE FROM spans","params":{},"note":"DESCRIBE / (ANALYZE) / nonquery"}
+{"id":"explain-185","kind":"sql","text":"DESCRIBE (ANALYZE) EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / (ANALYZE) / nested"}
+{"id":"explain-186","kind":"sql","text":"DESCRIBE (ANALYZE) (SELECT 1)","params":{},"note":"DESCRIBE / (ANALYZE) / paren"}
+{"id":"explain-187","kind":"sql","text":"DESCRIBE (ANALYZE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / (ANALYZE) / with"}
+{"id":"explain-188","kind":"sql","text":"DESCRIBE (ANALYZE) VALUES (1)","params":{},"note":"DESCRIBE / (ANALYZE) / values"}
+{"id":"explain-189","kind":"sql","text":"DESCRIBE (ANALYZE) FROM spans SELECT name","params":{},"note":"DESCRIBE / (ANALYZE) / from"}
+{"id":"explain-190","kind":"sql","text":"DESCRIBE (ANALYZE)","params":{},"note":"DESCRIBE / (ANALYZE) / empty"}
+{"id":"explain-191","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) SELECT name FROM spans","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / query"}
+{"id":"explain-192","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) SELECT name FROM","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / broken"}
+{"id":"explain-193","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) spans","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / table"}
+{"id":"explain-194","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) DELETE FROM spans","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / nonquery"}
+{"id":"explain-195","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / nested"}
+{"id":"explain-196","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) (SELECT 1)","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / paren"}
+{"id":"explain-197","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / with"}
+{"id":"explain-198","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) VALUES (1)","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / values"}
+{"id":"explain-199","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE) FROM spans SELECT name","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / from"}
+{"id":"explain-200","kind":"sql","text":"DESCRIBE (ANALYZE, VERBOSE)","params":{},"note":"DESCRIBE / (ANALYZE, VERBOSE) / empty"}
+{"id":"explain-201","kind":"sql","text":"DESCRIBE EXTENDED SELECT name FROM spans","params":{},"note":"DESCRIBE / EXTENDED / query"}
+{"id":"explain-202","kind":"sql","text":"DESCRIBE EXTENDED SELECT name FROM","params":{},"note":"DESCRIBE / EXTENDED / broken"}
+{"id":"explain-203","kind":"sql","text":"DESCRIBE EXTENDED spans","params":{},"note":"DESCRIBE / EXTENDED / table"}
+{"id":"explain-204","kind":"sql","text":"DESCRIBE EXTENDED DELETE FROM spans","params":{},"note":"DESCRIBE / EXTENDED / nonquery"}
+{"id":"explain-205","kind":"sql","text":"DESCRIBE EXTENDED EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / EXTENDED / nested"}
+{"id":"explain-206","kind":"sql","text":"DESCRIBE EXTENDED (SELECT 1)","params":{},"note":"DESCRIBE / EXTENDED / paren"}
+{"id":"explain-207","kind":"sql","text":"DESCRIBE EXTENDED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / EXTENDED / with"}
+{"id":"explain-208","kind":"sql","text":"DESCRIBE EXTENDED VALUES (1)","params":{},"note":"DESCRIBE / EXTENDED / values"}
+{"id":"explain-209","kind":"sql","text":"DESCRIBE EXTENDED FROM spans SELECT name","params":{},"note":"DESCRIBE / EXTENDED / from"}
+{"id":"explain-210","kind":"sql","text":"DESCRIBE EXTENDED","params":{},"note":"DESCRIBE / EXTENDED / empty"}
+{"id":"explain-211","kind":"sql","text":"DESCRIBE FORMATTED SELECT name FROM spans","params":{},"note":"DESCRIBE / FORMATTED / query"}
+{"id":"explain-212","kind":"sql","text":"DESCRIBE FORMATTED SELECT name FROM","params":{},"note":"DESCRIBE / FORMATTED / broken"}
+{"id":"explain-213","kind":"sql","text":"DESCRIBE FORMATTED spans","params":{},"note":"DESCRIBE / FORMATTED / table"}
+{"id":"explain-214","kind":"sql","text":"DESCRIBE FORMATTED DELETE FROM spans","params":{},"note":"DESCRIBE / FORMATTED / nonquery"}
+{"id":"explain-215","kind":"sql","text":"DESCRIBE FORMATTED EXPLAIN SELECT 1","params":{},"note":"DESCRIBE / FORMATTED / nested"}
+{"id":"explain-216","kind":"sql","text":"DESCRIBE FORMATTED (SELECT 1)","params":{},"note":"DESCRIBE / FORMATTED / paren"}
+{"id":"explain-217","kind":"sql","text":"DESCRIBE FORMATTED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESCRIBE / FORMATTED / with"}
+{"id":"explain-218","kind":"sql","text":"DESCRIBE FORMATTED VALUES (1)","params":{},"note":"DESCRIBE / FORMATTED / values"}
+{"id":"explain-219","kind":"sql","text":"DESCRIBE FORMATTED FROM spans SELECT name","params":{},"note":"DESCRIBE / FORMATTED / from"}
+{"id":"explain-220","kind":"sql","text":"DESCRIBE FORMATTED","params":{},"note":"DESCRIBE / FORMATTED / empty"}
+{"id":"explain-221","kind":"sql","text":"DESC SELECT name FROM spans","params":{},"note":"DESC / no option / query"}
+{"id":"explain-222","kind":"sql","text":"DESC SELECT name FROM","params":{},"note":"DESC / no option / broken"}
+{"id":"explain-223","kind":"sql","text":"DESC spans","params":{},"note":"DESC / no option / table"}
+{"id":"explain-224","kind":"sql","text":"DESC DELETE FROM spans","params":{},"note":"DESC / no option / nonquery"}
+{"id":"explain-225","kind":"sql","text":"DESC EXPLAIN SELECT 1","params":{},"note":"DESC / no option / nested"}
+{"id":"explain-226","kind":"sql","text":"DESC (SELECT 1)","params":{},"note":"DESC / no option / paren"}
+{"id":"explain-227","kind":"sql","text":"DESC WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / no option / with"}
+{"id":"explain-228","kind":"sql","text":"DESC VALUES (1)","params":{},"note":"DESC / no option / values"}
+{"id":"explain-229","kind":"sql","text":"DESC FROM spans SELECT name","params":{},"note":"DESC / no option / from"}
+{"id":"explain-230","kind":"sql","text":"DESC","params":{},"note":"DESC / no option / empty"}
+{"id":"explain-231","kind":"sql","text":"DESC ANALYZE SELECT name FROM spans","params":{},"note":"DESC / ANALYZE / query"}
+{"id":"explain-232","kind":"sql","text":"DESC ANALYZE SELECT name FROM","params":{},"note":"DESC / ANALYZE / broken"}
+{"id":"explain-233","kind":"sql","text":"DESC ANALYZE spans","params":{},"note":"DESC / ANALYZE / table"}
+{"id":"explain-234","kind":"sql","text":"DESC ANALYZE DELETE FROM spans","params":{},"note":"DESC / ANALYZE / nonquery"}
+{"id":"explain-235","kind":"sql","text":"DESC ANALYZE EXPLAIN SELECT 1","params":{},"note":"DESC / ANALYZE / nested"}
+{"id":"explain-236","kind":"sql","text":"DESC ANALYZE (SELECT 1)","params":{},"note":"DESC / ANALYZE / paren"}
+{"id":"explain-237","kind":"sql","text":"DESC ANALYZE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / ANALYZE / with"}
+{"id":"explain-238","kind":"sql","text":"DESC ANALYZE VALUES (1)","params":{},"note":"DESC / ANALYZE / values"}
+{"id":"explain-239","kind":"sql","text":"DESC ANALYZE FROM spans SELECT name","params":{},"note":"DESC / ANALYZE / from"}
+{"id":"explain-240","kind":"sql","text":"DESC ANALYZE","params":{},"note":"DESC / ANALYZE / empty"}
+{"id":"explain-241","kind":"sql","text":"DESC VERBOSE SELECT name FROM spans","params":{},"note":"DESC / VERBOSE / query"}
+{"id":"explain-242","kind":"sql","text":"DESC VERBOSE SELECT name FROM","params":{},"note":"DESC / VERBOSE / broken"}
+{"id":"explain-243","kind":"sql","text":"DESC VERBOSE spans","params":{},"note":"DESC / VERBOSE / table"}
+{"id":"explain-244","kind":"sql","text":"DESC VERBOSE DELETE FROM spans","params":{},"note":"DESC / VERBOSE / nonquery"}
+{"id":"explain-245","kind":"sql","text":"DESC VERBOSE EXPLAIN SELECT 1","params":{},"note":"DESC / VERBOSE / nested"}
+{"id":"explain-246","kind":"sql","text":"DESC VERBOSE (SELECT 1)","params":{},"note":"DESC / VERBOSE / paren"}
+{"id":"explain-247","kind":"sql","text":"DESC VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / VERBOSE / with"}
+{"id":"explain-248","kind":"sql","text":"DESC VERBOSE VALUES (1)","params":{},"note":"DESC / VERBOSE / values"}
+{"id":"explain-249","kind":"sql","text":"DESC VERBOSE FROM spans SELECT name","params":{},"note":"DESC / VERBOSE / from"}
+{"id":"explain-250","kind":"sql","text":"DESC VERBOSE","params":{},"note":"DESC / VERBOSE / empty"}
+{"id":"explain-251","kind":"sql","text":"DESC ANALYZE VERBOSE SELECT name FROM spans","params":{},"note":"DESC / ANALYZE VERBOSE / query"}
+{"id":"explain-252","kind":"sql","text":"DESC ANALYZE VERBOSE SELECT name FROM","params":{},"note":"DESC / ANALYZE VERBOSE / broken"}
+{"id":"explain-253","kind":"sql","text":"DESC ANALYZE VERBOSE spans","params":{},"note":"DESC / ANALYZE VERBOSE / table"}
+{"id":"explain-254","kind":"sql","text":"DESC ANALYZE VERBOSE DELETE FROM spans","params":{},"note":"DESC / ANALYZE VERBOSE / nonquery"}
+{"id":"explain-255","kind":"sql","text":"DESC ANALYZE VERBOSE EXPLAIN SELECT 1","params":{},"note":"DESC / ANALYZE VERBOSE / nested"}
+{"id":"explain-256","kind":"sql","text":"DESC ANALYZE VERBOSE (SELECT 1)","params":{},"note":"DESC / ANALYZE VERBOSE / paren"}
+{"id":"explain-257","kind":"sql","text":"DESC ANALYZE VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / ANALYZE VERBOSE / with"}
+{"id":"explain-258","kind":"sql","text":"DESC ANALYZE VERBOSE VALUES (1)","params":{},"note":"DESC / ANALYZE VERBOSE / values"}
+{"id":"explain-259","kind":"sql","text":"DESC ANALYZE VERBOSE FROM spans SELECT name","params":{},"note":"DESC / ANALYZE VERBOSE / from"}
+{"id":"explain-260","kind":"sql","text":"DESC ANALYZE VERBOSE","params":{},"note":"DESC / ANALYZE VERBOSE / empty"}
+{"id":"explain-261","kind":"sql","text":"DESC QUERY PLAN SELECT name FROM spans","params":{},"note":"DESC / QUERY PLAN / query"}
+{"id":"explain-262","kind":"sql","text":"DESC QUERY PLAN SELECT name FROM","params":{},"note":"DESC / QUERY PLAN / broken"}
+{"id":"explain-263","kind":"sql","text":"DESC QUERY PLAN spans","params":{},"note":"DESC / QUERY PLAN / table"}
+{"id":"explain-264","kind":"sql","text":"DESC QUERY PLAN DELETE FROM spans","params":{},"note":"DESC / QUERY PLAN / nonquery"}
+{"id":"explain-265","kind":"sql","text":"DESC QUERY PLAN EXPLAIN SELECT 1","params":{},"note":"DESC / QUERY PLAN / nested"}
+{"id":"explain-266","kind":"sql","text":"DESC QUERY PLAN (SELECT 1)","params":{},"note":"DESC / QUERY PLAN / paren"}
+{"id":"explain-267","kind":"sql","text":"DESC QUERY PLAN WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / QUERY PLAN / with"}
+{"id":"explain-268","kind":"sql","text":"DESC QUERY PLAN VALUES (1)","params":{},"note":"DESC / QUERY PLAN / values"}
+{"id":"explain-269","kind":"sql","text":"DESC QUERY PLAN FROM spans SELECT name","params":{},"note":"DESC / QUERY PLAN / from"}
+{"id":"explain-270","kind":"sql","text":"DESC QUERY PLAN","params":{},"note":"DESC / QUERY PLAN / empty"}
+{"id":"explain-271","kind":"sql","text":"DESC ESTIMATE SELECT name FROM spans","params":{},"note":"DESC / ESTIMATE / query"}
+{"id":"explain-272","kind":"sql","text":"DESC ESTIMATE SELECT name FROM","params":{},"note":"DESC / ESTIMATE / broken"}
+{"id":"explain-273","kind":"sql","text":"DESC ESTIMATE spans","params":{},"note":"DESC / ESTIMATE / table"}
+{"id":"explain-274","kind":"sql","text":"DESC ESTIMATE DELETE FROM spans","params":{},"note":"DESC / ESTIMATE / nonquery"}
+{"id":"explain-275","kind":"sql","text":"DESC ESTIMATE EXPLAIN SELECT 1","params":{},"note":"DESC / ESTIMATE / nested"}
+{"id":"explain-276","kind":"sql","text":"DESC ESTIMATE (SELECT 1)","params":{},"note":"DESC / ESTIMATE / paren"}
+{"id":"explain-277","kind":"sql","text":"DESC ESTIMATE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / ESTIMATE / with"}
+{"id":"explain-278","kind":"sql","text":"DESC ESTIMATE VALUES (1)","params":{},"note":"DESC / ESTIMATE / values"}
+{"id":"explain-279","kind":"sql","text":"DESC ESTIMATE FROM spans SELECT name","params":{},"note":"DESC / ESTIMATE / from"}
+{"id":"explain-280","kind":"sql","text":"DESC ESTIMATE","params":{},"note":"DESC / ESTIMATE / empty"}
+{"id":"explain-281","kind":"sql","text":"DESC FORMAT JSON SELECT name FROM spans","params":{},"note":"DESC / FORMAT JSON / query"}
+{"id":"explain-282","kind":"sql","text":"DESC FORMAT JSON SELECT name FROM","params":{},"note":"DESC / FORMAT JSON / broken"}
+{"id":"explain-283","kind":"sql","text":"DESC FORMAT JSON spans","params":{},"note":"DESC / FORMAT JSON / table"}
+{"id":"explain-284","kind":"sql","text":"DESC FORMAT JSON DELETE FROM spans","params":{},"note":"DESC / FORMAT JSON / nonquery"}
+{"id":"explain-285","kind":"sql","text":"DESC FORMAT JSON EXPLAIN SELECT 1","params":{},"note":"DESC / FORMAT JSON / nested"}
+{"id":"explain-286","kind":"sql","text":"DESC FORMAT JSON (SELECT 1)","params":{},"note":"DESC / FORMAT JSON / paren"}
+{"id":"explain-287","kind":"sql","text":"DESC FORMAT JSON WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / FORMAT JSON / with"}
+{"id":"explain-288","kind":"sql","text":"DESC FORMAT JSON VALUES (1)","params":{},"note":"DESC / FORMAT JSON / values"}
+{"id":"explain-289","kind":"sql","text":"DESC FORMAT JSON FROM spans SELECT name","params":{},"note":"DESC / FORMAT JSON / from"}
+{"id":"explain-290","kind":"sql","text":"DESC FORMAT JSON","params":{},"note":"DESC / FORMAT JSON / empty"}
+{"id":"explain-291","kind":"sql","text":"DESC (ANALYZE) SELECT name FROM spans","params":{},"note":"DESC / (ANALYZE) / query"}
+{"id":"explain-292","kind":"sql","text":"DESC (ANALYZE) SELECT name FROM","params":{},"note":"DESC / (ANALYZE) / broken"}
+{"id":"explain-293","kind":"sql","text":"DESC (ANALYZE) spans","params":{},"note":"DESC / (ANALYZE) / table"}
+{"id":"explain-294","kind":"sql","text":"DESC (ANALYZE) DELETE FROM spans","params":{},"note":"DESC / (ANALYZE) / nonquery"}
+{"id":"explain-295","kind":"sql","text":"DESC (ANALYZE) EXPLAIN SELECT 1","params":{},"note":"DESC / (ANALYZE) / nested"}
+{"id":"explain-296","kind":"sql","text":"DESC (ANALYZE) (SELECT 1)","params":{},"note":"DESC / (ANALYZE) / paren"}
+{"id":"explain-297","kind":"sql","text":"DESC (ANALYZE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / (ANALYZE) / with"}
+{"id":"explain-298","kind":"sql","text":"DESC (ANALYZE) VALUES (1)","params":{},"note":"DESC / (ANALYZE) / values"}
+{"id":"explain-299","kind":"sql","text":"DESC (ANALYZE) FROM spans SELECT name","params":{},"note":"DESC / (ANALYZE) / from"}
+{"id":"explain-300","kind":"sql","text":"DESC (ANALYZE)","params":{},"note":"DESC / (ANALYZE) / empty"}
+{"id":"explain-301","kind":"sql","text":"DESC (ANALYZE, VERBOSE) SELECT name FROM spans","params":{},"note":"DESC / (ANALYZE, VERBOSE) / query"}
+{"id":"explain-302","kind":"sql","text":"DESC (ANALYZE, VERBOSE) SELECT name FROM","params":{},"note":"DESC / (ANALYZE, VERBOSE) / broken"}
+{"id":"explain-303","kind":"sql","text":"DESC (ANALYZE, VERBOSE) spans","params":{},"note":"DESC / (ANALYZE, VERBOSE) / table"}
+{"id":"explain-304","kind":"sql","text":"DESC (ANALYZE, VERBOSE) DELETE FROM spans","params":{},"note":"DESC / (ANALYZE, VERBOSE) / nonquery"}
+{"id":"explain-305","kind":"sql","text":"DESC (ANALYZE, VERBOSE) EXPLAIN SELECT 1","params":{},"note":"DESC / (ANALYZE, VERBOSE) / nested"}
+{"id":"explain-306","kind":"sql","text":"DESC (ANALYZE, VERBOSE) (SELECT 1)","params":{},"note":"DESC / (ANALYZE, VERBOSE) / paren"}
+{"id":"explain-307","kind":"sql","text":"DESC (ANALYZE, VERBOSE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / (ANALYZE, VERBOSE) / with"}
+{"id":"explain-308","kind":"sql","text":"DESC (ANALYZE, VERBOSE) VALUES (1)","params":{},"note":"DESC / (ANALYZE, VERBOSE) / values"}
+{"id":"explain-309","kind":"sql","text":"DESC (ANALYZE, VERBOSE) FROM spans SELECT name","params":{},"note":"DESC / (ANALYZE, VERBOSE) / from"}
+{"id":"explain-310","kind":"sql","text":"DESC (ANALYZE, VERBOSE)","params":{},"note":"DESC / (ANALYZE, VERBOSE) / empty"}
+{"id":"explain-311","kind":"sql","text":"DESC EXTENDED SELECT name FROM spans","params":{},"note":"DESC / EXTENDED / query"}
+{"id":"explain-312","kind":"sql","text":"DESC EXTENDED SELECT name FROM","params":{},"note":"DESC / EXTENDED / broken"}
+{"id":"explain-313","kind":"sql","text":"DESC EXTENDED spans","params":{},"note":"DESC / EXTENDED / table"}
+{"id":"explain-314","kind":"sql","text":"DESC EXTENDED DELETE FROM spans","params":{},"note":"DESC / EXTENDED / nonquery"}
+{"id":"explain-315","kind":"sql","text":"DESC EXTENDED EXPLAIN SELECT 1","params":{},"note":"DESC / EXTENDED / nested"}
+{"id":"explain-316","kind":"sql","text":"DESC EXTENDED (SELECT 1)","params":{},"note":"DESC / EXTENDED / paren"}
+{"id":"explain-317","kind":"sql","text":"DESC EXTENDED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / EXTENDED / with"}
+{"id":"explain-318","kind":"sql","text":"DESC EXTENDED VALUES (1)","params":{},"note":"DESC / EXTENDED / values"}
+{"id":"explain-319","kind":"sql","text":"DESC EXTENDED FROM spans SELECT name","params":{},"note":"DESC / EXTENDED / from"}
+{"id":"explain-320","kind":"sql","text":"DESC EXTENDED","params":{},"note":"DESC / EXTENDED / empty"}
+{"id":"explain-321","kind":"sql","text":"DESC FORMATTED SELECT name FROM spans","params":{},"note":"DESC / FORMATTED / query"}
+{"id":"explain-322","kind":"sql","text":"DESC FORMATTED SELECT name FROM","params":{},"note":"DESC / FORMATTED / broken"}
+{"id":"explain-323","kind":"sql","text":"DESC FORMATTED spans","params":{},"note":"DESC / FORMATTED / table"}
+{"id":"explain-324","kind":"sql","text":"DESC FORMATTED DELETE FROM spans","params":{},"note":"DESC / FORMATTED / nonquery"}
+{"id":"explain-325","kind":"sql","text":"DESC FORMATTED EXPLAIN SELECT 1","params":{},"note":"DESC / FORMATTED / nested"}
+{"id":"explain-326","kind":"sql","text":"DESC FORMATTED (SELECT 1)","params":{},"note":"DESC / FORMATTED / paren"}
+{"id":"explain-327","kind":"sql","text":"DESC FORMATTED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"DESC / FORMATTED / with"}
+{"id":"explain-328","kind":"sql","text":"DESC FORMATTED VALUES (1)","params":{},"note":"DESC / FORMATTED / values"}
+{"id":"explain-329","kind":"sql","text":"DESC FORMATTED FROM spans SELECT name","params":{},"note":"DESC / FORMATTED / from"}
+{"id":"explain-330","kind":"sql","text":"DESC FORMATTED","params":{},"note":"DESC / FORMATTED / empty"}
+{"id":"explain-331","kind":"sql","text":"explain SELECT name FROM spans","params":{},"note":"explain / no option / query"}
+{"id":"explain-332","kind":"sql","text":"explain SELECT name FROM","params":{},"note":"explain / no option / broken"}
+{"id":"explain-333","kind":"sql","text":"explain spans","params":{},"note":"explain / no option / table"}
+{"id":"explain-334","kind":"sql","text":"explain DELETE FROM spans","params":{},"note":"explain / no option / nonquery"}
+{"id":"explain-335","kind":"sql","text":"explain EXPLAIN SELECT 1","params":{},"note":"explain / no option / nested"}
+{"id":"explain-336","kind":"sql","text":"explain (SELECT 1)","params":{},"note":"explain / no option / paren"}
+{"id":"explain-337","kind":"sql","text":"explain WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / no option / with"}
+{"id":"explain-338","kind":"sql","text":"explain VALUES (1)","params":{},"note":"explain / no option / values"}
+{"id":"explain-339","kind":"sql","text":"explain FROM spans SELECT name","params":{},"note":"explain / no option / from"}
+{"id":"explain-340","kind":"sql","text":"explain","params":{},"note":"explain / no option / empty"}
+{"id":"explain-341","kind":"sql","text":"explain ANALYZE SELECT name FROM spans","params":{},"note":"explain / ANALYZE / query"}
+{"id":"explain-342","kind":"sql","text":"explain ANALYZE SELECT name FROM","params":{},"note":"explain / ANALYZE / broken"}
+{"id":"explain-343","kind":"sql","text":"explain ANALYZE spans","params":{},"note":"explain / ANALYZE / table"}
+{"id":"explain-344","kind":"sql","text":"explain ANALYZE DELETE FROM spans","params":{},"note":"explain / ANALYZE / nonquery"}
+{"id":"explain-345","kind":"sql","text":"explain ANALYZE EXPLAIN SELECT 1","params":{},"note":"explain / ANALYZE / nested"}
+{"id":"explain-346","kind":"sql","text":"explain ANALYZE (SELECT 1)","params":{},"note":"explain / ANALYZE / paren"}
+{"id":"explain-347","kind":"sql","text":"explain ANALYZE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / ANALYZE / with"}
+{"id":"explain-348","kind":"sql","text":"explain ANALYZE VALUES (1)","params":{},"note":"explain / ANALYZE / values"}
+{"id":"explain-349","kind":"sql","text":"explain ANALYZE FROM spans SELECT name","params":{},"note":"explain / ANALYZE / from"}
+{"id":"explain-350","kind":"sql","text":"explain ANALYZE","params":{},"note":"explain / ANALYZE / empty"}
+{"id":"explain-351","kind":"sql","text":"explain VERBOSE SELECT name FROM spans","params":{},"note":"explain / VERBOSE / query"}
+{"id":"explain-352","kind":"sql","text":"explain VERBOSE SELECT name FROM","params":{},"note":"explain / VERBOSE / broken"}
+{"id":"explain-353","kind":"sql","text":"explain VERBOSE spans","params":{},"note":"explain / VERBOSE / table"}
+{"id":"explain-354","kind":"sql","text":"explain VERBOSE DELETE FROM spans","params":{},"note":"explain / VERBOSE / nonquery"}
+{"id":"explain-355","kind":"sql","text":"explain VERBOSE EXPLAIN SELECT 1","params":{},"note":"explain / VERBOSE / nested"}
+{"id":"explain-356","kind":"sql","text":"explain VERBOSE (SELECT 1)","params":{},"note":"explain / VERBOSE / paren"}
+{"id":"explain-357","kind":"sql","text":"explain VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / VERBOSE / with"}
+{"id":"explain-358","kind":"sql","text":"explain VERBOSE VALUES (1)","params":{},"note":"explain / VERBOSE / values"}
+{"id":"explain-359","kind":"sql","text":"explain VERBOSE FROM spans SELECT name","params":{},"note":"explain / VERBOSE / from"}
+{"id":"explain-360","kind":"sql","text":"explain VERBOSE","params":{},"note":"explain / VERBOSE / empty"}
+{"id":"explain-361","kind":"sql","text":"explain ANALYZE VERBOSE SELECT name FROM spans","params":{},"note":"explain / ANALYZE VERBOSE / query"}
+{"id":"explain-362","kind":"sql","text":"explain ANALYZE VERBOSE SELECT name FROM","params":{},"note":"explain / ANALYZE VERBOSE / broken"}
+{"id":"explain-363","kind":"sql","text":"explain ANALYZE VERBOSE spans","params":{},"note":"explain / ANALYZE VERBOSE / table"}
+{"id":"explain-364","kind":"sql","text":"explain ANALYZE VERBOSE DELETE FROM spans","params":{},"note":"explain / ANALYZE VERBOSE / nonquery"}
+{"id":"explain-365","kind":"sql","text":"explain ANALYZE VERBOSE EXPLAIN SELECT 1","params":{},"note":"explain / ANALYZE VERBOSE / nested"}
+{"id":"explain-366","kind":"sql","text":"explain ANALYZE VERBOSE (SELECT 1)","params":{},"note":"explain / ANALYZE VERBOSE / paren"}
+{"id":"explain-367","kind":"sql","text":"explain ANALYZE VERBOSE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / ANALYZE VERBOSE / with"}
+{"id":"explain-368","kind":"sql","text":"explain ANALYZE VERBOSE VALUES (1)","params":{},"note":"explain / ANALYZE VERBOSE / values"}
+{"id":"explain-369","kind":"sql","text":"explain ANALYZE VERBOSE FROM spans SELECT name","params":{},"note":"explain / ANALYZE VERBOSE / from"}
+{"id":"explain-370","kind":"sql","text":"explain ANALYZE VERBOSE","params":{},"note":"explain / ANALYZE VERBOSE / empty"}
+{"id":"explain-371","kind":"sql","text":"explain QUERY PLAN SELECT name FROM spans","params":{},"note":"explain / QUERY PLAN / query"}
+{"id":"explain-372","kind":"sql","text":"explain QUERY PLAN SELECT name FROM","params":{},"note":"explain / QUERY PLAN / broken"}
+{"id":"explain-373","kind":"sql","text":"explain QUERY PLAN spans","params":{},"note":"explain / QUERY PLAN / table"}
+{"id":"explain-374","kind":"sql","text":"explain QUERY PLAN DELETE FROM spans","params":{},"note":"explain / QUERY PLAN / nonquery"}
+{"id":"explain-375","kind":"sql","text":"explain QUERY PLAN EXPLAIN SELECT 1","params":{},"note":"explain / QUERY PLAN / nested"}
+{"id":"explain-376","kind":"sql","text":"explain QUERY PLAN (SELECT 1)","params":{},"note":"explain / QUERY PLAN / paren"}
+{"id":"explain-377","kind":"sql","text":"explain QUERY PLAN WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / QUERY PLAN / with"}
+{"id":"explain-378","kind":"sql","text":"explain QUERY PLAN VALUES (1)","params":{},"note":"explain / QUERY PLAN / values"}
+{"id":"explain-379","kind":"sql","text":"explain QUERY PLAN FROM spans SELECT name","params":{},"note":"explain / QUERY PLAN / from"}
+{"id":"explain-380","kind":"sql","text":"explain QUERY PLAN","params":{},"note":"explain / QUERY PLAN / empty"}
+{"id":"explain-381","kind":"sql","text":"explain ESTIMATE SELECT name FROM spans","params":{},"note":"explain / ESTIMATE / query"}
+{"id":"explain-382","kind":"sql","text":"explain ESTIMATE SELECT name FROM","params":{},"note":"explain / ESTIMATE / broken"}
+{"id":"explain-383","kind":"sql","text":"explain ESTIMATE spans","params":{},"note":"explain / ESTIMATE / table"}
+{"id":"explain-384","kind":"sql","text":"explain ESTIMATE DELETE FROM spans","params":{},"note":"explain / ESTIMATE / nonquery"}
+{"id":"explain-385","kind":"sql","text":"explain ESTIMATE EXPLAIN SELECT 1","params":{},"note":"explain / ESTIMATE / nested"}
+{"id":"explain-386","kind":"sql","text":"explain ESTIMATE (SELECT 1)","params":{},"note":"explain / ESTIMATE / paren"}
+{"id":"explain-387","kind":"sql","text":"explain ESTIMATE WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / ESTIMATE / with"}
+{"id":"explain-388","kind":"sql","text":"explain ESTIMATE VALUES (1)","params":{},"note":"explain / ESTIMATE / values"}
+{"id":"explain-389","kind":"sql","text":"explain ESTIMATE FROM spans SELECT name","params":{},"note":"explain / ESTIMATE / from"}
+{"id":"explain-390","kind":"sql","text":"explain ESTIMATE","params":{},"note":"explain / ESTIMATE / empty"}
+{"id":"explain-391","kind":"sql","text":"explain FORMAT JSON SELECT name FROM spans","params":{},"note":"explain / FORMAT JSON / query"}
+{"id":"explain-392","kind":"sql","text":"explain FORMAT JSON SELECT name FROM","params":{},"note":"explain / FORMAT JSON / broken"}
+{"id":"explain-393","kind":"sql","text":"explain FORMAT JSON spans","params":{},"note":"explain / FORMAT JSON / table"}
+{"id":"explain-394","kind":"sql","text":"explain FORMAT JSON DELETE FROM spans","params":{},"note":"explain / FORMAT JSON / nonquery"}
+{"id":"explain-395","kind":"sql","text":"explain FORMAT JSON EXPLAIN SELECT 1","params":{},"note":"explain / FORMAT JSON / nested"}
+{"id":"explain-396","kind":"sql","text":"explain FORMAT JSON (SELECT 1)","params":{},"note":"explain / FORMAT JSON / paren"}
+{"id":"explain-397","kind":"sql","text":"explain FORMAT JSON WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / FORMAT JSON / with"}
+{"id":"explain-398","kind":"sql","text":"explain FORMAT JSON VALUES (1)","params":{},"note":"explain / FORMAT JSON / values"}
+{"id":"explain-399","kind":"sql","text":"explain FORMAT JSON FROM spans SELECT name","params":{},"note":"explain / FORMAT JSON / from"}
+{"id":"explain-400","kind":"sql","text":"explain FORMAT JSON","params":{},"note":"explain / FORMAT JSON / empty"}
+{"id":"explain-401","kind":"sql","text":"explain (ANALYZE) SELECT name FROM spans","params":{},"note":"explain / (ANALYZE) / query"}
+{"id":"explain-402","kind":"sql","text":"explain (ANALYZE) SELECT name FROM","params":{},"note":"explain / (ANALYZE) / broken"}
+{"id":"explain-403","kind":"sql","text":"explain (ANALYZE) spans","params":{},"note":"explain / (ANALYZE) / table"}
+{"id":"explain-404","kind":"sql","text":"explain (ANALYZE) DELETE FROM spans","params":{},"note":"explain / (ANALYZE) / nonquery"}
+{"id":"explain-405","kind":"sql","text":"explain (ANALYZE) EXPLAIN SELECT 1","params":{},"note":"explain / (ANALYZE) / nested"}
+{"id":"explain-406","kind":"sql","text":"explain (ANALYZE) (SELECT 1)","params":{},"note":"explain / (ANALYZE) / paren"}
+{"id":"explain-407","kind":"sql","text":"explain (ANALYZE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / (ANALYZE) / with"}
+{"id":"explain-408","kind":"sql","text":"explain (ANALYZE) VALUES (1)","params":{},"note":"explain / (ANALYZE) / values"}
+{"id":"explain-409","kind":"sql","text":"explain (ANALYZE) FROM spans SELECT name","params":{},"note":"explain / (ANALYZE) / from"}
+{"id":"explain-410","kind":"sql","text":"explain (ANALYZE)","params":{},"note":"explain / (ANALYZE) / empty"}
+{"id":"explain-411","kind":"sql","text":"explain (ANALYZE, VERBOSE) SELECT name FROM spans","params":{},"note":"explain / (ANALYZE, VERBOSE) / query"}
+{"id":"explain-412","kind":"sql","text":"explain (ANALYZE, VERBOSE) SELECT name FROM","params":{},"note":"explain / (ANALYZE, VERBOSE) / broken"}
+{"id":"explain-413","kind":"sql","text":"explain (ANALYZE, VERBOSE) spans","params":{},"note":"explain / (ANALYZE, VERBOSE) / table"}
+{"id":"explain-414","kind":"sql","text":"explain (ANALYZE, VERBOSE) DELETE FROM spans","params":{},"note":"explain / (ANALYZE, VERBOSE) / nonquery"}
+{"id":"explain-415","kind":"sql","text":"explain (ANALYZE, VERBOSE) EXPLAIN SELECT 1","params":{},"note":"explain / (ANALYZE, VERBOSE) / nested"}
+{"id":"explain-416","kind":"sql","text":"explain (ANALYZE, VERBOSE) (SELECT 1)","params":{},"note":"explain / (ANALYZE, VERBOSE) / paren"}
+{"id":"explain-417","kind":"sql","text":"explain (ANALYZE, VERBOSE) WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / (ANALYZE, VERBOSE) / with"}
+{"id":"explain-418","kind":"sql","text":"explain (ANALYZE, VERBOSE) VALUES (1)","params":{},"note":"explain / (ANALYZE, VERBOSE) / values"}
+{"id":"explain-419","kind":"sql","text":"explain (ANALYZE, VERBOSE) FROM spans SELECT name","params":{},"note":"explain / (ANALYZE, VERBOSE) / from"}
+{"id":"explain-420","kind":"sql","text":"explain (ANALYZE, VERBOSE)","params":{},"note":"explain / (ANALYZE, VERBOSE) / empty"}
+{"id":"explain-421","kind":"sql","text":"explain EXTENDED SELECT name FROM spans","params":{},"note":"explain / EXTENDED / query"}
+{"id":"explain-422","kind":"sql","text":"explain EXTENDED SELECT name FROM","params":{},"note":"explain / EXTENDED / broken"}
+{"id":"explain-423","kind":"sql","text":"explain EXTENDED spans","params":{},"note":"explain / EXTENDED / table"}
+{"id":"explain-424","kind":"sql","text":"explain EXTENDED DELETE FROM spans","params":{},"note":"explain / EXTENDED / nonquery"}
+{"id":"explain-425","kind":"sql","text":"explain EXTENDED EXPLAIN SELECT 1","params":{},"note":"explain / EXTENDED / nested"}
+{"id":"explain-426","kind":"sql","text":"explain EXTENDED (SELECT 1)","params":{},"note":"explain / EXTENDED / paren"}
+{"id":"explain-427","kind":"sql","text":"explain EXTENDED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / EXTENDED / with"}
+{"id":"explain-428","kind":"sql","text":"explain EXTENDED VALUES (1)","params":{},"note":"explain / EXTENDED / values"}
+{"id":"explain-429","kind":"sql","text":"explain EXTENDED FROM spans SELECT name","params":{},"note":"explain / EXTENDED / from"}
+{"id":"explain-430","kind":"sql","text":"explain EXTENDED","params":{},"note":"explain / EXTENDED / empty"}
+{"id":"explain-431","kind":"sql","text":"explain FORMATTED SELECT name FROM spans","params":{},"note":"explain / FORMATTED / query"}
+{"id":"explain-432","kind":"sql","text":"explain FORMATTED SELECT name FROM","params":{},"note":"explain / FORMATTED / broken"}
+{"id":"explain-433","kind":"sql","text":"explain FORMATTED spans","params":{},"note":"explain / FORMATTED / table"}
+{"id":"explain-434","kind":"sql","text":"explain FORMATTED DELETE FROM spans","params":{},"note":"explain / FORMATTED / nonquery"}
+{"id":"explain-435","kind":"sql","text":"explain FORMATTED EXPLAIN SELECT 1","params":{},"note":"explain / FORMATTED / nested"}
+{"id":"explain-436","kind":"sql","text":"explain FORMATTED (SELECT 1)","params":{},"note":"explain / FORMATTED / paren"}
+{"id":"explain-437","kind":"sql","text":"explain FORMATTED WITH x AS (SELECT 1 AS a) SELECT a FROM x","params":{},"note":"explain / FORMATTED / with"}
+{"id":"explain-438","kind":"sql","text":"explain FORMATTED VALUES (1)","params":{},"note":"explain / FORMATTED / values"}
+{"id":"explain-439","kind":"sql","text":"explain FORMATTED FROM spans SELECT name","params":{},"note":"explain / FORMATTED / from"}
+{"id":"explain-440","kind":"sql","text":"explain FORMATTED","params":{},"note":"explain / FORMATTED / empty"}
+{"id":"explain-441","kind":"sql","text":"EXPLAIN spans x","params":{},"note":"table then trailing text"}
+{"id":"explain-442","kind":"sql","text":"EXPLAIN spans; SELECT 1","params":{},"note":"table then second statement"}
+{"id":"explain-443","kind":"sql","text":"EXPLAIN SELECT","params":{},"note":"one-word broken query"}
+{"id":"explain-444","kind":"sql","text":"EXPLAIN EXPLAIN","params":{},"note":"nested alone"}
+{"id":"explain-445","kind":"sql","text":"DESC DESC","params":{},"note":"nested DESC alone"}

@@ -1,0 +1,119 @@
+== accidents-1
+ERR invalid 1:188 "unknown column `a`"
+== accidents-2
+OK
+columns [(Field name="NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a" type=Bool nullable=true)]
+(Project exprs=[(Unary op=Not expr=(Column index=0 name="a" data_type=Bool) data_type=Bool)] schema=[(Field name="NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a" type=Bool nullable=true)])
+  (Project exprs=[(Literal 0=(Bool 0=true))] schema=[(Field name="a" type=Bool nullable=false)])
+    (EmptyRow schema=[])
+== accidents-3
+ERR invalid 1:192 "unknown column `a`"
+== accidents-4
+OK
+columns [(Field name="NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a" type=Bool nullable=true)]
+(Project exprs=[(Column index=0 name="a" data_type=Bool)] schema=[(Field name="NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT NOT a" type=Bool nullable=true)])
+  (Project exprs=[(Literal 0=(Bool 0=true))] schema=[(Field name="a" type=Bool nullable=false)])
+    (EmptyRow schema=[])
+== accidents-5
+ERR invalid 1:192 "unknown column `not`"
+== accidents-6
+OK
+columns [(Field name="a" type=Bool nullable=true)]
+(Project exprs=[(Column index=0 name="not" data_type=Bool)] schema=[(Field name="a" type=Bool nullable=true)])
+  (Project exprs=[(Literal 0=(Bool 0=true))] schema=[(Field name="not" type=Bool nullable=false)])
+    (EmptyRow schema=[])
+== accidents-7
+ERR invalid 1:200 "unexpected text after the expression"
+== accidents-8
+ERR invalid 1:244 "unexpected text after the expression"
+== accidents-9
+OK
+columns [(Field name="hint" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="hint" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-10
+ERR invalid 1:13 "unexpected text after the expression"
+== accidents-11
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== accidents-12
+OK
+columns [(Field name="abc" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="abc" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-13
+OK
+columns [(Field name="_000" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="_000" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-14
+OK
+columns [(Field name="b101" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=0))] schema=[(Field name="b101" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-15
+OK
+columns [(Field name="e" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="e" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-16
+OK
+columns [(Field name="x1f" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=0))] schema=[(Field name="x1f" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== accidents-17
+ERR invalid 1:10 "unexpected text after the expression"
+== accidents-18
+ERR invalid 1:10 "unexpected text after the expression"
+== accidents-19
+ERR invalid 1:24 "unexpected text after the expression"
+== accidents-20
+OK
+columns [(Field name="now() - INTERVAL '1'" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=0 nanos=1000000000))) data_type=TimestampNs { utc: true })] schema=[(Field name="now() - INTERVAL '1'" type=TimestampNs { utc: true } nullable=true)])
+  (EmptyRow schema=[])
+== accidents-21
+ERR invalid 1:17 "interval values must be string literals"
+== accidents-22
+ERR invalid 1:8 "unsupported binary operator `&&`"
+== accidents-23
+ERR invalid 1:8 "unsupported binary operator `&&`"
+== accidents-24
+ERR invalid 1:8 "unknown column `a`"
+== accidents-25
+ERR invalid 1:9 "unexpected text after the expression"
+== accidents-26
+ERR invalid 1:11 "unexpected text after the expression"
+== accidents-27
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=5 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=3 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+OK
+expr (Binary left=(Binary left=(Column index=6 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== accidents-28
+view traces
+ERR invalid 1:2 "unexpected text after the expression"
+view spans
+ERR invalid 1:2 "unexpected text after the expression"
+view sessions
+ERR invalid 1:2 "unexpected text after the expression"
+view scores
+ERR invalid 1:2 "unexpected text after the expression"

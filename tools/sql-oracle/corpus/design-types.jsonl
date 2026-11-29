@@ -1,0 +1,346 @@
+{"id":"types-1","kind":"sql","text":"SELECT CAST(name AS BOOLEAN) FROM spans","params":{},"note":"CAST AS BOOLEAN"}
+{"id":"types-2","kind":"sql","text":"SELECT name::BOOLEAN FROM spans","params":{},"note":":: BOOLEAN"}
+{"id":"types-3","kind":"sql","text":"SELECT TRY_CAST(name AS BOOLEAN) FROM spans","params":{},"note":"TRY_CAST AS BOOLEAN"}
+{"id":"types-4","kind":"sql","text":"SELECT SAFE_CAST(name AS BOOLEAN) FROM spans","params":{},"note":"SAFE_CAST AS BOOLEAN"}
+{"id":"types-5","kind":"filter","text":"CAST(name AS BOOLEAN) IS NOT NULL","note":"filter cast BOOLEAN"}
+{"id":"types-6","kind":"sql","text":"SELECT BOOLEAN '2026-01-01'","params":{},"note":"typed literal BOOLEAN"}
+{"id":"types-7","kind":"sql","text":"SELECT CAST(name AS BOOL) FROM spans","params":{},"note":"CAST AS BOOL"}
+{"id":"types-8","kind":"sql","text":"SELECT name::BOOL FROM spans","params":{},"note":":: BOOL"}
+{"id":"types-9","kind":"sql","text":"SELECT TRY_CAST(name AS BOOL) FROM spans","params":{},"note":"TRY_CAST AS BOOL"}
+{"id":"types-10","kind":"sql","text":"SELECT SAFE_CAST(name AS BOOL) FROM spans","params":{},"note":"SAFE_CAST AS BOOL"}
+{"id":"types-11","kind":"filter","text":"CAST(name AS BOOL) IS NOT NULL","note":"filter cast BOOL"}
+{"id":"types-12","kind":"sql","text":"SELECT BOOL '2026-01-01'","params":{},"note":"typed literal BOOL"}
+{"id":"types-13","kind":"sql","text":"SELECT CAST(name AS BIGINT) FROM spans","params":{},"note":"CAST AS BIGINT"}
+{"id":"types-14","kind":"sql","text":"SELECT name::BIGINT FROM spans","params":{},"note":":: BIGINT"}
+{"id":"types-15","kind":"sql","text":"SELECT TRY_CAST(name AS BIGINT) FROM spans","params":{},"note":"TRY_CAST AS BIGINT"}
+{"id":"types-16","kind":"sql","text":"SELECT SAFE_CAST(name AS BIGINT) FROM spans","params":{},"note":"SAFE_CAST AS BIGINT"}
+{"id":"types-17","kind":"filter","text":"CAST(name AS BIGINT) IS NOT NULL","note":"filter cast BIGINT"}
+{"id":"types-18","kind":"sql","text":"SELECT BIGINT '2026-01-01'","params":{},"note":"typed literal BIGINT"}
+{"id":"types-19","kind":"sql","text":"SELECT CAST(name AS BIGINT(5)) FROM spans","params":{},"note":"CAST AS BIGINT(5)"}
+{"id":"types-20","kind":"sql","text":"SELECT name::BIGINT(5) FROM spans","params":{},"note":":: BIGINT(5)"}
+{"id":"types-21","kind":"sql","text":"SELECT CAST(name AS INT) FROM spans","params":{},"note":"CAST AS INT"}
+{"id":"types-22","kind":"sql","text":"SELECT name::INT FROM spans","params":{},"note":":: INT"}
+{"id":"types-23","kind":"sql","text":"SELECT TRY_CAST(name AS INT) FROM spans","params":{},"note":"TRY_CAST AS INT"}
+{"id":"types-24","kind":"sql","text":"SELECT SAFE_CAST(name AS INT) FROM spans","params":{},"note":"SAFE_CAST AS INT"}
+{"id":"types-25","kind":"filter","text":"CAST(name AS INT) IS NOT NULL","note":"filter cast INT"}
+{"id":"types-26","kind":"sql","text":"SELECT INT '2026-01-01'","params":{},"note":"typed literal INT"}
+{"id":"types-27","kind":"sql","text":"SELECT CAST(name AS INT(5)) FROM spans","params":{},"note":"CAST AS INT(5)"}
+{"id":"types-28","kind":"sql","text":"SELECT name::INT(5) FROM spans","params":{},"note":":: INT(5)"}
+{"id":"types-29","kind":"sql","text":"SELECT CAST(name AS INT SIGNED) FROM spans","params":{},"note":"CAST AS INT SIGNED"}
+{"id":"types-30","kind":"sql","text":"SELECT name::INT SIGNED FROM spans","params":{},"note":":: INT SIGNED"}
+{"id":"types-31","kind":"sql","text":"SELECT CAST(name AS INT UNSIGNED) FROM spans","params":{},"note":"CAST AS INT UNSIGNED"}
+{"id":"types-32","kind":"sql","text":"SELECT name::INT UNSIGNED FROM spans","params":{},"note":":: INT UNSIGNED"}
+{"id":"types-33","kind":"sql","text":"SELECT CAST(name AS INTEGER) FROM spans","params":{},"note":"CAST AS INTEGER"}
+{"id":"types-34","kind":"sql","text":"SELECT name::INTEGER FROM spans","params":{},"note":":: INTEGER"}
+{"id":"types-35","kind":"sql","text":"SELECT TRY_CAST(name AS INTEGER) FROM spans","params":{},"note":"TRY_CAST AS INTEGER"}
+{"id":"types-36","kind":"sql","text":"SELECT SAFE_CAST(name AS INTEGER) FROM spans","params":{},"note":"SAFE_CAST AS INTEGER"}
+{"id":"types-37","kind":"filter","text":"CAST(name AS INTEGER) IS NOT NULL","note":"filter cast INTEGER"}
+{"id":"types-38","kind":"sql","text":"SELECT INTEGER '2026-01-01'","params":{},"note":"typed literal INTEGER"}
+{"id":"types-39","kind":"sql","text":"SELECT CAST(name AS SMALLINT) FROM spans","params":{},"note":"CAST AS SMALLINT"}
+{"id":"types-40","kind":"sql","text":"SELECT name::SMALLINT FROM spans","params":{},"note":":: SMALLINT"}
+{"id":"types-41","kind":"sql","text":"SELECT TRY_CAST(name AS SMALLINT) FROM spans","params":{},"note":"TRY_CAST AS SMALLINT"}
+{"id":"types-42","kind":"sql","text":"SELECT SAFE_CAST(name AS SMALLINT) FROM spans","params":{},"note":"SAFE_CAST AS SMALLINT"}
+{"id":"types-43","kind":"filter","text":"CAST(name AS SMALLINT) IS NOT NULL","note":"filter cast SMALLINT"}
+{"id":"types-44","kind":"sql","text":"SELECT SMALLINT '2026-01-01'","params":{},"note":"typed literal SMALLINT"}
+{"id":"types-45","kind":"sql","text":"SELECT CAST(name AS TINYINT) FROM spans","params":{},"note":"CAST AS TINYINT"}
+{"id":"types-46","kind":"sql","text":"SELECT name::TINYINT FROM spans","params":{},"note":":: TINYINT"}
+{"id":"types-47","kind":"sql","text":"SELECT TRY_CAST(name AS TINYINT) FROM spans","params":{},"note":"TRY_CAST AS TINYINT"}
+{"id":"types-48","kind":"sql","text":"SELECT SAFE_CAST(name AS TINYINT) FROM spans","params":{},"note":"SAFE_CAST AS TINYINT"}
+{"id":"types-49","kind":"filter","text":"CAST(name AS TINYINT) IS NOT NULL","note":"filter cast TINYINT"}
+{"id":"types-50","kind":"sql","text":"SELECT TINYINT '2026-01-01'","params":{},"note":"typed literal TINYINT"}
+{"id":"types-51","kind":"sql","text":"SELECT CAST(name AS INT2) FROM spans","params":{},"note":"CAST AS INT2"}
+{"id":"types-52","kind":"sql","text":"SELECT name::INT2 FROM spans","params":{},"note":":: INT2"}
+{"id":"types-53","kind":"sql","text":"SELECT TRY_CAST(name AS INT2) FROM spans","params":{},"note":"TRY_CAST AS INT2"}
+{"id":"types-54","kind":"sql","text":"SELECT SAFE_CAST(name AS INT2) FROM spans","params":{},"note":"SAFE_CAST AS INT2"}
+{"id":"types-55","kind":"filter","text":"CAST(name AS INT2) IS NOT NULL","note":"filter cast INT2"}
+{"id":"types-56","kind":"sql","text":"SELECT INT2 '2026-01-01'","params":{},"note":"typed literal INT2"}
+{"id":"types-57","kind":"sql","text":"SELECT CAST(name AS INT4) FROM spans","params":{},"note":"CAST AS INT4"}
+{"id":"types-58","kind":"sql","text":"SELECT name::INT4 FROM spans","params":{},"note":":: INT4"}
+{"id":"types-59","kind":"sql","text":"SELECT TRY_CAST(name AS INT4) FROM spans","params":{},"note":"TRY_CAST AS INT4"}
+{"id":"types-60","kind":"sql","text":"SELECT SAFE_CAST(name AS INT4) FROM spans","params":{},"note":"SAFE_CAST AS INT4"}
+{"id":"types-61","kind":"filter","text":"CAST(name AS INT4) IS NOT NULL","note":"filter cast INT4"}
+{"id":"types-62","kind":"sql","text":"SELECT INT4 '2026-01-01'","params":{},"note":"typed literal INT4"}
+{"id":"types-63","kind":"sql","text":"SELECT CAST(name AS INT8) FROM spans","params":{},"note":"CAST AS INT8"}
+{"id":"types-64","kind":"sql","text":"SELECT name::INT8 FROM spans","params":{},"note":":: INT8"}
+{"id":"types-65","kind":"sql","text":"SELECT TRY_CAST(name AS INT8) FROM spans","params":{},"note":"TRY_CAST AS INT8"}
+{"id":"types-66","kind":"sql","text":"SELECT SAFE_CAST(name AS INT8) FROM spans","params":{},"note":"SAFE_CAST AS INT8"}
+{"id":"types-67","kind":"filter","text":"CAST(name AS INT8) IS NOT NULL","note":"filter cast INT8"}
+{"id":"types-68","kind":"sql","text":"SELECT INT8 '2026-01-01'","params":{},"note":"typed literal INT8"}
+{"id":"types-69","kind":"sql","text":"SELECT CAST(name AS INT64) FROM spans","params":{},"note":"CAST AS INT64"}
+{"id":"types-70","kind":"sql","text":"SELECT name::INT64 FROM spans","params":{},"note":":: INT64"}
+{"id":"types-71","kind":"sql","text":"SELECT TRY_CAST(name AS INT64) FROM spans","params":{},"note":"TRY_CAST AS INT64"}
+{"id":"types-72","kind":"sql","text":"SELECT SAFE_CAST(name AS INT64) FROM spans","params":{},"note":"SAFE_CAST AS INT64"}
+{"id":"types-73","kind":"filter","text":"CAST(name AS INT64) IS NOT NULL","note":"filter cast INT64"}
+{"id":"types-74","kind":"sql","text":"SELECT INT64 '2026-01-01'","params":{},"note":"typed literal INT64"}
+{"id":"types-75","kind":"sql","text":"SELECT CAST(name AS DOUBLE) FROM spans","params":{},"note":"CAST AS DOUBLE"}
+{"id":"types-76","kind":"sql","text":"SELECT name::DOUBLE FROM spans","params":{},"note":":: DOUBLE"}
+{"id":"types-77","kind":"sql","text":"SELECT TRY_CAST(name AS DOUBLE) FROM spans","params":{},"note":"TRY_CAST AS DOUBLE"}
+{"id":"types-78","kind":"sql","text":"SELECT SAFE_CAST(name AS DOUBLE) FROM spans","params":{},"note":"SAFE_CAST AS DOUBLE"}
+{"id":"types-79","kind":"filter","text":"CAST(name AS DOUBLE) IS NOT NULL","note":"filter cast DOUBLE"}
+{"id":"types-80","kind":"sql","text":"SELECT DOUBLE '2026-01-01'","params":{},"note":"typed literal DOUBLE"}
+{"id":"types-81","kind":"sql","text":"SELECT CAST(name AS DOUBLE(10,2)) FROM spans","params":{},"note":"CAST AS DOUBLE(10,2)"}
+{"id":"types-82","kind":"sql","text":"SELECT name::DOUBLE(10,2) FROM spans","params":{},"note":":: DOUBLE(10,2)"}
+{"id":"types-83","kind":"sql","text":"SELECT CAST(name AS DOUBLE PRECISION) FROM spans","params":{},"note":"CAST AS DOUBLE PRECISION"}
+{"id":"types-84","kind":"sql","text":"SELECT name::DOUBLE PRECISION FROM spans","params":{},"note":":: DOUBLE PRECISION"}
+{"id":"types-85","kind":"sql","text":"SELECT TRY_CAST(name AS DOUBLE PRECISION) FROM spans","params":{},"note":"TRY_CAST AS DOUBLE PRECISION"}
+{"id":"types-86","kind":"sql","text":"SELECT SAFE_CAST(name AS DOUBLE PRECISION) FROM spans","params":{},"note":"SAFE_CAST AS DOUBLE PRECISION"}
+{"id":"types-87","kind":"filter","text":"CAST(name AS DOUBLE PRECISION) IS NOT NULL","note":"filter cast DOUBLE PRECISION"}
+{"id":"types-88","kind":"sql","text":"SELECT DOUBLE PRECISION '2026-01-01'","params":{},"note":"typed literal DOUBLE PRECISION"}
+{"id":"types-89","kind":"sql","text":"SELECT CAST(name AS FLOAT) FROM spans","params":{},"note":"CAST AS FLOAT"}
+{"id":"types-90","kind":"sql","text":"SELECT name::FLOAT FROM spans","params":{},"note":":: FLOAT"}
+{"id":"types-91","kind":"sql","text":"SELECT TRY_CAST(name AS FLOAT) FROM spans","params":{},"note":"TRY_CAST AS FLOAT"}
+{"id":"types-92","kind":"sql","text":"SELECT SAFE_CAST(name AS FLOAT) FROM spans","params":{},"note":"SAFE_CAST AS FLOAT"}
+{"id":"types-93","kind":"filter","text":"CAST(name AS FLOAT) IS NOT NULL","note":"filter cast FLOAT"}
+{"id":"types-94","kind":"sql","text":"SELECT FLOAT '2026-01-01'","params":{},"note":"typed literal FLOAT"}
+{"id":"types-95","kind":"sql","text":"SELECT CAST(name AS FLOAT(24)) FROM spans","params":{},"note":"CAST AS FLOAT(24)"}
+{"id":"types-96","kind":"sql","text":"SELECT name::FLOAT(24) FROM spans","params":{},"note":":: FLOAT(24)"}
+{"id":"types-97","kind":"sql","text":"SELECT CAST(name AS FLOAT4) FROM spans","params":{},"note":"CAST AS FLOAT4"}
+{"id":"types-98","kind":"sql","text":"SELECT name::FLOAT4 FROM spans","params":{},"note":":: FLOAT4"}
+{"id":"types-99","kind":"sql","text":"SELECT TRY_CAST(name AS FLOAT4) FROM spans","params":{},"note":"TRY_CAST AS FLOAT4"}
+{"id":"types-100","kind":"sql","text":"SELECT SAFE_CAST(name AS FLOAT4) FROM spans","params":{},"note":"SAFE_CAST AS FLOAT4"}
+{"id":"types-101","kind":"filter","text":"CAST(name AS FLOAT4) IS NOT NULL","note":"filter cast FLOAT4"}
+{"id":"types-102","kind":"sql","text":"SELECT FLOAT4 '2026-01-01'","params":{},"note":"typed literal FLOAT4"}
+{"id":"types-103","kind":"sql","text":"SELECT CAST(name AS FLOAT8) FROM spans","params":{},"note":"CAST AS FLOAT8"}
+{"id":"types-104","kind":"sql","text":"SELECT name::FLOAT8 FROM spans","params":{},"note":":: FLOAT8"}
+{"id":"types-105","kind":"sql","text":"SELECT TRY_CAST(name AS FLOAT8) FROM spans","params":{},"note":"TRY_CAST AS FLOAT8"}
+{"id":"types-106","kind":"sql","text":"SELECT SAFE_CAST(name AS FLOAT8) FROM spans","params":{},"note":"SAFE_CAST AS FLOAT8"}
+{"id":"types-107","kind":"filter","text":"CAST(name AS FLOAT8) IS NOT NULL","note":"filter cast FLOAT8"}
+{"id":"types-108","kind":"sql","text":"SELECT FLOAT8 '2026-01-01'","params":{},"note":"typed literal FLOAT8"}
+{"id":"types-109","kind":"sql","text":"SELECT CAST(name AS FLOAT32) FROM spans","params":{},"note":"CAST AS FLOAT32"}
+{"id":"types-110","kind":"sql","text":"SELECT name::FLOAT32 FROM spans","params":{},"note":":: FLOAT32"}
+{"id":"types-111","kind":"sql","text":"SELECT TRY_CAST(name AS FLOAT32) FROM spans","params":{},"note":"TRY_CAST AS FLOAT32"}
+{"id":"types-112","kind":"sql","text":"SELECT SAFE_CAST(name AS FLOAT32) FROM spans","params":{},"note":"SAFE_CAST AS FLOAT32"}
+{"id":"types-113","kind":"filter","text":"CAST(name AS FLOAT32) IS NOT NULL","note":"filter cast FLOAT32"}
+{"id":"types-114","kind":"sql","text":"SELECT FLOAT32 '2026-01-01'","params":{},"note":"typed literal FLOAT32"}
+{"id":"types-115","kind":"sql","text":"SELECT CAST(name AS FLOAT64) FROM spans","params":{},"note":"CAST AS FLOAT64"}
+{"id":"types-116","kind":"sql","text":"SELECT name::FLOAT64 FROM spans","params":{},"note":":: FLOAT64"}
+{"id":"types-117","kind":"sql","text":"SELECT TRY_CAST(name AS FLOAT64) FROM spans","params":{},"note":"TRY_CAST AS FLOAT64"}
+{"id":"types-118","kind":"sql","text":"SELECT SAFE_CAST(name AS FLOAT64) FROM spans","params":{},"note":"SAFE_CAST AS FLOAT64"}
+{"id":"types-119","kind":"filter","text":"CAST(name AS FLOAT64) IS NOT NULL","note":"filter cast FLOAT64"}
+{"id":"types-120","kind":"sql","text":"SELECT FLOAT64 '2026-01-01'","params":{},"note":"typed literal FLOAT64"}
+{"id":"types-121","kind":"sql","text":"SELECT CAST(name AS REAL) FROM spans","params":{},"note":"CAST AS REAL"}
+{"id":"types-122","kind":"sql","text":"SELECT name::REAL FROM spans","params":{},"note":":: REAL"}
+{"id":"types-123","kind":"sql","text":"SELECT TRY_CAST(name AS REAL) FROM spans","params":{},"note":"TRY_CAST AS REAL"}
+{"id":"types-124","kind":"sql","text":"SELECT SAFE_CAST(name AS REAL) FROM spans","params":{},"note":"SAFE_CAST AS REAL"}
+{"id":"types-125","kind":"filter","text":"CAST(name AS REAL) IS NOT NULL","note":"filter cast REAL"}
+{"id":"types-126","kind":"sql","text":"SELECT REAL '2026-01-01'","params":{},"note":"typed literal REAL"}
+{"id":"types-127","kind":"sql","text":"SELECT CAST(name AS DECIMAL) FROM spans","params":{},"note":"CAST AS DECIMAL"}
+{"id":"types-128","kind":"sql","text":"SELECT name::DECIMAL FROM spans","params":{},"note":":: DECIMAL"}
+{"id":"types-129","kind":"sql","text":"SELECT TRY_CAST(name AS DECIMAL) FROM spans","params":{},"note":"TRY_CAST AS DECIMAL"}
+{"id":"types-130","kind":"sql","text":"SELECT SAFE_CAST(name AS DECIMAL) FROM spans","params":{},"note":"SAFE_CAST AS DECIMAL"}
+{"id":"types-131","kind":"filter","text":"CAST(name AS DECIMAL) IS NOT NULL","note":"filter cast DECIMAL"}
+{"id":"types-132","kind":"sql","text":"SELECT DECIMAL '2026-01-01'","params":{},"note":"typed literal DECIMAL"}
+{"id":"types-133","kind":"sql","text":"SELECT CAST(name AS DECIMAL(10)) FROM spans","params":{},"note":"CAST AS DECIMAL(10)"}
+{"id":"types-134","kind":"sql","text":"SELECT name::DECIMAL(10) FROM spans","params":{},"note":":: DECIMAL(10)"}
+{"id":"types-135","kind":"sql","text":"SELECT CAST(name AS DECIMAL(10,2)) FROM spans","params":{},"note":"CAST AS DECIMAL(10,2)"}
+{"id":"types-136","kind":"sql","text":"SELECT name::DECIMAL(10,2) FROM spans","params":{},"note":":: DECIMAL(10,2)"}
+{"id":"types-137","kind":"sql","text":"SELECT CAST(name AS DECIMAL(10, 2)) FROM spans","params":{},"note":"CAST AS DECIMAL(10, 2)"}
+{"id":"types-138","kind":"sql","text":"SELECT name::DECIMAL(10, 2) FROM spans","params":{},"note":":: DECIMAL(10, 2)"}
+{"id":"types-139","kind":"sql","text":"SELECT CAST(name AS DECIMAL(40,2)) FROM spans","params":{},"note":"CAST AS DECIMAL(40,2)"}
+{"id":"types-140","kind":"sql","text":"SELECT name::DECIMAL(40,2) FROM spans","params":{},"note":":: DECIMAL(40,2)"}
+{"id":"types-141","kind":"sql","text":"SELECT CAST(name AS DECIMAL(10,-1)) FROM spans","params":{},"note":"CAST AS DECIMAL(10,-1)"}
+{"id":"types-142","kind":"sql","text":"SELECT name::DECIMAL(10,-1) FROM spans","params":{},"note":":: DECIMAL(10,-1)"}
+{"id":"types-143","kind":"sql","text":"SELECT CAST(name AS NUMERIC) FROM spans","params":{},"note":"CAST AS NUMERIC"}
+{"id":"types-144","kind":"sql","text":"SELECT name::NUMERIC FROM spans","params":{},"note":":: NUMERIC"}
+{"id":"types-145","kind":"sql","text":"SELECT TRY_CAST(name AS NUMERIC) FROM spans","params":{},"note":"TRY_CAST AS NUMERIC"}
+{"id":"types-146","kind":"sql","text":"SELECT SAFE_CAST(name AS NUMERIC) FROM spans","params":{},"note":"SAFE_CAST AS NUMERIC"}
+{"id":"types-147","kind":"filter","text":"CAST(name AS NUMERIC) IS NOT NULL","note":"filter cast NUMERIC"}
+{"id":"types-148","kind":"sql","text":"SELECT NUMERIC '2026-01-01'","params":{},"note":"typed literal NUMERIC"}
+{"id":"types-149","kind":"sql","text":"SELECT CAST(name AS NUMERIC(10,2)) FROM spans","params":{},"note":"CAST AS NUMERIC(10,2)"}
+{"id":"types-150","kind":"sql","text":"SELECT name::NUMERIC(10,2) FROM spans","params":{},"note":":: NUMERIC(10,2)"}
+{"id":"types-151","kind":"sql","text":"SELECT CAST(name AS DEC) FROM spans","params":{},"note":"CAST AS DEC"}
+{"id":"types-152","kind":"sql","text":"SELECT name::DEC FROM spans","params":{},"note":":: DEC"}
+{"id":"types-153","kind":"sql","text":"SELECT TRY_CAST(name AS DEC) FROM spans","params":{},"note":"TRY_CAST AS DEC"}
+{"id":"types-154","kind":"sql","text":"SELECT SAFE_CAST(name AS DEC) FROM spans","params":{},"note":"SAFE_CAST AS DEC"}
+{"id":"types-155","kind":"filter","text":"CAST(name AS DEC) IS NOT NULL","note":"filter cast DEC"}
+{"id":"types-156","kind":"sql","text":"SELECT DEC '2026-01-01'","params":{},"note":"typed literal DEC"}
+{"id":"types-157","kind":"sql","text":"SELECT CAST(name AS DEC(5)) FROM spans","params":{},"note":"CAST AS DEC(5)"}
+{"id":"types-158","kind":"sql","text":"SELECT name::DEC(5) FROM spans","params":{},"note":":: DEC(5)"}
+{"id":"types-159","kind":"sql","text":"SELECT CAST(name AS VARCHAR) FROM spans","params":{},"note":"CAST AS VARCHAR"}
+{"id":"types-160","kind":"sql","text":"SELECT name::VARCHAR FROM spans","params":{},"note":":: VARCHAR"}
+{"id":"types-161","kind":"sql","text":"SELECT TRY_CAST(name AS VARCHAR) FROM spans","params":{},"note":"TRY_CAST AS VARCHAR"}
+{"id":"types-162","kind":"sql","text":"SELECT SAFE_CAST(name AS VARCHAR) FROM spans","params":{},"note":"SAFE_CAST AS VARCHAR"}
+{"id":"types-163","kind":"filter","text":"CAST(name AS VARCHAR) IS NOT NULL","note":"filter cast VARCHAR"}
+{"id":"types-164","kind":"sql","text":"SELECT VARCHAR '2026-01-01'","params":{},"note":"typed literal VARCHAR"}
+{"id":"types-165","kind":"sql","text":"SELECT CAST(name AS VARCHAR(10)) FROM spans","params":{},"note":"CAST AS VARCHAR(10)"}
+{"id":"types-166","kind":"sql","text":"SELECT name::VARCHAR(10) FROM spans","params":{},"note":":: VARCHAR(10)"}
+{"id":"types-167","kind":"sql","text":"SELECT CAST(name AS VARCHAR(MAX)) FROM spans","params":{},"note":"CAST AS VARCHAR(MAX)"}
+{"id":"types-168","kind":"sql","text":"SELECT name::VARCHAR(MAX) FROM spans","params":{},"note":":: VARCHAR(MAX)"}
+{"id":"types-169","kind":"sql","text":"SELECT CAST(name AS VARCHAR(10 CHARACTERS)) FROM spans","params":{},"note":"CAST AS VARCHAR(10 CHARACTERS)"}
+{"id":"types-170","kind":"sql","text":"SELECT name::VARCHAR(10 CHARACTERS) FROM spans","params":{},"note":":: VARCHAR(10 CHARACTERS)"}
+{"id":"types-171","kind":"sql","text":"SELECT CAST(name AS VARCHAR(10 OCTETS)) FROM spans","params":{},"note":"CAST AS VARCHAR(10 OCTETS)"}
+{"id":"types-172","kind":"sql","text":"SELECT name::VARCHAR(10 OCTETS) FROM spans","params":{},"note":":: VARCHAR(10 OCTETS)"}
+{"id":"types-173","kind":"sql","text":"SELECT CAST(name AS CHAR) FROM spans","params":{},"note":"CAST AS CHAR"}
+{"id":"types-174","kind":"sql","text":"SELECT name::CHAR FROM spans","params":{},"note":":: CHAR"}
+{"id":"types-175","kind":"sql","text":"SELECT TRY_CAST(name AS CHAR) FROM spans","params":{},"note":"TRY_CAST AS CHAR"}
+{"id":"types-176","kind":"sql","text":"SELECT SAFE_CAST(name AS CHAR) FROM spans","params":{},"note":"SAFE_CAST AS CHAR"}
+{"id":"types-177","kind":"filter","text":"CAST(name AS CHAR) IS NOT NULL","note":"filter cast CHAR"}
+{"id":"types-178","kind":"sql","text":"SELECT CHAR '2026-01-01'","params":{},"note":"typed literal CHAR"}
+{"id":"types-179","kind":"sql","text":"SELECT CAST(name AS CHAR(3)) FROM spans","params":{},"note":"CAST AS CHAR(3)"}
+{"id":"types-180","kind":"sql","text":"SELECT name::CHAR(3) FROM spans","params":{},"note":":: CHAR(3)"}
+{"id":"types-181","kind":"sql","text":"SELECT CAST(name AS CHARACTER) FROM spans","params":{},"note":"CAST AS CHARACTER"}
+{"id":"types-182","kind":"sql","text":"SELECT name::CHARACTER FROM spans","params":{},"note":":: CHARACTER"}
+{"id":"types-183","kind":"sql","text":"SELECT TRY_CAST(name AS CHARACTER) FROM spans","params":{},"note":"TRY_CAST AS CHARACTER"}
+{"id":"types-184","kind":"sql","text":"SELECT SAFE_CAST(name AS CHARACTER) FROM spans","params":{},"note":"SAFE_CAST AS CHARACTER"}
+{"id":"types-185","kind":"filter","text":"CAST(name AS CHARACTER) IS NOT NULL","note":"filter cast CHARACTER"}
+{"id":"types-186","kind":"sql","text":"SELECT CHARACTER '2026-01-01'","params":{},"note":"typed literal CHARACTER"}
+{"id":"types-187","kind":"sql","text":"SELECT CAST(name AS CHARACTER(3)) FROM spans","params":{},"note":"CAST AS CHARACTER(3)"}
+{"id":"types-188","kind":"sql","text":"SELECT name::CHARACTER(3) FROM spans","params":{},"note":":: CHARACTER(3)"}
+{"id":"types-189","kind":"sql","text":"SELECT CAST(name AS CHARACTER VARYING) FROM spans","params":{},"note":"CAST AS CHARACTER VARYING"}
+{"id":"types-190","kind":"sql","text":"SELECT name::CHARACTER VARYING FROM spans","params":{},"note":":: CHARACTER VARYING"}
+{"id":"types-191","kind":"sql","text":"SELECT TRY_CAST(name AS CHARACTER VARYING) FROM spans","params":{},"note":"TRY_CAST AS CHARACTER VARYING"}
+{"id":"types-192","kind":"sql","text":"SELECT SAFE_CAST(name AS CHARACTER VARYING) FROM spans","params":{},"note":"SAFE_CAST AS CHARACTER VARYING"}
+{"id":"types-193","kind":"filter","text":"CAST(name AS CHARACTER VARYING) IS NOT NULL","note":"filter cast CHARACTER VARYING"}
+{"id":"types-194","kind":"sql","text":"SELECT CHARACTER VARYING '2026-01-01'","params":{},"note":"typed literal CHARACTER VARYING"}
+{"id":"types-195","kind":"sql","text":"SELECT CAST(name AS CHARACTER VARYING(10)) FROM spans","params":{},"note":"CAST AS CHARACTER VARYING(10)"}
+{"id":"types-196","kind":"sql","text":"SELECT name::CHARACTER VARYING(10) FROM spans","params":{},"note":":: CHARACTER VARYING(10)"}
+{"id":"types-197","kind":"sql","text":"SELECT CAST(name AS STRING) FROM spans","params":{},"note":"CAST AS STRING"}
+{"id":"types-198","kind":"sql","text":"SELECT name::STRING FROM spans","params":{},"note":":: STRING"}
+{"id":"types-199","kind":"sql","text":"SELECT TRY_CAST(name AS STRING) FROM spans","params":{},"note":"TRY_CAST AS STRING"}
+{"id":"types-200","kind":"sql","text":"SELECT SAFE_CAST(name AS STRING) FROM spans","params":{},"note":"SAFE_CAST AS STRING"}
+{"id":"types-201","kind":"filter","text":"CAST(name AS STRING) IS NOT NULL","note":"filter cast STRING"}
+{"id":"types-202","kind":"sql","text":"SELECT STRING '2026-01-01'","params":{},"note":"typed literal STRING"}
+{"id":"types-203","kind":"sql","text":"SELECT CAST(name AS STRING(10)) FROM spans","params":{},"note":"CAST AS STRING(10)"}
+{"id":"types-204","kind":"sql","text":"SELECT name::STRING(10) FROM spans","params":{},"note":":: STRING(10)"}
+{"id":"types-205","kind":"sql","text":"SELECT CAST(name AS TEXT) FROM spans","params":{},"note":"CAST AS TEXT"}
+{"id":"types-206","kind":"sql","text":"SELECT name::TEXT FROM spans","params":{},"note":":: TEXT"}
+{"id":"types-207","kind":"sql","text":"SELECT TRY_CAST(name AS TEXT) FROM spans","params":{},"note":"TRY_CAST AS TEXT"}
+{"id":"types-208","kind":"sql","text":"SELECT SAFE_CAST(name AS TEXT) FROM spans","params":{},"note":"SAFE_CAST AS TEXT"}
+{"id":"types-209","kind":"filter","text":"CAST(name AS TEXT) IS NOT NULL","note":"filter cast TEXT"}
+{"id":"types-210","kind":"sql","text":"SELECT TEXT '2026-01-01'","params":{},"note":"typed literal TEXT"}
+{"id":"types-211","kind":"sql","text":"SELECT CAST(name AS BYTEA) FROM spans","params":{},"note":"CAST AS BYTEA"}
+{"id":"types-212","kind":"sql","text":"SELECT name::BYTEA FROM spans","params":{},"note":":: BYTEA"}
+{"id":"types-213","kind":"sql","text":"SELECT TRY_CAST(name AS BYTEA) FROM spans","params":{},"note":"TRY_CAST AS BYTEA"}
+{"id":"types-214","kind":"sql","text":"SELECT SAFE_CAST(name AS BYTEA) FROM spans","params":{},"note":"SAFE_CAST AS BYTEA"}
+{"id":"types-215","kind":"filter","text":"CAST(name AS BYTEA) IS NOT NULL","note":"filter cast BYTEA"}
+{"id":"types-216","kind":"sql","text":"SELECT BYTEA '2026-01-01'","params":{},"note":"typed literal BYTEA"}
+{"id":"types-217","kind":"sql","text":"SELECT CAST(name AS BINARY) FROM spans","params":{},"note":"CAST AS BINARY"}
+{"id":"types-218","kind":"sql","text":"SELECT name::BINARY FROM spans","params":{},"note":":: BINARY"}
+{"id":"types-219","kind":"sql","text":"SELECT TRY_CAST(name AS BINARY) FROM spans","params":{},"note":"TRY_CAST AS BINARY"}
+{"id":"types-220","kind":"sql","text":"SELECT SAFE_CAST(name AS BINARY) FROM spans","params":{},"note":"SAFE_CAST AS BINARY"}
+{"id":"types-221","kind":"filter","text":"CAST(name AS BINARY) IS NOT NULL","note":"filter cast BINARY"}
+{"id":"types-222","kind":"sql","text":"SELECT BINARY '2026-01-01'","params":{},"note":"typed literal BINARY"}
+{"id":"types-223","kind":"sql","text":"SELECT CAST(name AS BINARY(4)) FROM spans","params":{},"note":"CAST AS BINARY(4)"}
+{"id":"types-224","kind":"sql","text":"SELECT name::BINARY(4) FROM spans","params":{},"note":":: BINARY(4)"}
+{"id":"types-225","kind":"sql","text":"SELECT CAST(name AS VARBINARY) FROM spans","params":{},"note":"CAST AS VARBINARY"}
+{"id":"types-226","kind":"sql","text":"SELECT name::VARBINARY FROM spans","params":{},"note":":: VARBINARY"}
+{"id":"types-227","kind":"sql","text":"SELECT TRY_CAST(name AS VARBINARY) FROM spans","params":{},"note":"TRY_CAST AS VARBINARY"}
+{"id":"types-228","kind":"sql","text":"SELECT SAFE_CAST(name AS VARBINARY) FROM spans","params":{},"note":"SAFE_CAST AS VARBINARY"}
+{"id":"types-229","kind":"filter","text":"CAST(name AS VARBINARY) IS NOT NULL","note":"filter cast VARBINARY"}
+{"id":"types-230","kind":"sql","text":"SELECT VARBINARY '2026-01-01'","params":{},"note":"typed literal VARBINARY"}
+{"id":"types-231","kind":"sql","text":"SELECT CAST(name AS VARBINARY(4)) FROM spans","params":{},"note":"CAST AS VARBINARY(4)"}
+{"id":"types-232","kind":"sql","text":"SELECT name::VARBINARY(4) FROM spans","params":{},"note":":: VARBINARY(4)"}
+{"id":"types-233","kind":"sql","text":"SELECT CAST(name AS BLOB) FROM spans","params":{},"note":"CAST AS BLOB"}
+{"id":"types-234","kind":"sql","text":"SELECT name::BLOB FROM spans","params":{},"note":":: BLOB"}
+{"id":"types-235","kind":"sql","text":"SELECT TRY_CAST(name AS BLOB) FROM spans","params":{},"note":"TRY_CAST AS BLOB"}
+{"id":"types-236","kind":"sql","text":"SELECT SAFE_CAST(name AS BLOB) FROM spans","params":{},"note":"SAFE_CAST AS BLOB"}
+{"id":"types-237","kind":"filter","text":"CAST(name AS BLOB) IS NOT NULL","note":"filter cast BLOB"}
+{"id":"types-238","kind":"sql","text":"SELECT BLOB '2026-01-01'","params":{},"note":"typed literal BLOB"}
+{"id":"types-239","kind":"sql","text":"SELECT CAST(name AS BLOB(4)) FROM spans","params":{},"note":"CAST AS BLOB(4)"}
+{"id":"types-240","kind":"sql","text":"SELECT name::BLOB(4) FROM spans","params":{},"note":":: BLOB(4)"}
+{"id":"types-241","kind":"sql","text":"SELECT CAST(name AS DATE) FROM spans","params":{},"note":"CAST AS DATE"}
+{"id":"types-242","kind":"sql","text":"SELECT name::DATE FROM spans","params":{},"note":":: DATE"}
+{"id":"types-243","kind":"sql","text":"SELECT TRY_CAST(name AS DATE) FROM spans","params":{},"note":"TRY_CAST AS DATE"}
+{"id":"types-244","kind":"sql","text":"SELECT SAFE_CAST(name AS DATE) FROM spans","params":{},"note":"SAFE_CAST AS DATE"}
+{"id":"types-245","kind":"filter","text":"CAST(name AS DATE) IS NOT NULL","note":"filter cast DATE"}
+{"id":"types-246","kind":"sql","text":"SELECT DATE '2026-01-01'","params":{},"note":"typed literal DATE"}
+{"id":"types-247","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP) FROM spans","params":{},"note":"CAST AS TIMESTAMP"}
+{"id":"types-248","kind":"sql","text":"SELECT name::TIMESTAMP FROM spans","params":{},"note":":: TIMESTAMP"}
+{"id":"types-249","kind":"sql","text":"SELECT TRY_CAST(name AS TIMESTAMP) FROM spans","params":{},"note":"TRY_CAST AS TIMESTAMP"}
+{"id":"types-250","kind":"sql","text":"SELECT SAFE_CAST(name AS TIMESTAMP) FROM spans","params":{},"note":"SAFE_CAST AS TIMESTAMP"}
+{"id":"types-251","kind":"filter","text":"CAST(name AS TIMESTAMP) IS NOT NULL","note":"filter cast TIMESTAMP"}
+{"id":"types-252","kind":"sql","text":"SELECT TIMESTAMP '2026-01-01'","params":{},"note":"typed literal TIMESTAMP"}
+{"id":"types-253","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP(9)) FROM spans","params":{},"note":"CAST AS TIMESTAMP(9)"}
+{"id":"types-254","kind":"sql","text":"SELECT name::TIMESTAMP(9) FROM spans","params":{},"note":":: TIMESTAMP(9)"}
+{"id":"types-255","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP(3)) FROM spans","params":{},"note":"CAST AS TIMESTAMP(3)"}
+{"id":"types-256","kind":"sql","text":"SELECT name::TIMESTAMP(3) FROM spans","params":{},"note":":: TIMESTAMP(3)"}
+{"id":"types-257","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP(9) WITH TIME ZONE) FROM spans","params":{},"note":"CAST AS TIMESTAMP(9) WITH TIME ZONE"}
+{"id":"types-258","kind":"sql","text":"SELECT name::TIMESTAMP(9) WITH TIME ZONE FROM spans","params":{},"note":":: TIMESTAMP(9) WITH TIME ZONE"}
+{"id":"types-259","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP WITH TIME ZONE) FROM spans","params":{},"note":"CAST AS TIMESTAMP WITH TIME ZONE"}
+{"id":"types-260","kind":"sql","text":"SELECT name::TIMESTAMP WITH TIME ZONE FROM spans","params":{},"note":":: TIMESTAMP WITH TIME ZONE"}
+{"id":"types-261","kind":"sql","text":"SELECT CAST(name AS TIMESTAMP WITHOUT TIME ZONE) FROM spans","params":{},"note":"CAST AS TIMESTAMP WITHOUT TIME ZONE"}
+{"id":"types-262","kind":"sql","text":"SELECT name::TIMESTAMP WITHOUT TIME ZONE FROM spans","params":{},"note":":: TIMESTAMP WITHOUT TIME ZONE"}
+{"id":"types-263","kind":"sql","text":"SELECT CAST(name AS TIMESTAMPTZ) FROM spans","params":{},"note":"CAST AS TIMESTAMPTZ"}
+{"id":"types-264","kind":"sql","text":"SELECT name::TIMESTAMPTZ FROM spans","params":{},"note":":: TIMESTAMPTZ"}
+{"id":"types-265","kind":"sql","text":"SELECT TRY_CAST(name AS TIMESTAMPTZ) FROM spans","params":{},"note":"TRY_CAST AS TIMESTAMPTZ"}
+{"id":"types-266","kind":"sql","text":"SELECT SAFE_CAST(name AS TIMESTAMPTZ) FROM spans","params":{},"note":"SAFE_CAST AS TIMESTAMPTZ"}
+{"id":"types-267","kind":"filter","text":"CAST(name AS TIMESTAMPTZ) IS NOT NULL","note":"filter cast TIMESTAMPTZ"}
+{"id":"types-268","kind":"sql","text":"SELECT TIMESTAMPTZ '2026-01-01'","params":{},"note":"typed literal TIMESTAMPTZ"}
+{"id":"types-269","kind":"sql","text":"SELECT CAST(name AS TIMESTAMPTZ(9)) FROM spans","params":{},"note":"CAST AS TIMESTAMPTZ(9)"}
+{"id":"types-270","kind":"sql","text":"SELECT name::TIMESTAMPTZ(9) FROM spans","params":{},"note":":: TIMESTAMPTZ(9)"}
+{"id":"types-271","kind":"sql","text":"SELECT CAST(name AS TIME) FROM spans","params":{},"note":"CAST AS TIME"}
+{"id":"types-272","kind":"sql","text":"SELECT name::TIME FROM spans","params":{},"note":":: TIME"}
+{"id":"types-273","kind":"sql","text":"SELECT TRY_CAST(name AS TIME) FROM spans","params":{},"note":"TRY_CAST AS TIME"}
+{"id":"types-274","kind":"sql","text":"SELECT SAFE_CAST(name AS TIME) FROM spans","params":{},"note":"SAFE_CAST AS TIME"}
+{"id":"types-275","kind":"filter","text":"CAST(name AS TIME) IS NOT NULL","note":"filter cast TIME"}
+{"id":"types-276","kind":"sql","text":"SELECT TIME '2026-01-01'","params":{},"note":"typed literal TIME"}
+{"id":"types-277","kind":"sql","text":"SELECT CAST(name AS JSON) FROM spans","params":{},"note":"CAST AS JSON"}
+{"id":"types-278","kind":"sql","text":"SELECT name::JSON FROM spans","params":{},"note":":: JSON"}
+{"id":"types-279","kind":"sql","text":"SELECT TRY_CAST(name AS JSON) FROM spans","params":{},"note":"TRY_CAST AS JSON"}
+{"id":"types-280","kind":"sql","text":"SELECT SAFE_CAST(name AS JSON) FROM spans","params":{},"note":"SAFE_CAST AS JSON"}
+{"id":"types-281","kind":"filter","text":"CAST(name AS JSON) IS NOT NULL","note":"filter cast JSON"}
+{"id":"types-282","kind":"sql","text":"SELECT JSON '2026-01-01'","params":{},"note":"typed literal JSON"}
+{"id":"types-283","kind":"sql","text":"SELECT CAST(name AS UUID) FROM spans","params":{},"note":"CAST AS UUID"}
+{"id":"types-284","kind":"sql","text":"SELECT name::UUID FROM spans","params":{},"note":":: UUID"}
+{"id":"types-285","kind":"sql","text":"SELECT TRY_CAST(name AS UUID) FROM spans","params":{},"note":"TRY_CAST AS UUID"}
+{"id":"types-286","kind":"sql","text":"SELECT SAFE_CAST(name AS UUID) FROM spans","params":{},"note":"SAFE_CAST AS UUID"}
+{"id":"types-287","kind":"filter","text":"CAST(name AS UUID) IS NOT NULL","note":"filter cast UUID"}
+{"id":"types-288","kind":"sql","text":"SELECT UUID '2026-01-01'","params":{},"note":"typed literal UUID"}
+{"id":"types-289","kind":"sql","text":"SELECT CAST(name AS DATETIME) FROM spans","params":{},"note":"CAST AS DATETIME"}
+{"id":"types-290","kind":"sql","text":"SELECT name::DATETIME FROM spans","params":{},"note":":: DATETIME"}
+{"id":"types-291","kind":"sql","text":"SELECT TRY_CAST(name AS DATETIME) FROM spans","params":{},"note":"TRY_CAST AS DATETIME"}
+{"id":"types-292","kind":"sql","text":"SELECT SAFE_CAST(name AS DATETIME) FROM spans","params":{},"note":"SAFE_CAST AS DATETIME"}
+{"id":"types-293","kind":"filter","text":"CAST(name AS DATETIME) IS NOT NULL","note":"filter cast DATETIME"}
+{"id":"types-294","kind":"sql","text":"SELECT DATETIME '2026-01-01'","params":{},"note":"typed literal DATETIME"}
+{"id":"types-295","kind":"sql","text":"SELECT CAST(name AS INTERVAL) FROM spans","params":{},"note":"CAST AS INTERVAL"}
+{"id":"types-296","kind":"sql","text":"SELECT name::INTERVAL FROM spans","params":{},"note":":: INTERVAL"}
+{"id":"types-297","kind":"sql","text":"SELECT TRY_CAST(name AS INTERVAL) FROM spans","params":{},"note":"TRY_CAST AS INTERVAL"}
+{"id":"types-298","kind":"sql","text":"SELECT SAFE_CAST(name AS INTERVAL) FROM spans","params":{},"note":"SAFE_CAST AS INTERVAL"}
+{"id":"types-299","kind":"filter","text":"CAST(name AS INTERVAL) IS NOT NULL","note":"filter cast INTERVAL"}
+{"id":"types-300","kind":"sql","text":"SELECT INTERVAL '2026-01-01'","params":{},"note":"typed literal INTERVAL"}
+{"id":"types-301","kind":"sql","text":"SELECT CAST(name AS UNSIGNED) FROM spans","params":{},"note":"CAST AS UNSIGNED"}
+{"id":"types-302","kind":"sql","text":"SELECT name::UNSIGNED FROM spans","params":{},"note":":: UNSIGNED"}
+{"id":"types-303","kind":"sql","text":"SELECT TRY_CAST(name AS UNSIGNED) FROM spans","params":{},"note":"TRY_CAST AS UNSIGNED"}
+{"id":"types-304","kind":"sql","text":"SELECT SAFE_CAST(name AS UNSIGNED) FROM spans","params":{},"note":"SAFE_CAST AS UNSIGNED"}
+{"id":"types-305","kind":"filter","text":"CAST(name AS UNSIGNED) IS NOT NULL","note":"filter cast UNSIGNED"}
+{"id":"types-306","kind":"sql","text":"SELECT UNSIGNED '2026-01-01'","params":{},"note":"typed literal UNSIGNED"}
+{"id":"types-307","kind":"sql","text":"SELECT CAST(name AS myType) FROM spans","params":{},"note":"CAST AS myType"}
+{"id":"types-308","kind":"sql","text":"SELECT name::myType FROM spans","params":{},"note":":: myType"}
+{"id":"types-309","kind":"sql","text":"SELECT TRY_CAST(name AS myType) FROM spans","params":{},"note":"TRY_CAST AS myType"}
+{"id":"types-310","kind":"sql","text":"SELECT SAFE_CAST(name AS myType) FROM spans","params":{},"note":"SAFE_CAST AS myType"}
+{"id":"types-311","kind":"filter","text":"CAST(name AS myType) IS NOT NULL","note":"filter cast myType"}
+{"id":"types-312","kind":"sql","text":"SELECT myType '2026-01-01'","params":{},"note":"typed literal myType"}
+{"id":"types-313","kind":"sql","text":"SELECT CAST(name AS int) FROM spans","params":{},"note":"CAST AS int"}
+{"id":"types-314","kind":"sql","text":"SELECT name::int FROM spans","params":{},"note":":: int"}
+{"id":"types-315","kind":"sql","text":"SELECT TRY_CAST(name AS int) FROM spans","params":{},"note":"TRY_CAST AS int"}
+{"id":"types-316","kind":"sql","text":"SELECT SAFE_CAST(name AS int) FROM spans","params":{},"note":"SAFE_CAST AS int"}
+{"id":"types-317","kind":"filter","text":"CAST(name AS int) IS NOT NULL","note":"filter cast int"}
+{"id":"types-318","kind":"sql","text":"SELECT int '2026-01-01'","params":{},"note":"typed literal int"}
+{"id":"types-319","kind":"sql","text":"SELECT CAST(name AS varchar) FROM spans","params":{},"note":"CAST AS varchar"}
+{"id":"types-320","kind":"sql","text":"SELECT name::varchar FROM spans","params":{},"note":":: varchar"}
+{"id":"types-321","kind":"sql","text":"SELECT TRY_CAST(name AS varchar) FROM spans","params":{},"note":"TRY_CAST AS varchar"}
+{"id":"types-322","kind":"sql","text":"SELECT SAFE_CAST(name AS varchar) FROM spans","params":{},"note":"SAFE_CAST AS varchar"}
+{"id":"types-323","kind":"filter","text":"CAST(name AS varchar) IS NOT NULL","note":"filter cast varchar"}
+{"id":"types-324","kind":"sql","text":"SELECT varchar '2026-01-01'","params":{},"note":"typed literal varchar"}
+{"id":"types-325","kind":"sql","text":"SELECT CAST(name AS timestamp) FROM spans","params":{},"note":"CAST AS timestamp"}
+{"id":"types-326","kind":"sql","text":"SELECT name::timestamp FROM spans","params":{},"note":":: timestamp"}
+{"id":"types-327","kind":"sql","text":"SELECT TRY_CAST(name AS timestamp) FROM spans","params":{},"note":"TRY_CAST AS timestamp"}
+{"id":"types-328","kind":"sql","text":"SELECT SAFE_CAST(name AS timestamp) FROM spans","params":{},"note":"SAFE_CAST AS timestamp"}
+{"id":"types-329","kind":"filter","text":"CAST(name AS timestamp) IS NOT NULL","note":"filter cast timestamp"}
+{"id":"types-330","kind":"sql","text":"SELECT timestamp '2026-01-01'","params":{},"note":"typed literal timestamp"}
+{"id":"types-331","kind":"sql","text":"SELECT CAST(name AS INT[]) FROM spans","params":{},"note":"exotic type INT[]"}
+{"id":"types-332","kind":"sql","text":"SELECT CAST(name AS ARRAY<INT>) FROM spans","params":{},"note":"exotic type ARRAY<INT>"}
+{"id":"types-333","kind":"sql","text":"SELECT CAST(name AS STRUCT<a INT>) FROM spans","params":{},"note":"exotic type STRUCT<a INT>"}
+{"id":"types-334","kind":"sql","text":"SELECT CAST(name AS MAP(VARCHAR, INT)) FROM spans","params":{},"note":"exotic type MAP(VARCHAR, INT)"}
+{"id":"types-335","kind":"sql","text":"SELECT CAST(name AS ENUM('a')) FROM spans","params":{},"note":"exotic type ENUM('a')"}
+{"id":"types-336","kind":"sql","text":"SELECT CAST(name AS \"INT\") FROM spans","params":{},"note":"exotic type \"INT\""}
+{"id":"types-337","kind":"sql","text":"SELECT CAST(name AS pg.int) FROM spans","params":{},"note":"exotic type pg.int"}
+{"id":"types-338","kind":"sql","text":"SELECT CAST(name AS INT ARRAY) FROM spans","params":{},"note":"exotic type INT ARRAY"}
+{"id":"types-339","kind":"sql","text":"SELECT TIMESTAMP {since:String}","params":{"since":"llm"},"note":"typed literal special: TIMESTAMP {since:String}"}
+{"id":"types-340","kind":"sql","text":"SELECT DATE 1","params":{},"note":"typed literal special: DATE 1"}
+{"id":"types-341","kind":"sql","text":"SELECT TIMESTAMP 1","params":{},"note":"typed literal special: TIMESTAMP 1"}
+{"id":"types-342","kind":"sql","text":"SELECT XML 'x'","params":{},"note":"typed literal special: XML 'x'"}
+{"id":"types-343","kind":"sql","text":"SELECT JSON '{}'","params":{},"note":"typed literal special: JSON '{}'"}
+{"id":"types-344","kind":"sql","text":"SELECT UUID 'x'","params":{},"note":"typed literal special: UUID 'x'"}
+{"id":"types-345","kind":"sql","text":"SELECT INTERVAL '1 day'","params":{},"note":"typed literal special: INTERVAL '1 day'"}
+{"id":"types-346","kind":"sql","text":"SELECT name 'n'","params":{},"note":"typed literal special: name 'n'"}

@@ -1,0 +1,1633 @@
+== appendix-a-1
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-2
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-3
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-4
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-5
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-6
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-7
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-8
+ERR invalid 1:1 "only SELECT queries are allowed"
+== appendix-a-9
+ERR invalid 1:12 "only SELECT queries are allowed"
+== appendix-a-10
+ERR invalid 1:22 "only SELECT queries are allowed"
+== appendix-a-11
+ERR invalid 1:16 "only SELECT queries are allowed"
+== appendix-a-12
+ERR invalid 1:26 "only SELECT queries are allowed"
+== appendix-a-13
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-14
+ERR invalid 1:16 "only SELECT queries are allowed"
+== appendix-a-15
+ERR invalid 1:22 "only SELECT queries are allowed"
+== appendix-a-16
+ERR invalid 1:32 "only SELECT queries are allowed"
+== appendix-a-17
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-18
+ERR invalid 1:22 "only SELECT queries are allowed"
+== appendix-a-19
+ERR invalid 1:11 "only one statement is allowed"
+== appendix-a-20
+ERR invalid 1:10 "pipe syntax (`|>`) is not allowed"
+== appendix-a-21
+ERR invalid 1:20 "pipe syntax (`|>`) is not allowed"
+== appendix-a-22
+ERR invalid 1:26 "pipe syntax (`|>`) is not allowed"
+== appendix-a-23
+ERR invalid 1:10 "pipe syntax (`|>`) is not allowed"
+== appendix-a-24
+ERR invalid 1:1 "recursive queries are not allowed"
+== appendix-a-25
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-26
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-27
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-28
+ERR invalid 1:48 "unexpected text after the expression"
+== appendix-a-29
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-30
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-31
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-32
+ERR invalid 1:35 "unexpected text after the expression"
+== appendix-a-33
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-34
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-35
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-36
+ERR invalid 1:49 "unexpected text after the expression"
+== appendix-a-37
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-38
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-39
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-40
+ERR invalid 1:36 "unexpected text after the expression"
+== appendix-a-41
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-42
+ERR invalid 1:1 "unsupported query clause"
+== appendix-a-43
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-44
+ERR invalid 1:37 "unexpected text after the expression"
+== appendix-a-45
+ERR invalid 1:35 "LIMIT ... BY is not supported"
+== appendix-a-46
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-47
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-48
+ERR invalid 1:40 "unexpected text after the expression"
+== appendix-a-49
+ERR invalid 1:33 "ORDER BY WITH FILL is not supported"
+== appendix-a-50
+ERR invalid 1:43 "ORDER BY WITH FILL is not supported"
+== appendix-a-51
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-52
+ERR invalid 1:48 "unexpected text after the expression"
+== appendix-a-53
+ERR invalid 1:33 "ORDER BY INTERPOLATE is not supported"
+== appendix-a-54
+ERR invalid 1:43 "ORDER BY INTERPOLATE is not supported"
+== appendix-a-55
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-56
+ERR invalid 1:50 "unexpected text after the expression"
+== appendix-a-57
+ERR invalid 1:38 "unexpected text after the expression"
+== appendix-a-58
+ERR invalid 1:48 "unexpected text after the expression"
+== appendix-a-59
+ERR invalid 1:54 "unexpected text after the expression"
+== appendix-a-60
+ERR invalid 1:38 "unexpected text after the expression"
+== appendix-a-61
+ERR invalid 1:38 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-62
+ERR invalid 1:48 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-63
+ERR invalid 1:54 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-64
+ERR invalid 1:38 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-65
+ERR invalid 1:35 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-66
+ERR invalid 1:45 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-67
+ERR invalid 1:51 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-68
+ERR invalid 1:35 "INTERSECT ALL and EXCEPT ALL are not supported"
+== appendix-a-69
+ERR invalid 1:38 "BY NAME set operations are not supported"
+== appendix-a-70
+ERR invalid 1:48 "BY NAME set operations are not supported"
+== appendix-a-71
+ERR invalid 1:54 "BY NAME set operations are not supported"
+== appendix-a-72
+ERR invalid 1:38 "BY NAME set operations are not supported"
+== appendix-a-73
+ERR invalid 1:1 "Expected: an SQL statement, found: TABLE"
+== appendix-a-74
+ERR invalid 1:18 "SELECT INTO is not allowed"
+== appendix-a-75
+ERR invalid 1:28 "SELECT INTO is not allowed"
+== appendix-a-76
+ERR invalid 1:34 "SELECT INTO is not allowed"
+== appendix-a-77
+ERR invalid 1:18 "SELECT INTO is not allowed"
+== appendix-a-78
+ERR invalid 1:1 "SELECT DISTINCT ON is not supported"
+== appendix-a-79
+ERR invalid 1:30 "unexpected text after the expression"
+== appendix-a-80
+ERR invalid 1:36 "unexpected text after the expression"
+== appendix-a-81
+ERR invalid 1:1 "SELECT DISTINCT ON is not supported"
+== appendix-a-82
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-83
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-84
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-85
+ERR invalid 1:57 "unexpected text after the expression"
+== appendix-a-86
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-87
+ERR invalid 1:18 "unexpected text after the expression"
+== appendix-a-88
+ERR invalid 1:24 "unexpected text after the expression"
+== appendix-a-89
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-90
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-91
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-92
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-93
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-94
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-95
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-96
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-97
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-98
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-99
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-100
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-101
+ERR invalid 1:47 "unexpected text after the expression"
+== appendix-a-102
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-103
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-104
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-105
+ERR invalid 1:40 "unexpected text after the expression"
+== appendix-a-106
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-107
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-108
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-109
+ERR invalid 1:43 "unexpected text after the expression"
+== appendix-a-110
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-111
+ERR invalid 1:1 "unsupported SELECT clause"
+== appendix-a-112
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-113
+ERR invalid 1:37 "unexpected text after the expression"
+== appendix-a-114
+ERR invalid 1:17 "unexpected text after the expression"
+== appendix-a-115
+ERR invalid 1:27 "unexpected text after the expression"
+== appendix-a-116
+ERR invalid 1:33 "unexpected text after the expression"
+== appendix-a-117
+ERR invalid 1:17 "unexpected text after the expression"
+== appendix-a-118
+ERR invalid 1:1 "GROUP BY ALL is not supported"
+== appendix-a-119
+ERR invalid 1:1 "GROUP BY ALL is not supported"
+== appendix-a-120
+ERR invalid 1:1 "GROUP BY ALL is not supported"
+== appendix-a-121
+ERR invalid 1:37 "unexpected text after the expression"
+== appendix-a-122
+ERR invalid 1:40 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-123
+ERR invalid 1:50 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-124
+ERR invalid 1:56 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-125
+ERR invalid 1:46 "unexpected text after the expression"
+== appendix-a-126
+ERR invalid 1:38 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-127
+ERR invalid 1:48 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-128
+ERR invalid 1:54 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-129
+ERR invalid 1:44 "unexpected text after the expression"
+== appendix-a-130
+ERR invalid 1:49 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-131
+ERR invalid 1:59 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-132
+ERR invalid 1:65 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-133
+ERR invalid 1:56 "unexpected text after the expression"
+== appendix-a-134
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-135
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-136
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-137
+ERR invalid 1:50 "unexpected text after the expression"
+== appendix-a-138
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-139
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-140
+ERR invalid 1:1 "ROLLUP, CUBE, and GROUPING SETS are not supported"
+== appendix-a-141
+ERR invalid 1:50 "unexpected text after the expression"
+== appendix-a-142
+ERR invalid 1:8 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-143
+ERR invalid 1:18 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-144
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-145
+ERR invalid 1:42 "unknown column `nope_col`"
+== appendix-a-146
+ERR invalid 1:8 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-147
+ERR invalid 1:18 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-148
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-149
+ERR invalid 1:41 "unknown column `nope_col`"
+== appendix-a-150
+ERR invalid 1:8 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-151
+ERR invalid 1:18 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-152
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-153
+ERR invalid 1:47 "unknown column `nope_col`"
+== appendix-a-154
+ERR invalid 1:8 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-155
+ERR invalid 1:18 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-156
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-157
+ERR invalid 1:46 "unknown column `nope_col`"
+== appendix-a-158
+ERR invalid 1:8 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-159
+ERR invalid 1:18 "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported"
+== appendix-a-160
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-161
+ERR invalid 1:38 "unknown column `nope_col`"
+== appendix-a-162
+ERR invalid 1:8 "qualified wildcard must be `alias.*`"
+== appendix-a-163
+ERR invalid 1:18 "qualified wildcard must be `alias.*`"
+== appendix-a-164
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-165
+ERR invalid 1:33 "unknown column `nope_col`"
+== appendix-a-166
+ERR invalid 1:14 "unexpected text after the expression"
+== appendix-a-167
+ERR invalid 1:24 "unexpected text after the expression"
+== appendix-a-168
+ERR invalid 1:30 "unexpected text after the expression"
+== appendix-a-169
+ERR invalid 1:14 "unexpected text after the expression"
+== appendix-a-170
+ERR invalid 1:8 "multi-alias SELECT items are not supported"
+== appendix-a-171
+ERR invalid 1:18 "multi-alias SELECT items are not supported"
+== appendix-a-172
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-173
+ERR invalid 1:40 "unknown column `nope_col`"
+== appendix-a-174
+ERR invalid 1:18 "use the view name alone, without catalog or schema"
+== appendix-a-175
+ERR invalid 1:28 "use the view name alone, without catalog or schema"
+== appendix-a-176
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-177
+ERR invalid 1:18 "use the view name alone, without catalog or schema"
+== appendix-a-178
+ERR invalid 1:18 "use the view name alone, without catalog or schema"
+== appendix-a-179
+ERR invalid 1:28 "use the view name alone, without catalog or schema"
+== appendix-a-180
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-181
+ERR invalid 1:18 "use the view name alone, without catalog or schema"
+== appendix-a-182
+ERR invalid 1:15 "table functions are not allowed"
+== appendix-a-183
+ERR invalid 1:25 "table functions are not allowed"
+== appendix-a-184
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-185
+ERR invalid 1:15 "table functions are not allowed"
+== appendix-a-186
+ERR invalid 1:24 "LATERAL subqueries are not supported"
+== appendix-a-187
+ERR invalid 1:34 "LATERAL subqueries are not supported"
+== appendix-a-188
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-189
+ERR invalid 1:24 "LATERAL subqueries are not supported"
+== appendix-a-190
+ERR invalid 1:18 "TABLESAMPLE is not supported"
+== appendix-a-191
+ERR invalid 1:28 "TABLESAMPLE is not supported"
+== appendix-a-192
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-193
+ERR invalid 1:18 "TABLESAMPLE is not supported"
+== appendix-a-194
+ERR invalid 1:23 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-195
+ERR invalid 1:33 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-196
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-197
+ERR invalid 1:23 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-198
+ERR invalid 1:23 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-199
+ERR invalid 1:33 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-200
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-201
+ERR invalid 1:23 "UNNEST WITH OFFSET and WITH ORDINALITY are not supported"
+== appendix-a-202
+ERR invalid 1:18 "table hints are not supported"
+== appendix-a-203
+ERR invalid 1:28 "table hints are not supported"
+== appendix-a-204
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-205
+ERR invalid 1:18 "table hints are not supported"
+== appendix-a-206
+ERR invalid 1:28 "Expected: one of UPDATE or SHARE, found: SYSTEM_TIME"
+== appendix-a-207
+ERR invalid 1:38 "Expected: one of UPDATE or SHARE, found: SYSTEM_TIME"
+== appendix-a-208
+ERR invalid 1:44 "Expected: one of UPDATE or SHARE, found: SYSTEM_TIME"
+== appendix-a-209
+ERR invalid 1:28 "Expected: one of UPDATE or SHARE, found: SYSTEM_TIME"
+== appendix-a-210
+ERR invalid 1:18 "table partition clauses are not supported"
+== appendix-a-211
+ERR invalid 1:28 "table partition clauses are not supported"
+== appendix-a-212
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-213
+ERR invalid 1:18 "table partition clauses are not supported"
+== appendix-a-214
+ERR invalid 1:28 "unexpected text after the expression"
+== appendix-a-215
+ERR invalid 1:38 "unexpected text after the expression"
+== appendix-a-216
+ERR invalid 1:44 "unexpected text after the expression"
+== appendix-a-217
+ERR invalid 1:28 "unexpected text after the expression"
+== appendix-a-218
+ERR invalid 1:23 "table inheritance qualifiers are not supported"
+== appendix-a-219
+ERR invalid 1:33 "table inheritance qualifiers are not supported"
+== appendix-a-220
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-221
+ERR invalid 1:23 "table inheritance qualifiers are not supported"
+== appendix-a-222
+ERR invalid 1:21 "`TABLE` is not allowed in FROM"
+== appendix-a-223
+ERR invalid 1:31 "`TABLE` is not allowed in FROM"
+== appendix-a-224
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-225
+ERR invalid 1:21 "`TABLE` is not allowed in FROM"
+== appendix-a-226
+ERR invalid - "`JSON_TABLE` is not allowed in FROM"
+== appendix-a-227
+ERR invalid - "`JSON_TABLE` is not allowed in FROM"
+== appendix-a-228
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-229
+ERR invalid - "`JSON_TABLE` is not allowed in FROM"
+== appendix-a-230
+ERR invalid - "`OPENJSON` is not allowed in FROM"
+== appendix-a-231
+ERR invalid - "`OPENJSON` is not allowed in FROM"
+== appendix-a-232
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-233
+ERR invalid - "`OPENJSON` is not allowed in FROM"
+== appendix-a-234
+ERR invalid - "`XMLTABLE` is not allowed in FROM"
+== appendix-a-235
+ERR invalid - "`XMLTABLE` is not allowed in FROM"
+== appendix-a-236
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-237
+ERR invalid - "`XMLTABLE` is not allowed in FROM"
+== appendix-a-238
+ERR invalid 1:15 "`PIVOT` is not allowed in FROM"
+== appendix-a-239
+ERR invalid 1:25 "`PIVOT` is not allowed in FROM"
+== appendix-a-240
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-241
+ERR invalid 1:15 "`PIVOT` is not allowed in FROM"
+== appendix-a-242
+ERR invalid 1:15 "`UNPIVOT` is not allowed in FROM"
+== appendix-a-243
+ERR invalid 1:25 "`UNPIVOT` is not allowed in FROM"
+== appendix-a-244
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-245
+ERR invalid 1:15 "`UNPIVOT` is not allowed in FROM"
+== appendix-a-246
+ERR invalid 1:15 "`MATCH_RECOGNIZE` is not allowed in FROM"
+== appendix-a-247
+ERR invalid 1:25 "`MATCH_RECOGNIZE` is not allowed in FROM"
+== appendix-a-248
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-249
+ERR invalid 1:15 "`MATCH_RECOGNIZE` is not allowed in FROM"
+== appendix-a-250
+ERR invalid 1:41 "NATURAL JOIN is not supported; use ON or USING"
+== appendix-a-251
+ERR invalid 1:51 "NATURAL JOIN is not supported; use ON or USING"
+== appendix-a-252
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-253
+ERR invalid 1:41 "NATURAL JOIN is not supported; use ON or USING"
+== appendix-a-254
+ERR invalid 1:38 "unsupported JOIN type"
+== appendix-a-255
+ERR invalid 1:48 "unsupported JOIN type"
+== appendix-a-256
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-257
+ERR invalid 1:38 "unsupported JOIN type"
+== appendix-a-258
+ERR invalid 1:43 "unsupported JOIN type"
+== appendix-a-259
+ERR invalid 1:53 "unsupported JOIN type"
+== appendix-a-260
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-261
+ERR invalid 1:43 "unsupported JOIN type"
+== appendix-a-262
+ERR invalid 1:38 "unsupported JOIN type"
+== appendix-a-263
+ERR invalid 1:48 "unsupported JOIN type"
+== appendix-a-264
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-265
+ERR invalid 1:38 "unsupported JOIN type"
+== appendix-a-266
+ERR invalid 1:47 "Expected: MATCH_CONDITION, found: ON"
+== appendix-a-267
+ERR invalid 1:57 "Expected: MATCH_CONDITION, found: ON"
+== appendix-a-268
+ERR invalid 1:63 "Expected: MATCH_CONDITION, found: ON"
+== appendix-a-269
+ERR invalid 1:47 "Expected: MATCH_CONDITION, found: ON"
+== appendix-a-270
+ERR invalid 1:40 "unsupported JOIN type"
+== appendix-a-271
+ERR invalid 1:50 "unsupported JOIN type"
+== appendix-a-272
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-273
+ERR invalid 1:40 "unsupported JOIN type"
+== appendix-a-274
+ERR invalid 1:40 "unsupported JOIN type"
+== appendix-a-275
+ERR invalid 1:50 "unsupported JOIN type"
+== appendix-a-276
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-277
+ERR invalid 1:40 "unsupported JOIN type"
+== appendix-a-278
+ERR invalid 1:42 "unsupported JOIN type"
+== appendix-a-279
+ERR invalid 1:52 "unsupported JOIN type"
+== appendix-a-280
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-281
+ERR invalid 1:42 "unsupported JOIN type"
+== appendix-a-282
+ERR invalid 1:39 "unknown table `tags`"
+== appendix-a-283
+ERR invalid 1:49 "unknown table `tags`"
+== appendix-a-284
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-285
+ERR invalid 1:39 "unknown table `tags`"
+== appendix-a-286
+ERR invalid 1:48 "unexpected text after the expression"
+== appendix-a-287
+ERR invalid 1:58 "unexpected text after the expression"
+== appendix-a-288
+ERR invalid 1:64 "unexpected text after the expression"
+== appendix-a-289
+ERR invalid 1:48 "unexpected text after the expression"
+== appendix-a-290
+ERR invalid 1:33 "JOIN requires an ON or USING clause"
+== appendix-a-291
+ERR invalid 1:43 "JOIN requires an ON or USING clause"
+== appendix-a-292
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-293
+ERR invalid 1:33 "JOIN requires an ON or USING clause"
+== appendix-a-294
+ERR invalid 1:33 "JOIN USING (...) AS alias is not supported"
+== appendix-a-295
+ERR invalid 1:43 "JOIN USING (...) AS alias is not supported"
+== appendix-a-296
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-297
+ERR invalid 1:33 "JOIN USING (...) AS alias is not supported"
+== appendix-a-298
+ERR invalid 1:31 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-299
+ERR invalid 1:41 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-300
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-301
+ERR invalid 1:31 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-302
+ERR invalid 1:38 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-303
+ERR invalid 1:48 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-304
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-305
+ERR invalid 1:38 "subqueries are only supported as top-level AND conjuncts with IN, NOT IN, EXISTS, or NOT EXISTS in WHERE/HAVING"
+== appendix-a-306
+ERR invalid 1:9 "unsupported SQL expression"
+== appendix-a-307
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-308
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-309
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-310
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-311
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-312
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-313
+ERR invalid 1:39 "unknown column `nope_col`"
+== appendix-a-314
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-315
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-316
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-317
+ERR invalid 1:33 "unknown column `nope_col`"
+== appendix-a-318
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-319
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-320
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-321
+ERR invalid 1:33 "unknown column `nope_col`"
+== appendix-a-322
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-323
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-324
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-325
+ERR invalid 1:40 "unknown column `nope_col`"
+== appendix-a-326
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-327
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-328
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-329
+ERR invalid 1:45 "unknown column `nope_col`"
+== appendix-a-330
+ERR invalid - "unsupported SQL expression"
+== appendix-a-331
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-332
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-333
+ERR invalid 1:40 "unknown column `nope_col`"
+== appendix-a-334
+ERR invalid - "unsupported SQL expression"
+== appendix-a-335
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-336
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-337
+ERR invalid 1:41 "unknown column `nope_col`"
+== appendix-a-338
+ERR invalid 1:16 "unsupported SQL expression"
+== appendix-a-339
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-340
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-341
+ERR invalid 1:58 "unknown column `nope_col`"
+== appendix-a-342
+ERR invalid 1:16 "unsupported SQL expression"
+== appendix-a-343
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-344
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-345
+ERR invalid 1:45 "unknown column `nope_col`"
+== appendix-a-346
+ERR invalid - "unsupported SQL expression"
+== appendix-a-347
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-348
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-349
+ERR invalid 1:52 "unknown column `nope_col`"
+== appendix-a-350
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-351
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-352
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-353
+ERR invalid 1:38 "unknown column `nope_col`"
+== appendix-a-354
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-355
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-356
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-357
+ERR invalid 1:44 "unknown column `nope_col`"
+== appendix-a-358
+ERR invalid 1:8 "unsupported SQL expression"
+== appendix-a-359
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-360
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-361
+ERR invalid 1:44 "unknown column `nope_col`"
+== appendix-a-362
+ERR invalid - "unsupported SQL expression"
+== appendix-a-363
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-364
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-365
+ERR invalid 1:29 "unknown column `nope_col`"
+== appendix-a-366
+ERR invalid - "unsupported SQL expression"
+== appendix-a-367
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-368
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-369
+ERR invalid 1:27 "unknown column `nope_col`"
+== appendix-a-370
+ERR invalid - "unsupported SQL expression"
+== appendix-a-371
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-372
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-373
+ERR invalid 1:23 "unknown column `nope_col`"
+== appendix-a-374
+ERR invalid 1:8 "unknown column `x`"
+== appendix-a-375
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-376
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-377
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-378
+ERR invalid 1:14 "Expected: an expression, found: )"
+== appendix-a-379
+ERR invalid 1:24 "Expected: an expression, found: )"
+== appendix-a-380
+ERR invalid 1:30 "Expected: an expression, found: )"
+== appendix-a-381
+ERR invalid 1:14 "Expected: an expression, found: )"
+== appendix-a-382
+ERR invalid 1:8 "unknown column `prior`"
+== appendix-a-383
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-384
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-385
+ERR invalid 1:36 "unknown column `nope_col`"
+== appendix-a-386
+ERR invalid 1:8 "unsupported binary operator `^`"
+== appendix-a-387
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-388
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-389
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-390
+ERR invalid 1:8 "unsupported binary operator `&`"
+== appendix-a-391
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-392
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-393
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-394
+ERR invalid 1:8 "unsupported binary operator `|`"
+== appendix-a-395
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-396
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-397
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-398
+ERR invalid 1:8 "unsupported binary operator `<<`"
+== appendix-a-399
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-400
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-401
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-402
+ERR invalid 1:8 "unsupported binary operator `>>`"
+== appendix-a-403
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-404
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-405
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-406
+ERR invalid 1:8 "unsupported binary operator `XOR`"
+== appendix-a-407
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-408
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-409
+ERR invalid 1:29 "unknown column `nope_col`"
+== appendix-a-410
+ERR invalid 1:8 "unsupported binary operator `<=>`"
+== appendix-a-411
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-412
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-413
+ERR invalid 1:22 "unknown column `nope_col`"
+== appendix-a-414
+ERR invalid 1:8 "unsupported binary operator `~`"
+== appendix-a-415
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-416
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-417
+ERR invalid 1:24 "unknown column `nope_col`"
+== appendix-a-418
+ERR invalid 1:8 "unsupported binary operator `~*`"
+== appendix-a-419
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-420
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-421
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-422
+ERR invalid 1:8 "unsupported binary operator `!~`"
+== appendix-a-423
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-424
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-425
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-426
+ERR invalid 1:8 "unsupported binary operator `~~`"
+== appendix-a-427
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-428
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-429
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-430
+ERR invalid 1:8 "unsupported binary operator `^@`"
+== appendix-a-431
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-432
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-433
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-434
+ERR invalid 1:8 "unsupported binary operator `//`"
+== appendix-a-435
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-436
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-437
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-438
+ERR invalid 1:10 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== appendix-a-439
+ERR invalid 1:20 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== appendix-a-440
+ERR invalid 1:26 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== appendix-a-441
+ERR invalid 1:10 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== appendix-a-442
+ERR invalid 1:8 "unsupported binary operator `<@`"
+== appendix-a-443
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-444
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-445
+ERR invalid 1:38 "unknown column `nope_col`"
+== appendix-a-446
+ERR invalid 1:8 "unsupported binary operator `#>`"
+== appendix-a-447
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-448
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-449
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-450
+ERR invalid 1:8 "unsupported binary operator `@@`"
+== appendix-a-451
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-452
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-453
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-454
+ERR invalid 1:12 "write parameters as {name:Type}"
+== appendix-a-455
+ERR invalid 1:22 "write parameters as {name:Type}"
+== appendix-a-456
+ERR invalid 1:28 "write parameters as {name:Type}"
+== appendix-a-457
+ERR invalid 1:12 "write parameters as {name:Type}"
+== appendix-a-458
+ERR invalid 1:8 "unsupported binary operator `&&`"
+== appendix-a-459
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-460
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-461
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-462
+ERR invalid 1:8 "unknown column `a`"
+== appendix-a-463
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-464
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-465
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-466
+ERR invalid 1:9 "unsupported SQL expression"
+== appendix-a-467
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-468
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-469
+ERR invalid 1:37 "unknown column `nope_col`"
+== appendix-a-470
+ERR invalid 1:8 "unsupported binary operator `OPERATOR(+)`"
+== appendix-a-471
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-472
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-473
+ERR invalid 1:30 "unknown column `nope_col`"
+== appendix-a-474
+ERR invalid 1:9 "unsupported unary operator `~`"
+== appendix-a-475
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-476
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-477
+ERR invalid 1:17 "unknown column `nope_col`"
+== appendix-a-478
+ERR invalid 1:8 "unknown column `@1`"
+== appendix-a-479
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-480
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-481
+ERR invalid 1:17 "unknown column `nope_col`"
+== appendix-a-482
+ERR invalid 1:8 "Expected: an expression, found: !!"
+== appendix-a-483
+ERR invalid 1:18 "Expected: an expression, found: !!"
+== appendix-a-484
+ERR invalid 1:24 "Expected: an expression, found: !!"
+== appendix-a-485
+ERR invalid 1:8 "Expected: an expression, found: !!"
+== appendix-a-486
+ERR invalid 1:8 "Expected: an expression, found: |/"
+== appendix-a-487
+ERR invalid 1:18 "Expected: an expression, found: |/"
+== appendix-a-488
+ERR invalid 1:24 "Expected: an expression, found: |/"
+== appendix-a-489
+ERR invalid 1:8 "Expected: an expression, found: |/"
+== appendix-a-490
+ERR invalid 1:8 "Expected: an expression, found: ||/"
+== appendix-a-491
+ERR invalid 1:18 "Expected: an expression, found: ||/"
+== appendix-a-492
+ERR invalid 1:24 "Expected: an expression, found: ||/"
+== appendix-a-493
+ERR invalid 1:8 "Expected: an expression, found: ||/"
+== appendix-a-494
+ERR invalid 1:9 "No infix parser for token ExclamationMark"
+== appendix-a-495
+ERR invalid 1:19 "No infix parser for token ExclamationMark"
+== appendix-a-496
+ERR invalid 1:25 "No infix parser for token ExclamationMark"
+== appendix-a-497
+ERR invalid 1:9 "No infix parser for token ExclamationMark"
+== appendix-a-498
+ERR invalid 1:8 "LIKE ANY / ILIKE ANY is not supported"
+== appendix-a-499
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-500
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-501
+ERR invalid 1:45 "unknown column `nope_col`"
+== appendix-a-502
+ERR invalid 1:8 "LIKE ANY / ILIKE ANY is not supported"
+== appendix-a-503
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-504
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-505
+ERR invalid 1:46 "unknown column `nope_col`"
+== appendix-a-506
+ERR invalid 1:8 "IN UNNEST is not supported"
+== appendix-a-507
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-508
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-509
+ERR invalid 1:33 "unknown column `nope_col`"
+== appendix-a-510
+ERR invalid 1:17 "unexpected text after the expression"
+== appendix-a-511
+ERR invalid 1:27 "unexpected text after the expression"
+== appendix-a-512
+ERR invalid 1:33 "unexpected text after the expression"
+== appendix-a-513
+ERR invalid 1:17 "unexpected text after the expression"
+== appendix-a-514
+ERR invalid 1:8 "table IN expressions are not supported"
+== appendix-a-515
+ERR invalid 1:18 "table IN expressions are not supported"
+== appendix-a-516
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-517
+ERR invalid 1:8 "table IN expressions are not supported"
+== appendix-a-518
+ERR invalid 1:8 "only single-index subscript access is supported"
+== appendix-a-519
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-520
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-521
+ERR invalid 1:35 "unknown column `nope_col`"
+== appendix-a-522
+ERR invalid 1:8 "only single-index subscript access is supported"
+== appendix-a-523
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-524
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-525
+ERR invalid 1:35 "unknown column `nope_col`"
+== appendix-a-526
+ERR invalid 1:8 "qualified column names with more than two parts are not supported"
+== appendix-a-527
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-528
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-529
+ERR invalid 1:33 "unknown column `nope_col`"
+== appendix-a-530
+ERR invalid 1:13 "cast formats are not supported"
+== appendix-a-531
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-532
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-533
+ERR invalid 1:54 "unknown column `nope_col`"
+== appendix-a-534
+ERR invalid 1:13 "CEIL with unit or scale is not supported"
+== appendix-a-535
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-536
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-537
+ERR invalid 1:49 "unknown column `nope_col`"
+== appendix-a-538
+ERR invalid 1:14 "FLOOR with unit or scale is not supported"
+== appendix-a-539
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-540
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-541
+ERR invalid 1:47 "unknown column `nope_col`"
+== appendix-a-542
+ERR invalid 1:17 "compound interval qualifiers (TO ...) are not supported"
+== appendix-a-543
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-544
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-545
+ERR invalid 1:43 "unknown column `nope_col`"
+== appendix-a-546
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-547
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-548
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-549
+ERR invalid 1:19 "unknown column `nope_col`"
+== appendix-a-550
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-551
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-552
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-553
+ERR invalid 1:19 "unknown column `nope_col`"
+== appendix-a-554
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-555
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-556
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-557
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-558
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-559
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-560
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-561
+ERR invalid 1:19 "unknown column `nope_col`"
+== appendix-a-562
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-563
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-564
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-565
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-566
+ERR invalid 1:8 "unsupported literal"
+== appendix-a-567
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-568
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-569
+ERR invalid 1:21 "unknown column `nope_col`"
+== appendix-a-570
+ERR invalid 1:8 "dollar-quoted strings are not allowed"
+== appendix-a-571
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-572
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-573
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-574
+ERR invalid 1:8 "dollar-quoted strings are not allowed"
+== appendix-a-575
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-576
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-577
+ERR invalid 1:26 "unknown column `nope_col`"
+== appendix-a-578
+ERR invalid 1:8 "empty identifier is not allowed"
+== appendix-a-579
+ERR invalid 1:18 "empty identifier is not allowed"
+== appendix-a-580
+ERR invalid 1:24 "empty identifier is not allowed"
+== appendix-a-581
+ERR invalid 1:8 "empty identifier is not allowed"
+== appendix-a-582
+ERR invalid 1:8 "identifier must not contain NUL byte"
+== appendix-a-583
+ERR invalid 1:18 "identifier must not contain NUL byte"
+== appendix-a-584
+ERR invalid 1:24 "identifier must not contain NUL byte"
+== appendix-a-585
+ERR invalid 1:8 "identifier must not contain NUL byte"
+== appendix-a-586
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-587
+ERR invalid 1:18 "write parameters as {name:Type}"
+== appendix-a-588
+ERR invalid 1:24 "write parameters as {name:Type}"
+== appendix-a-589
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-590
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-591
+ERR invalid 1:18 "write parameters as {name:Type}"
+== appendix-a-592
+ERR invalid 1:24 "write parameters as {name:Type}"
+== appendix-a-593
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-594
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-595
+ERR invalid 1:18 "write parameters as {name:Type}"
+== appendix-a-596
+ERR invalid 1:24 "write parameters as {name:Type}"
+== appendix-a-597
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-598
+ERR invalid 1:8 "invalid placeholder `:name`"
+== appendix-a-599
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-600
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-601
+ERR invalid 1:20 "unknown column `nope_col`"
+== appendix-a-602
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-603
+ERR invalid 1:18 "write parameters as {name:Type}"
+== appendix-a-604
+ERR invalid 1:24 "write parameters as {name:Type}"
+== appendix-a-605
+ERR invalid 1:8 "write parameters as {name:Type}"
+== appendix-a-606
+ERR invalid 1:8 "qualified function names are not supported"
+== appendix-a-607
+ERR invalid 1:18 "qualified function names are not supported"
+== appendix-a-608
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-609
+ERR invalid 1:8 "qualified function names are not supported"
+== appendix-a-610
+ERR invalid 1:8 "named arguments are not supported"
+== appendix-a-611
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-612
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-613
+ERR invalid 1:42 "unknown column `nope_col`"
+== appendix-a-614
+ERR invalid 1:8 "named arguments are not supported"
+== appendix-a-615
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-616
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-617
+ERR invalid 1:42 "unknown column `nope_col`"
+== appendix-a-618
+ERR invalid 1:8 "clauses inside aggregate arguments are not supported"
+== appendix-a-619
+ERR invalid 1:18 "clauses inside aggregate arguments are not supported"
+== appendix-a-620
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-621
+ERR invalid 1:55 "unknown column `nope_col`"
+== appendix-a-622
+ERR invalid 1:8 "clauses inside aggregate arguments are not supported"
+== appendix-a-623
+ERR invalid 1:18 "clauses inside aggregate arguments are not supported"
+== appendix-a-624
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-625
+ERR invalid 1:49 "unknown column `nope_col`"
+== appendix-a-626
+ERR invalid 1:8 "NULL treatment modifier is not supported on window functions"
+== appendix-a-627
+ERR invalid 1:18 "NULL treatment modifier is not supported on window functions"
+== appendix-a-628
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-629
+ERR invalid 1:56 "unknown column `nope_col`"
+== appendix-a-630
+ERR invalid 1:8 "NULL treatment modifier is not supported on window functions"
+== appendix-a-631
+ERR invalid 1:18 "NULL treatment modifier is not supported on window functions"
+== appendix-a-632
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-633
+ERR invalid 1:57 "unknown column `nope_col`"
+== appendix-a-634
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-635
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-636
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-637
+ERR invalid 1:27 "unknown column `nope_col`"
+== appendix-a-638
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-639
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-640
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-641
+ERR invalid 1:32 "unknown column `nope_col`"
+== appendix-a-642
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-643
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-644
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-645
+ERR invalid 1:27 "unknown column `nope_col`"
+== appendix-a-646
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-647
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-648
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-649
+ERR invalid 1:24 "unknown column `nope_col`"
+== appendix-a-650
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-651
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-652
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-653
+ERR invalid 1:29 "unknown column `nope_col`"
+== appendix-a-654
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-655
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-656
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-657
+ERR invalid 1:19 "unknown column `nope_col`"
+== appendix-a-658
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-659
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-660
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-661
+ERR invalid 1:27 "unknown column `nope_col`"
+== appendix-a-662
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-663
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-664
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-665
+ERR invalid 1:27 "unknown column `nope_col`"
+== appendix-a-666
+ERR invalid 1:8 "function calls require parentheses"
+== appendix-a-667
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-668
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-669
+ERR invalid 1:30 "unknown column `nope_col`"
+== appendix-a-670
+ERR invalid 1:8 "unsupported aggregate argument"
+== appendix-a-671
+ERR invalid 1:18 "unsupported aggregate argument"
+== appendix-a-672
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-673
+ERR invalid 1:38 "unknown column `nope_col`"
+== appendix-a-674
+ERR invalid 1:8 "function parameters are not supported"
+== appendix-a-675
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-676
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-677
+ERR invalid 1:22 "unknown column `nope_col`"
+== appendix-a-678
+ERR invalid 1:21 "Expected: ), found: 1"
+== appendix-a-679
+ERR invalid 1:31 "Expected: ), found: 1"
+== appendix-a-680
+ERR invalid 1:37 "Expected: ), found: 1"
+== appendix-a-681
+ERR invalid 1:21 "Expected: ), found: 1"
+== appendix-a-682
+ERR invalid 1:12 "only plain scalar function calls are supported"
+== appendix-a-683
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-684
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-685
+ERR invalid 1:25 "unknown column `nope_col`"
+== appendix-a-686
+ERR invalid 1:8 "clauses inside aggregate arguments are not supported"
+== appendix-a-687
+ERR invalid 1:18 "clauses inside aggregate arguments are not supported"
+== appendix-a-688
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-689
+ERR invalid 1:52 "unexpected text after the expression"
+== appendix-a-690
+ERR invalid 1:8 "function modifiers and clauses are not supported"
+== appendix-a-691
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-692
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-693
+ERR invalid 1:58 "unknown column `nope_col`"
+== appendix-a-694
+ERR invalid 1:8 "function modifiers and clauses are not supported"
+== appendix-a-695
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-696
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-697
+ERR invalid 1:57 "unknown column `nope_col`"
+== appendix-a-698
+ERR invalid 1:8 "clauses inside aggregate arguments are not supported"
+== appendix-a-699
+ERR invalid 1:18 "clauses inside aggregate arguments are not supported"
+== appendix-a-700
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-701
+ERR invalid 1:53 "unknown column `nope_col`"
+== appendix-a-702
+ERR invalid 1:8 "GROUPS window frames are not supported"
+== appendix-a-703
+ERR invalid 1:18 "GROUPS window frames are not supported"
+== appendix-a-704
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-705
+ERR invalid 1:8 "GROUPS window frames are not supported"
+== appendix-a-706
+ERR invalid 1:8 "non-row RANGE window frames are not supported; use ROWS BETWEEN instead"
+== appendix-a-707
+ERR invalid 1:18 "non-row RANGE window frames are not supported; use ROWS BETWEEN instead"
+== appendix-a-708
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-709
+ERR invalid 1:8 "non-row RANGE window frames are not supported; use ROWS BETWEEN instead"
+== appendix-a-710
+OK
+columns [(Field name="count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING)" type=I64 nullable=false)]
+(Project exprs=[(Column index=1 name="__cetra_win_0" data_type=I64)] schema=[(Field name="count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING)" type=I64 nullable=false)])
+  (Window partition_by=[] order_by=[(SortKey expr=(Column index=0 name="duration_ns" data_type=I64) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[] order_by=[(SortKey expr=(Column index=0 name="duration_ns" data_type=I64) descending=false nulls_first=false)] frame=none func=(Count 0=none) output_name="__cetra_win_0")] schema=[(Field name="duration_ns" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+    (Project exprs=[(Column index=0 name="duration_ns" data_type=I64)] schema=[(Field name="duration_ns" type=I64 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([8]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="duration_ns" type=I64 nullable=false)])
+== appendix-a-711
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-712
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-713
+ERR invalid 1:88 "unknown column `nope_col`"
+== appendix-a-714
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-715
+ERR invalid 1:18 "function `repeat` is not available in the SQL console"
+== appendix-a-716
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-717
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-718
+ERR invalid 1:8 "unknown function `nope`"
+== appendix-a-719
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-720
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-721
+ERR invalid 1:22 "unknown column `nope_col`"
+== appendix-a-722
+ERR invalid 1:8 "score functions are only available in filters; join the scores view instead"
+== appendix-a-723
+ERR invalid 1:18 "score functions are only available in filters; join the scores view instead"
+== appendix-a-724
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-725
+ERR invalid 1:8 "score functions are only available in filters; join the scores view instead"
+== appendix-a-726
+ERR invalid 1:8 "function modifiers and clauses are not supported"
+== appendix-a-727
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-728
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-729
+ERR invalid 1:46 "unknown column `nope_col`"
+== appendix-a-730
+ERR invalid 1:8 "only plain scalar function calls are supported"
+== appendix-a-731
+ERR invalid 1:8 "unknown column `nope_col`"
+== appendix-a-732
+ERR invalid 1:8 "function `repeat` is not available in the SQL console"
+== appendix-a-733
+ERR invalid 1:57 "unknown column `nope_col`"
+== appendix-a-734
+view traces
+ERR invalid 1:1 "operator || is not allowed in a filter"
+view spans
+ERR invalid 1:1 "operator || is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "operator || is not allowed in a filter"
+view scores
+ERR invalid 1:1 "operator || is not allowed in a filter"
+== appendix-a-735
+view traces
+ERR invalid 1:1 "CASE is not allowed in a filter"
+view spans
+ERR invalid 1:1 "CASE is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "CASE is not allowed in a filter"
+view scores
+ERR invalid 1:1 "CASE is not allowed in a filter"
+== appendix-a-736
+view traces
+ERR invalid 1:10 "TRY_CAST is not allowed in a filter"
+view spans
+ERR invalid 1:10 "TRY_CAST is not allowed in a filter"
+view sessions
+ERR invalid 1:10 "TRY_CAST is not allowed in a filter"
+view scores
+ERR invalid 1:10 "TRY_CAST is not allowed in a filter"
+== appendix-a-737
+view traces
+ERR invalid 1:1 "a subquery is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a subquery is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a subquery is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a subquery is not allowed in a filter"
+== appendix-a-738
+view traces
+ERR invalid 1:9 "a subquery is not allowed in a filter"
+view spans
+ERR invalid 1:9 "a subquery is not allowed in a filter"
+view sessions
+ERR invalid 1:9 "a subquery is not allowed in a filter"
+view scores
+ERR invalid 1:9 "a subquery is not allowed in a filter"
+== appendix-a-739
+view traces
+ERR invalid 1:1 "a hex literal is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a hex literal is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a hex literal is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a hex literal is not allowed in a filter"
+== appendix-a-740
+view traces
+ERR invalid - "this expression is not allowed in a filter"
+view spans
+ERR invalid - "this expression is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+ERR invalid - "this expression is not allowed in a filter"
+== appendix-a-741
+view traces
+ERR invalid 1:8 "a placeholder is not allowed in a filter"
+view spans
+ERR invalid 1:8 "a placeholder is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+ERR invalid 1:8 "a placeholder is not allowed in a filter"
+== appendix-a-742
+view traces
+ERR invalid 1:1 "a wildcard is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a wildcard is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a wildcard is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a wildcard is not allowed in a filter"
+== appendix-a-743
+view traces
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+== appendix-a-744
+view traces
+ERR invalid 1:1 "score() takes one string literal, the score name"
+view spans
+ERR invalid 1:1 "score() takes one string literal, the score name"
+view sessions
+ERR invalid 1:1 "score() takes one string literal, the score name"
+view scores
+ERR invalid 1:1 "score() takes one string literal, the score name"
+== appendix-a-745
+view traces
+ERR invalid 1:1 "now() takes no arguments"
+view spans
+ERR invalid 1:1 "now() takes no arguments"
+view sessions
+ERR invalid 1:1 "now() takes no arguments"
+view scores
+ERR invalid 1:1 "now() takes no arguments"
+== appendix-a-746
+view traces
+ERR invalid 1:19 "this expression is not allowed in a filter"
+view spans
+ERR invalid 1:19 "this expression is not allowed in a filter"
+view sessions
+ERR invalid 1:19 "this expression is not allowed in a filter"
+view scores
+ERR invalid 1:19 "this expression is not allowed in a filter"
+== appendix-a-747
+view traces
+ERR invalid 1:11 "unexpected text after the expression"
+view spans
+ERR invalid 1:11 "unexpected text after the expression"
+view sessions
+ERR invalid 1:11 "unexpected text after the expression"
+view scores
+ERR invalid 1:11 "unexpected text after the expression"
+== appendix-a-748
+view traces
+ERR invalid 1:1 "this expression is not allowed in a filter"
+view spans
+ERR invalid 1:1 "this expression is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "this expression is not allowed in a filter"
+view scores
+ERR invalid 1:1 "this expression is not allowed in a filter"
+== appendix-a-749
+view traces
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+== appendix-a-750
+view traces
+ERR invalid 1:10 "interval values must be string literals"
+view spans
+ERR invalid 1:10 "interval values must be string literals"
+view sessions
+ERR invalid 1:10 "interval values must be string literals"
+view scores
+ERR invalid 1:10 "interval values must be string literals"
+== appendix-a-751
+view traces
+ERR invalid 1:12 "unexpected text after the expression"
+view spans
+ERR invalid 1:12 "unexpected text after the expression"
+view sessions
+ERR invalid 1:12 "unexpected text after the expression"
+view scores
+ERR invalid 1:12 "unexpected text after the expression"

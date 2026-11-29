@@ -1,0 +1,751 @@
+{"id":"appendix-a-1","kind":"sql","text":"INSERT INTO spans VALUES (1)","params":{},"note":"alone"}
+{"id":"appendix-a-2","kind":"sql","text":"UPDATE spans SET name = 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-3","kind":"sql","text":"DELETE FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-4","kind":"sql","text":"CREATE TABLE t (a INT)","params":{},"note":"alone"}
+{"id":"appendix-a-5","kind":"sql","text":"SET x = 1","params":{},"note":"alone"}
+{"id":"appendix-a-6","kind":"sql","text":"SHOW TABLES","params":{},"note":"alone"}
+{"id":"appendix-a-7","kind":"sql","text":"DROP TABLE spans","params":{},"note":"alone"}
+{"id":"appendix-a-8","kind":"sql","text":"MERGE INTO t USING s ON a = b WHEN MATCHED THEN DELETE","params":{},"note":"alone"}
+{"id":"appendix-a-9","kind":"sql","text":"WITH x AS (DELETE FROM spans) SELECT 1","params":{},"note":"alone"}
+{"id":"appendix-a-10","kind":"sql","text":"WITH x AS (SELECT 1) DELETE FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-11","kind":"sql","text":"SELECT * FROM (DELETE FROM spans) AS d","params":{},"note":"alone"}
+{"id":"appendix-a-12","kind":"sql","text":"SELECT nope_col, * FROM (DELETE FROM spans) AS d","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-13","kind":"sql","text":"SELECT repeat('x', 2), * FROM (DELETE FROM spans) AS d","params":{},"note":"after a denied function"}
+{"id":"appendix-a-14","kind":"sql","text":"SELECT * FROM (DELETE FROM spans) AS d WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-15","kind":"sql","text":"SELECT 1 WHERE 1 IN (DELETE FROM spans)","params":{},"note":"alone"}
+{"id":"appendix-a-16","kind":"sql","text":"SELECT nope_col, 1 WHERE 1 IN (DELETE FROM spans)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-17","kind":"sql","text":"SELECT repeat('x', 2), 1 WHERE 1 IN (DELETE FROM spans)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-18","kind":"sql","text":"SELECT 1 WHERE 1 IN (DELETE FROM spans) AND nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-19","kind":"sql","text":"SELECT 1; SELECT 2","params":{},"note":"alone"}
+{"id":"appendix-a-20","kind":"sql","text":"SELECT 1 |> WHERE true","params":{},"note":"alone"}
+{"id":"appendix-a-21","kind":"sql","text":"SELECT nope_col, 1 |> WHERE true","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-22","kind":"sql","text":"SELECT repeat('x', 2), 1 |> WHERE true","params":{},"note":"after a denied function"}
+{"id":"appendix-a-23","kind":"sql","text":"SELECT 1 |> WHERE true AND nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-24","kind":"sql","text":"WITH RECURSIVE r AS (SELECT 1) SELECT * FROM r","params":{},"note":"alone"}
+{"id":"appendix-a-25","kind":"sql","text":"SELECT name FROM spans FETCH FIRST 5 ROWS ONLY","params":{},"note":"alone"}
+{"id":"appendix-a-26","kind":"sql","text":"SELECT nope_col, name FROM spans FETCH FIRST 5 ROWS ONLY","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-27","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans FETCH FIRST 5 ROWS ONLY","params":{},"note":"after a denied function"}
+{"id":"appendix-a-28","kind":"sql","text":"SELECT name FROM spans FETCH FIRST 5 ROWS ONLY WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-29","kind":"sql","text":"SELECT name FROM spans FOR UPDATE","params":{},"note":"alone"}
+{"id":"appendix-a-30","kind":"sql","text":"SELECT nope_col, name FROM spans FOR UPDATE","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-31","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans FOR UPDATE","params":{},"note":"after a denied function"}
+{"id":"appendix-a-32","kind":"sql","text":"SELECT name FROM spans FOR UPDATE WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-33","kind":"sql","text":"SELECT name FROM spans SETTINGS max_threads = 1","params":{},"note":"alone"}
+{"id":"appendix-a-34","kind":"sql","text":"SELECT nope_col, name FROM spans SETTINGS max_threads = 1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-35","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans SETTINGS max_threads = 1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-36","kind":"sql","text":"SELECT name FROM spans SETTINGS max_threads = 1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-37","kind":"sql","text":"SELECT name FROM spans FORMAT JSON","params":{},"note":"alone"}
+{"id":"appendix-a-38","kind":"sql","text":"SELECT nope_col, name FROM spans FORMAT JSON","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-39","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans FORMAT JSON","params":{},"note":"after a denied function"}
+{"id":"appendix-a-40","kind":"sql","text":"SELECT name FROM spans FORMAT JSON WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-41","kind":"sql","text":"SELECT name FROM spans FOR XML AUTO","params":{},"note":"alone"}
+{"id":"appendix-a-42","kind":"sql","text":"SELECT nope_col, name FROM spans FOR XML AUTO","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-43","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans FOR XML AUTO","params":{},"note":"after a denied function"}
+{"id":"appendix-a-44","kind":"sql","text":"SELECT name FROM spans FOR XML AUTO WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-45","kind":"sql","text":"SELECT name FROM spans LIMIT 1 BY name","params":{},"note":"alone"}
+{"id":"appendix-a-46","kind":"sql","text":"SELECT nope_col, name FROM spans LIMIT 1 BY name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-47","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans LIMIT 1 BY name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-48","kind":"sql","text":"SELECT name FROM spans LIMIT 1 BY name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-49","kind":"sql","text":"SELECT name FROM spans ORDER BY name WITH FILL","params":{},"note":"alone"}
+{"id":"appendix-a-50","kind":"sql","text":"SELECT nope_col, name FROM spans ORDER BY name WITH FILL","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-51","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans ORDER BY name WITH FILL","params":{},"note":"after a denied function"}
+{"id":"appendix-a-52","kind":"sql","text":"SELECT name FROM spans ORDER BY name WITH FILL WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-53","kind":"sql","text":"SELECT name FROM spans ORDER BY name INTERPOLATE","params":{},"note":"alone"}
+{"id":"appendix-a-54","kind":"sql","text":"SELECT nope_col, name FROM spans ORDER BY name INTERPOLATE","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-55","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans ORDER BY name INTERPOLATE","params":{},"note":"after a denied function"}
+{"id":"appendix-a-56","kind":"sql","text":"SELECT name FROM spans ORDER BY name INTERPOLATE WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-57","kind":"sql","text":"SELECT name FROM spans ORDER BY name USING <","params":{},"note":"alone"}
+{"id":"appendix-a-58","kind":"sql","text":"SELECT nope_col, name FROM spans ORDER BY name USING <","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-59","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans ORDER BY name USING <","params":{},"note":"after a denied function"}
+{"id":"appendix-a-60","kind":"sql","text":"SELECT name FROM spans ORDER BY name USING < WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-61","kind":"sql","text":"SELECT name FROM spans INTERSECT ALL SELECT name FROM traces","params":{},"note":"alone"}
+{"id":"appendix-a-62","kind":"sql","text":"SELECT nope_col, name FROM spans INTERSECT ALL SELECT name FROM traces","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-63","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans INTERSECT ALL SELECT name FROM traces","params":{},"note":"after a denied function"}
+{"id":"appendix-a-64","kind":"sql","text":"SELECT name FROM spans INTERSECT ALL SELECT name FROM traces WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-65","kind":"sql","text":"SELECT name FROM spans EXCEPT ALL SELECT name FROM traces","params":{},"note":"alone"}
+{"id":"appendix-a-66","kind":"sql","text":"SELECT nope_col, name FROM spans EXCEPT ALL SELECT name FROM traces","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-67","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans EXCEPT ALL SELECT name FROM traces","params":{},"note":"after a denied function"}
+{"id":"appendix-a-68","kind":"sql","text":"SELECT name FROM spans EXCEPT ALL SELECT name FROM traces WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-69","kind":"sql","text":"SELECT name FROM spans UNION BY NAME SELECT name FROM traces","params":{},"note":"alone"}
+{"id":"appendix-a-70","kind":"sql","text":"SELECT nope_col, name FROM spans UNION BY NAME SELECT name FROM traces","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-71","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans UNION BY NAME SELECT name FROM traces","params":{},"note":"after a denied function"}
+{"id":"appendix-a-72","kind":"sql","text":"SELECT name FROM spans UNION BY NAME SELECT name FROM traces WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-73","kind":"sql","text":"TABLE spans","params":{},"note":"alone"}
+{"id":"appendix-a-74","kind":"sql","text":"SELECT name INTO t FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-75","kind":"sql","text":"SELECT nope_col, name INTO t FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-76","kind":"sql","text":"SELECT repeat('x', 2), name INTO t FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-77","kind":"sql","text":"SELECT name INTO t FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-78","kind":"sql","text":"SELECT DISTINCT ON (name) name FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-79","kind":"sql","text":"SELECT nope_col, DISTINCT ON (name) name FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-80","kind":"sql","text":"SELECT repeat('x', 2), DISTINCT ON (name) name FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-81","kind":"sql","text":"SELECT DISTINCT ON (name) name FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-82","kind":"sql","text":"SELECT name FROM spans QUALIFY row_number() OVER () = 1","params":{},"note":"alone"}
+{"id":"appendix-a-83","kind":"sql","text":"SELECT nope_col, name FROM spans QUALIFY row_number() OVER () = 1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-84","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans QUALIFY row_number() OVER () = 1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-85","kind":"sql","text":"SELECT name FROM spans QUALIFY row_number() OVER () = 1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-86","kind":"sql","text":"SELECT TOP 5 name FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-87","kind":"sql","text":"SELECT nope_col, TOP 5 name FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-88","kind":"sql","text":"SELECT repeat('x', 2), TOP 5 name FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-89","kind":"sql","text":"SELECT TOP 5 name FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-90","kind":"sql","text":"SELECT name FROM spans LATERAL VIEW explode(tags) t AS x","params":{},"note":"alone"}
+{"id":"appendix-a-91","kind":"sql","text":"SELECT nope_col, name FROM spans LATERAL VIEW explode(tags) t AS x","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-92","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans LATERAL VIEW explode(tags) t AS x","params":{},"note":"after a denied function"}
+{"id":"appendix-a-93","kind":"sql","text":"SELECT name FROM spans LATERAL VIEW explode(tags) t AS x WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-94","kind":"sql","text":"SELECT name FROM spans PREWHERE name = 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-95","kind":"sql","text":"SELECT nope_col, name FROM spans PREWHERE name = 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-96","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans PREWHERE name = 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-97","kind":"sql","text":"SELECT name FROM spans PREWHERE name = 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-98","kind":"sql","text":"SELECT name FROM spans CONNECT BY PRIOR a = b","params":{},"note":"alone"}
+{"id":"appendix-a-99","kind":"sql","text":"SELECT nope_col, name FROM spans CONNECT BY PRIOR a = b","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-100","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans CONNECT BY PRIOR a = b","params":{},"note":"after a denied function"}
+{"id":"appendix-a-101","kind":"sql","text":"SELECT name FROM spans CONNECT BY PRIOR a = b WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-102","kind":"sql","text":"SELECT name FROM spans CLUSTER BY name","params":{},"note":"alone"}
+{"id":"appendix-a-103","kind":"sql","text":"SELECT nope_col, name FROM spans CLUSTER BY name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-104","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans CLUSTER BY name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-105","kind":"sql","text":"SELECT name FROM spans CLUSTER BY name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-106","kind":"sql","text":"SELECT name FROM spans DISTRIBUTE BY name","params":{},"note":"alone"}
+{"id":"appendix-a-107","kind":"sql","text":"SELECT nope_col, name FROM spans DISTRIBUTE BY name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-108","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans DISTRIBUTE BY name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-109","kind":"sql","text":"SELECT name FROM spans DISTRIBUTE BY name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-110","kind":"sql","text":"SELECT name FROM spans SORT BY name","params":{},"note":"alone"}
+{"id":"appendix-a-111","kind":"sql","text":"SELECT nope_col, name FROM spans SORT BY name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-112","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans SORT BY name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-113","kind":"sql","text":"SELECT name FROM spans SORT BY name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-114","kind":"sql","text":"SELECT AS VALUE name FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-115","kind":"sql","text":"SELECT nope_col, AS VALUE name FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-116","kind":"sql","text":"SELECT repeat('x', 2), AS VALUE name FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-117","kind":"sql","text":"SELECT AS VALUE name FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-118","kind":"sql","text":"SELECT name FROM spans GROUP BY ALL","params":{},"note":"alone"}
+{"id":"appendix-a-119","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY ALL","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-120","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY ALL","params":{},"note":"after a denied function"}
+{"id":"appendix-a-121","kind":"sql","text":"SELECT name FROM spans GROUP BY ALL WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-122","kind":"sql","text":"SELECT name FROM spans GROUP BY ROLLUP(name)","params":{},"note":"alone"}
+{"id":"appendix-a-123","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY ROLLUP(name)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-124","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY ROLLUP(name)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-125","kind":"sql","text":"SELECT name FROM spans GROUP BY ROLLUP(name) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-126","kind":"sql","text":"SELECT name FROM spans GROUP BY CUBE(name)","params":{},"note":"alone"}
+{"id":"appendix-a-127","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY CUBE(name)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-128","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY CUBE(name)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-129","kind":"sql","text":"SELECT name FROM spans GROUP BY CUBE(name) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-130","kind":"sql","text":"SELECT name FROM spans GROUP BY GROUPING SETS ((name))","params":{},"note":"alone"}
+{"id":"appendix-a-131","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY GROUPING SETS ((name))","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-132","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY GROUPING SETS ((name))","params":{},"note":"after a denied function"}
+{"id":"appendix-a-133","kind":"sql","text":"SELECT name FROM spans GROUP BY GROUPING SETS ((name)) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-134","kind":"sql","text":"SELECT name FROM spans GROUP BY name WITH ROLLUP","params":{},"note":"alone"}
+{"id":"appendix-a-135","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY name WITH ROLLUP","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-136","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY name WITH ROLLUP","params":{},"note":"after a denied function"}
+{"id":"appendix-a-137","kind":"sql","text":"SELECT name FROM spans GROUP BY name WITH ROLLUP WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-138","kind":"sql","text":"SELECT name FROM spans GROUP BY name WITH TOTALS","params":{},"note":"alone"}
+{"id":"appendix-a-139","kind":"sql","text":"SELECT nope_col, name FROM spans GROUP BY name WITH TOTALS","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-140","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans GROUP BY name WITH TOTALS","params":{},"note":"after a denied function"}
+{"id":"appendix-a-141","kind":"sql","text":"SELECT name FROM spans GROUP BY name WITH TOTALS WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-142","kind":"sql","text":"SELECT * EXCLUDE (name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-143","kind":"sql","text":"SELECT nope_col, * EXCLUDE (name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-144","kind":"sql","text":"SELECT repeat('x', 2), * EXCLUDE (name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-145","kind":"sql","text":"SELECT * EXCLUDE (name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-146","kind":"sql","text":"SELECT * EXCEPT (name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-147","kind":"sql","text":"SELECT nope_col, * EXCEPT (name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-148","kind":"sql","text":"SELECT repeat('x', 2), * EXCEPT (name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-149","kind":"sql","text":"SELECT * EXCEPT (name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-150","kind":"sql","text":"SELECT * REPLACE (1 AS name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-151","kind":"sql","text":"SELECT nope_col, * REPLACE (1 AS name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-152","kind":"sql","text":"SELECT repeat('x', 2), * REPLACE (1 AS name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-153","kind":"sql","text":"SELECT * REPLACE (1 AS name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-154","kind":"sql","text":"SELECT * RENAME (name AS n) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-155","kind":"sql","text":"SELECT nope_col, * RENAME (name AS n) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-156","kind":"sql","text":"SELECT repeat('x', 2), * RENAME (name AS n) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-157","kind":"sql","text":"SELECT * RENAME (name AS n) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-158","kind":"sql","text":"SELECT * ILIKE 'n%' FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-159","kind":"sql","text":"SELECT nope_col, * ILIKE 'n%' FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-160","kind":"sql","text":"SELECT repeat('x', 2), * ILIKE 'n%' FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-161","kind":"sql","text":"SELECT * ILIKE 'n%' FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-162","kind":"sql","text":"SELECT a.b.* FROM spans a","params":{},"note":"alone"}
+{"id":"appendix-a-163","kind":"sql","text":"SELECT nope_col, a.b.* FROM spans a","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-164","kind":"sql","text":"SELECT repeat('x', 2), a.b.* FROM spans a","params":{},"note":"after a denied function"}
+{"id":"appendix-a-165","kind":"sql","text":"SELECT a.b.* FROM spans a WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-166","kind":"sql","text":"SELECT (name).* FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-167","kind":"sql","text":"SELECT nope_col, (name).* FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-168","kind":"sql","text":"SELECT repeat('x', 2), (name).* FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-169","kind":"sql","text":"SELECT (name).* FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-170","kind":"sql","text":"SELECT name AS (a, b) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-171","kind":"sql","text":"SELECT nope_col, name AS (a, b) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-172","kind":"sql","text":"SELECT repeat('x', 2), name AS (a, b) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-173","kind":"sql","text":"SELECT name AS (a, b) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-174","kind":"sql","text":"SELECT name FROM public.spans","params":{},"note":"alone"}
+{"id":"appendix-a-175","kind":"sql","text":"SELECT nope_col, name FROM public.spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-176","kind":"sql","text":"SELECT repeat('x', 2), name FROM public.spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-177","kind":"sql","text":"SELECT name FROM public.spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-178","kind":"sql","text":"SELECT name FROM cat.public.spans","params":{},"note":"alone"}
+{"id":"appendix-a-179","kind":"sql","text":"SELECT nope_col, name FROM cat.public.spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-180","kind":"sql","text":"SELECT repeat('x', 2), name FROM cat.public.spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-181","kind":"sql","text":"SELECT name FROM cat.public.spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-182","kind":"sql","text":"SELECT * FROM f(1)","params":{},"note":"alone"}
+{"id":"appendix-a-183","kind":"sql","text":"SELECT nope_col, * FROM f(1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-184","kind":"sql","text":"SELECT repeat('x', 2), * FROM f(1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-185","kind":"sql","text":"SELECT * FROM f(1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-186","kind":"sql","text":"SELECT * FROM LATERAL (SELECT 1) AS l","params":{},"note":"alone"}
+{"id":"appendix-a-187","kind":"sql","text":"SELECT nope_col, * FROM LATERAL (SELECT 1) AS l","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-188","kind":"sql","text":"SELECT repeat('x', 2), * FROM LATERAL (SELECT 1) AS l","params":{},"note":"after a denied function"}
+{"id":"appendix-a-189","kind":"sql","text":"SELECT * FROM LATERAL (SELECT 1) AS l WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-190","kind":"sql","text":"SELECT name FROM spans TABLESAMPLE SYSTEM (10)","params":{},"note":"alone"}
+{"id":"appendix-a-191","kind":"sql","text":"SELECT nope_col, name FROM spans TABLESAMPLE SYSTEM (10)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-192","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans TABLESAMPLE SYSTEM (10)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-193","kind":"sql","text":"SELECT name FROM spans TABLESAMPLE SYSTEM (10) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-194","kind":"sql","text":"SELECT * FROM UNNEST(['a']) WITH ORDINALITY","params":{},"note":"alone"}
+{"id":"appendix-a-195","kind":"sql","text":"SELECT nope_col, * FROM UNNEST(['a']) WITH ORDINALITY","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-196","kind":"sql","text":"SELECT repeat('x', 2), * FROM UNNEST(['a']) WITH ORDINALITY","params":{},"note":"after a denied function"}
+{"id":"appendix-a-197","kind":"sql","text":"SELECT * FROM UNNEST(['a']) WITH ORDINALITY WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-198","kind":"sql","text":"SELECT * FROM UNNEST(['a']) WITH OFFSET","params":{},"note":"alone"}
+{"id":"appendix-a-199","kind":"sql","text":"SELECT nope_col, * FROM UNNEST(['a']) WITH OFFSET","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-200","kind":"sql","text":"SELECT repeat('x', 2), * FROM UNNEST(['a']) WITH OFFSET","params":{},"note":"after a denied function"}
+{"id":"appendix-a-201","kind":"sql","text":"SELECT * FROM UNNEST(['a']) WITH OFFSET WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-202","kind":"sql","text":"SELECT name FROM spans WITH (NOLOCK)","params":{},"note":"alone"}
+{"id":"appendix-a-203","kind":"sql","text":"SELECT nope_col, name FROM spans WITH (NOLOCK)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-204","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans WITH (NOLOCK)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-205","kind":"sql","text":"SELECT name FROM spans WITH (NOLOCK) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-206","kind":"sql","text":"SELECT name FROM spans FOR SYSTEM_TIME AS OF now()","params":{},"note":"alone"}
+{"id":"appendix-a-207","kind":"sql","text":"SELECT nope_col, name FROM spans FOR SYSTEM_TIME AS OF now()","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-208","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans FOR SYSTEM_TIME AS OF now()","params":{},"note":"after a denied function"}
+{"id":"appendix-a-209","kind":"sql","text":"SELECT name FROM spans FOR SYSTEM_TIME AS OF now() WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-210","kind":"sql","text":"SELECT name FROM spans PARTITION (p1)","params":{},"note":"alone"}
+{"id":"appendix-a-211","kind":"sql","text":"SELECT nope_col, name FROM spans PARTITION (p1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-212","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans PARTITION (p1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-213","kind":"sql","text":"SELECT name FROM spans PARTITION (p1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-214","kind":"sql","text":"SELECT name FROM spans USE INDEX (i)","params":{},"note":"alone"}
+{"id":"appendix-a-215","kind":"sql","text":"SELECT nope_col, name FROM spans USE INDEX (i)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-216","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans USE INDEX (i)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-217","kind":"sql","text":"SELECT name FROM spans USE INDEX (i) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-218","kind":"sql","text":"SELECT name FROM ONLY spans","params":{},"note":"alone"}
+{"id":"appendix-a-219","kind":"sql","text":"SELECT nope_col, name FROM ONLY spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-220","kind":"sql","text":"SELECT repeat('x', 2), name FROM ONLY spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-221","kind":"sql","text":"SELECT name FROM ONLY spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-222","kind":"sql","text":"SELECT * FROM TABLE(f())","params":{},"note":"alone"}
+{"id":"appendix-a-223","kind":"sql","text":"SELECT nope_col, * FROM TABLE(f())","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-224","kind":"sql","text":"SELECT repeat('x', 2), * FROM TABLE(f())","params":{},"note":"after a denied function"}
+{"id":"appendix-a-225","kind":"sql","text":"SELECT * FROM TABLE(f()) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-226","kind":"sql","text":"SELECT * FROM JSON_TABLE('[]', '$' COLUMNS (a INT PATH '$'))","params":{},"note":"alone"}
+{"id":"appendix-a-227","kind":"sql","text":"SELECT nope_col, * FROM JSON_TABLE('[]', '$' COLUMNS (a INT PATH '$'))","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-228","kind":"sql","text":"SELECT repeat('x', 2), * FROM JSON_TABLE('[]', '$' COLUMNS (a INT PATH '$'))","params":{},"note":"after a denied function"}
+{"id":"appendix-a-229","kind":"sql","text":"SELECT * FROM JSON_TABLE('[]', '$' COLUMNS (a INT PATH '$')) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-230","kind":"sql","text":"SELECT * FROM OPENJSON('[]')","params":{},"note":"alone"}
+{"id":"appendix-a-231","kind":"sql","text":"SELECT nope_col, * FROM OPENJSON('[]')","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-232","kind":"sql","text":"SELECT repeat('x', 2), * FROM OPENJSON('[]')","params":{},"note":"after a denied function"}
+{"id":"appendix-a-233","kind":"sql","text":"SELECT * FROM OPENJSON('[]') WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-234","kind":"sql","text":"SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a INT)","params":{},"note":"alone"}
+{"id":"appendix-a-235","kind":"sql","text":"SELECT nope_col, * FROM XMLTABLE('/a' PASSING x COLUMNS a INT)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-236","kind":"sql","text":"SELECT repeat('x', 2), * FROM XMLTABLE('/a' PASSING x COLUMNS a INT)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-237","kind":"sql","text":"SELECT * FROM XMLTABLE('/a' PASSING x COLUMNS a INT) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-238","kind":"sql","text":"SELECT * FROM spans PIVOT (count(*) FOR name IN ('a'))","params":{},"note":"alone"}
+{"id":"appendix-a-239","kind":"sql","text":"SELECT nope_col, * FROM spans PIVOT (count(*) FOR name IN ('a'))","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-240","kind":"sql","text":"SELECT repeat('x', 2), * FROM spans PIVOT (count(*) FOR name IN ('a'))","params":{},"note":"after a denied function"}
+{"id":"appendix-a-241","kind":"sql","text":"SELECT * FROM spans PIVOT (count(*) FOR name IN ('a')) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-242","kind":"sql","text":"SELECT * FROM spans UNPIVOT (v FOR k IN (a, b))","params":{},"note":"alone"}
+{"id":"appendix-a-243","kind":"sql","text":"SELECT nope_col, * FROM spans UNPIVOT (v FOR k IN (a, b))","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-244","kind":"sql","text":"SELECT repeat('x', 2), * FROM spans UNPIVOT (v FOR k IN (a, b))","params":{},"note":"after a denied function"}
+{"id":"appendix-a-245","kind":"sql","text":"SELECT * FROM spans UNPIVOT (v FOR k IN (a, b)) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-246","kind":"sql","text":"SELECT * FROM spans MATCH_RECOGNIZE (PATTERN (a) DEFINE a AS true)","params":{},"note":"alone"}
+{"id":"appendix-a-247","kind":"sql","text":"SELECT nope_col, * FROM spans MATCH_RECOGNIZE (PATTERN (a) DEFINE a AS true)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-248","kind":"sql","text":"SELECT repeat('x', 2), * FROM spans MATCH_RECOGNIZE (PATTERN (a) DEFINE a AS true)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-249","kind":"sql","text":"SELECT * FROM spans MATCH_RECOGNIZE (PATTERN (a) DEFINE a AS true) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-250","kind":"sql","text":"SELECT a.name FROM spans a NATURAL JOIN traces b","params":{},"note":"alone"}
+{"id":"appendix-a-251","kind":"sql","text":"SELECT nope_col, a.name FROM spans a NATURAL JOIN traces b","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-252","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a NATURAL JOIN traces b","params":{},"note":"after a denied function"}
+{"id":"appendix-a-253","kind":"sql","text":"SELECT a.name FROM spans a NATURAL JOIN traces b WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-254","kind":"sql","text":"SELECT a.name FROM spans a SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-255","kind":"sql","text":"SELECT nope_col, a.name FROM spans a SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-256","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-257","kind":"sql","text":"SELECT a.name FROM spans a SEMI JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-258","kind":"sql","text":"SELECT a.name FROM spans a LEFT SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-259","kind":"sql","text":"SELECT nope_col, a.name FROM spans a LEFT SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-260","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a LEFT SEMI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-261","kind":"sql","text":"SELECT a.name FROM spans a LEFT SEMI JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-262","kind":"sql","text":"SELECT a.name FROM spans a ANTI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-263","kind":"sql","text":"SELECT nope_col, a.name FROM spans a ANTI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-264","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a ANTI JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-265","kind":"sql","text":"SELECT a.name FROM spans a ANTI JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-266","kind":"sql","text":"SELECT a.name FROM spans a ASOF JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-267","kind":"sql","text":"SELECT nope_col, a.name FROM spans a ASOF JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-268","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a ASOF JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-269","kind":"sql","text":"SELECT a.name FROM spans a ASOF JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-270","kind":"sql","text":"SELECT a.name FROM spans a CROSS APPLY traces b","params":{},"note":"alone"}
+{"id":"appendix-a-271","kind":"sql","text":"SELECT nope_col, a.name FROM spans a CROSS APPLY traces b","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-272","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a CROSS APPLY traces b","params":{},"note":"after a denied function"}
+{"id":"appendix-a-273","kind":"sql","text":"SELECT a.name FROM spans a CROSS APPLY traces b WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-274","kind":"sql","text":"SELECT a.name FROM spans a OUTER APPLY traces b","params":{},"note":"alone"}
+{"id":"appendix-a-275","kind":"sql","text":"SELECT nope_col, a.name FROM spans a OUTER APPLY traces b","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-276","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a OUTER APPLY traces b","params":{},"note":"after a denied function"}
+{"id":"appendix-a-277","kind":"sql","text":"SELECT a.name FROM spans a OUTER APPLY traces b WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-278","kind":"sql","text":"SELECT a.name FROM spans a STRAIGHT_JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-279","kind":"sql","text":"SELECT nope_col, a.name FROM spans a STRAIGHT_JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-280","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a STRAIGHT_JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-281","kind":"sql","text":"SELECT a.name FROM spans a STRAIGHT_JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-282","kind":"sql","text":"SELECT a.name FROM spans a ARRAY JOIN tags","params":{},"note":"alone"}
+{"id":"appendix-a-283","kind":"sql","text":"SELECT nope_col, a.name FROM spans a ARRAY JOIN tags","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-284","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a ARRAY JOIN tags","params":{},"note":"after a denied function"}
+{"id":"appendix-a-285","kind":"sql","text":"SELECT a.name FROM spans a ARRAY JOIN tags WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-286","kind":"sql","text":"SELECT a.name FROM spans a CROSS JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"alone"}
+{"id":"appendix-a-287","kind":"sql","text":"SELECT nope_col, a.name FROM spans a CROSS JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-288","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a CROSS JOIN traces b ON a.trace_id = b.trace_id","params":{},"note":"after a denied function"}
+{"id":"appendix-a-289","kind":"sql","text":"SELECT a.name FROM spans a CROSS JOIN traces b ON a.trace_id = b.trace_id WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-290","kind":"sql","text":"SELECT a.name FROM spans a JOIN traces b","params":{},"note":"alone"}
+{"id":"appendix-a-291","kind":"sql","text":"SELECT nope_col, a.name FROM spans a JOIN traces b","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-292","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a JOIN traces b","params":{},"note":"after a denied function"}
+{"id":"appendix-a-293","kind":"sql","text":"SELECT a.name FROM spans a JOIN traces b WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-294","kind":"sql","text":"SELECT a.name FROM spans a JOIN traces b USING (trace_id) AS j","params":{},"note":"alone"}
+{"id":"appendix-a-295","kind":"sql","text":"SELECT nope_col, a.name FROM spans a JOIN traces b USING (trace_id) AS j","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-296","kind":"sql","text":"SELECT repeat('x', 2), a.name FROM spans a JOIN traces b USING (trace_id) AS j","params":{},"note":"after a denied function"}
+{"id":"appendix-a-297","kind":"sql","text":"SELECT a.name FROM spans a JOIN traces b USING (trace_id) AS j WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-298","kind":"sql","text":"SELECT name FROM spans WHERE (SELECT 1) = 1","params":{},"note":"alone"}
+{"id":"appendix-a-299","kind":"sql","text":"SELECT nope_col, name FROM spans WHERE (SELECT 1) = 1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-300","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans WHERE (SELECT 1) = 1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-301","kind":"sql","text":"SELECT name FROM spans WHERE (SELECT 1) = 1 AND nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-302","kind":"sql","text":"SELECT name FROM spans WHERE EXISTS (SELECT 1) OR true","params":{},"note":"alone"}
+{"id":"appendix-a-303","kind":"sql","text":"SELECT nope_col, name FROM spans WHERE EXISTS (SELECT 1) OR true","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-304","kind":"sql","text":"SELECT repeat('x', 2), name FROM spans WHERE EXISTS (SELECT 1) OR true","params":{},"note":"after a denied function"}
+{"id":"appendix-a-305","kind":"sql","text":"SELECT name FROM spans WHERE EXISTS (SELECT 1) OR true AND nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-306","kind":"sql","text":"SELECT (1, 2)","params":{},"note":"alone"}
+{"id":"appendix-a-307","kind":"sql","text":"SELECT nope_col, (1, 2)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-308","kind":"sql","text":"SELECT repeat('x', 2), (1, 2)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-309","kind":"sql","text":"SELECT (1, 2) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-310","kind":"sql","text":"SELECT now() AT TIME ZONE 'UTC'","params":{},"note":"alone"}
+{"id":"appendix-a-311","kind":"sql","text":"SELECT nope_col, now() AT TIME ZONE 'UTC'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-312","kind":"sql","text":"SELECT repeat('x', 2), now() AT TIME ZONE 'UTC'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-313","kind":"sql","text":"SELECT now() AT TIME ZONE 'UTC' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-314","kind":"sql","text":"SELECT 1 = ANY (SELECT 1)","params":{},"note":"alone"}
+{"id":"appendix-a-315","kind":"sql","text":"SELECT nope_col, 1 = ANY (SELECT 1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-316","kind":"sql","text":"SELECT repeat('x', 2), 1 = ANY (SELECT 1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-317","kind":"sql","text":"SELECT 1 = ANY (SELECT 1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-318","kind":"sql","text":"SELECT 1 = ALL (SELECT 1)","params":{},"note":"alone"}
+{"id":"appendix-a-319","kind":"sql","text":"SELECT nope_col, 1 = ALL (SELECT 1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-320","kind":"sql","text":"SELECT repeat('x', 2), 1 = ALL (SELECT 1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-321","kind":"sql","text":"SELECT 1 = ALL (SELECT 1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-322","kind":"sql","text":"SELECT name COLLATE x FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-323","kind":"sql","text":"SELECT nope_col, name COLLATE x FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-324","kind":"sql","text":"SELECT repeat('x', 2), name COLLATE x FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-325","kind":"sql","text":"SELECT name COLLATE x FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-326","kind":"sql","text":"SELECT name SIMILAR TO 'a' FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-327","kind":"sql","text":"SELECT nope_col, name SIMILAR TO 'a' FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-328","kind":"sql","text":"SELECT repeat('x', 2), name SIMILAR TO 'a' FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-329","kind":"sql","text":"SELECT name SIMILAR TO 'a' FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-330","kind":"sql","text":"SELECT name RLIKE 'a' FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-331","kind":"sql","text":"SELECT nope_col, name RLIKE 'a' FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-332","kind":"sql","text":"SELECT repeat('x', 2), name RLIKE 'a' FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-333","kind":"sql","text":"SELECT name RLIKE 'a' FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-334","kind":"sql","text":"SELECT name REGEXP 'a' FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-335","kind":"sql","text":"SELECT nope_col, name REGEXP 'a' FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-336","kind":"sql","text":"SELECT repeat('x', 2), name REGEXP 'a' FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-337","kind":"sql","text":"SELECT name REGEXP 'a' FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-338","kind":"sql","text":"SELECT OVERLAY(name PLACING 'a' FROM 1) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-339","kind":"sql","text":"SELECT nope_col, OVERLAY(name PLACING 'a' FROM 1) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-340","kind":"sql","text":"SELECT repeat('x', 2), OVERLAY(name PLACING 'a' FROM 1) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-341","kind":"sql","text":"SELECT OVERLAY(name PLACING 'a' FROM 1) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-342","kind":"sql","text":"SELECT CONVERT(name, CHAR) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-343","kind":"sql","text":"SELECT nope_col, CONVERT(name, CHAR) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-344","kind":"sql","text":"SELECT repeat('x', 2), CONVERT(name, CHAR) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-345","kind":"sql","text":"SELECT CONVERT(name, CHAR) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-346","kind":"sql","text":"SELECT MATCH (name) AGAINST ('a') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-347","kind":"sql","text":"SELECT nope_col, MATCH (name) AGAINST ('a') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-348","kind":"sql","text":"SELECT repeat('x', 2), MATCH (name) AGAINST ('a') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-349","kind":"sql","text":"SELECT MATCH (name) AGAINST ('a') FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-350","kind":"sql","text":"SELECT name IS JSON FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-351","kind":"sql","text":"SELECT nope_col, name IS JSON FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-352","kind":"sql","text":"SELECT repeat('x', 2), name IS JSON FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-353","kind":"sql","text":"SELECT name IS JSON FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-354","kind":"sql","text":"SELECT name IS NORMALIZED FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-355","kind":"sql","text":"SELECT nope_col, name IS NORMALIZED FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-356","kind":"sql","text":"SELECT repeat('x', 2), name IS NORMALIZED FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-357","kind":"sql","text":"SELECT name IS NORMALIZED FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-358","kind":"sql","text":"SELECT 1 MEMBER OF (tags) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-359","kind":"sql","text":"SELECT nope_col, 1 MEMBER OF (tags) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-360","kind":"sql","text":"SELECT repeat('x', 2), 1 MEMBER OF (tags) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-361","kind":"sql","text":"SELECT 1 MEMBER OF (tags) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-362","kind":"sql","text":"SELECT STRUCT(1 AS a)","params":{},"note":"alone"}
+{"id":"appendix-a-363","kind":"sql","text":"SELECT nope_col, STRUCT(1 AS a)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-364","kind":"sql","text":"SELECT repeat('x', 2), STRUCT(1 AS a)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-365","kind":"sql","text":"SELECT STRUCT(1 AS a) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-366","kind":"sql","text":"SELECT MAP {'a': 1}","params":{},"note":"alone"}
+{"id":"appendix-a-367","kind":"sql","text":"SELECT nope_col, MAP {'a': 1}","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-368","kind":"sql","text":"SELECT repeat('x', 2), MAP {'a': 1}","params":{},"note":"after a denied function"}
+{"id":"appendix-a-369","kind":"sql","text":"SELECT MAP {'a': 1} WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-370","kind":"sql","text":"SELECT {'a': 1}","params":{},"note":"alone"}
+{"id":"appendix-a-371","kind":"sql","text":"SELECT nope_col, {'a': 1}","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-372","kind":"sql","text":"SELECT repeat('x', 2), {'a': 1}","params":{},"note":"after a denied function"}
+{"id":"appendix-a-373","kind":"sql","text":"SELECT {'a': 1} WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-374","kind":"sql","text":"SELECT x -> x + 1","params":{},"note":"alone"}
+{"id":"appendix-a-375","kind":"sql","text":"SELECT nope_col, x -> x + 1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-376","kind":"sql","text":"SELECT repeat('x', 2), x -> x + 1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-377","kind":"sql","text":"SELECT x -> x + 1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-378","kind":"sql","text":"SELECT name(+) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-379","kind":"sql","text":"SELECT nope_col, name(+) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-380","kind":"sql","text":"SELECT repeat('x', 2), name(+) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-381","kind":"sql","text":"SELECT name(+) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-382","kind":"sql","text":"SELECT PRIOR name FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-383","kind":"sql","text":"SELECT nope_col, PRIOR name FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-384","kind":"sql","text":"SELECT repeat('x', 2), PRIOR name FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-385","kind":"sql","text":"SELECT PRIOR name FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-386","kind":"sql","text":"SELECT 1 ^ 2","params":{},"note":"alone"}
+{"id":"appendix-a-387","kind":"sql","text":"SELECT nope_col, 1 ^ 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-388","kind":"sql","text":"SELECT repeat('x', 2), 1 ^ 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-389","kind":"sql","text":"SELECT 1 ^ 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-390","kind":"sql","text":"SELECT 1 & 2","params":{},"note":"alone"}
+{"id":"appendix-a-391","kind":"sql","text":"SELECT nope_col, 1 & 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-392","kind":"sql","text":"SELECT repeat('x', 2), 1 & 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-393","kind":"sql","text":"SELECT 1 & 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-394","kind":"sql","text":"SELECT 1 | 2","params":{},"note":"alone"}
+{"id":"appendix-a-395","kind":"sql","text":"SELECT nope_col, 1 | 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-396","kind":"sql","text":"SELECT repeat('x', 2), 1 | 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-397","kind":"sql","text":"SELECT 1 | 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-398","kind":"sql","text":"SELECT 1 << 2","params":{},"note":"alone"}
+{"id":"appendix-a-399","kind":"sql","text":"SELECT nope_col, 1 << 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-400","kind":"sql","text":"SELECT repeat('x', 2), 1 << 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-401","kind":"sql","text":"SELECT 1 << 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-402","kind":"sql","text":"SELECT 1 >> 2","params":{},"note":"alone"}
+{"id":"appendix-a-403","kind":"sql","text":"SELECT nope_col, 1 >> 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-404","kind":"sql","text":"SELECT repeat('x', 2), 1 >> 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-405","kind":"sql","text":"SELECT 1 >> 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-406","kind":"sql","text":"SELECT true XOR false","params":{},"note":"alone"}
+{"id":"appendix-a-407","kind":"sql","text":"SELECT nope_col, true XOR false","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-408","kind":"sql","text":"SELECT repeat('x', 2), true XOR false","params":{},"note":"after a denied function"}
+{"id":"appendix-a-409","kind":"sql","text":"SELECT true XOR false WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-410","kind":"sql","text":"SELECT 1 <=> 2","params":{},"note":"alone"}
+{"id":"appendix-a-411","kind":"sql","text":"SELECT nope_col, 1 <=> 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-412","kind":"sql","text":"SELECT repeat('x', 2), 1 <=> 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-413","kind":"sql","text":"SELECT 1 <=> 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-414","kind":"sql","text":"SELECT 'a' ~ 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-415","kind":"sql","text":"SELECT nope_col, 'a' ~ 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-416","kind":"sql","text":"SELECT repeat('x', 2), 'a' ~ 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-417","kind":"sql","text":"SELECT 'a' ~ 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-418","kind":"sql","text":"SELECT 'a' ~* 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-419","kind":"sql","text":"SELECT nope_col, 'a' ~* 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-420","kind":"sql","text":"SELECT repeat('x', 2), 'a' ~* 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-421","kind":"sql","text":"SELECT 'a' ~* 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-422","kind":"sql","text":"SELECT 'a' !~ 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-423","kind":"sql","text":"SELECT nope_col, 'a' !~ 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-424","kind":"sql","text":"SELECT repeat('x', 2), 'a' !~ 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-425","kind":"sql","text":"SELECT 'a' !~ 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-426","kind":"sql","text":"SELECT 'a' ~~ 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-427","kind":"sql","text":"SELECT nope_col, 'a' ~~ 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-428","kind":"sql","text":"SELECT repeat('x', 2), 'a' ~~ 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-429","kind":"sql","text":"SELECT 'a' ~~ 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-430","kind":"sql","text":"SELECT 'a' ^@ 'a'","params":{},"note":"alone"}
+{"id":"appendix-a-431","kind":"sql","text":"SELECT nope_col, 'a' ^@ 'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-432","kind":"sql","text":"SELECT repeat('x', 2), 'a' ^@ 'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-433","kind":"sql","text":"SELECT 'a' ^@ 'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-434","kind":"sql","text":"SELECT 1 // 2","params":{},"note":"alone"}
+{"id":"appendix-a-435","kind":"sql","text":"SELECT nope_col, 1 // 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-436","kind":"sql","text":"SELECT repeat('x', 2), 1 // 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-437","kind":"sql","text":"SELECT 1 // 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-438","kind":"sql","text":"SELECT 1 DIV 2","params":{},"note":"alone"}
+{"id":"appendix-a-439","kind":"sql","text":"SELECT nope_col, 1 DIV 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-440","kind":"sql","text":"SELECT repeat('x', 2), 1 DIV 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-441","kind":"sql","text":"SELECT 1 DIV 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-442","kind":"sql","text":"SELECT tags <@ tags FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-443","kind":"sql","text":"SELECT nope_col, tags <@ tags FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-444","kind":"sql","text":"SELECT repeat('x', 2), tags <@ tags FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-445","kind":"sql","text":"SELECT tags <@ tags FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-446","kind":"sql","text":"SELECT 'a' #> 'b'","params":{},"note":"alone"}
+{"id":"appendix-a-447","kind":"sql","text":"SELECT nope_col, 'a' #> 'b'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-448","kind":"sql","text":"SELECT repeat('x', 2), 'a' #> 'b'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-449","kind":"sql","text":"SELECT 'a' #> 'b' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-450","kind":"sql","text":"SELECT 'a' @@ 'b'","params":{},"note":"alone"}
+{"id":"appendix-a-451","kind":"sql","text":"SELECT nope_col, 'a' @@ 'b'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-452","kind":"sql","text":"SELECT repeat('x', 2), 'a' @@ 'b'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-453","kind":"sql","text":"SELECT 'a' @@ 'b' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-454","kind":"sql","text":"SELECT 'a' ? 'b'","params":{},"note":"alone"}
+{"id":"appendix-a-455","kind":"sql","text":"SELECT nope_col, 'a' ? 'b'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-456","kind":"sql","text":"SELECT repeat('x', 2), 'a' ? 'b'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-457","kind":"sql","text":"SELECT 'a' ? 'b' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-458","kind":"sql","text":"SELECT 1 && 2","params":{},"note":"alone"}
+{"id":"appendix-a-459","kind":"sql","text":"SELECT nope_col, 1 && 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-460","kind":"sql","text":"SELECT repeat('x', 2), 1 && 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-461","kind":"sql","text":"SELECT 1 && 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-462","kind":"sql","text":"SELECT a := 1","params":{},"note":"alone"}
+{"id":"appendix-a-463","kind":"sql","text":"SELECT nope_col, a := 1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-464","kind":"sql","text":"SELECT repeat('x', 2), a := 1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-465","kind":"sql","text":"SELECT a := 1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-466","kind":"sql","text":"SELECT (1, 2) OVERLAPS (3, 4)","params":{},"note":"alone"}
+{"id":"appendix-a-467","kind":"sql","text":"SELECT nope_col, (1, 2) OVERLAPS (3, 4)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-468","kind":"sql","text":"SELECT repeat('x', 2), (1, 2) OVERLAPS (3, 4)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-469","kind":"sql","text":"SELECT (1, 2) OVERLAPS (3, 4) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-470","kind":"sql","text":"SELECT 1 OPERATOR(+) 2","params":{},"note":"alone"}
+{"id":"appendix-a-471","kind":"sql","text":"SELECT nope_col, 1 OPERATOR(+) 2","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-472","kind":"sql","text":"SELECT repeat('x', 2), 1 OPERATOR(+) 2","params":{},"note":"after a denied function"}
+{"id":"appendix-a-473","kind":"sql","text":"SELECT 1 OPERATOR(+) 2 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-474","kind":"sql","text":"SELECT ~1","params":{},"note":"alone"}
+{"id":"appendix-a-475","kind":"sql","text":"SELECT nope_col, ~1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-476","kind":"sql","text":"SELECT repeat('x', 2), ~1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-477","kind":"sql","text":"SELECT ~1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-478","kind":"sql","text":"SELECT @1","params":{},"note":"alone"}
+{"id":"appendix-a-479","kind":"sql","text":"SELECT nope_col, @1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-480","kind":"sql","text":"SELECT repeat('x', 2), @1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-481","kind":"sql","text":"SELECT @1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-482","kind":"sql","text":"SELECT !!1","params":{},"note":"alone"}
+{"id":"appendix-a-483","kind":"sql","text":"SELECT nope_col, !!1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-484","kind":"sql","text":"SELECT repeat('x', 2), !!1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-485","kind":"sql","text":"SELECT !!1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-486","kind":"sql","text":"SELECT |/4","params":{},"note":"alone"}
+{"id":"appendix-a-487","kind":"sql","text":"SELECT nope_col, |/4","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-488","kind":"sql","text":"SELECT repeat('x', 2), |/4","params":{},"note":"after a denied function"}
+{"id":"appendix-a-489","kind":"sql","text":"SELECT |/4 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-490","kind":"sql","text":"SELECT ||/8","params":{},"note":"alone"}
+{"id":"appendix-a-491","kind":"sql","text":"SELECT nope_col, ||/8","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-492","kind":"sql","text":"SELECT repeat('x', 2), ||/8","params":{},"note":"after a denied function"}
+{"id":"appendix-a-493","kind":"sql","text":"SELECT ||/8 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-494","kind":"sql","text":"SELECT 3!","params":{},"note":"alone"}
+{"id":"appendix-a-495","kind":"sql","text":"SELECT nope_col, 3!","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-496","kind":"sql","text":"SELECT repeat('x', 2), 3!","params":{},"note":"after a denied function"}
+{"id":"appendix-a-497","kind":"sql","text":"SELECT 3! WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-498","kind":"sql","text":"SELECT name LIKE ANY ('a') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-499","kind":"sql","text":"SELECT nope_col, name LIKE ANY ('a') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-500","kind":"sql","text":"SELECT repeat('x', 2), name LIKE ANY ('a') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-501","kind":"sql","text":"SELECT name LIKE ANY ('a') FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-502","kind":"sql","text":"SELECT name ILIKE ANY ('a') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-503","kind":"sql","text":"SELECT nope_col, name ILIKE ANY ('a') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-504","kind":"sql","text":"SELECT repeat('x', 2), name ILIKE ANY ('a') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-505","kind":"sql","text":"SELECT name ILIKE ANY ('a') FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-506","kind":"sql","text":"SELECT 1 IN UNNEST(['a'])","params":{},"note":"alone"}
+{"id":"appendix-a-507","kind":"sql","text":"SELECT nope_col, 1 IN UNNEST(['a'])","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-508","kind":"sql","text":"SELECT repeat('x', 2), 1 IN UNNEST(['a'])","params":{},"note":"after a denied function"}
+{"id":"appendix-a-509","kind":"sql","text":"SELECT 1 IN UNNEST(['a']) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-510","kind":"sql","text":"SELECT 1 GLOBAL IN (1)","params":{},"note":"alone"}
+{"id":"appendix-a-511","kind":"sql","text":"SELECT nope_col, 1 GLOBAL IN (1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-512","kind":"sql","text":"SELECT repeat('x', 2), 1 GLOBAL IN (1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-513","kind":"sql","text":"SELECT 1 GLOBAL IN (1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-514","kind":"sql","text":"SELECT 1 IN spans","params":{},"note":"alone"}
+{"id":"appendix-a-515","kind":"sql","text":"SELECT nope_col, 1 IN spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-516","kind":"sql","text":"SELECT repeat('x', 2), 1 IN spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-517","kind":"sql","text":"SELECT 1 IN spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-518","kind":"sql","text":"SELECT tags[1:2] FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-519","kind":"sql","text":"SELECT nope_col, tags[1:2] FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-520","kind":"sql","text":"SELECT repeat('x', 2), tags[1:2] FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-521","kind":"sql","text":"SELECT tags[1:2] FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-522","kind":"sql","text":"SELECT tags[1].f FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-523","kind":"sql","text":"SELECT nope_col, tags[1].f FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-524","kind":"sql","text":"SELECT repeat('x', 2), tags[1].f FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-525","kind":"sql","text":"SELECT tags[1].f FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-526","kind":"sql","text":"SELECT a.b.c FROM spans a","params":{},"note":"alone"}
+{"id":"appendix-a-527","kind":"sql","text":"SELECT nope_col, a.b.c FROM spans a","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-528","kind":"sql","text":"SELECT repeat('x', 2), a.b.c FROM spans a","params":{},"note":"after a denied function"}
+{"id":"appendix-a-529","kind":"sql","text":"SELECT a.b.c FROM spans a WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-530","kind":"sql","text":"SELECT CAST(name AS INT FORMAT 'x') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-531","kind":"sql","text":"SELECT nope_col, CAST(name AS INT FORMAT 'x') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-532","kind":"sql","text":"SELECT repeat('x', 2), CAST(name AS INT FORMAT 'x') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-533","kind":"sql","text":"SELECT CAST(name AS INT FORMAT 'x') FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-534","kind":"sql","text":"SELECT CEIL(start_time TO DAY) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-535","kind":"sql","text":"SELECT nope_col, CEIL(start_time TO DAY) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-536","kind":"sql","text":"SELECT repeat('x', 2), CEIL(start_time TO DAY) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-537","kind":"sql","text":"SELECT CEIL(start_time TO DAY) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-538","kind":"sql","text":"SELECT FLOOR(duration_ms, 2) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-539","kind":"sql","text":"SELECT nope_col, FLOOR(duration_ms, 2) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-540","kind":"sql","text":"SELECT repeat('x', 2), FLOOR(duration_ms, 2) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-541","kind":"sql","text":"SELECT FLOOR(duration_ms, 2) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-542","kind":"sql","text":"SELECT INTERVAL '1-2' YEAR TO MONTH","params":{},"note":"alone"}
+{"id":"appendix-a-543","kind":"sql","text":"SELECT nope_col, INTERVAL '1-2' YEAR TO MONTH","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-544","kind":"sql","text":"SELECT repeat('x', 2), INTERVAL '1-2' YEAR TO MONTH","params":{},"note":"after a denied function"}
+{"id":"appendix-a-545","kind":"sql","text":"SELECT INTERVAL '1-2' YEAR TO MONTH WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-546","kind":"sql","text":"SELECT E'a'","params":{},"note":"alone"}
+{"id":"appendix-a-547","kind":"sql","text":"SELECT nope_col, E'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-548","kind":"sql","text":"SELECT repeat('x', 2), E'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-549","kind":"sql","text":"SELECT E'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-550","kind":"sql","text":"SELECT N'a'","params":{},"note":"alone"}
+{"id":"appendix-a-551","kind":"sql","text":"SELECT nope_col, N'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-552","kind":"sql","text":"SELECT repeat('x', 2), N'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-553","kind":"sql","text":"SELECT N'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-554","kind":"sql","text":"SELECT B'01'","params":{},"note":"alone"}
+{"id":"appendix-a-555","kind":"sql","text":"SELECT nope_col, B'01'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-556","kind":"sql","text":"SELECT repeat('x', 2), B'01'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-557","kind":"sql","text":"SELECT B'01' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-558","kind":"sql","text":"SELECT R'a'","params":{},"note":"alone"}
+{"id":"appendix-a-559","kind":"sql","text":"SELECT nope_col, R'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-560","kind":"sql","text":"SELECT repeat('x', 2), R'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-561","kind":"sql","text":"SELECT R'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-562","kind":"sql","text":"SELECT U&'a'","params":{},"note":"alone"}
+{"id":"appendix-a-563","kind":"sql","text":"SELECT nope_col, U&'a'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-564","kind":"sql","text":"SELECT repeat('x', 2), U&'a'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-565","kind":"sql","text":"SELECT U&'a' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-566","kind":"sql","text":"SELECT Q'[a]'","params":{},"note":"alone"}
+{"id":"appendix-a-567","kind":"sql","text":"SELECT nope_col, Q'[a]'","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-568","kind":"sql","text":"SELECT repeat('x', 2), Q'[a]'","params":{},"note":"after a denied function"}
+{"id":"appendix-a-569","kind":"sql","text":"SELECT Q'[a]' WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-570","kind":"sql","text":"SELECT $$a$$","params":{},"note":"alone"}
+{"id":"appendix-a-571","kind":"sql","text":"SELECT nope_col, $$a$$","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-572","kind":"sql","text":"SELECT repeat('x', 2), $$a$$","params":{},"note":"after a denied function"}
+{"id":"appendix-a-573","kind":"sql","text":"SELECT $$a$$ WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-574","kind":"sql","text":"SELECT $tag$a$tag$","params":{},"note":"alone"}
+{"id":"appendix-a-575","kind":"sql","text":"SELECT nope_col, $tag$a$tag$","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-576","kind":"sql","text":"SELECT repeat('x', 2), $tag$a$tag$","params":{},"note":"after a denied function"}
+{"id":"appendix-a-577","kind":"sql","text":"SELECT $tag$a$tag$ WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-578","kind":"sql","text":"SELECT \"\"","params":{},"note":"alone"}
+{"id":"appendix-a-579","kind":"sql","text":"SELECT nope_col, \"\"","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-580","kind":"sql","text":"SELECT repeat('x', 2), \"\"","params":{},"note":"after a denied function"}
+{"id":"appendix-a-581","kind":"sql","text":"SELECT \"\" WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-582","kind":"sql","text":"SELECT \"a\u0000b\"","params":{},"note":"alone"}
+{"id":"appendix-a-583","kind":"sql","text":"SELECT nope_col, \"a\u0000b\"","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-584","kind":"sql","text":"SELECT repeat('x', 2), \"a\u0000b\"","params":{},"note":"after a denied function"}
+{"id":"appendix-a-585","kind":"sql","text":"SELECT \"a\u0000b\" WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-586","kind":"sql","text":"SELECT $1","params":{},"note":"alone"}
+{"id":"appendix-a-587","kind":"sql","text":"SELECT nope_col, $1","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-588","kind":"sql","text":"SELECT repeat('x', 2), $1","params":{},"note":"after a denied function"}
+{"id":"appendix-a-589","kind":"sql","text":"SELECT $1 WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-590","kind":"sql","text":"SELECT $name","params":{},"note":"alone"}
+{"id":"appendix-a-591","kind":"sql","text":"SELECT nope_col, $name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-592","kind":"sql","text":"SELECT repeat('x', 2), $name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-593","kind":"sql","text":"SELECT $name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-594","kind":"sql","text":"SELECT ?","params":{},"note":"alone"}
+{"id":"appendix-a-595","kind":"sql","text":"SELECT nope_col, ?","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-596","kind":"sql","text":"SELECT repeat('x', 2), ?","params":{},"note":"after a denied function"}
+{"id":"appendix-a-597","kind":"sql","text":"SELECT ? WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-598","kind":"sql","text":"SELECT :name","params":{},"note":"alone"}
+{"id":"appendix-a-599","kind":"sql","text":"SELECT nope_col, :name","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-600","kind":"sql","text":"SELECT repeat('x', 2), :name","params":{},"note":"after a denied function"}
+{"id":"appendix-a-601","kind":"sql","text":"SELECT :name WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-602","kind":"sql","text":"SELECT $","params":{},"note":"alone"}
+{"id":"appendix-a-603","kind":"sql","text":"SELECT nope_col, $","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-604","kind":"sql","text":"SELECT repeat('x', 2), $","params":{},"note":"after a denied function"}
+{"id":"appendix-a-605","kind":"sql","text":"SELECT $ WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-606","kind":"sql","text":"SELECT ns.lower(name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-607","kind":"sql","text":"SELECT nope_col, ns.lower(name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-608","kind":"sql","text":"SELECT repeat('x', 2), ns.lower(name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-609","kind":"sql","text":"SELECT ns.lower(name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-610","kind":"sql","text":"SELECT lower(x => name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-611","kind":"sql","text":"SELECT nope_col, lower(x => name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-612","kind":"sql","text":"SELECT repeat('x', 2), lower(x => name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-613","kind":"sql","text":"SELECT lower(x => name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-614","kind":"sql","text":"SELECT lower(x := name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-615","kind":"sql","text":"SELECT nope_col, lower(x := name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-616","kind":"sql","text":"SELECT repeat('x', 2), lower(x := name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-617","kind":"sql","text":"SELECT lower(x := name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-618","kind":"sql","text":"SELECT array_agg(name ORDER BY name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-619","kind":"sql","text":"SELECT nope_col, array_agg(name ORDER BY name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-620","kind":"sql","text":"SELECT repeat('x', 2), array_agg(name ORDER BY name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-621","kind":"sql","text":"SELECT array_agg(name ORDER BY name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-622","kind":"sql","text":"SELECT array_agg(name LIMIT 2) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-623","kind":"sql","text":"SELECT nope_col, array_agg(name LIMIT 2) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-624","kind":"sql","text":"SELECT repeat('x', 2), array_agg(name LIMIT 2) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-625","kind":"sql","text":"SELECT array_agg(name LIMIT 2) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-626","kind":"sql","text":"SELECT lag(name) IGNORE NULLS OVER () FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-627","kind":"sql","text":"SELECT nope_col, lag(name) IGNORE NULLS OVER () FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-628","kind":"sql","text":"SELECT repeat('x', 2), lag(name) IGNORE NULLS OVER () FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-629","kind":"sql","text":"SELECT lag(name) IGNORE NULLS OVER () FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-630","kind":"sql","text":"SELECT lag(name) RESPECT NULLS OVER () FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-631","kind":"sql","text":"SELECT nope_col, lag(name) RESPECT NULLS OVER () FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-632","kind":"sql","text":"SELECT repeat('x', 2), lag(name) RESPECT NULLS OVER () FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-633","kind":"sql","text":"SELECT lag(name) RESPECT NULLS OVER () FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-634","kind":"sql","text":"SELECT current_date","params":{},"note":"alone"}
+{"id":"appendix-a-635","kind":"sql","text":"SELECT nope_col, current_date","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-636","kind":"sql","text":"SELECT repeat('x', 2), current_date","params":{},"note":"after a denied function"}
+{"id":"appendix-a-637","kind":"sql","text":"SELECT current_date WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-638","kind":"sql","text":"SELECT current_timestamp","params":{},"note":"alone"}
+{"id":"appendix-a-639","kind":"sql","text":"SELECT nope_col, current_timestamp","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-640","kind":"sql","text":"SELECT repeat('x', 2), current_timestamp","params":{},"note":"after a denied function"}
+{"id":"appendix-a-641","kind":"sql","text":"SELECT current_timestamp WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-642","kind":"sql","text":"SELECT current_time","params":{},"note":"alone"}
+{"id":"appendix-a-643","kind":"sql","text":"SELECT nope_col, current_time","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-644","kind":"sql","text":"SELECT repeat('x', 2), current_time","params":{},"note":"after a denied function"}
+{"id":"appendix-a-645","kind":"sql","text":"SELECT current_time WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-646","kind":"sql","text":"SELECT localtime","params":{},"note":"alone"}
+{"id":"appendix-a-647","kind":"sql","text":"SELECT nope_col, localtime","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-648","kind":"sql","text":"SELECT repeat('x', 2), localtime","params":{},"note":"after a denied function"}
+{"id":"appendix-a-649","kind":"sql","text":"SELECT localtime WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-650","kind":"sql","text":"SELECT localtimestamp","params":{},"note":"alone"}
+{"id":"appendix-a-651","kind":"sql","text":"SELECT nope_col, localtimestamp","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-652","kind":"sql","text":"SELECT repeat('x', 2), localtimestamp","params":{},"note":"after a denied function"}
+{"id":"appendix-a-653","kind":"sql","text":"SELECT localtimestamp WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-654","kind":"sql","text":"SELECT user","params":{},"note":"alone"}
+{"id":"appendix-a-655","kind":"sql","text":"SELECT nope_col, user","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-656","kind":"sql","text":"SELECT repeat('x', 2), user","params":{},"note":"after a denied function"}
+{"id":"appendix-a-657","kind":"sql","text":"SELECT user WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-658","kind":"sql","text":"SELECT current_user","params":{},"note":"alone"}
+{"id":"appendix-a-659","kind":"sql","text":"SELECT nope_col, current_user","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-660","kind":"sql","text":"SELECT repeat('x', 2), current_user","params":{},"note":"after a denied function"}
+{"id":"appendix-a-661","kind":"sql","text":"SELECT current_user WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-662","kind":"sql","text":"SELECT session_user","params":{},"note":"alone"}
+{"id":"appendix-a-663","kind":"sql","text":"SELECT nope_col, session_user","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-664","kind":"sql","text":"SELECT repeat('x', 2), session_user","params":{},"note":"after a denied function"}
+{"id":"appendix-a-665","kind":"sql","text":"SELECT session_user WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-666","kind":"sql","text":"SELECT current_catalog","params":{},"note":"alone"}
+{"id":"appendix-a-667","kind":"sql","text":"SELECT nope_col, current_catalog","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-668","kind":"sql","text":"SELECT repeat('x', 2), current_catalog","params":{},"note":"after a denied function"}
+{"id":"appendix-a-669","kind":"sql","text":"SELECT current_catalog WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-670","kind":"sql","text":"SELECT count(t.*) FROM spans t","params":{},"note":"alone"}
+{"id":"appendix-a-671","kind":"sql","text":"SELECT nope_col, count(t.*) FROM spans t","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-672","kind":"sql","text":"SELECT repeat('x', 2), count(t.*) FROM spans t","params":{},"note":"after a denied function"}
+{"id":"appendix-a-673","kind":"sql","text":"SELECT count(t.*) FROM spans t WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-674","kind":"sql","text":"SELECT f(a)(b)","params":{},"note":"alone"}
+{"id":"appendix-a-675","kind":"sql","text":"SELECT nope_col, f(a)(b)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-676","kind":"sql","text":"SELECT repeat('x', 2), f(a)(b)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-677","kind":"sql","text":"SELECT f(a)(b) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-678","kind":"sql","text":"SELECT count(SELECT 1)","params":{},"note":"alone"}
+{"id":"appendix-a-679","kind":"sql","text":"SELECT nope_col, count(SELECT 1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-680","kind":"sql","text":"SELECT repeat('x', 2), count(SELECT 1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-681","kind":"sql","text":"SELECT count(SELECT 1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-682","kind":"sql","text":"SELECT {fn now()}","params":{},"note":"alone"}
+{"id":"appendix-a-683","kind":"sql","text":"SELECT nope_col, {fn now()}","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-684","kind":"sql","text":"SELECT repeat('x', 2), {fn now()}","params":{},"note":"after a denied function"}
+{"id":"appendix-a-685","kind":"sql","text":"SELECT {fn now()} WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-686","kind":"sql","text":"SELECT count(name WHERE name = 'a') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-687","kind":"sql","text":"SELECT nope_col, count(name WHERE name = 'a') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-688","kind":"sql","text":"SELECT repeat('x', 2), count(name WHERE name = 'a') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-689","kind":"sql","text":"SELECT count(name WHERE name = 'a') FROM spans AND nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-690","kind":"sql","text":"SELECT group_concat(name SEPARATOR ',') FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-691","kind":"sql","text":"SELECT nope_col, group_concat(name SEPARATOR ',') FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-692","kind":"sql","text":"SELECT repeat('x', 2), group_concat(name SEPARATOR ',') FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-693","kind":"sql","text":"SELECT group_concat(name SEPARATOR ',') FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-694","kind":"sql","text":"SELECT listagg(name ON OVERFLOW ERROR) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-695","kind":"sql","text":"SELECT nope_col, listagg(name ON OVERFLOW ERROR) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-696","kind":"sql","text":"SELECT repeat('x', 2), listagg(name ON OVERFLOW ERROR) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-697","kind":"sql","text":"SELECT listagg(name ON OVERFLOW ERROR) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-698","kind":"sql","text":"SELECT count(name HAVING MAX name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-699","kind":"sql","text":"SELECT nope_col, count(name HAVING MAX name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-700","kind":"sql","text":"SELECT repeat('x', 2), count(name HAVING MAX name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-701","kind":"sql","text":"SELECT count(name HAVING MAX name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-702","kind":"sql","text":"SELECT count(*) OVER (GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-703","kind":"sql","text":"SELECT nope_col, count(*) OVER (GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-704","kind":"sql","text":"SELECT repeat('x', 2), count(*) OVER (GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-705","kind":"sql","text":"SELECT count(*) OVER (GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-706","kind":"sql","text":"SELECT count(*) OVER (ORDER BY duration_ns RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-707","kind":"sql","text":"SELECT nope_col, count(*) OVER (ORDER BY duration_ns RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-708","kind":"sql","text":"SELECT repeat('x', 2), count(*) OVER (ORDER BY duration_ns RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-709","kind":"sql","text":"SELECT count(*) OVER (ORDER BY duration_ns RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-710","kind":"sql","text":"SELECT count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-711","kind":"sql","text":"SELECT nope_col, count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-712","kind":"sql","text":"SELECT repeat('x', 2), count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-713","kind":"sql","text":"SELECT count(*) OVER (ORDER BY duration_ns RANGE UNBOUNDED PRECEDING) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-714","kind":"sql","text":"SELECT repeat('x', 2)","params":{},"note":"alone"}
+{"id":"appendix-a-715","kind":"sql","text":"SELECT nope_col, repeat('x', 2)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-716","kind":"sql","text":"SELECT repeat('x', 2), repeat('x', 2)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-717","kind":"sql","text":"SELECT repeat('x', 2) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-718","kind":"sql","text":"SELECT nope(1)","params":{},"note":"alone"}
+{"id":"appendix-a-719","kind":"sql","text":"SELECT nope_col, nope(1)","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-720","kind":"sql","text":"SELECT repeat('x', 2), nope(1)","params":{},"note":"after a denied function"}
+{"id":"appendix-a-721","kind":"sql","text":"SELECT nope(1) WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-722","kind":"sql","text":"SELECT score('a') FROM traces","params":{},"note":"alone"}
+{"id":"appendix-a-723","kind":"sql","text":"SELECT nope_col, score('a') FROM traces","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-724","kind":"sql","text":"SELECT repeat('x', 2), score('a') FROM traces","params":{},"note":"after a denied function"}
+{"id":"appendix-a-725","kind":"sql","text":"SELECT score('a') FROM traces WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-726","kind":"sql","text":"SELECT lower(DISTINCT name) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-727","kind":"sql","text":"SELECT nope_col, lower(DISTINCT name) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-728","kind":"sql","text":"SELECT repeat('x', 2), lower(DISTINCT name) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-729","kind":"sql","text":"SELECT lower(DISTINCT name) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-730","kind":"sql","text":"SELECT lower(name) FILTER (WHERE true) FROM spans","params":{},"note":"alone"}
+{"id":"appendix-a-731","kind":"sql","text":"SELECT nope_col, lower(name) FILTER (WHERE true) FROM spans","params":{},"note":"after an unknown column"}
+{"id":"appendix-a-732","kind":"sql","text":"SELECT repeat('x', 2), lower(name) FILTER (WHERE true) FROM spans","params":{},"note":"after a denied function"}
+{"id":"appendix-a-733","kind":"sql","text":"SELECT lower(name) FILTER (WHERE true) FROM spans WHERE nope_col = 1","params":{},"note":"before an unknown column"}
+{"id":"appendix-a-734","kind":"filter","text":"name || 'x' = 'ax'","note":"|| in filter"}
+{"id":"appendix-a-735","kind":"filter","text":"CASE WHEN true THEN 1 END = 1","note":"CASE in filter"}
+{"id":"appendix-a-736","kind":"filter","text":"TRY_CAST(name AS BIGINT) = 1","note":"TRY_CAST in filter"}
+{"id":"appendix-a-737","kind":"filter","text":"trace_id IN (SELECT trace_id FROM spans)","note":"subquery in filter"}
+{"id":"appendix-a-738","kind":"filter","text":"EXISTS (SELECT 1)","note":"EXISTS in filter"}
+{"id":"appendix-a-739","kind":"filter","text":"x'00' = name","note":"hex in filter"}
+{"id":"appendix-a-740","kind":"filter","text":"name = {p:String}","note":"placeholder in filter"}
+{"id":"appendix-a-741","kind":"filter","text":"name = $1","note":"$1 in filter"}
+{"id":"appendix-a-742","kind":"filter","text":"lower(*) = 'a'","note":"wildcard in filter"}
+{"id":"appendix-a-743","kind":"filter","text":"ns.lower(name) = 'a'","note":"qualified fn in filter"}
+{"id":"appendix-a-744","kind":"filter","text":"score(name) > 1","note":"score non-literal"}
+{"id":"appendix-a-745","kind":"filter","text":"now(1) > start_time","note":"now args"}
+{"id":"appendix-a-746","kind":"filter","text":"EXTRACT(year FROM start_time) = 1","note":"EXTRACT in filter"}
+{"id":"appendix-a-747","kind":"filter","text":"attributes:'k' = 'v'","note":"json access in filter"}
+{"id":"appendix-a-748","kind":"filter","text":"name IS TRUE","note":"IS TRUE in filter"}
+{"id":"appendix-a-749","kind":"filter","text":"spans.name = 'a'","note":"qualified column"}
+{"id":"appendix-a-750","kind":"filter","text":"INTERVAL 1 = start_time","note":"interval number in filter"}
+{"id":"appendix-a-751","kind":"filter","text":"name = 'a' extra","note":"trailing text"}

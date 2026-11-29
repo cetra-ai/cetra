@@ -1,0 +1,524 @@
+== limits-1
+view traces
+OK
+expr (Binary left=(Column index=5 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=3 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+OK
+expr (Binary left=(Column index=6 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== limits-2
+view traces
+ERR invalid - "the filter is longer than 4096 bytes"
+view spans
+ERR invalid - "the filter is longer than 4096 bytes"
+view sessions
+ERR invalid - "the filter is longer than 4096 bytes"
+view scores
+ERR invalid - "the filter is longer than 4096 bytes"
+== limits-3
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== limits-4
+ERR invalid - "the query is longer than 65536 bytes"
+== limits-5
+view traces
+OK
+expr (Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Binary left=(Column index=7 name="has_root" data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool) op=Or right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:1 "unknown column `has_root`"
+view sessions
+ERR invalid 1:1 "unknown column `has_root`"
+view scores
+ERR invalid 1:1 "unknown column `has_root`"
+== limits-6
+view traces
+ERR invalid 1:1546 "the filter has more than 128 operators"
+view spans
+ERR invalid 1:1546 "the filter has more than 128 operators"
+view sessions
+ERR invalid 1:1546 "the filter has more than 128 operators"
+view scores
+ERR invalid 1:1546 "the filter has more than 128 operators"
+== limits-7
+OK
+columns [(Field name="1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=513))] schema=[(Field name="1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-8
+ERR invalid 1:2058 "the query has more than 512 operators"
+== limits-9
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+    (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+      (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+        (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+          (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+            (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+              (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                  (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                    (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                      (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                        (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                          (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                            (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                              (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                  (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                    (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                      (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                        (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                          (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                            (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                              (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                  (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                    (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                      (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                        (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                          (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                            (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                              (Join kind=Cross left_keys=[] right_keys=[] null_equals_null=false residual=none schema=[])
+                                                                (Project exprs=[] schema=[])
+                                                                  (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                                (Project exprs=[] schema=[])
+                                                                  (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                              (Project exprs=[] schema=[])
+                                                                (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                            (Project exprs=[] schema=[])
+                                                              (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                          (Project exprs=[] schema=[])
+                                                            (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                        (Project exprs=[] schema=[])
+                                                          (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                      (Project exprs=[] schema=[])
+                                                        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                    (Project exprs=[] schema=[])
+                                                      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                  (Project exprs=[] schema=[])
+                                                    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                                (Project exprs=[] schema=[])
+                                                  (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                              (Project exprs=[] schema=[])
+                                                (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                            (Project exprs=[] schema=[])
+                                              (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                          (Project exprs=[] schema=[])
+                                            (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                        (Project exprs=[] schema=[])
+                                          (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                      (Project exprs=[] schema=[])
+                                        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                    (Project exprs=[] schema=[])
+                                      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                  (Project exprs=[] schema=[])
+                                    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                                (Project exprs=[] schema=[])
+                                  (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                              (Project exprs=[] schema=[])
+                                (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                            (Project exprs=[] schema=[])
+                              (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                          (Project exprs=[] schema=[])
+                            (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                        (Project exprs=[] schema=[])
+                          (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                      (Project exprs=[] schema=[])
+                        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                    (Project exprs=[] schema=[])
+                      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                  (Project exprs=[] schema=[])
+                    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+                (Project exprs=[] schema=[])
+                  (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+              (Project exprs=[] schema=[])
+                (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+            (Project exprs=[] schema=[])
+              (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+          (Project exprs=[] schema=[])
+            (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+        (Project exprs=[] schema=[])
+          (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+      (Project exprs=[] schema=[])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+    (Project exprs=[] schema=[])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-10
+ERR invalid 1:45 "the query reads more than 32 tables (each INTERSECT or EXCEPT counts as one)"
+== limits-11
+ERR invalid 1:357 "the query reads more than 32 tables (each INTERSECT or EXCEPT counts as one)"
+== limits-12
+ERR invalid 1:15 "the query reads more than 32 tables (each INTERSECT or EXCEPT counts as one)"
+== limits-13
+ERR invalid 1:1074 "the query reads more than 32 tables (each INTERSECT or EXCEPT counts as one)"
+== limits-14
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== limits-15
+OK
+columns [(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-16
+OK
+columns [(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-17
+OK
+columns [(Field name="- - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=-1))] schema=[(Field name="- - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-18
+OK
+columns [(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-19
+ERR invalid 1:241 "the query is nested too deeply"
+== limits-20
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-21
+ERR invalid 1:142 "incompatible types `integer` and `boolean`"
+== limits-22
+ERR invalid 1:9 "unsupported SQL expression"
+== limits-23
+ERR invalid 1:146 "invalid column or batch: exceeded maximum nesting depth"
+== limits-24
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:24 "unknown column `has_root`"
+view sessions
+ERR invalid 1:24 "unknown column `has_root`"
+view scores
+ERR invalid 1:24 "unknown column `has_root`"
+== limits-25
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== limits-26
+OK
+columns [(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))))))))))))))))" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))))))))))))))))" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-27
+OK
+columns [(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-28
+OK
+columns [(Field name="- - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="- - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-29
+OK
+columns [(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-30
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-31
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-32
+ERR invalid 1:148 "incompatible types `integer` and `boolean`"
+== limits-33
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-34
+ERR invalid 1:152 "invalid column or batch: exceeded maximum nesting depth"
+== limits-35
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:25 "unknown column `has_root`"
+view sessions
+ERR invalid 1:25 "unknown column `has_root`"
+view scores
+ERR invalid 1:25 "unknown column `has_root`"
+== limits-36
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== limits-37
+OK
+columns [(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))))))))))))))))))))))))" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))))))))))))))))))))))))" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-38
+OK
+columns [(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-39
+OK
+columns [(Field name="- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=-1))] schema=[(Field name="- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-40
+OK
+columns [(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-41
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-42
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-43
+ERR invalid 1:274 "incompatible types `integer` and `boolean`"
+== limits-44
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-45
+ERR invalid 1:278 "invalid column or batch: exceeded maximum nesting depth"
+== limits-46
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:46 "unknown column `has_root`"
+view sessions
+ERR invalid 1:46 "unknown column `has_root`"
+view scores
+ERR invalid 1:46 "unknown column `has_root`"
+== limits-47
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== limits-48
+OK
+columns [(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))))))))))))))))))))))))))))))))))))))" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1))))))))))))))))))))))))))))))))))))))))))))))" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-49
+OK
+columns [(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(CAST(1 AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT) AS BIGINT)" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-50
+OK
+columns [(Field name="- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -1" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-51
+OK
+columns [(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN CASE WHEN true THEN 1 END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END END" type=I64 nullable=true)])
+  (EmptyRow schema=[])
+== limits-52
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-53
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-54
+ERR invalid 1:280 "incompatible types `integer` and `boolean`"
+== limits-55
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-56
+ERR invalid 1:284 "invalid column or batch: exceeded maximum nesting depth"
+== limits-57
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:47 "unknown column `has_root`"
+view sessions
+ERR invalid 1:47 "unknown column `has_root`"
+view scores
+ERR invalid 1:47 "unknown column `has_root`"
+== limits-58
+ERR invalid 1:55 "the expression is nested too deeply"
+== limits-59
+ERR invalid 1:196 "the expression is nested too deeply"
+== limits-60
+ERR invalid 1:12 "the expression is nested too deeply"
+== limits-61
+ERR invalid 1:102 "the expression is nested too deeply"
+== limits-62
+ERR invalid 1:18 "unexpected text after the expression"
+== limits-63
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-64
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== limits-65
+ERR invalid 1:298 "the expression is nested too deeply"
+== limits-66
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-67
+ERR invalid 1:290 "the expression is nested too deeply"
+== limits-68
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:48 "unknown column `has_root`"
+view sessions
+ERR invalid 1:48 "unknown column `has_root`"
+view scores
+ERR invalid 1:48 "unknown column `has_root`"
+== limits-69
+ERR invalid 1:55 "the expression is nested too deeply"
+== limits-70
+ERR invalid 1:196 "the expression is nested too deeply"
+== limits-71
+ERR invalid 1:12 "the expression is nested too deeply"
+== limits-72
+ERR invalid 1:102 "the expression is nested too deeply"
+== limits-73
+ERR invalid 1:18 "unexpected text after the expression"
+== limits-74
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-75
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-76
+ERR invalid 1:298 "the expression is nested too deeply"
+== limits-77
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-78
+ERR invalid 1:290 "the expression is nested too deeply"
+== limits-79
+view traces
+OK
+expr (Column index=7 name="has_root" data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:49 "unknown column `has_root`"
+view sessions
+ERR invalid 1:49 "unknown column `has_root`"
+view scores
+ERR invalid 1:49 "unknown column `has_root`"
+== limits-80
+ERR invalid 1:55 "the expression is nested too deeply"
+== limits-81
+ERR invalid 1:196 "the expression is nested too deeply"
+== limits-82
+ERR invalid 1:12 "the expression is nested too deeply"
+== limits-83
+ERR invalid 1:102 "the expression is nested too deeply"
+== limits-84
+ERR invalid 1:18 "unexpected text after the expression"
+== limits-85
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-86
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-87
+ERR invalid 1:298 "the expression is nested too deeply"
+== limits-88
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-89
+ERR invalid 1:290 "the expression is nested too deeply"
+== limits-90
+view traces
+ERR invalid 1:50 "the expression is nested too deeply"
+view spans
+ERR invalid 1:50 "the expression is nested too deeply"
+view sessions
+ERR invalid 1:50 "the expression is nested too deeply"
+view scores
+ERR invalid 1:50 "the expression is nested too deeply"
+== limits-91
+ERR invalid 1:55 "the expression is nested too deeply"
+== limits-92
+ERR invalid 1:196 "the expression is nested too deeply"
+== limits-93
+ERR invalid 1:12 "the expression is nested too deeply"
+== limits-94
+ERR invalid 1:102 "the expression is nested too deeply"
+== limits-95
+ERR invalid 1:18 "unexpected text after the expression"
+== limits-96
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-97
+ERR invalid 1:16 "the expression is nested too deeply"
+== limits-98
+ERR invalid 1:298 "the expression is nested too deeply"
+== limits-99
+ERR invalid 1:200 "the expression is nested too deeply"
+== limits-100
+ERR invalid 1:290 "the expression is nested too deeply"
+== limits-101
+view traces
+ERR invalid 1:50 "the expression is nested too deeply"
+view spans
+ERR invalid 1:50 "the expression is nested too deeply"
+view sessions
+ERR invalid 1:50 "the expression is nested too deeply"
+view scores
+ERR invalid 1:50 "the expression is nested too deeply"
+== limits-102
+ERR invalid 1:8 "empty identifier is not allowed"
+== limits-103
+ERR invalid 1:8 "identifier must not contain NUL byte"
+== limits-104
+ERR invalid 1:8 "qualified column names with more than two parts are not supported"
+== limits-105
+view traces
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view spans
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view sessions
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
+view scores
+ERR invalid 1:1 "a qualified name is not allowed in a filter"
