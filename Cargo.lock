@@ -1198,6 +1198,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cetra-sql-oracle"
+version = "0.1.0-rc.3"
+dependencies = [
+ "cetra-column",
+ "cetra-query",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cetra-statam"
 version = "0.1.0-rc.3"
 dependencies = [

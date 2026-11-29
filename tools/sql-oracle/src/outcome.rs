@@ -1,0 +1,157 @@
+//! What one SQL text or one filter text gives today, as one deterministic string.
+
+use cetra_query::bind::CompiledFilter;
+use cetra_query::compile_filter;
+use cetra_query::error::{InvalidQuery, QueryError};
+use cetra_query::sql::{SqlCatalog, prepare_sql_plan};
+
+use crate::catalog::{FILTER_VIEWS, filter_schema, view_name};
+use crate::dump::{dump_expr, dump_plan, dump_schema};
+
+/// What one SQL text gives today: `OK` and the optimised plan, or `ERR` and the error.
+pub fn sql_outcome(
+    catalog: &SqlCatalog,
+    text: &str,
+    params: &serde_json::Map<String, serde_json::Value>,
+) -> String {
+    match prepare_sql_plan(catalog, text, params) {
+        Ok(plan) => {
+            let mut out = String::from("OK\n");
+            out.push_str("columns ");
+            out.push_str(&dump_schema(plan.schema()));
+            out.push('\n');
+            out.push_str(&dump_plan(&plan));
+            out
+        }
+        Err(error) => err_line(&error),
+    }
+}
+
+/// What one filter text gives today on each of the four views, in `FILTER_VIEWS` order.
+pub fn filter_outcome(text: &str) -> String {
+    let mut out = String::new();
+    for view in FILTER_VIEWS {
+        out.push_str("view ");
+        out.push_str(view_name(view));
+        out.push('\n');
+        let schema = filter_schema(view);
+        match compile_filter(view, &schema, text) {
+            Ok(CompiledFilter {
+                view: _,
+                expr,
+                planning_schema,
+                references_environment,
+                scores,
+            }) => {
+                out.push_str("OK\n");
+                out.push_str("expr ");
+                out.push_str(&dump_expr(&expr));
+                out.push('\n');
+                out.push_str("schema ");
+                out.push_str(&dump_schema(&planning_schema));
+                out.push('\n');
+                out.push_str(&format!(
+                    "references_environment {references_environment}\n"
+                ));
+                out.push_str(&format!("scores {scores:?}\n"));
+            }
+            Err(error) => out.push_str(&invalid_line(&error)),
+        }
+    }
+    out
+}
+
+/// Runs `f` on a thread with a 2 MiB stack (a tokio worker's size) and returns its result,
+/// or `"PANIC\n"` when the thread panicked.
+#[allow(clippy::expect_used)] // harness setup, not input-dependent
+pub fn on_worker_stack(f: impl FnOnce() -> String + Send + 'static) -> String {
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(f)
+        .expect("spawn the worker thread");
+    match handle.join() {
+        Ok(outcome) => outcome,
+        Err(_) => "PANIC\n".to_owned(),
+    }
+}
+
+/// `ERR invalid <line>:<column> "<message>"\n`, with `-` for a missing position.
+pub fn invalid_line(error: &InvalidQuery) -> String {
+    let position = match error.position {
+        Some(position) => format!("{}:{}", position.line, position.column),
+        None => "-".to_owned(),
+    };
+    format!("ERR invalid {position} {:?}\n", error.message)
+}
+
+/// The `ERR …` line of any query error.
+pub fn err_line(error: &QueryError) -> String {
+    match error {
+        QueryError::Invalid(invalid) => invalid_line(invalid),
+        QueryError::InvalidRequest(_) => error_line("InvalidRequest", error),
+        QueryError::Failed(_) => error_line("Failed", error),
+        QueryError::TooLarge => error_line("TooLarge", error),
+        QueryError::Cancelled => error_line("Cancelled", error),
+        QueryError::Busy => error_line("Busy", error),
+        QueryError::Internal(_) => error_line("Internal", error),
+        QueryError::CorruptData(_) => error_line("CorruptData", error),
+        QueryError::StorageIo(_) => error_line("StorageIo", error),
+        QueryError::Column(_) => error_line("Column", error),
+    }
+}
+
+fn error_line(name: &str, error: &QueryError) -> String {
+    format!("ERR {name} {:?}\n", error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sql(text: &str) -> String {
+        sql_outcome(
+            &crate::catalog::oracle_catalog(),
+            text,
+            &serde_json::Map::new(),
+        )
+    }
+
+    #[test]
+    fn an_error_carries_its_position() {
+        let outcome = sql("SELECT nope FROM spans");
+        assert!(outcome.starts_with("ERR invalid 1:8 "), "{outcome}");
+        assert!(outcome.contains("unknown column"), "{outcome}");
+    }
+
+    #[test]
+    fn a_non_select_is_refused() {
+        assert_eq!(
+            sql("DELETE FROM spans"),
+            "ERR invalid 1:1 \"only SELECT queries are allowed\"\n"
+        );
+    }
+
+    #[test]
+    fn a_filter_has_four_views() {
+        let outcome = filter_outcome("name = 'a'");
+        let mut position = 0;
+        for view in ["traces", "spans", "sessions", "scores"] {
+            let header = format!("view {view}\n");
+            let found = outcome[position..]
+                .find(&header)
+                .unwrap_or_else(|| panic!("no `{header}` after byte {position}"));
+            position += found + header.len();
+        }
+    }
+
+    #[test]
+    fn the_outcome_is_deterministic() {
+        let text = "SELECT model, count(*) FROM spans GROUP BY model ORDER BY 2 DESC LIMIT 3";
+        assert_eq!(sql(text), sql(text));
+    }
+
+    #[test]
+    fn a_panic_becomes_an_outcome() {
+        assert_eq!(on_worker_stack(|| panic!("x")), "PANIC\n");
+    }
+}

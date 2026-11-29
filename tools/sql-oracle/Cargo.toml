@@ -1,0 +1,17 @@
+[package]
+name = "cetra-sql-oracle"
+description = "Golden record of the SQL console and filter DSL (track SP); not shipped"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+license.workspace = true
+
+[dependencies]
+cetra-column = { workspace = true }
+cetra-query = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
