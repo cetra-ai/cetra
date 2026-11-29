@@ -42,6 +42,7 @@ Recorded from the session that opened this track (2026-11-29).
 | A9 | The final fuzz run? | 24 CPU-hours with no finding before sqlparser is removed. |
 | A10 | The track name? | SP, `docs/plans/sp-sql-parser/`, `D-SP-n`. ("SP" also abbreviates "service provider" inside two SAML decisions; no track has the letters.) |
 | A11 | Reviews and plans? | Cold reviews run on Opus and repeat until no blocker or major is left. A milestone's plan is written only when the previous milestone's plan is reviewed and accepted. Implementers never guess: they stop and ask. |
+| A12 | Measure compile time before and after? | No (2026-11-30): drop the cold-build baseline and the final measurement; the deliverable is that sqlparser and its four crates leave the workspace. |
 
 ## What exists today
 
@@ -303,16 +304,7 @@ Rejected: keeping a frozen copy of today's binder as the oracle through the bind
 
 ### D-SP-10 — Targets, and how they are measured
 
-**Compile time.** Measured with the profiling session's script (`cargo build --timings`, cold, dev and test profiles) on `macbook-m4-vm` (aarch64, 10 cores; the heavy-run host since 2026-11-29), at the base commit and at the end of the track, three runs each.
-
-| Measure | Target |
-|---|---|
-| `sqlparser`, `sqlparser_derive`, `recursive`, `stacker`, `psm` in `cargo tree --workspace` | absent |
-| `cetra-query` lib unit time | at most 5 s more than at the base |
-| Time at which `cetra-query`'s and `cetra-storage`'s test units start, cold test build | earlier by at least 80% of sqlparser's unit time at the base |
-| Cold test build, wall time | reported, no target: after sqlparser the critical path moves to another crate |
-
-Until M4, `tools/sql-oracle` still compiles sqlparser in workspace test builds, off the critical path of the shipped crates' tests from the end of M3. The gain is complete at M4.
+**Compile time.** The user dropped the compile-time measurement on 2026-11-30 (A12): the track does not measure cold builds before and after. The one compile-time target is structural and checked by command: `sqlparser`, `sqlparser_derive`, `recursive`, `stacker` and `psm` are absent from `cargo tree --workspace` at the end of M4.
 
 **Parse speed.** A bench in `tools/sql-oracle` (release, the corpus plus the worst cases of 64 KiB and 512 operators), both parsers, reported in M2.
 
@@ -397,7 +389,7 @@ In order. Each depends on the one before, and a milestone's plan is written when
 
 ### M1 — Oracle
 
-**Delivers:** `tools/sql-oracle` with the corpus, the dump, the generator, and the golden record of today's pipeline, replayed in `just test`. The answers to every "to be checked" row above. The compile-time baseline.
+**Delivers:** `tools/sql-oracle` with the corpus, the dump, the generator, and the golden record of today's pipeline, replayed in `just test`. The answers to every "to be checked" row above.
 **Leaves out:** any parser code. `cetra-query` is not touched.
 **Done when:** the replay passes on the base commit, and a deliberate change to the binder makes it fail.
 
@@ -417,9 +409,9 @@ In order. Each depends on the one before, and a milestone's plan is written when
 
 ### M4 — sqlparser leaves
 
-**Delivers:** the exit gate run; `lower`, the differential test and fuzz target deleted; sqlparser out of the root `Cargo.toml`, `Cargo.lock` and `AGENTS.md`; the golden record, corpus, generator and property tests kept; the final compile-time measurement against the baseline; the roadmap row.
+**Delivers:** the exit gate run; `lower`, the differential test and fuzz target deleted; sqlparser out of the root `Cargo.toml`, `Cargo.lock` and `AGENTS.md`; the golden record, corpus, generator and property tests kept; the roadmap row.
 **Depends on:** M3.
-**Done when:** the targets of D-SP-10 are met or the gap is explained, and `just check` passes.
+**Done when:** `cargo tree --workspace` shows none of the five crates, and `just check` passes.
 
 ## Risks
 

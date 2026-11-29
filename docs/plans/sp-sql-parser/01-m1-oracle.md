@@ -16,7 +16,6 @@ When M1 is done:
 - `cargo nextest run -p cetra-sql-oracle` replays the curated corpus and a part of the generated set against today's pipeline and passes;
 - `just sql-oracle-bless` rewrites the record, and `just sql-oracle-full` replays all 20,000 generated texts in release mode;
 - every row of the design's fact tables has a corpus case, and the design is corrected where a row was wrong;
-- the compile-time baseline of D-SP-10 is measured and written down.
 
 Out of scope: any change under `crates/` (M2 and M3), `lower` and the differential test (M2), a `sqlparser` dependency of the oracle (M2), the parse-speed bench (M2).
 
@@ -26,7 +25,6 @@ Out of scope: any change under `crates/` (M2 and M3), `lower` and the differenti
 |---|---|
 | D-SP-2 | The fact tables are checked row by row in M1; the pipeline wins over the document. |
 | D-SP-9 | Layer 1: what is recorded, with which catalog, in which format, and the corpus's sources. |
-| D-SP-10 | The compile-time baseline: `cargo build --timings`, cold, dev and test profiles, three runs, on `macbook-m4-vm`. |
 | D-SP-12 | Haiku implements the phases and never guesses; the coordinator does the steps marked **Coordinator**. |
 | A5, A6 | Forms accepted with no effect are kept if they bind; accidents are dropped. M1 finds out which bind. |
 
@@ -41,10 +39,10 @@ No new dependency. The crate uses `cetra-query`, `cetra-column`, `serde_json` (1
 ```
 O1 crate, catalog, outcome, dump ──► O2 corpus, replay, tools ──► O3 generator, hashes, recipes ──► O4 documents
                                               │
-                                              └──► K1–K4 (Coordinator: corpus content) ──► K5 bless ──► K6 fact tables ──► K7 probes, K8 baseline
+                                              └──► K1–K4 (Coordinator: corpus content) ──► K5 bless ──► K6 fact tables ──► K7 probes
 ```
 
-O1, O2 and O3 run in order: each needs the one before, and they share the crate. K1–K4 need O2; K5 needs O3 and K1–K4. O4 is the last step of the plan, after K8.
+O1, O2 and O3 run in order: each needs the one before, and they share the crate. K1–K4 need O2; K5 needs O3 and K1–K4. O4 is the last step of the plan.
 
 The check commands name the package (`-p cetra-sql-oracle`). That resolves features apart from the workspace build and compiles the crate's dependencies once more in the shared `target/`; it is accepted, because building every workspace test binary for each phase costs more.
 
@@ -555,9 +553,9 @@ Read `golden/design-*.golden` against the design, row by row. For each row that 
 1. **The `&&` and `:=` chains.** A throwaway test, not committed, runs `sql_outcome` on `SELECT 1` followed by `&& 1` repeated to 64 KiB, and the same with `:= 1`, each on a 2 MiB thread, in debug and in release. If the process aborts, report it to the user at once as a bug on `main`, with the text's length, and record it in § Risks of the design.
 2. **The record detects a change.** In a scratch copy that is never committed, change one binder behaviour (make `count(*)` name its column `count_star`), run `cargo nextest run -p cetra-sql-oracle`, and check that it fails on named cases. Undo it.
 
-### K8 — Compile-time baseline (Coordinator)
+### K8 — Compile-time baseline (dropped)
 
-On `macbook-m4-vm`, at the commit before O1 (`git merge-base` with `origin/main`), three cold runs of `cargo build --workspace --all-features --timings` (dev profile) and three of `cargo test --workspace --all-features --no-run --timings` (test profile), each in a target directory that is deleted before the run, with the build cache (`kache`, `sccache`) off. The profiling session's scripts (`compile-time-profile-44ccb9/compile-profile/` in the local worktrees) show how the timings HTML is read. Write the median of each measure of D-SP-10 (the `sqlparser` unit time, the `cetra-query` lib unit time, the start time of the test units of `cetra-query` and `cetra-storage`, the wall time) into a new section "Baseline" at the end of this plan, with the commit and the machine. Commit: `Record the SP compile-time baseline`.
+Dropped by the user on 2026-11-30 (design A12). Three of the six cold builds had run on `macbook-m4-vm`; their numbers are not kept.
 
 ---
 
@@ -605,4 +603,4 @@ On `macbook-m4-vm`, at the commit before O1 (`git merge-base` with `origin/main`
 
 ## After the phases
 
-A Sonnet code review of O1–O3 runs before K5. The heavy checks (`just check`) run once, in K5. The plan is finished when K5–K8 and O4 are committed; the report to the user lists what was done, every row of the design that K6 corrected, the probes' results, the baseline, and anything left unverified.
+A Sonnet code review of O1–O3 runs before K5. The heavy checks (`just check`) run once, in K5. The plan is finished when K5–K8 and O4 are committed; the report to the user lists what was done, every row of the design that K6 corrected, the probes' results, and anything left unverified.
