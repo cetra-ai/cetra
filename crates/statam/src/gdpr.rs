@@ -2176,7 +2176,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c,
         };
         let header = PackHeader {

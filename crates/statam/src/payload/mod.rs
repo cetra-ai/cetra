@@ -2,6 +2,7 @@
 
 pub mod chunker;
 pub mod pack;
+pub(crate) mod posting;
 pub mod search;
 
 use std::collections::VecDeque;

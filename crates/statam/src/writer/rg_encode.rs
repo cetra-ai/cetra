@@ -29,7 +29,7 @@ use crate::payload::{
     encode_payload_refs_l0_from_bytes,
 };
 use crate::simd::bloom::{BloomIndex, Sbbf, statam_bloom_hash};
-use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
+use crate::simd::trigram::{MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
@@ -2878,6 +2878,9 @@ fn flat_row_bloom_hash(flat: &FlatColumn, row: usize) -> Option<u64> {
     }
 }
 
+/// Hard cap for `NT01` narrow string trigram blooms (`16 KiB`).
+const MAX_NARROW_TRIGRAM_BLOOM_BYTES: usize = 16_384;
+
 fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8>> {
     if stored_len < MIN_NARROW_TRIGRAM_STORED_BYTES || col.is_empty() {
         return None;
@@ -2887,7 +2890,7 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
         return None;
     };
 
-    let max_bytes = (stored_len / 10).min(MAX_TRIGRAM_BLOOM_BYTES);
+    let max_bytes = (stored_len / 10).min(MAX_NARROW_TRIGRAM_BLOOM_BYTES);
     if max_bytes < MIN_TRIGRAM_BLOOM_BYTES {
         return None;
     }

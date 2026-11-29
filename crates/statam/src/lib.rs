@@ -56,6 +56,7 @@ pub use payload::{
     },
     decode_payload_refs, encode_payload_refs,
     pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions, PackWriteStats},
+    posting::PackPostingGranularity,
     search::{search_pack_chunks, search_pack_rows},
 };
 pub use reader::{

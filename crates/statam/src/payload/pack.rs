@@ -1412,7 +1412,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             dict_len,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c,
         };
         let ps_bytes = postscript.encode();
@@ -6251,7 +6251,7 @@ pub(crate) mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c: toc_crc,
         };
         let header = PackHeader {

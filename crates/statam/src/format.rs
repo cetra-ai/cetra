@@ -27,6 +27,10 @@ pub const BLOOM_MAGIC: [u8; 4] = *b"BF01";
 pub const BLOOM_RG_MAGIC: [u8; 4] = *b"BF02";
 /// Magic bytes at offset 0 of a file-level Dictionary section.
 pub const DICT_MAGIC: [u8; 4] = *b"DT01";
+/// Magic bytes at offset 0 of a `.stpk` v3 trigram skip section (`TS03`).
+pub const PACK_TRIGRAM_V3_MAGIC: [u8; 4] = *b"TS03";
+/// Magic bytes at offset 0 of a `.stpk` `PB02` posting bucket.
+pub const POSTING_BUCKET_MAGIC: [u8; 4] = *b"PB02";
 
 /// Current `.statam` and `.stpk` wire format version.
 pub const FORMAT_VERSION: u16 = 1;
@@ -105,12 +109,15 @@ pub const PACK_FLAG_HAS_TRIGRAM: u16 = 0x0004;
 pub const PACK_FLAG_HAS_DICT: u16 = 0x0008;
 /// Pack TOC body uses Zstd compression with delta-encoded `ChunkLoc` offsets.
 pub const PACK_FLAG_TOC_ZSTD: u16 = 0x0010;
+/// Pack contains a `PB02` trigram posting index section.
+pub const PACK_FLAG_HAS_POSTING: u16 = 0x0020;
 /// Mask of all recognized `.stpk` pack flags in v1.
 pub const KNOWN_PACK_FLAGS: u16 = PACK_FLAG_ENCRYPTED
     | PACK_FLAG_TOC_LZ4
     | PACK_FLAG_HAS_TRIGRAM
     | PACK_FLAG_HAS_DICT
-    | PACK_FLAG_TOC_ZSTD;
+    | PACK_FLAG_TOC_ZSTD
+    | PACK_FLAG_HAS_POSTING;
 
 /// Pack frame flag: frame compressed using trained dictionary.
 pub const PACK_FRAME_FLAG_USES_DICT: u8 = 0x01;
@@ -221,6 +228,14 @@ pub const MAX_PACK_FRAMES: usize = 4_194_304;
 pub const MAX_PACK_CHUNKS: usize = 16_777_216;
 /// Maximum pack references in a single `.statam` file.
 pub const MAX_PACK_REFS: usize = 65_535;
+/// Maximum total byte size of a `.stpk` `PB02` posting index section (`128 MiB`).
+pub const MAX_POSTING_INDEX_BYTES: usize = 128 * 1024 * 1024;
+/// Maximum uncompressed body length of a single `PB02` posting bucket (`16 MiB`).
+pub const MAX_POSTING_BUCKET_RAW_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum number of `PB02` posting buckets in a pack.
+pub const MAX_POSTING_BUCKETS: u16 = 1024;
+/// Maximum on-disk byte length of a single `PB02` bucket (`header(12) + raw(16 MiB) + crc(4)`).
+pub const MAX_POSTING_BUCKET_STORED_BYTES: usize = 12 + MAX_POSTING_BUCKET_RAW_BYTES + 4;
 
 /// Table kind stored in a `.statam` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -956,8 +971,8 @@ pub struct PackPostscript {
     pub enc_envelope_offset: u64,
     /// Byte length of AEAD encryption envelope (`0` if `!ENCRYPTED`).
     pub enc_envelope_len: u32,
-    /// Reserved (`0` in v1).
-    pub reserved: u32,
+    /// Byte length of `PB02` posting index section (`0` if absent).
+    pub posting_len: u32,
     /// CRC-32C over stored Pack TOC body.
     pub toc_crc32c: u32,
 }
@@ -983,7 +998,7 @@ impl PackPostscript {
         buf[80..84].copy_from_slice(&self.dict_len.to_le_bytes());
         buf[84..92].copy_from_slice(&self.enc_envelope_offset.to_le_bytes());
         buf[92..96].copy_from_slice(&self.enc_envelope_len.to_le_bytes());
-        buf[96..100].copy_from_slice(&self.reserved.to_le_bytes());
+        buf[96..100].copy_from_slice(&self.posting_len.to_le_bytes());
         buf[100..104].copy_from_slice(&self.toc_crc32c.to_le_bytes());
         let ps_crc = crc32c::crc32c(&buf[0..104]);
         buf[104..108].copy_from_slice(&ps_crc.to_le_bytes());
@@ -1109,14 +1124,9 @@ impl PackPostscript {
         let dict_len = read_u32_le(buf, 80);
         let enc_envelope_offset = read_u64_le(buf, 84);
         let enc_envelope_len = read_u32_le(buf, 92);
-        let reserved = read_u32_le(buf, 96);
+        let posting_len = read_u32_le(buf, 96);
         let toc_crc32c = read_u32_le(buf, 100);
 
-        if reserved != 0 {
-            return Err(StatamError::Corrupt {
-                reason: "non-zero reserved bytes in pack postscript",
-            });
-        }
         if enc_envelope_offset != 0 || enc_envelope_len != 0 {
             return Err(StatamError::Corrupt {
                 reason: "non-zero encryption envelope on unencrypted pack postscript",
@@ -1157,6 +1167,21 @@ impl PackPostscript {
                 reason: "pack edge_table_len exceeds MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN",
             });
         }
+        if (posting_len as usize) > MAX_POSTING_INDEX_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "pack posting_len exceeds MAX_POSTING_INDEX_BYTES",
+            });
+        }
+        if ((flags & PACK_FLAG_HAS_POSTING) != 0) != (posting_len > 0) {
+            return Err(StatamError::Corrupt {
+                reason: "pack HAS_POSTING flag mismatch with posting_len",
+            });
+        }
+        if posting_len > 0 && trigram_len == 0 {
+            return Err(StatamError::Corrupt {
+                reason: "non-zero posting_len with zero trigram_len",
+            });
+        }
 
         Ok(Self {
             toc_stored_len,
@@ -1176,7 +1201,7 @@ impl PackPostscript {
             dict_len,
             enc_envelope_offset,
             enc_envelope_len,
-            reserved,
+            posting_len,
             toc_crc32c,
         })
     }
@@ -3650,7 +3675,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c: 0x1234_5678,
         };
         let pps_bytes = pps.encode();
@@ -3987,7 +4012,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c: 0,
         };
         assert!(matches!(
@@ -4123,7 +4148,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c: 0,
         };
         assert!(matches!(
@@ -4722,7 +4747,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c: 0,
         };
         for mutated in [
@@ -5318,5 +5343,85 @@ mod tests {
             assert!(z_scratch.capacity() < cap_512k);
             assert!(z_scratch.capacity() <= 32 * 1024 + 256 * 1024);
         }
+    }
+
+    #[test]
+    fn pack_postscript_posting_len_roundtrip_and_flag_mismatch() {
+        let valid = PackPostscript {
+            toc_stored_len: PACK_POSTSCRIPT_LEN as u32,
+            toc_raw_len: 0,
+            format_version: FORMAT_VERSION,
+            flags: PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING,
+            required_features: 0,
+            pack_id: [0xAB; 16],
+            frame_count: 0,
+            chunk_count: 0,
+            hash_table_off: 0,
+            trigram_off: 512,
+            trigram_len: 256,
+            edge_table_len: 0,
+            edge_table_off: 0,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            posting_len: 384,
+            toc_crc32c: 0,
+        };
+        assert_eq!(PackPostscript::decode(&valid.encode()).unwrap(), valid);
+
+        // posting_len > MAX_POSTING_INDEX_BYTES must fail with BoundsExceeded before flag pairing.
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    flags: 0,
+                    posting_len: (MAX_POSTING_INDEX_BYTES + 1) as u32,
+                    ..valid
+                }
+                .encode()
+            ),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        // HAS_POSTING with posting_len == 0 -> Corrupt.
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    flags: PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING,
+                    posting_len: 0,
+                    ..valid
+                }
+                .encode()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        // Non-zero posting_len without HAS_POSTING -> Corrupt.
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    flags: PACK_FLAG_HAS_TRIGRAM,
+                    posting_len: 384,
+                    ..valid
+                }
+                .encode()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        // Non-zero posting_len with zero trigram_len -> Corrupt.
+        assert!(matches!(
+            PackPostscript::decode(
+                &PackPostscript {
+                    flags: PACK_FLAG_HAS_POSTING,
+                    trigram_off: 0,
+                    trigram_len: 0,
+                    posting_len: 384,
+                    ..valid
+                }
+                .encode()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
     }
 }

@@ -9,7 +9,7 @@ use crate::StatamError;
 /// Minimum allowed byte length for a [`TrigramBloom`] bitset.
 pub const MIN_TRIGRAM_BLOOM_BYTES: usize = 256;
 /// Maximum allowed byte length for a [`TrigramBloom`] bitset.
-pub const MAX_TRIGRAM_BLOOM_BYTES: usize = 16_384;
+pub const MAX_TRIGRAM_BLOOM_BYTES: usize = 32_768;
 
 /// Appends ASCII-lowercased `src` onto `dst` without clearing `dst`.
 ///
@@ -105,15 +105,27 @@ pub(crate) fn ascii_lowercase_fold_ks_into(src: &[u8], dst: &mut Vec<u8>) {
     }
 }
 
-/// Computes a deterministic 32-bit hash for a 3-byte trigram.
+/// Packs 3 trigram bytes into a canonical 24-bit little-endian key (`0..16_777_216`).
 #[inline]
-pub fn trigram_hash(b0: u8, b1: u8, b2: u8) -> u32 {
-    let mut x = u32::from(b0) | (u32::from(b1) << 8) | (u32::from(b2) << 16);
+pub const fn trigram_key_u24(b0: u8, b1: u8, b2: u8) -> u32 {
+    (b0 as u32) | ((b1 as u32) << 8) | ((b2 as u32) << 16)
+}
+
+/// Deterministic 32-bit avalanche hash (1-to-1 bijection) over a 24-bit trigram key.
+#[inline]
+pub const fn trigram_hash_key(key: u32) -> u32 {
+    let mut x = key;
     x ^= x >> 16;
     x = x.wrapping_mul(0x85eb_ca6b);
     x ^= x >> 13;
     x = x.wrapping_mul(0xc2b2_ae35);
     x ^ (x >> 16)
+}
+
+/// Computes a deterministic 32-bit hash for a 3-byte trigram.
+#[inline]
+pub fn trigram_hash(b0: u8, b1: u8, b2: u8) -> u32 {
+    trigram_hash_key(trigram_key_u24(b0, b1, b2))
 }
 
 /// Extracts ASCII-lowercased trigram hashes from `bytes`, appending to `out`.
@@ -136,7 +148,7 @@ pub fn extract_trigram_hashes(bytes: &[u8], ascii_only: bool, out: &mut Vec<u32>
     }
 }
 
-/// Adaptive power-of-two byte-sized trigram bloom filter (`256..=16_384` bytes).
+/// Adaptive power-of-two byte-sized trigram bloom filter (`256..=32_768` bytes).
 #[derive(Clone, PartialEq, Eq)]
 pub struct TrigramBloom {
     bits: Vec<u8>,
@@ -151,7 +163,7 @@ impl fmt::Debug for TrigramBloom {
 }
 
 impl TrigramBloom {
-    /// Creates an empty `TrigramBloom` clamped and rounded to a power of two in `256..=16_384` bytes.
+    /// Creates an empty `TrigramBloom` clamped and rounded to a power of two in `256..=32_768` bytes.
     pub fn new(byte_len: usize) -> Self {
         let clamped = byte_len
             .clamp(MIN_TRIGRAM_BLOOM_BYTES, MAX_TRIGRAM_BLOOM_BYTES)
@@ -162,7 +174,7 @@ impl TrigramBloom {
         }
     }
 
-    /// Wraps serialized filter bytes after validating power-of-two size in `256..=16_384`.
+    /// Wraps serialized filter bytes after validating power-of-two size in `256..=32_768`.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, StatamError> {
         let len = bytes.len();
         if !(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&len)
@@ -199,7 +211,7 @@ impl TrigramBloom {
         {
             if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("avx2") {
                 // SAFETY: `is_x86_feature_detected!("avx2")` verified above and
-                // `self.bits.len()` is a non-zero power of two in `256..=16_384`.
+                // `self.bits.len()` is a non-zero power of two in `256..=32_768`.
                 unsafe {
                     self.insert_bytes_avx2(bytes);
                 }
@@ -273,7 +285,7 @@ impl TrigramBloom {
             let idx1 = ((word >> 32) as usize) & byte_mask;
             let mask1 = (word >> 48) as u8;
             // SAFETY: caller ensures `byte_mask == bits.len() - 1` and `bits.len()` is a power of two
-            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 16_384`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
+            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 32_768`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
             unsafe {
                 *ptr.add(idx0) |= mask0;
                 *ptr.add(idx1) |= mask1;
@@ -352,7 +364,7 @@ impl TrigramBloom {
                 let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
                 let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
 
-                // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 16_384`).
+                // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
                 unsafe {
                     set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
                     set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
@@ -393,7 +405,7 @@ impl TrigramBloom {
             let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
             let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
 
-            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 16_384`).
+            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
             unsafe {
                 set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
                 set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
@@ -439,7 +451,7 @@ impl TrigramBloom {
             let idx1 = ((word >> 32) as usize) & byte_mask;
             let mask1 = (word >> 48) as u8;
             // SAFETY: caller ensures `byte_mask == bits.len() - 1` and `bits.len()` is a power of two
-            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 16_384`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
+            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 32_768`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
             unsafe {
                 *ptr.add(idx0) |= mask0;
                 *ptr.add(idx1) |= mask1;
@@ -538,7 +550,7 @@ impl TrigramBloom {
             let v2_1 = vreinterpretq_u64_u32(vorrq_u32(idx2_1, vshlq_n_u32::<16>(mask2_1)));
             let v2_2 = vreinterpretq_u64_u32(vorrq_u32(idx2_2, vshlq_n_u32::<16>(mask2_2)));
 
-            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 16_384`).
+            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
             unsafe {
                 set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v1_0));
                 set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v1_0));
@@ -778,10 +790,28 @@ mod tests {
             Err(StatamError::Corrupt { .. })
         ));
         assert!(matches!(
-            TrigramBloom::from_bytes(vec![0u8; 32_768]),
+            TrigramBloom::from_bytes(vec![0u8; 65_536]),
             Err(StatamError::Corrupt { .. })
         ));
+        assert!(TrigramBloom::from_bytes(vec![0u8; 32_768]).is_ok());
         assert!(TrigramBloom::from_bytes(vec![0u8; 16_384]).is_ok());
+    }
+
+    #[test]
+    fn trigram_bloom_32kib_roundtrip() {
+        let mut bloom = TrigramBloom::new(32_768);
+        assert_eq!(bloom.as_bytes().len(), 32_768);
+        let sample = b"{\"role\":\"user\",\"content\":\"32 KiB pack trigram bloom roundtrip\"}";
+        bloom.insert_bytes(sample);
+        let round = TrigramBloom::from_bytes(bloom.as_bytes().to_vec()).unwrap();
+        assert_eq!(round, bloom);
+        let mut hashes = Vec::new();
+        extract_trigram_hashes(b"32 kib pack trigram", true, &mut hashes);
+        assert!(round.may_contain_hashes(&hashes));
+        assert!(matches!(
+            TrigramBloom::from_bytes(vec![0u8; 65_536]),
+            Err(StatamError::Corrupt { .. })
+        ));
     }
 
     #[test]
@@ -849,7 +879,7 @@ mod tests {
         #[test]
         fn proptest_trigram_bloom_simd_scalar_parity(
             bytes in prop::collection::vec(any::<u8>(), 0..=512),
-            cap_shift in 0usize..=6,
+            cap_shift in 0usize..=7,
         ) {
             let cap = 256usize << cap_shift;
             let mut simd = TrigramBloom::new(cap);
