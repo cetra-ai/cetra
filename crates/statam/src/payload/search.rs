@@ -387,8 +387,9 @@ fn is_caseless_unicode_scalar(c: char) -> bool {
 ///
 /// When `allow_s` is `true` (used for `UnicodeIlike` prefilter anchors, where
 /// `unicode_lowercase_context_free_into` does not fold `'ſ'` -> `'s'`), ASCII `'s'`/`'S'` is kept;
-/// when `allow_s` is `false` (used for `.stpk` trigram bloom pruning, which folds `ſ` -> `s`),
-/// `'s'`/`'S'` is excluded via [`is_safe_ilike_ascii_byte`].
+/// when `allow_s` is `false` (used for `.stpk` trigram bloom pruning, whose blooms index both raw
+/// and `ſ` -> `s` folded chunks, so `ſ` (2 B) in raw haystacks can expand/split differently across
+/// boundaries relative to ASCII `'s'`, matching [`is_safe_ilike_ascii_byte`]), `'s'`/`'S'` is excluded.
 fn build_safe_ilike_byte_mask(full: &[u8], allow_s: bool) -> Vec<bool> {
     let ascii_ok = |b: u8| {
         if allow_s {
@@ -2943,7 +2944,9 @@ fn scan_long_needle_unified_wave(
                         if retained_owned.remaining_bytes() == 0 {
                             break;
                         }
-                        let loc = &toc_chunks[cid as usize];
+                        let loc = toc_chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+                            reason: "chunk_id out of bounds in unified long-needle wave",
+                        })?;
                         let start = loc.offset_in_frame as usize;
                         let end = start.checked_add(loc.raw_len as usize).ok_or(
                             StatamError::Corrupt {
@@ -3364,6 +3367,145 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
 }
 
 #[inline]
+fn byte_expand_cost(b: u8, case_insensitive: bool) -> usize {
+    if !case_insensitive {
+        1
+    } else if matches!(b, b'k' | b'K') {
+        3
+    } else if matches!(b, b's' | b'S') {
+        2
+    } else {
+        1
+    }
+}
+
+fn split_short_needle_windows<'a>(needle: &'a [u8], case_insensitive: bool) -> Vec<&'a [u8]> {
+    const MAX_WINDOWS: usize = 15;
+    if !case_insensitive || needle.is_ascii() {
+        let mut out: Vec<&'a [u8]> = Vec::new();
+        let mut start = 0usize;
+        let mut last_covered_end = 0usize;
+        while start < needle.len() && out.len() < MAX_WINDOWS {
+            let mut end = start;
+            let mut cost = 0usize;
+            while end < needle.len() && end - start < MAX_EDGE_NEEDLE_LEN {
+                let c = byte_expand_cost(needle[end], case_insensitive);
+                if cost + c > MAX_EDGE_NEEDLE_LEN {
+                    break;
+                }
+                cost += c;
+                end += 1;
+            }
+            if end - start >= 5 {
+                out.push(&needle[start..end]);
+                last_covered_end = end;
+            }
+            if end == start {
+                start += 1;
+            } else {
+                start = end;
+            }
+        }
+        if last_covered_end < needle.len() {
+            let mut tail_start = needle.len();
+            let mut cost = 0usize;
+            while tail_start > 0 && needle.len() - tail_start < MAX_EDGE_NEEDLE_LEN {
+                let c = byte_expand_cost(needle[tail_start - 1], case_insensitive);
+                if cost + c > MAX_EDGE_NEEDLE_LEN {
+                    break;
+                }
+                cost += c;
+                tail_start -= 1;
+            }
+            let tail = &needle[tail_start..];
+            if tail.len() >= 5 && out.last().copied() != Some(tail) {
+                out.push(tail);
+            }
+        }
+        return out;
+    }
+
+    let Ok(s) = std::str::from_utf8(needle) else {
+        return Vec::new();
+    };
+    let mut spans: Vec<(usize, usize, usize, bool)> = Vec::new();
+    let mut tmp = String::new();
+    for (start, ch) in s.char_indices() {
+        let end = start + ch.len_utf8();
+        unicode_lowercase_context_free_into(&s[start..end], &mut tmp);
+        let expand_cost = max_unicode_haystack_match_bytes(tmp.as_bytes()).max(end - start);
+        spans.push((start, end, expand_cost, ch == '\u{0307}'));
+    }
+
+    let mut out: Vec<&'a [u8]> = Vec::new();
+    let mut start_idx = 0usize;
+    let mut last_covered_end = 0usize;
+    while start_idx < spans.len() && out.len() < MAX_WINDOWS {
+        let mut end_idx = start_idx;
+        let mut raw_len = 0usize;
+        let mut expand_cost = 0usize;
+        while end_idx < spans.len() {
+            let (c_start, c_end, c_cost, _) = spans[end_idx];
+            let ch_len = c_end - c_start;
+            if raw_len + ch_len > MAX_EDGE_NEEDLE_LEN || expand_cost + c_cost > MAX_EDGE_NEEDLE_LEN
+            {
+                break;
+            }
+            raw_len += ch_len;
+            expand_cost += c_cost;
+            end_idx += 1;
+        }
+        if end_idx == start_idx {
+            start_idx += 1;
+            continue;
+        }
+        if end_idx < spans.len() && spans[end_idx].3 && end_idx > start_idx + 1 {
+            end_idx -= 1;
+        }
+        let w_start = spans[start_idx].0;
+        let w_end = spans[end_idx - 1].1;
+        if w_end - w_start >= 5 {
+            out.push(&needle[w_start..w_end]);
+            last_covered_end = w_end;
+        }
+        start_idx = end_idx;
+    }
+
+    if last_covered_end < needle.len() {
+        let mut tail_start_idx = spans.len();
+        let mut raw_len = 0usize;
+        let mut expand_cost = 0usize;
+        while tail_start_idx > 0 {
+            let (c_start, c_end, c_cost, _) = spans[tail_start_idx - 1];
+            let ch_len = c_end - c_start;
+            if raw_len + ch_len > MAX_EDGE_NEEDLE_LEN || expand_cost + c_cost > MAX_EDGE_NEEDLE_LEN
+            {
+                break;
+            }
+            raw_len += ch_len;
+            expand_cost += c_cost;
+            tail_start_idx -= 1;
+        }
+        if tail_start_idx < spans.len()
+            && spans[tail_start_idx].3
+            && tail_start_idx > 0
+            && tail_start_idx + 1 < spans.len()
+            && needle.len() - spans[tail_start_idx + 1].0 >= 5
+        {
+            tail_start_idx += 1;
+        }
+        if tail_start_idx < spans.len() {
+            let tail = &needle[spans[tail_start_idx].0..];
+            if tail.len() >= 5 && out.last().copied() != Some(tail) {
+                out.push(tail);
+            }
+        }
+    }
+
+    out
+}
+
+#[inline]
 fn postscript_can_short_circuit_needle(
     ps: &PackPostscript,
     needle: &[u8],
@@ -3372,16 +3514,20 @@ fn postscript_can_short_circuit_needle(
     if ps.trigram_len == 0 {
         return false;
     }
-    if ps.edge_table_len > 0
-        && (needle.len() < 5
-            || max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN)
-    {
-        return false;
+    if ps.edge_table_len > 0 {
+        if needle.len() < 5 {
+            return false;
+        }
+        if max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN {
+            return split_short_needle_windows(needle, case_insensitive)
+                .into_iter()
+                .any(|w| !extract_needle_trigram_hashes(w, case_insensitive).is_empty());
+        }
     }
     true
 }
 
-fn trigram_section_short_circuits_all(
+fn trigram_section_short_circuits_all_short(
     ps: &PackPostscript,
     ts: &TrigramSectionData,
     needle: &[u8],
@@ -3403,6 +3549,23 @@ fn trigram_section_short_circuits_all(
         .iter()
         .any(|opt| opt.as_ref().is_none_or(|b| b.may_contain_hashes(&hashes)));
     !any_group_may
+}
+
+fn trigram_section_short_circuits_all(
+    ps: &PackPostscript,
+    ts: &TrigramSectionData,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if ps.edge_table_len == 0
+        || max_haystack_match_bytes(needle, case_insensitive) <= MAX_EDGE_NEEDLE_LEN
+    {
+        return trigram_section_short_circuits_all_short(ps, ts, needle, case_insensitive);
+    }
+
+    split_short_needle_windows(needle, case_insensitive)
+        .into_iter()
+        .any(|w| trigram_section_short_circuits_all_short(ps, ts, w, case_insensitive))
 }
 
 pub(crate) fn pack_short_circuits_all(
@@ -6320,7 +6483,7 @@ mod tests {
             crate::payload::decode_payload_refs_flat(&encoded, rows.len(), 64 * 1024).unwrap();
         let mask = Bitmap::new_ones(rows.len());
 
-        // Absent 28-trigram CJK needle must short-circuit with 0 frame reads.
+        // Absent 31-trigram CJK needle must short-circuit with 0 frame reads.
         let before = s3.counters();
         let bm_absent_flat = search_flat_masked_for_test(
             &pack,
@@ -6775,12 +6938,259 @@ mod tests {
             }
         }
 
-        // 3. Multi-pack PayloadRefRow is kept conservatively in `search_pack_rows`.
+        // 3. Single-chunk-only rows subcase so `!any_multi_needed && !surviving_single_cids.is_empty()`
+        // in `scan_long_needle_unified_wave` is directly exercised.
+        let single_only_rows = vec![
+            rows[0].clone(),
+            rows[1].clone(),
+            rows[2].clone(),
+            rows[3].clone(),
+            rows[12].clone(),
+            rows[13].clone(),
+        ];
+        let mut single_encoded = Vec::new();
+        crate::payload::encode_payload_refs(&single_only_rows, &mut single_encoded).unwrap();
+        let single_flat = crate::payload::decode_payload_refs_flat(
+            &single_encoded,
+            single_only_rows.len(),
+            64 * 1024,
+        )
+        .unwrap();
+        let single_mask = Bitmap::new_ones(single_only_rows.len());
+        for &ci in &[false, true] {
+            for needle in [ascii_75.as_slice(), cjk_90.as_bytes()] {
+                let expected: Vec<usize> = single_only_rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, row)| naive_row_matches(row, needle, ci).then_some(idx))
+                    .collect();
+                if needle == ascii_75.as_slice() || ci {
+                    assert!(!expected.is_empty());
+                }
+
+                let bm_rows = search_pack_rows_impl(
+                    &pack,
+                    &single_only_rows,
+                    None,
+                    0,
+                    needle,
+                    ci,
+                    2,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let bm_flat = search_flat_masked_for_test(
+                    &pack,
+                    &single_flat,
+                    &single_mask,
+                    0,
+                    needle,
+                    ci,
+                    2,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    bm_rows.iter_ones().collect::<Vec<_>>(),
+                    expected,
+                    "single-only search_pack_rows mismatch (len={}, ci={ci})",
+                    needle.len()
+                );
+                assert_eq!(
+                    bm_flat.iter_ones().collect::<Vec<_>>(),
+                    expected,
+                    "single-only search_flat mismatch (len={}, ci={ci})",
+                    needle.len()
+                );
+            }
+        }
+
+        // 4. Multi-pack PayloadRefRow is kept conservatively in `search_pack_rows`.
         let multi_pack_rows = vec![
             PayloadRefRow::Chunks(vec![(0, cid_s_ascii), (1, 0)]),
             PayloadRefRow::Chunks(vec![(0, cid_m2_a_l), (1, 0), (0, cid_m2_a_r)]),
         ];
         let bm_mp = search_pack_rows(&pack, &multi_pack_rows, 0, ascii_75, false).unwrap();
         assert_eq!(bm_mp.iter_ones().collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn long_needle_windowed_pack_short_circuits_absent_and_preserves_boundary_hits() {
+        let absent_84 =
+            b"NullPointerException: cannot dereference widget_factory_v7 at line 48291 in shard_09";
+        assert_eq!(absent_84.len(), 84);
+
+        let absent_cjk_90 = "ABSENT_不存在的测试查询词_全新的长文本内容_没有任何匹配_NO_MATCH_90";
+        assert_eq!(absent_cjk_90.len(), 90);
+
+        let prefix_present_suffix_absent =
+            b"alpha_bravo_charlie_delta_echo_foxtrot_golf_hotel_india_juliet__MISSING_SUFFIX_26_BYTES!!!";
+        assert_eq!(prefix_present_suffix_absent.len(), 90);
+
+        let filler_left = b"xzjq".repeat(80); // 320 B >= MIN_CHUNK
+        let filler_right = b"vqbw".repeat(80); // 320 B >= MIN_CHUNK
+
+        // 1, 2, 3: Pack with first 64 B of `prefix_present_suffix_absent` present, but absent 84 B ASCII,
+        // absent 90 B CJK+mixed Unicode, and absent 26 B suffix.
+        let mut builder_absent = ChunkPackBuilder::new(
+            [0xF1u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut prefix_chunk = filler_left.clone();
+        prefix_chunk.extend_from_slice(&prefix_present_suffix_absent[..64]);
+        prefix_chunk.extend_from_slice(&filler_right);
+        let _ = builder_absent.intern_chunk(&prefix_chunk).unwrap();
+        let _ = builder_absent.intern_chunk(&filler_left).unwrap();
+        let mut pack_absent_bytes = Vec::new();
+        builder_absent.finish(&mut pack_absent_bytes).unwrap();
+        let pack_absent =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_absent_bytes))).unwrap();
+        assert!(pack_absent.postscript().trigram_len > 0);
+        assert!(pack_absent.postscript().edge_table_len > 0);
+
+        // 1. Absent 84 B ASCII error message (both LIKE and ILIKE, plus cached TOC variant).
+        for &ci in &[false, true] {
+            assert!(
+                pack_short_circuits_all(&pack_absent, absent_84, ci).unwrap(),
+                "84 B absent ASCII must short-circuit (ci={ci})"
+            );
+            assert_eq!(
+                pack_toc_short_circuits_all_if_cached(pack_absent.toc(), absent_84, ci),
+                Some(true),
+                "cached TOC must short-circuit 84 B absent ASCII (ci={ci})"
+            );
+        }
+
+        // 2. Absent 90 B CJK + mixed Unicode ILIKE needle.
+        assert!(
+            pack_short_circuits_all(&pack_absent, absent_cjk_90.as_bytes(), true).unwrap(),
+            "90 B absent CJK+mixed Unicode must short-circuit under ILIKE"
+        );
+        assert_eq!(
+            pack_toc_short_circuits_all_if_cached(
+                pack_absent.toc(),
+                absent_cjk_90.as_bytes(),
+                true
+            ),
+            Some(true)
+        );
+
+        // 3. Prefix-present (first 64 B) / suffix-absent (last 26 B) 90 B needle short-circuits via window 2.
+        for &ci in &[false, true] {
+            assert!(
+                pack_short_circuits_all(&pack_absent, prefix_present_suffix_absent, ci).unwrap(),
+                "prefix-present/suffix-absent 90 B needle must short-circuit (ci={ci})"
+            );
+        }
+
+        // 4. Pack containing ONLY a 2-chunk (>= 256 B each) boundary hit for an 84 B ASCII needle
+        // and a 90 B CJK needle (no single-chunk hit).
+        let cjk_90 = "MIXED_人工智能_自然语言处理_深度学习_大模型推理_TRACE_OBSERVABILITY_90!";
+        assert_eq!(cjk_90.len(), 90);
+        let mut builder_2c = ChunkPackBuilder::new(
+            [0xF2u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut a2_left = filler_left.clone();
+        a2_left.extend_from_slice(&absent_84[..42]);
+        let mut a2_right = absent_84[42..].to_vec();
+        a2_right.extend_from_slice(&filler_right);
+        assert!(a2_left.len() >= 256 && a2_right.len() >= 256);
+        let cid_a2_l = builder_2c.intern_chunk(&a2_left).unwrap();
+        let cid_a2_r = builder_2c.intern_chunk(&a2_right).unwrap();
+
+        let cjk_bytes = cjk_90.as_bytes();
+        let mut c2_left = filler_left.clone();
+        c2_left.extend_from_slice(&cjk_bytes[..44]); // mid-codepoint split
+        let mut c2_right = cjk_bytes[44..].to_vec();
+        c2_right.extend_from_slice(&filler_right);
+        assert!(c2_left.len() >= 256 && c2_right.len() >= 256);
+        let cid_c2_l = builder_2c.intern_chunk(&c2_left).unwrap();
+        let cid_c2_r = builder_2c.intern_chunk(&c2_right).unwrap();
+
+        let mut pack_2c_bytes = Vec::new();
+        builder_2c.finish(&mut pack_2c_bytes).unwrap();
+        let pack_2c = ChunkPackReader::open(Arc::new(SliceReader::new(pack_2c_bytes))).unwrap();
+        assert!(pack_2c.postscript().edge_table_len > 0);
+
+        let rows_2c = vec![
+            PayloadRefRow::Chunks(vec![(0, cid_a2_l), (0, cid_a2_r)]),
+            PayloadRefRow::Chunks(vec![(0, cid_c2_l), (0, cid_c2_r)]),
+        ];
+        for &ci in &[false, true] {
+            assert!(
+                !pack_short_circuits_all(&pack_2c, absent_84, ci).unwrap(),
+                "2-chunk 84 B ASCII boundary hit must not short-circuit (ci={ci})"
+            );
+            let bm_a = search_pack_rows(&pack_2c, &rows_2c, 0, absent_84, ci).unwrap();
+            assert_eq!(bm_a.iter_ones().collect::<Vec<_>>(), vec![0]);
+
+            assert!(
+                !pack_short_circuits_all(&pack_2c, cjk_bytes, ci).unwrap(),
+                "2-chunk 90 B CJK boundary hit must not short-circuit (ci={ci})"
+            );
+            let bm_c = search_pack_rows(&pack_2c, &rows_2c, 0, cjk_bytes, ci).unwrap();
+            assert_eq!(bm_c.iter_ones().collect::<Vec<_>>(), vec![1]);
+        }
+
+        // 5. Pack containing ONLY a 3-chunk (>= 256 B each, middle chunk >= 256 B) boundary hit
+        // for a 300 B needle.
+        let needle_300: Vec<u8> = (0..300).map(|i| b'A' + ((i * 7 + 3) % 26) as u8).collect();
+        assert_eq!(needle_300.len(), 300);
+
+        let mut builder_3c = ChunkPackBuilder::new(
+            [0xF3u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut n3_0 = filler_left.clone();
+        n3_0.extend_from_slice(&needle_300[..20]);
+        let n3_1 = needle_300[20..280].to_vec(); // 260 B >= 256 B
+        let mut n3_2 = needle_300[280..].to_vec();
+        n3_2.extend_from_slice(&filler_right);
+        assert!(n3_0.len() >= 256 && n3_1.len() >= 256 && n3_2.len() >= 256);
+
+        let cid_n3_0 = builder_3c.intern_chunk(&n3_0).unwrap();
+        let cid_n3_1 = builder_3c.intern_chunk(&n3_1).unwrap();
+        let cid_n3_2 = builder_3c.intern_chunk(&n3_2).unwrap();
+        let mut pack_3c_bytes = Vec::new();
+        builder_3c.finish(&mut pack_3c_bytes).unwrap();
+        let pack_3c = ChunkPackReader::open(Arc::new(SliceReader::new(pack_3c_bytes))).unwrap();
+        assert!(pack_3c.postscript().edge_table_len > 0);
+
+        let rows_3c = vec![PayloadRefRow::Chunks(vec![
+            (0, cid_n3_0),
+            (0, cid_n3_1),
+            (0, cid_n3_2),
+        ])];
+        for &ci in &[false, true] {
+            assert!(
+                !pack_short_circuits_all(&pack_3c, &needle_300, ci).unwrap(),
+                "3-chunk 300 B boundary hit must not short-circuit (ci={ci})"
+            );
+            let bm_3 = search_pack_rows(&pack_3c, &rows_3c, 0, &needle_300, ci).unwrap();
+            assert_eq!(bm_3.iter_ones().collect::<Vec<_>>(), vec![0]);
+        }
+
+        // 6. Invalid UTF-8 > 64 B needle under `case_insensitive = true`:
+        // `split_short_needle_windows` returns empty and `pack_short_circuits_all` returns `false`.
+        let mut invalid_utf8_long = vec![0xFF; 10];
+        invalid_utf8_long.extend_from_slice(absent_84);
+        assert!(invalid_utf8_long.len() > MAX_EDGE_NEEDLE_LEN);
+        assert!(split_short_needle_windows(&invalid_utf8_long, true).is_empty());
+        assert!(!pack_short_circuits_all(&pack_absent, &invalid_utf8_long, true).unwrap());
     }
 }
