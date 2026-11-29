@@ -42,7 +42,6 @@ export function ProviderSection({
   sso,
   locked,
   samlLocked,
-  upgradeUrl,
 }: {
   org: string;
   sso: Schema<"OrgSso">;
@@ -50,7 +49,6 @@ export function ProviderSection({
   locked: boolean;
   /** `org_sso` or `saml` is missing: the SAML form is locked. */
   samlLocked: boolean;
-  upgradeUrl: string | undefined;
 }) {
   const provider = sso.provider;
   const [protocol, setProtocol] = useState<Schema<"SsoProtocol">>(provider?.protocol ?? "oidc");
@@ -82,7 +80,7 @@ export function ProviderSection({
       ) : null}
       {protocol === "saml" ? (
         <>
-          {samlLocked && !locked ? <LockedFeature feature="saml" upgradeUrl={upgradeUrl} /> : null}
+          {samlLocked && !locked ? <LockedFeature feature="saml" org={org} /> : null}
           <SamlProviderForm org={org} sso={sso} locked={samlLocked} />
           <SamlSpCard sp={sso.saml_sp} />
         </>

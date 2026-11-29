@@ -219,7 +219,7 @@ it("explains a seat limit on a role change and offers an upgrade", async () => {
   expect(await within(form).findByText("Your plan allows 1 seat.")).toBeInTheDocument();
   expect(await within(form).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(screen.queryByText("You can't give that role.")).toBeNull();
 });
@@ -519,7 +519,7 @@ it("explains a seat limit on invite and offers an upgrade", async () => {
   expect(await within(dialog).findByText("Your plan allows 1 seat.")).toBeInTheDocument();
   expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(within(dialog).queryByText("You can't invite with that role.")).toBeNull();
 });
@@ -688,6 +688,6 @@ it("names the Free plan and its seat limit on invite", async () => {
   expect(await within(dialog).findByText("Free includes 1 seat.")).toBeInTheDocument();
   expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });

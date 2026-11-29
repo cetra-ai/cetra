@@ -33,7 +33,7 @@ export function OrgSsoSettings({ org }: { org: string }) {
   const statusLocked = locked || (sso.provider?.protocol === "saml" && entitlements.locked("saml"));
   return (
     <div className="flex flex-col gap-6">
-      {locked ? <LockedFeature feature="org_sso" upgradeUrl={entitlements.upgradeUrl} /> : null}
+      {locked ? <LockedFeature feature="org_sso" org={org} /> : null}
       {/* Keyed on the provider's creation and protocol, so a new, removed or switched provider starts a fresh form. */}
       <ProviderSection
         key={`${sso.provider?.created_at ?? "no-provider"}-${sso.provider?.protocol ?? ""}`}
@@ -41,7 +41,6 @@ export function OrgSsoSettings({ org }: { org: string }) {
         sso={sso}
         locked={locked}
         samlLocked={samlLocked}
-        upgradeUrl={entitlements.upgradeUrl}
       />
       {sso.provider?.protocol === "saml" && sso.provider.saml ? (
         <SamlMetadataCard saml={sso.provider.saml} />

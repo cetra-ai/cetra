@@ -42,7 +42,7 @@ export function ProvisioningSettings({ org }: { org: string }) {
     const lapsed = scim !== undefined && (scim.enabled || scim.tokens.length > 0);
     return (
       <div className="flex flex-col gap-6">
-        <LockedFeature feature="scim" upgradeUrl={entitlements.upgradeUrl} />
+        <LockedFeature feature="scim" org={org} />
         {scim !== undefined && lapsed ? <LapsedControls org={org} scim={scim} /> : null}
       </div>
     );

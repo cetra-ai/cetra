@@ -17,7 +17,7 @@ type Entitlements = Schema<"OrgEntitlements">;
  * the notice level changes, except at `reached` on a hard-capped plan.
  */
 export function UsageBanner({ org }: { org: string }) {
-  const { query, upgradeUrl } = useOrgEntitlements(org);
+  const { query } = useOrgEntitlements(org);
   // Read once per mount; the layout keys the banner by org, so another org re-reads its value.
   const [dismissed, setDismissed] = useState(() => readDismissed(org));
   const entitlements = query.data;
@@ -38,7 +38,7 @@ export function UsageBanner({ org }: { org: string }) {
       className="flex flex-wrap items-center gap-2 border-b bg-muted px-4 py-2 text-body"
     >
       <span>{usageMessage(entitlements)}</span>
-      <UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />
+      <UpgradeButton org={org} label={upgradeLabel(plan)} />
       {dismissible ? (
         <Button
           variant="ghost"

@@ -75,7 +75,7 @@ it("warns on Free at 85% and says new spans are dropped", async () => {
   );
   expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(screen.getByRole("button", { name: "Dismiss" })).toBeInTheDocument();
 });

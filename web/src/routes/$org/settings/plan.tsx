@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Check, Lock, TriangleAlert } from "lucide-react";
+import { Check, ExternalLink, Lock, TriangleAlert } from "lucide-react";
 import type { BarShapeProps } from "recharts";
 import { Bar, BarChart, CartesianGrid, Legend, XAxis, YAxis } from "recharts";
 import { orgUsageQuery } from "@/api/queries-settings";
@@ -8,11 +8,11 @@ import type { Schema } from "@/api/types";
 import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
 import { type Feature, featureOffer } from "@/components/plan/feature-label";
 import { upgradeLabel } from "@/components/plan/plan-kind";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
 import { day, numbers, UsageMeter } from "@/components/plan/usage-meter";
 import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
 import { SettingsCard } from "@/components/settings/settings-card";
 import { SettingsPage } from "@/components/settings/settings-page";
+import { Button } from "@/components/ui/button";
 import {
   type ChartConfig,
   ChartContainer,
@@ -75,6 +75,25 @@ function auditRetention(days: number | undefined): string {
 
 function capitalise(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+/**
+ * The outbound upgrade link of this page (D-P-32): the fallback view and the plan's card
+ * action, which go to the instance's `entitlements.upgrade_url` in a new tab. The rest of the
+ * UI leads here instead (D-P-77). Renders nothing when the instance sets no URL.
+ */
+function OutboundUpgradeButton({ url, label }: { url: string | undefined; label: string }) {
+  if (url === undefined) {
+    return null;
+  }
+  return (
+    <Button asChild size="sm" variant="outline">
+      <a href={url} target="_blank" rel="noopener noreferrer">
+        {label}
+        <ExternalLink aria-hidden="true" />
+      </a>
+    </Button>
+  );
 }
 
 function OrgPlanPage() {
@@ -141,7 +160,7 @@ function PlanDetails({
       <SettingsCard
         title={name}
         description={plan.source === "defaults" ? "Instance defaults apply." : undefined}
-        actions={<UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />}
+        actions={<OutboundUpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />}
       >
         {status === "grace" && expires_at !== undefined && grace_ends_at !== undefined ? (
           <p role="alert" className="flex items-center gap-2 text-body text-status-warn">

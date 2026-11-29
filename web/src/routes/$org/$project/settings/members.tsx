@@ -156,7 +156,6 @@ function ProjectMembersPage() {
             selfId={me.user.id}
             canEdit={canEdit}
             locked={locked}
-            upgradeUrl={entitlements.upgradeUrl}
             onClose={() => {
               go((prev) => ({ ...prev, open: undefined }));
             }}

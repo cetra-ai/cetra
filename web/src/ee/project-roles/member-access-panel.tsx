@@ -26,7 +26,6 @@ export function MemberAccessPanel({
   selfId,
   canEdit,
   locked,
-  upgradeUrl,
   onClose,
 }: {
   org: string;
@@ -37,7 +36,6 @@ export function MemberAccessPanel({
   selfId: string;
   canEdit: boolean;
   locked: boolean;
-  upgradeUrl: string | undefined;
   onClose: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -169,7 +167,7 @@ export function MemberAccessPanel({
           Owners and admins always have admin access to every project.
         </p>
       )}
-      {locked && canEdit ? <LockedFeature feature="project_roles" upgradeUrl={upgradeUrl} /> : null}
+      {locked && canEdit ? <LockedFeature feature="project_roles" org={org} /> : null}
       <UnsavedChangesGuard dirty={dirty && !pending} />
     </SettingsPanel>
   );

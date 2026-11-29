@@ -18,7 +18,7 @@ function OrgAuditLogPage() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const me = $api.useQuery("get", "/api/auth/me");
-  const { query, locked, upgradeUrl } = useOrgEntitlements(org);
+  const { query, locked } = useOrgEntitlements(org);
   const role = me.data?.orgs.find((candidate) => candidate.slug === org)?.role;
 
   if (query.error) {
@@ -40,7 +40,7 @@ function OrgAuditLogPage() {
         <Skeleton className="h-64 w-full" />
       ) : null}
       {atLeast(role, "admin") && locked("audit_log") ? (
-        <LockedFeature feature="audit_log" upgradeUrl={upgradeUrl} />
+        <LockedFeature feature="audit_log" org={org} />
       ) : null}
       {atLeast(role, "admin") && query.data !== undefined && !locked("audit_log") ? (
         <AuditLogView

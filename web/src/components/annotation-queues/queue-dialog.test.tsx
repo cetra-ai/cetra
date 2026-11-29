@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
@@ -40,14 +41,15 @@ function serveEntitlements() {
   );
 }
 
-function renderDialog(queue?: Queue) {
+/** Renders the dialog under a root route, so its Plan links resolve; resolves once the router has loaded. */
+async function renderDialog(queue?: Queue) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
   const onCreated = vi.fn();
   const onOpenChange = vi.fn();
-  render(
-    <QueryClientProvider client={queryClient}>
+  const root = createRootRoute({
+    component: () => (
       <ProjectProvider
         value={{
           org: "acme",
@@ -58,8 +60,18 @@ function renderDialog(queue?: Queue) {
       >
         <QueueDialog open onOpenChange={onOpenChange} queue={queue} onCreated={onCreated} />
       </ProjectProvider>
+    ),
+  });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
     </QueryClientProvider>,
   );
+  await router.load();
   return { onCreated, onOpenChange };
 }
 
@@ -68,7 +80,7 @@ it("creates a queue with its definitions in order and its instructions", async (
   serveAnnotationDefinitions();
   serveEntitlements();
   const bodies = captureWrites("post", QUEUES, () => HttpResponse.json(QUEUE, { status: 201 }));
-  const { onCreated } = renderDialog();
+  const { onCreated } = await renderDialog();
 
   await user.type(await screen.findByLabelText("Name"), "Relevance review");
   await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
@@ -94,7 +106,7 @@ it("shows a taken name on the name field", async () => {
   captureWrites("post", QUEUES, () =>
     problemResponse(409, "conflict", { detail: QUEUE_NAME_TAKEN, title: "Conflict" }),
   );
-  renderDialog();
+  await renderDialog();
 
   await user.type(await screen.findByLabelText("Name"), "Relevance review");
   await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
@@ -112,7 +124,7 @@ it("shows the plan limit with the upgrade link", async () => {
       detail: "The free plan allows one annotation queue.",
     }),
   );
-  renderDialog();
+  await renderDialog();
 
   await user.type(await screen.findByLabelText("Name"), "Relevance review");
   await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
@@ -123,7 +135,7 @@ it("shows the plan limit with the upgrade link", async () => {
   );
   expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -132,7 +144,7 @@ it("sends only the changed fields with the version", async () => {
   serveAnnotationDefinitions();
   serveEntitlements();
   const bodies = captureWrites("patch", QUEUE_PATH, () => HttpResponse.json(QUEUE));
-  renderDialog(QUEUE);
+  await renderDialog(QUEUE);
 
   const name = await screen.findByLabelText("Name");
   await user.clear(name);
@@ -151,7 +163,7 @@ it("tells the user when someone else changed the queue", async () => {
       detail: "the annotation queue changed; current version is 3",
     }),
   );
-  renderDialog(QUEUE);
+  await renderDialog(QUEUE);
 
   const name = await screen.findByLabelText("Name");
   await user.clear(name);
@@ -180,7 +192,7 @@ it("names the Free plan and its limit", async () => {
       detail: "The free plan allows one annotation queue.",
     }),
   );
-  renderDialog();
+  await renderDialog();
 
   await user.type(await screen.findByLabelText("Name"), "Relevance review");
   await user.click(await screen.findByRole("checkbox", { name: "helpfulness" }));
@@ -189,6 +201,6 @@ it("names the Free plan and its limit", async () => {
   expect(await screen.findByText("Free includes 1 annotation queue.")).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
