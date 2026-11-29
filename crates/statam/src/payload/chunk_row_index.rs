@@ -149,6 +149,16 @@ impl ChunkRowIndexHeader {
         }
 
         let payloads_len = expected_section_len - payloads_rel_off;
+        if (entry_count == 0) != (payloads_len == 0) {
+            return Err(StatamError::Corrupt {
+                reason: "cr01 entry_count and payloads_len emptiness mismatch",
+            });
+        }
+        if total_rows == 0 && entry_count > 0 {
+            return Err(StatamError::Corrupt {
+                reason: "cr01 non-zero entry_count with zero total_rows",
+            });
+        }
         let mut bucket_offsets = Vec::with_capacity(nb_usize + 1);
         let mut prev = 0u32;
         for i in 0..=nb_usize {
@@ -680,6 +690,46 @@ mod tests {
         non_mono_off[crc_off..crc_off + 4].copy_from_slice(&new_crc.to_le_bytes());
         assert!(matches!(
             ChunkRowIndexHeader::parse(&non_mono_off, non_mono_off.len()),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        // Header consistency checks: (entry_count == 0) != (payloads_len == 0) and
+        // total_rows == 0 && entry_count > 0.
+        let mut zero_entries_nonempty_payload = sec.clone();
+        zero_entries_nonempty_payload[12..16].copy_from_slice(&0u32.to_le_bytes());
+        let crc_zero_entries = crc32c::crc32c(&zero_entries_nonempty_payload[..crc_off]);
+        zero_entries_nonempty_payload[crc_off..crc_off + 4]
+            .copy_from_slice(&crc_zero_entries.to_le_bytes());
+        assert!(matches!(
+            ChunkRowIndexHeader::parse(
+                &zero_entries_nonempty_payload,
+                zero_entries_nonempty_payload.len()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        let mut nonzero_entries_empty_payload = empty;
+        let empty_crc_off = CR01_HEADER_LEN + (16 + 1) * 4;
+        nonzero_entries_empty_payload[8..12].copy_from_slice(&10u32.to_le_bytes());
+        nonzero_entries_empty_payload[12..16].copy_from_slice(&1u32.to_le_bytes());
+        let crc_nonzero_empty = crc32c::crc32c(&nonzero_entries_empty_payload[..empty_crc_off]);
+        nonzero_entries_empty_payload[empty_crc_off..empty_crc_off + 4]
+            .copy_from_slice(&crc_nonzero_empty.to_le_bytes());
+        assert!(matches!(
+            ChunkRowIndexHeader::parse(
+                &nonzero_entries_empty_payload,
+                nonzero_entries_empty_payload.len()
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        let mut zero_rows_nonzero_entries = sec.clone();
+        zero_rows_nonzero_entries[8..12].copy_from_slice(&0u32.to_le_bytes());
+        let crc_zero_rows = crc32c::crc32c(&zero_rows_nonzero_entries[..crc_off]);
+        zero_rows_nonzero_entries[crc_off..crc_off + 4]
+            .copy_from_slice(&crc_zero_rows.to_le_bytes());
+        assert!(matches!(
+            ChunkRowIndexHeader::parse(&zero_rows_nonzero_entries, zero_rows_nonzero_entries.len()),
             Err(StatamError::Corrupt { .. })
         ));
 

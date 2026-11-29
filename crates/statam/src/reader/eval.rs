@@ -442,6 +442,61 @@ impl StatamReader {
                     InlineFastPathMeta::default()
                 };
 
+                let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
+                    Vec::new();
+                for &cidx in &group.col_indices {
+                    let col_inline_ok =
+                        fast_meta.col_inline_ok.get(&cidx).copied().unwrap_or(false);
+                    if !col_inline_ok {
+                        continue;
+                    }
+                    let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
+                    for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
+                        if remaining[pos].all_zeros() || decoded_p1.contains_key(&cidx) {
+                            continue;
+                        }
+                        let blk = &rg_blocks[*mb_idx];
+                        if blk.encoding == Encoding::ConstNull {
+                            // Disjunct produces 0 hits for this MB (do NOT zero other OR branches).
+                            continue;
+                        }
+                        let mb_row_count =
+                            self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
+                        inline_tasks.push((
+                            pos,
+                            cidx,
+                            *mb_idx,
+                            mb_row_count,
+                            *blk,
+                            remaining[pos].clone(),
+                        ));
+                    }
+                }
+
+                if !inline_tasks.is_empty() {
+                    let inline_results = self.eval_inline_fast_path_blocks(
+                        rg_idx,
+                        group.needle,
+                        group.case_insensitive,
+                        &fast_meta.pack_chunk_counts,
+                        &fast_meta.pack_has_edges,
+                        read_block,
+                        threads,
+                        inline_tasks,
+                        cancel,
+                    )?;
+                    for (pos, bm) in inline_results {
+                        let hits = bm.and(&remaining[pos])?;
+                        if !hits.all_zeros() {
+                            clause_matched[pos] = clause_matched[pos].or(&hits)?;
+                            remaining[pos] = remaining[pos].and(&hits.not())?;
+                        }
+                    }
+                    if remaining.iter().all(Bitmap::all_zeros) {
+                        break;
+                    }
+                }
+
                 // Hoist the `.stpk` CR01 plan ONCE per `group` across all grouped columns.
                 let mut cr01_pack_and_plan: Option<(Arc<ChunkPackReader>, Cr01PackPlan)> = None;
                 if l0_local.is_none()
@@ -465,33 +520,51 @@ impl StatamReader {
                         }
                     });
                     if any_cr01_col {
-                        let pack = self.resolve_pack(self.meta.schema_meta.pack_ids[0])?;
-                        if let Some(cr01_plan) = prepare_cr01_pack_plan(
-                            &pack,
-                            group.needle,
-                            group.case_insensitive,
-                            threads,
-                            cancel,
-                        )? {
+                        let pack_opt = match self.resolve_pack(self.meta.schema_meta.pack_ids[0]) {
+                            Ok(pack) => Some(pack),
+                            Err(StatamError::MissingPack { .. }) => None,
+                            Err(e) => return Err(e),
+                        };
+                        if let Some(pack) = pack_opt
+                            && let Some(cr01_plan) = prepare_cr01_pack_plan(
+                                &pack,
+                                group.needle,
+                                group.case_insensitive,
+                                threads,
+                                cancel,
+                            )?
+                        {
                             cr01_pack_and_plan = Some((pack, cr01_plan));
                         }
                     }
                 }
 
-                let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
-                    Vec::new();
                 let mut batch_pairs: Vec<(usize, usize)> = Vec::new();
                 let mut missing: Vec<(usize, usize, usize, BlockEntry)> = Vec::new();
 
                 for &cidx in &group.col_indices {
                     let col_inline_ok =
                         fast_meta.col_inline_ok.get(&cidx).copied().unwrap_or(false);
+                    let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
+                    if col_inline_ok {
+                        for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
+                            if !remaining[pos].all_zeros()
+                                && decoded_p1.contains_key(&cidx)
+                                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                            {
+                                batch_pairs.push((pos, cidx));
+                            }
+                        }
+                        continue;
+                    }
                     if let Some((ref pack, ref cr01_plan)) = cr01_pack_and_plan
-                        && !col_inline_ok
                         && self.meta.has_chunk_row_index(cidx)
                     {
-                        for (pos, (_, _, decoded_p1)) in active.iter().enumerate() {
-                            if !remaining[pos].all_zeros() && decoded_p1.contains_key(&cidx) {
+                        for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
+                            if !remaining[pos].all_zeros()
+                                && decoded_p1.contains_key(&cidx)
+                                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                            {
                                 batch_pairs.push((pos, cidx));
                             }
                         }
@@ -511,7 +584,6 @@ impl StatamReader {
                         )?;
                         continue;
                     }
-                    let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
                     for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
                         if remaining[pos].all_zeros() {
                             continue;
@@ -523,42 +595,10 @@ impl StatamReader {
                         }
                         let mb_row_count =
                             self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
-                        if !decoded_p1.contains_key(&cidx) && col_inline_ok {
-                            inline_tasks.push((
-                                pos,
-                                cidx,
-                                *mb_idx,
-                                mb_row_count,
-                                *blk,
-                                remaining[pos].clone(),
-                            ));
-                        } else {
-                            if !decoded_p1.contains_key(&cidx) {
-                                missing.push((pos, cidx, mb_row_count, *blk));
-                            }
-                            batch_pairs.push((pos, cidx));
+                        if !decoded_p1.contains_key(&cidx) {
+                            missing.push((pos, cidx, mb_row_count, *blk));
                         }
-                    }
-                }
-
-                if !inline_tasks.is_empty() {
-                    let inline_results = self.eval_inline_fast_path_blocks(
-                        rg_idx,
-                        group.needle,
-                        group.case_insensitive,
-                        &fast_meta.pack_chunk_counts,
-                        &fast_meta.pack_has_edges,
-                        read_block,
-                        threads,
-                        inline_tasks,
-                        cancel,
-                    )?;
-                    for (pos, bm) in inline_results {
-                        let hits = bm.and(&remaining[pos])?;
-                        if !hits.all_zeros() {
-                            clause_matched[pos] = clause_matched[pos].or(&hits)?;
-                            remaining[pos] = remaining[pos].and(&hits.not())?;
-                        }
+                        batch_pairs.push((pos, cidx));
                     }
                 }
 
@@ -5367,5 +5407,355 @@ mod tests {
             .unwrap(),
         );
         assert_eq!(got_unidx, vec![1]);
+    }
+
+    #[test]
+    fn cr01_multi_rg_and_ilike_fallback_and_missing_pack_isolation() {
+        use std::io::Cursor;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
+
+        use crate::StatamError;
+        use crate::codec::{ZonePred, ZoneValue};
+        use crate::format::Encoding;
+
+        let schema = Arc::new(
+            Schema::try_new(vec![
+                Field::new("id", DataType::I64, false),
+                Field::new("input", DataType::Utf8, true),
+            ])
+            .unwrap(),
+        );
+
+        // 1. Multi-RG streaming multi-batch write (`row_group_size = 64`, `mini_block_size = 16`,
+        //    210 rows written across 3 streaming batches -> 4 RGs with `rg_first_row` = 0, 64, 128, 192).
+        let n = 210usize;
+        let pad = "multi_rg_filler_without_hits_".repeat(14); // > INLINE_PAYLOAD_THRESHOLD
+        let mut inputs: Vec<Option<String>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let s = match i {
+                // RG 0 (0..64): CR01 hit + short <6B hit, CR01 hit only, short hit only
+                7 => Some(format!("{pad} CR01_ALPHA_MATCH qzx {pad}")),
+                20 => Some(format!("{pad} CR01_ALPHA_MATCH {pad}")),
+                35 => Some(format!("{pad} QZX {pad}")),
+                // RG 1 (rg_first_row = 64): CR01 hit + short hit, CR01 hit only
+                70 => Some(format!("{pad} cr01_alpha_match QzX {pad}")),
+                95 => Some(format!("{pad} cr01_alpha_match {pad}")),
+                // RG 2 (rg_first_row = 128): inline CR01+short hit and external CR01 hit
+                133 => Some("inline cr01_alpha_match qzx".to_owned()),
+                160 => Some(format!("{pad} CR01_ALPHA_MATCH {pad}")),
+                // RG 3 (rg_first_row = 192): CR01 hit + short hit
+                200 => Some(format!("{pad} Cr01_AlPhA_MaTcH qZx {pad}")),
+                _ => {
+                    if i % 30 == 0 {
+                        None
+                    } else {
+                        Some(format!("row_{i:04}_{pad}"))
+                    }
+                }
+            };
+            inputs.push(s);
+        }
+
+        let pack_id = [0xC3u8; 16];
+        let mut pb =
+            crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
+        let mut opts = crate::writer::WriteOptions::for_table(
+            crate::format::TableKind::Spans,
+            crate::WriteProfile::L1Compact,
+        );
+        opts.row_group_size = 64;
+        opts.mini_block_size = 16;
+        opts.pack_id = Some(pack_id);
+
+        let mut statam_bytes = Vec::new();
+        let mut w = crate::writer::StatamWriter::new(
+            Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        for &(start, end) in &[(0usize, 50usize), (50, 140), (140, n)] {
+            let sub_ids: Vec<i64> = (start as i64..end as i64).collect();
+            let sub_inputs = &inputs[start..end];
+            let batch = Batch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    Column::Flat(FlatColumn::try_new(FlatData::I64(sub_ids), None).unwrap()),
+                    opt_utf8_col(sub_inputs),
+                ],
+                end - start,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+        }
+        w.finish().unwrap();
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let mut resolver = crate::reader::InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+        let resolver = Arc::new(resolver);
+
+        let multi_rg_reader = Arc::new(
+            crate::reader::StatamReader::open(
+                Arc::new(crate::io::SliceReader::new(statam_bytes.clone())),
+                Some(Arc::clone(&resolver) as Arc<dyn crate::reader::PackResolver>),
+            )
+            .unwrap(),
+        );
+        assert_eq!(multi_rg_reader.meta().rg_dir.len(), 4);
+        assert_eq!(multi_rg_reader.meta().rg_dir[0].first_row, 0);
+        assert!(multi_rg_reader.meta().rg_dir[1].first_row > 0);
+        assert!(
+            multi_rg_reader.meta().rg_dir[2].first_row > multi_rg_reader.meta().rg_dir[1].first_row
+        );
+        assert!(
+            multi_rg_reader.meta().rg_dir[3].first_row > multi_rg_reader.meta().rg_dir[2].first_row
+        );
+        assert!(multi_rg_reader.meta().has_chunk_row_index(1));
+
+        let check_multi_rg = |reader: &Arc<crate::reader::StatamReader>, tag: &str| {
+            // Single CR01 ILIKE across all 4 RGs.
+            let exp_alpha = vec![7i64, 20, 70, 95, 133, 160, 200];
+            let req_alpha = crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![crate::reader::SubstringQuery::ilike(
+                    "input",
+                    "cr01_alpha_match",
+                )]],
+                read_threads: 2,
+                ..crate::reader::ScanRequest::default()
+            };
+            assert_eq!(
+                collect_i64_ids(&reader.scan(&req_alpha).unwrap()),
+                exp_alpha,
+                "{tag} CR01 scan parity"
+            );
+            let mut it = Arc::clone(reader).scan_iter(req_alpha.clone()).unwrap();
+            let mut it_batches = Vec::new();
+            while let Some(b) = it.next_batch(None, None).unwrap() {
+                it_batches.push(b);
+            }
+            assert_eq!(
+                collect_i64_ids(&it_batches),
+                exp_alpha,
+                "{tag} CR01 scan_iter parity"
+            );
+            assert_eq!(
+                collect_i64_ids(
+                    &reader
+                        .scan(&crate::reader::ScanRequest {
+                            projection: Some(vec![0, 1]),
+                            ..req_alpha
+                        })
+                        .unwrap()
+                ),
+                exp_alpha,
+                "{tag} CR01 projected parity"
+            );
+
+            // AND of two ILIKE clauses on the same deferred column:
+            // clause 1 uses CR01 (`>= 6 B`), clause 2 falls back (`< 6 B`).
+            let exp_and = vec![7i64, 70, 133, 200];
+            for (clauses, label) in [
+                (
+                    vec![
+                        vec![crate::reader::SubstringQuery::ilike(
+                            "input",
+                            "cr01_alpha_match",
+                        )],
+                        vec![crate::reader::SubstringQuery::ilike("input", "qzx")],
+                    ],
+                    "CR01 then <6B fallback",
+                ),
+                (
+                    vec![
+                        vec![crate::reader::SubstringQuery::ilike("input", "qzx")],
+                        vec![crate::reader::SubstringQuery::ilike(
+                            "input",
+                            "cr01_alpha_match",
+                        )],
+                    ],
+                    "<6B fallback then CR01",
+                ),
+            ] {
+                let req_and = crate::reader::ScanRequest {
+                    projection: Some(vec![0]),
+                    substrings: clauses,
+                    read_threads: 2,
+                    ..crate::reader::ScanRequest::default()
+                };
+                assert_eq!(
+                    collect_i64_ids(&reader.scan(&req_and).unwrap()),
+                    exp_and,
+                    "{tag} {label} scan parity"
+                );
+                let mut it = Arc::clone(reader).scan_iter(req_and.clone()).unwrap();
+                let mut it_batches = Vec::new();
+                while let Some(b) = it.next_batch(None, None).unwrap() {
+                    it_batches.push(b);
+                }
+                assert_eq!(
+                    collect_i64_ids(&it_batches),
+                    exp_and,
+                    "{tag} {label} scan_iter parity"
+                );
+                assert_eq!(
+                    collect_i64_ids(
+                        &reader
+                            .scan(&crate::reader::ScanRequest {
+                                projection: Some(vec![0, 1]),
+                                ..req_and
+                            })
+                            .unwrap()
+                    ),
+                    exp_and,
+                    "{tag} {label} projected parity"
+                );
+            }
+        };
+
+        check_multi_rg(&multi_rg_reader, "streaming");
+
+        // Repack preserving packs must keep multiple RGs (`rg_first_row > 0`) and CR01 parity.
+        let mut repacked_bytes = Vec::new();
+        crate::repack_l1_statam_preserving_packs(
+            Arc::new(crate::io::SliceReader::new(statam_bytes)),
+            Cursor::new(&mut repacked_bytes),
+            2,
+        )
+        .unwrap();
+        let repacked_reader = Arc::new(
+            crate::reader::StatamReader::open(
+                Arc::new(crate::io::SliceReader::new(repacked_bytes)),
+                Some(Arc::clone(&resolver) as Arc<dyn crate::reader::PackResolver>),
+            )
+            .unwrap(),
+        );
+        assert_eq!(repacked_reader.meta().rg_dir.len(), 4);
+        assert!(repacked_reader.meta().rg_dir[1].first_row > 0);
+        assert!(repacked_reader.meta().has_chunk_row_index(1));
+        check_multi_rg(&repacked_reader, "repacked");
+
+        // 2. MissingPack isolation: RG 0 has external chunks (CR01 present), RG 1 has ONLY inline
+        //    strings (non-ConstNull PayloadRefs blocks). Querying RG 1 with a MissingPack resolver
+        //    must fall through cleanly to FlatPayloadRefs and succeed without error.
+        struct AlwaysMissingResolver {
+            calls: Arc<AtomicUsize>,
+        }
+        impl crate::reader::PackResolver for AlwaysMissingResolver {
+            fn resolve(
+                &self,
+                pack_id: [u8; 16],
+            ) -> Result<Arc<crate::payload::pack::ChunkPackReader>, StatamError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                Err(StatamError::MissingPack { pack_id })
+            }
+        }
+
+        let mp_pack_id = [0xC4u8; 16];
+        let mut mp_pb =
+            crate::payload::pack::ChunkPackBuilder::new(mp_pack_id, make_opt_test_pack_opts());
+        let mut mp_opts = crate::writer::WriteOptions::for_table(
+            crate::format::TableKind::Spans,
+            crate::WriteProfile::L1Compact,
+        );
+        mp_opts.row_group_size = 8;
+        mp_opts.mini_block_size = 4;
+        mp_opts.pack_id = Some(mp_pack_id);
+        let mp_n = 16usize;
+        let mp_inputs: Vec<Option<String>> = (0..mp_n)
+            .map(|r| {
+                if r < 8 {
+                    Some(format!("{} rg0_external_chunk_{r}", "x".repeat(350)))
+                } else if r == 11 {
+                    Some("inline_rg1_cr01_isolation_hit".to_owned())
+                } else {
+                    Some(format!("inline_rg1_other_{r}"))
+                }
+            })
+            .collect();
+        let mp_batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..mp_n as i64).collect()), None).unwrap(),
+                ),
+                opt_utf8_col(&mp_inputs),
+            ],
+            mp_n,
+        )
+        .unwrap();
+        let mut mp_statam = Vec::new();
+        let mut mp_w = crate::writer::StatamWriter::new(
+            Cursor::new(&mut mp_statam),
+            Arc::clone(&schema),
+            mp_opts,
+            Some(&mut mp_pb),
+        )
+        .unwrap();
+        mp_w.write_batch(&mp_batch).unwrap();
+        mp_w.finish().unwrap();
+
+        let mp_calls = Arc::new(AtomicUsize::new(0));
+        let mp_reader = Arc::new(
+            crate::reader::StatamReader::open(
+                Arc::new(crate::io::SliceReader::new(mp_statam)),
+                Some(Arc::new(AlwaysMissingResolver {
+                    calls: Arc::clone(&mp_calls),
+                })),
+            )
+            .unwrap(),
+        );
+        assert_eq!(mp_reader.meta().rg_dir.len(), 2);
+        assert!(mp_reader.meta().has_chunk_row_index(1));
+        for blk in mp_reader.meta().rg_blocks(1, 1) {
+            assert_eq!(blk.encoding, Encoding::PayloadRefs);
+        }
+
+        let req_rg1 = crate::reader::ScanRequest {
+            projection: Some(vec![0]),
+            predicates: vec![crate::reader::Predicate::new(
+                "id",
+                ZonePred::Ge(ZoneValue::I64(8)),
+            )],
+            substrings: vec![vec![crate::reader::SubstringQuery::ilike(
+                "input",
+                "INLINE_RG1_CR01_ISOLATION_HIT",
+            )]],
+            read_threads: 2,
+            ..crate::reader::ScanRequest::default()
+        };
+        assert_eq!(
+            collect_i64_ids(&mp_reader.scan(&req_rg1).unwrap()),
+            vec![11]
+        );
+        let mut mp_iter = Arc::clone(&mp_reader).scan_iter(req_rg1).unwrap();
+        let mut mp_iter_batches = Vec::new();
+        while let Some(b) = mp_iter.next_batch(None, None).unwrap() {
+            mp_iter_batches.push(b);
+        }
+        assert_eq!(collect_i64_ids(&mp_iter_batches), vec![11]);
+
+        // Querying RG 0 (which actually references external chunks) must still fail with MissingPack.
+        let err = mp_reader
+            .scan(&crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                predicates: vec![crate::reader::Predicate::new(
+                    "id",
+                    ZonePred::Lt(ZoneValue::I64(8)),
+                )],
+                substrings: vec![vec![crate::reader::SubstringQuery::ilike(
+                    "input",
+                    "rg0_external_chunk",
+                )]],
+                ..crate::reader::ScanRequest::default()
+            })
+            .unwrap_err();
+        assert!(matches!(err, StatamError::MissingPack { pack_id: pid } if pid == mp_pack_id));
     }
 }

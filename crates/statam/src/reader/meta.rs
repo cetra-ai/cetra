@@ -116,13 +116,18 @@ impl ChunkRowIndexCache {
         touched_bids.sort_unstable();
         touched_bids.dedup();
 
+        let mut bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = vec![None; nb];
         let missing_bids: Vec<usize> = {
             let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
-            touched_bids
-                .iter()
-                .copied()
-                .filter(|&bid| guard[bid].is_none())
-                .collect()
+            let mut missing = Vec::new();
+            for &bid in &touched_bids {
+                if let Some(ref bucket) = guard[bid] {
+                    bucket_refs[bid] = Some(Arc::clone(bucket));
+                } else {
+                    missing.push(bid);
+                }
+            }
+            missing
         };
 
         if !missing_bids.is_empty() {
@@ -184,20 +189,10 @@ impl ChunkRowIndexCache {
             }
             let mut guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
             for (bid, bucket) in decoded {
-                if guard[bid].is_none() {
-                    guard[bid] = Some(bucket);
-                }
+                let cached = guard[bid].get_or_insert(bucket);
+                bucket_refs[bid] = Some(Arc::clone(cached));
             }
         }
-
-        let bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = {
-            let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
-            let mut v = vec![None; nb];
-            for &bid in &touched_bids {
-                v[bid] = guard[bid].clone();
-            }
-            v
-        };
 
         let mut out = Vec::new();
         for &cid in &unique_cids {
@@ -914,7 +909,7 @@ impl StatamFileMeta {
             });
         }
 
-        let cache =
+        let (header, inline_section) =
             if let Some(inline) = self.inline_lazy.get(&idx) {
                 if inline.len() != section_len {
                     return Err(StatamError::Corrupt {
@@ -927,7 +922,7 @@ impl StatamFileMeta {
                     });
                 }
                 let header = ChunkRowIndexHeader::parse(inline, section_len)?;
-                ChunkRowIndexCache::new(entry.offset, header, Some(inline.clone()))
+                (header, Some(inline.clone()))
             } else {
                 let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
                 let hdr_end = entry.offset.checked_add(fetch_len as u64).ok_or(
@@ -952,8 +947,14 @@ impl StatamFileMeta {
                 } else {
                     None
                 };
-                ChunkRowIndexCache::new(entry.offset, header, inline_section)
+                (header, inline_section)
             };
+        if u64::from(header.total_rows) != self.postscript.row_count {
+            return Err(StatamError::Corrupt {
+                reason: "cr01 header total_rows does not match postscript row_count",
+            });
+        }
+        let cache = ChunkRowIndexCache::new(entry.offset, header, inline_section);
 
         let mut guard = self
             .chunk_row_indexes
@@ -1419,4 +1420,89 @@ fn decode_narrow_trigram_section(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
+
+    use crate::StatamError;
+    use crate::format::LazyIndexKind;
+    use crate::io::SliceReader;
+    use crate::payload::chunk_row_index::ChunkRowIndexBuilder;
+
+    #[test]
+    fn cr01_header_total_rows_mismatch_is_rejected() {
+        let schema = Arc::new(
+            Schema::try_new(vec![
+                Field::new("id", DataType::I64, false),
+                Field::new("input", DataType::Utf8, true),
+            ])
+            .unwrap(),
+        );
+        let n = 4usize;
+        let pad = "x".repeat(350);
+        let inputs: Vec<String> = (0..n).map(|i| format!("{pad}_{i}")).collect();
+        let refs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices(refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0xE1u8; 16];
+        let mut pb = crate::payload::pack::ChunkPackBuilder::new(
+            pack_id,
+            crate::payload::pack::PackWriteOptions::default(),
+        );
+        let mut opts = crate::writer::WriteOptions::for_table(
+            crate::format::TableKind::Spans,
+            crate::WriteProfile::L1Compact,
+        );
+        opts.pack_id = Some(pack_id);
+        let mut statam_bytes = Vec::new();
+        let mut w = crate::writer::StatamWriter::new(
+            Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        let sr = SliceReader::new(statam_bytes);
+        let mut meta = super::StatamFileMeta::read_from(&sr, None).unwrap();
+        let idx = meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id == 1)
+            .unwrap();
+
+        // Build a valid CR01 section whose `total_rows` disagrees with `postscript.row_count` (4).
+        let mismatched_cr01 = ChunkRowIndexBuilder::build(vec![(0, 0, 0)], 999, 16, 1).unwrap();
+        let new_crc = crc32c::crc32c(&mismatched_cr01);
+        meta.lazy_dir[idx].len = mismatched_cr01.len() as u32;
+        meta.lazy_dir[idx].crc32c = new_crc;
+        meta.inline_lazy
+            .insert(idx, bytes::Bytes::from(mismatched_cr01));
+
+        let err = meta.chunk_row_index(1, &sr).unwrap_err();
+        assert!(matches!(err, StatamError::Corrupt { .. }));
+    }
 }

@@ -6233,7 +6233,6 @@ pub(crate) fn prepare_cr01_pack_plan(
 
         let w_boundary_cids: Vec<u32> = if no_edges
             || pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), window, case_insensitive)
-            || boundary_pair_rejects_all(pack, ts, meta, window, case_insensitive)?
         {
             Vec::new()
         } else {
