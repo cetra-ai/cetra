@@ -26,6 +26,10 @@ const FRESH: Duration = Duration::from_secs(10 * 60);
 /// How long a failed fetch waits before the next attempt.
 const RETRY_AFTER: Duration = Duration::from_secs(60);
 
+/// How far a time may lead `now` and still count as fresh. A waiter reads its clock before the
+/// leader's fetch stamps `fetched_at`, so its `now` can trail `fetched_at` by a little.
+const CLOCK_SLACK: Duration = Duration::from_secs(1);
+
 /// The timeout of one fetch.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -189,7 +193,8 @@ struct Cache {
     list: Option<Arc<PlanList>>,
     /// Clock time of the last successful fetch, ns.
     fetched_at: Option<i64>,
-    /// Clock time of the last attempt, ns.
+    /// Clock time of the last failed attempt, ns. Set only after a fetch returns an error, so a
+    /// fetch cancelled mid-way leaves no mark and the next request retries at once.
     tried_at: Option<i64>,
 }
 
@@ -216,13 +221,15 @@ impl Offers {
         if within(cache.tried_at, now_ns, RETRY_AFTER) {
             return cache.list.clone();
         }
-        cache.tried_at = Some(now_ns);
         match fetch(source).await {
             Ok(list) => {
                 cache.list = Some(Arc::new(list));
                 cache.fetched_at = Some(now_ns);
             }
-            Err(error) => tracing::warn!(error = %error, "plan list: fetch failed"),
+            Err(error) => {
+                tracing::warn!(error = %error, "plan list: fetch failed");
+                cache.tried_at = Some(now_ns);
+            }
         }
         cache.list.clone()
     }
@@ -246,13 +253,18 @@ fn source_for(config: &ServerConfig) -> Option<Source> {
     Some(Source { client, base, url })
 }
 
-/// Whether `at` is within `window` before `now`. A time after `now` (the clock went back)
-/// is not within it.
+/// Whether `at` is within `window` before `now`. A time up to `CLOCK_SLACK` after `now` still
+/// counts (a waiter's `now` can trail the leader's `fetched_at`); a later one means the clock
+/// went back, and is not within it.
 fn within(at: Option<i64>, now_ns: i64, window: Duration) -> bool {
-    let (Some(at), Ok(window_ns)) = (at, i64::try_from(window.as_nanos())) else {
+    let (Some(at), Ok(window_ns), Ok(slack_ns)) = (
+        at,
+        i64::try_from(window.as_nanos()),
+        i64::try_from(CLOCK_SLACK.as_nanos()),
+    ) else {
         return false;
     };
-    matches!(now_ns.checked_sub(at), Some(age) if (0..window_ns).contains(&age))
+    matches!(now_ns.checked_sub(at), Some(age) if age > -slack_ns && age < window_ns)
 }
 
 async fn fetch(source: &Source) -> Result<PlanList, OffersError> {
@@ -593,6 +605,7 @@ pub(crate) const LIST_JSON: &str = r#"{
 pub(crate) mod stub {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -635,6 +648,11 @@ pub(crate) mod stub {
     }
 
     pub(crate) async fn serve(reply: Reply) -> Stub {
+        serve_slow(reply, Duration::ZERO, 0).await
+    }
+
+    /// Like [`serve`], but the first `slow` connections are answered only after `wait`.
+    pub(crate) async fn serve_slow(reply: Reply, wait: Duration, slow: usize) -> Stub {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let reply = Arc::new(Mutex::new(reply));
@@ -642,12 +660,16 @@ pub(crate) mod stub {
         let (held, counter) = (reply.clone(), hits.clone());
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
-                counter.fetch_add(1, Ordering::SeqCst);
+                let index = counter.fetch_add(1, Ordering::SeqCst);
                 let current = held
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                let delay = (index < slow).then_some(wait);
                 tokio::spawn(async move {
+                    if let Some(delay) = delay {
+                        tokio::time::sleep(delay).await;
+                    }
                     let mut seen = Vec::new();
                     let mut buf = [0u8; 4096];
                     while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -672,7 +694,7 @@ pub(crate) mod stub {
 
 #[cfg(test)]
 mod tests {
-    use super::stub::{Reply, serve};
+    use super::stub::{Reply, serve, serve_slow};
     use super::*;
     use crate::test_support::{capture_logs, default_config};
     use std::sync::atomic::Ordering;
@@ -874,6 +896,47 @@ mod tests {
         offers.get(NOW + 60 * MIN).await.unwrap();
         offers.get(NOW).await.unwrap();
         assert_eq!(stub.hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn concurrent_gets_fetch_once() {
+        let stub = serve_slow(
+            Reply::json(200, LIST_JSON),
+            Duration::from_millis(200),
+            usize::MAX,
+        )
+        .await;
+        let offers = Offers::new(&config(Some(&stub.base)));
+        let (a, b, c, d) = tokio::join!(
+            offers.get(NOW),
+            offers.get(NOW),
+            offers.get(NOW),
+            offers.get(NOW)
+        );
+        for list in [a, b, c, d] {
+            assert!(list.is_some());
+        }
+        assert_eq!(stub.hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_fetch_is_retried_at_once() {
+        // The first connection is never answered within the test; the later ones are.
+        let stub = serve_slow(Reply::json(200, LIST_JSON), Duration::from_secs(30), 1).await;
+        let offers = Offers::new(&config(Some(&stub.base)));
+        let first = tokio::time::timeout(Duration::from_millis(100), offers.get(NOW)).await;
+        assert!(first.is_err(), "the first fetch should still be waiting");
+        assert!(offers.get(NOW).await.is_some());
+        assert_eq!(stub.hits.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_slightly_before_the_fetch_is_fresh() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        let offers = Offers::new(&config(Some(&stub.base)));
+        offers.get(NOW).await.unwrap();
+        assert!(offers.get(NOW - SEC / 2).await.is_some());
+        assert_eq!(stub.hits.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

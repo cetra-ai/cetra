@@ -1010,6 +1010,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_return_of_exactly_180_characters_is_kept() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        // "/acme/settings/plan" is 19 bytes, so an origin of 161 bytes makes a 180-byte return.
+        let host = format!("{}.{}.{}", "a".repeat(60), "a".repeat(60), "a".repeat(31));
+        let public = format!("https://{host}");
+        let app = TestApp::with_config(move |c| {
+            c.entitlements.control_plane = true;
+            c.entitlements.upgrade_url = Some("http://localhost:8080/orgs/{org}/billing".into());
+            c.entitlements.control_plane_url = Some(stub.base.clone());
+            c.public_url = serde_json::from_value(json!(public)).unwrap();
+        })
+        .await;
+        let return_url = app.state.config.public_url.join("/acme/settings/plan");
+        assert_eq!(return_url.len(), 180);
+        let seeded = app.seed().await;
+        let (status, body) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 200);
+        let url = Url::parse(body["plans"][2]["checkout_url"].as_str().unwrap()).unwrap();
+        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            query,
+            vec![("plan".into(), "pro".into()), ("return".into(), return_url)]
+        );
+    }
+
+    #[tokio::test]
     async fn offers_route_gives_admins_no_links() {
         let stub = serve(Reply::json(200, LIST_JSON)).await;
         let app = app_with_offers(&stub.base).await;
