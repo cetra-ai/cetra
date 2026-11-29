@@ -7,7 +7,7 @@ use cetra_query::text::{self, TextKind};
 
 use crate::catalog::oracle_catalog;
 use crate::corpus::{Case, Kind, read_corpus};
-use crate::outcome::{filter_outcome, invalid_line, on_worker_stack, sql_outcome};
+use crate::outcome::{filter_outcome, invalid_line, on_replay_stack, sql_outcome};
 
 /// The outcome of one case, computed on a worker thread with the console's stack size.
 pub fn case_outcome(case: &Case) -> String {
@@ -15,10 +15,10 @@ pub fn case_outcome(case: &Case) -> String {
     match case.kind {
         Kind::Sql => {
             let params = case.params.clone();
-            on_worker_stack(move || sql_outcome(&oracle_catalog(), &text, &params))
+            on_replay_stack(move || sql_outcome(&oracle_catalog(), &text, &params))
         }
-        Kind::Filter => on_worker_stack(move || filter_outcome(&text)),
-        Kind::Shape => on_worker_stack(move || shape_outcome(&text)),
+        Kind::Filter => on_replay_stack(move || filter_outcome(&text)),
+        Kind::Shape => on_replay_stack(move || shape_outcome(&text)),
     }
 }
 

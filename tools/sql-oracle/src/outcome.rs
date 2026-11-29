@@ -87,6 +87,25 @@ pub fn on_worker_stack(f: impl FnOnce() -> String + Send + 'static) -> String {
     }
 }
 
+/// The stack of the thread that computes a case's outcome during a replay: today's pipeline
+/// needs more than a tokio worker's 2 MiB in a debug build for some valid statements (a chain
+/// of 24 `INTERSECT`s), and the record must hold their outcome, not a crash.
+pub const REPLAY_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+/// Runs `f` on a thread with a [`REPLAY_STACK_BYTES`] stack and returns its result, or
+/// `"PANIC\n"` when the thread panicked.
+#[allow(clippy::expect_used)] // harness setup, not input-dependent
+pub fn on_replay_stack(f: impl FnOnce() -> String + Send + 'static) -> String {
+    let handle = std::thread::Builder::new()
+        .stack_size(REPLAY_STACK_BYTES)
+        .spawn(f)
+        .expect("spawn the worker thread");
+    match handle.join() {
+        Ok(outcome) => outcome,
+        Err(_) => "PANIC\n".to_owned(),
+    }
+}
+
 /// `ERR invalid <line>:<column> "<message>"\n`, with `-` for a missing position.
 pub fn invalid_line(error: &InvalidQuery) -> String {
     let InvalidQuery { message, position } = error;
@@ -166,6 +185,22 @@ mod tests {
     #[test]
     fn a_panic_becomes_an_outcome() {
         assert_eq!(on_worker_stack(|| panic!("x")), "PANIC\n");
+    }
+
+    #[test]
+    fn a_long_intersect_chain_has_an_outcome() {
+        let mut text = "SELECT 1 AS a".to_owned();
+        for _ in 0..32 {
+            text.push_str(" INTERSECT SELECT 1");
+        }
+        let outcome = on_replay_stack(move || {
+            sql_outcome(
+                &crate::catalog::oracle_catalog(),
+                &text,
+                &serde_json::Map::new(),
+            )
+        });
+        assert!(outcome.starts_with("OK"), "{outcome}");
     }
 
     #[test]
