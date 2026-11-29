@@ -8666,6 +8666,50 @@ pub(crate) mod tests {
         got_frame_ranges.sort_by_key(|r| r.start);
         assert_eq!(got_frame_ranges, expected_frame_ranges);
 
+        // 1b. Preloaded TOC (`open_with_toc`, so `inline_dict_framed.is_none()`): exercises
+        //     `has_trailing_dict == true` -> `self.load_decoder_dict()?` on the local parallel
+        //     fast path under `read_threads = 4`.
+        let rec_toc = Arc::new(RecordingModeReader::new(pack_bytes.clone(), false, true));
+        let pack_toc = Arc::clone(&probe.toc);
+        let reader_toc =
+            ChunkPackReader::open_with_toc(Arc::clone(&rec_toc) as Arc<dyn RangeReader>, pack_toc)
+                .unwrap();
+        assert!(reader_toc.inline_dict_framed.is_none());
+        let expected_dict_range = reader_toc.validated_dict_range().unwrap().unwrap();
+        let mut expected_ranges_with_dict = expected_frame_ranges.clone();
+        expected_ranges_with_dict.push(expected_dict_range);
+        expected_ranges_with_dict.sort_by_key(|r| r.start);
+
+        let toc_chunks = reader_toc
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(toc_chunks, seq_chunks);
+        assert!(rec_toc.take_ranges_calls().is_empty());
+        let mut got_toc_chunk_ranges = rec_toc.take_range_calls();
+        got_toc_chunk_ranges.sort_by_key(|r| r.start);
+        assert_eq!(got_toc_chunk_ranges, expected_ranges_with_dict);
+
+        let toc_frames = reader_toc
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(toc_frames, seq_frames);
+        assert!(rec_toc.take_ranges_calls().is_empty());
+        let mut got_toc_frame_ranges = rec_toc.take_range_calls();
+        got_toc_frame_ranges.sort_by_key(|r| r.start);
+        assert_eq!(got_toc_frame_ranges, expected_frame_ranges);
+
         // 2. `SimulatedS3Reader::from_bytes` (`is_remote() == false`, `supports_parallel_local_reads() == false`):
         //    identical S3 waves/GETs/bytes under `read_threads = 4` and `read_threads = 1`.
         let open_sim_s3 = || {

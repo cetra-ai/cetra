@@ -585,7 +585,8 @@ fn select_packed_pair(lowered: &[u8], has_ks: bool) -> Option<PackedPairSpec> {
             // Pass 1: find `i1` minimizing `ASCII_BYTE_FREQ_RANK[lowered[i] as usize]`.
             let mut i1 = run_start;
             let mut rank1 = u16::from(ASCII_BYTE_FREQ_RANK[lowered[i1] as usize]);
-            for (idx, &b) in lowered.iter().enumerate().take(run_end).skip(run_start + 1) {
+            for (off, &b) in lowered[run_start + 1..run_end].iter().enumerate() {
+                let idx = run_start + 1 + off;
                 let r = u16::from(ASCII_BYTE_FREQ_RANK[b as usize]);
                 if r < rank1 {
                     rank1 = r;
@@ -596,7 +597,8 @@ fn select_packed_pair(lowered: &[u8], has_ks: bool) -> Option<PackedPairSpec> {
             let b_i1 = lowered[i1];
             let mut i2_diff: Option<(u16, usize)> = None;
             let mut i2_any: Option<(u16, usize)> = None;
-            for (idx, &b) in lowered.iter().enumerate().take(run_end).skip(run_start) {
+            for (off, &b) in lowered[run_start..run_end].iter().enumerate() {
+                let idx = run_start + off;
                 if idx == i1 {
                     continue;
                 }
@@ -1565,7 +1567,11 @@ fn scan_short_needle_step_a(
                     if same_frame_siblings.is_empty() || seen_in_frame.insert(cid) {
                         let loc = &toc_chunks[cid as usize];
                         let start = loc.offset_in_frame as usize;
-                        let end = start + loc.raw_len as usize;
+                        let end = start
+                            .checked_add(loc.raw_len as usize)
+                            .ok_or(StatamError::Corrupt {
+                                reason: "chunk slice out of decoded frame bounds",
+                            })?;
                         let slice = decoded.get(start..end).ok_or(StatamError::Corrupt {
                             reason: "chunk slice out of decoded frame bounds",
                         })?;
@@ -1581,7 +1587,12 @@ fn scan_short_needle_step_a(
                                     if seen_in_frame.insert(sib_cid) {
                                         let loc = &toc_chunks[sib_cid as usize];
                                         let start = loc.offset_in_frame as usize;
-                                        let end = start + loc.raw_len as usize;
+                                        let end = start
+                                            .checked_add(loc.raw_len as usize)
+                                            .ok_or(StatamError::Corrupt {
+                                                reason:
+                                                    "sibling chunk slice out of decoded frame bounds",
+                                            })?;
                                         let slice = decoded.get(start..end).ok_or(
                                             StatamError::Corrupt {
                                                 reason:

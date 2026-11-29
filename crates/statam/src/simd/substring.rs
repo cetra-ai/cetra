@@ -208,16 +208,16 @@ mod tests {
             for dist in [1usize, 3, 16, 31, 32] {
                 for len in 0usize..=160 {
                     let mut buf = vec![b'.'; len + 33];
-                    if len > dist {
-                        let pos = len - dist - 1;
-                        buf[pos] = hit0;
-                        buf[pos + dist] = hit1;
-                        // Also plant a decoy where only one byte matches.
-                        if pos > 0 {
-                            buf[pos - 1] = hit0;
-                        }
-                    }
                     for align in 0usize..=32 {
+                        if len > dist {
+                            let pos = len - dist - 1;
+                            buf[align + pos] = hit0;
+                            buf[align + pos + dist] = hit1;
+                            // Also plant a decoy where only one byte matches.
+                            if pos > 0 {
+                                buf[align + pos - 1] = hit0;
+                            }
+                        }
                         let hay = &buf[align..align + len];
                         let simd = find_ascii_icase_pair(hay, b0, b0_alpha, dist, b1, b1_alpha);
                         let scalar = find_ascii_icase_pair_scalar_from(
@@ -227,12 +227,20 @@ mod tests {
                             simd, scalar,
                             "mismatch for ({b0_alpha}, {b1_alpha}), dist={dist}, len={len}, align={align}"
                         );
+                        if len > dist {
+                            let pos = len - dist - 1;
+                            buf[align + pos] = b'.';
+                            buf[align + pos + dist] = b'.';
+                            if pos > 0 {
+                                buf[align + pos - 1] = b'.';
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Literal mode must not fold case or confuse '0' with 'p' (0x30 | 0x20 == 0x70 == 'p', wait: 0x30 | 0x20 == 0x30? No, 0x50 is 'P').
+        // Literal mode must not fold ASCII case.
         assert_eq!(
             find_ascii_icase_pair(b"aB", b'A', false, 1, b'B', false),
             None
