@@ -610,9 +610,6 @@ pub(crate) fn validate_bitset(bits: &[u8], max_id: u32) -> Result<(), StatamErro
 }
 
 /// Pre-decoded `PB02` posting entry used for repeated `DisjointPostingProbe` membership tests.
-///
-/// Do NOT derive `Debug` on variants holding bitsets/IDs if sizes are preferred, or keep it
-/// private/minimal without payload content.
 pub(crate) enum DecodedDisjointEntry {
     All,
     UnitIds(Vec<u32>),
@@ -1241,9 +1238,10 @@ impl U24Set {
     const EMPTY: u32 = u32::MAX;
 
     fn with_estimated_keys(est_keys: usize) -> Self {
-        let cap = (est_keys.saturating_mul(2))
-            .next_power_of_two()
-            .clamp(256, 16_384);
+        let cap = est_keys
+            .saturating_mul(2)
+            .clamp(256, 16_384)
+            .next_power_of_two();
         let bits = cap.trailing_zeros();
         Self {
             slots: vec![Self::EMPTY; cap],

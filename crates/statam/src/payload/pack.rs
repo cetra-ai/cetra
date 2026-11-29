@@ -1832,9 +1832,11 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
 
         let options = self.options;
         let encoder_dict = self.encoder_dict.clone();
-        // `frame_size_decided` is fixed across `batch` because `maybe_decide_adaptive_frame_size`
-        // flushes `pending_frames` synchronously before setting `frame_size_decided = true`.
-        let need_frame_distinct = !self.frame_size_decided;
+        // `frame_size_decided` and `options.target_frame_raw_bytes` are fixed across `batch`
+        // because `maybe_decide_adaptive_frame_size` flushes `pending_frames` synchronously before
+        // setting `frame_size_decided = true`.
+        let need_frame_distinct = !self.frame_size_decided
+            && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES;
         let encoded = parallel_map_in_order_static_with_ctx(
             (options, encoder_dict, need_frame_distinct),
             batch,
@@ -1971,7 +1973,8 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             &chunks,
             self.options,
             is_bypass,
-            !self.frame_size_decided,
+            !self.frame_size_decided
+                && self.options.target_frame_raw_bytes == DEFAULT_TARGET_FRAME_RAW_BYTES,
         );
         self.commit_encoded_frame(
             &framed,

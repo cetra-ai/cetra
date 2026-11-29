@@ -110,19 +110,19 @@ pub(crate) fn ascii_lowercase_fold_ks_into(src: &[u8], dst: &mut Vec<u8>) {
         } else if b == 0xE1
             && i + 2 < src.len()
             && src[i + 1] == 0xB2
-            && (0x80..=0x88).contains(&src[i + 2])
-        {
-            match src[i + 2] {
-                0x80 => dst.extend_from_slice(&[0xD0, 0xB2]), // ᲀ -> в (U+0432)
-                0x81 => dst.extend_from_slice(&[0xD0, 0xB4]), // ᲁ -> д (U+0434)
-                0x82 => dst.extend_from_slice(&[0xD0, 0xBE]), // ᲂ -> о (U+043E)
-                0x83 => dst.extend_from_slice(&[0xD1, 0x81]), // ᲃ -> с (U+0441)
-                0x84 | 0x85 => dst.extend_from_slice(&[0xD1, 0x82]), // ᲄ, ᲅ -> т (U+0442)
-                0x86 => dst.extend_from_slice(&[0xD1, 0x8A]), // ᲆ -> ъ (U+044A)
-                0x87 => dst.extend_from_slice(&[0xD1, 0xA3]), // ᲇ -> ѣ (U+0463)
-                0x88 => dst.extend_from_slice(&[0xEA, 0x99, 0x8B]), // ᲈ -> ꙋ (U+A64B)
-                _ => unreachable!(),
+            && let Some(rep) = match src[i + 2] {
+                0x80 => Some([0xD0, 0xB2].as_slice()), // ᲀ -> в (U+0432)
+                0x81 => Some([0xD0, 0xB4].as_slice()), // ᲁ -> д (U+0434)
+                0x82 => Some([0xD0, 0xBE].as_slice()), // ᲂ -> о (U+043E)
+                0x83 => Some([0xD1, 0x81].as_slice()), // ᲃ -> с (U+0441)
+                0x84 | 0x85 => Some([0xD1, 0x82].as_slice()), // ᲄ, ᲅ -> т (U+0442)
+                0x86 => Some([0xD1, 0x8A].as_slice()), // ᲆ -> ъ (U+044A)
+                0x87 => Some([0xD1, 0xA3].as_slice()), // ᲇ -> ѣ (U+0463)
+                0x88 => Some([0xEA, 0x99, 0x8B].as_slice()), // ᲈ -> ꙋ (U+A64B)
+                _ => None,
             }
+        {
+            dst.extend_from_slice(rep);
             i += 3;
         } else {
             dst.push(b.to_ascii_lowercase());
@@ -263,9 +263,10 @@ impl TrigramBloom {
     }
 
     /// Inserts ASCII-lowercased trigrams from `bytes` AND, on non-ASCII inputs containing
-    /// `K` (`U+212A`) or `ſ` (`U+017F`), also inserts trigrams from the `K -> k` / `ſ -> s`
-    /// folded byte stream so ASCII `ILIKE` needles containing `k`/`s` never false-negative while
-    /// preserving exact `LIKE` trigrams and 0 overhead on ASCII inputs.
+    /// `K` (`U+212A`), `ſ` (`U+017F`), or Church Slavonic `U+1C80..=U+1C88`, also inserts trigrams
+    /// from the folded byte stream (`K -> k`, `ſ -> s`, `U+1C80..=U+1C88 ->` lowercase Cyrillic
+    /// peers) so `ILIKE` needles never false-negative while preserving exact `LIKE` trigrams and
+    /// 0 overhead on ASCII inputs.
     pub fn insert_bytes_ilike_folded(&mut self, bytes: &[u8]) {
         self.insert_bytes(bytes);
         if contains_kelvin_or_long_s(bytes) {

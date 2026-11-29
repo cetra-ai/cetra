@@ -410,8 +410,12 @@ fn is_caseless_unicode_scalar(c: char) -> bool {
 }
 
 /// Returns the closed set of 2-byte UTF-8 case variants for `c` under context-free Unicode
-/// lowercasing (`char::to_lowercase()` with `'ς' -> 'σ'`), or `None` if `c` has any non-2-byte
-/// peer, multi-char expansion, or lies outside the covered Latin/Greek/Cyrillic ranges.
+/// lowercasing (`char::to_lowercase()` with `'ς' -> 'σ'` and Church Slavonic `U+1C80..=U+1C88`
+/// folding), or `None` if `c` has any non-2-byte peer, multi-char expansion, or lies outside the
+/// covered Latin/Greek/Cyrillic ranges.
+///
+/// Assumes index-time `ascii_lowercase_fold_ks_into` folding so 3-byte Church Slavonic scalars
+/// (`U+1C80..=U+1C88`) in haystacks are already indexed under their lowercase Cyrillic peers.
 fn closed_two_byte_case_variants(c: char) -> Option<([[u8; 2]; 3], u8)> {
     let cp = c as u32;
     let encode_pair = |a: char, b: char| -> [[u8; 2]; 3] {
@@ -745,8 +749,8 @@ fn align_utf8_window(
 ///
 /// Scans contiguous ASCII runs and lowers them directly via SIMD `ascii_lowercase_append`
 /// without invoking `char::to_lowercase`, copies caseless 3-byte CJK/Hangul runs directly,
-/// and falls back to scalar `char::to_lowercase` (with Greek Final Sigma `'ς'` -> `'σ'` folding)
-/// only on other non-ASCII codepoints.
+/// and falls back to scalar `char::to_lowercase` (with Greek Final Sigma `'ς'` -> `'σ'` and Church
+/// Slavonic `U+1C80..=U+1C88` folding) only on other non-ASCII codepoints.
 ///
 /// Output is bit-exact with [`unicode_lowercase_context_free_into`] for every UTF-8 input.
 fn unicode_lowercase_context_free_into_bytes(s: &str, out: &mut Vec<u8>) {
@@ -3008,22 +3012,26 @@ fn search_short_needle_rows(
     if cancel.is_some_and(CancelToken::is_cancelled) {
         return Err(StatamError::Cancelled);
     }
-    if pack.postscript().edge_table_len == 0 {
-        for &row_idx in chunk_rows {
-            if let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] {
-                let mut pack_refs = 0usize;
-                for &(p, _) in refs {
-                    if p == pack_idx {
-                        pack_refs += 1;
-                        if pack_refs > 1 {
-                            return Err(StatamError::Corrupt {
-                                reason: "multi-chunk row references pack without edge table",
-                            });
-                        }
+    let any_multi_chunk = chunk_rows.iter().any(|&row_idx| {
+        if let PayloadRefRow::Chunks(refs) = &row_refs[row_idx]
+            && refs.len() > 1
+        {
+            let mut pack_refs = 0usize;
+            for &(p, _) in refs {
+                if p == pack_idx {
+                    pack_refs += 1;
+                    if pack_refs > 1 {
+                        return true;
                     }
                 }
             }
         }
+        false
+    });
+    if pack.postscript().edge_table_len == 0 && any_multi_chunk {
+        return Err(StatamError::Corrupt {
+            reason: "multi-chunk row references pack without edge table",
+        });
     }
 
     let mut skip_boundary = pack.postscript().edge_table_len == 0
@@ -3041,7 +3049,7 @@ fn search_short_needle_rows(
         case_insensitive,
     )?;
 
-    let boundary_filter = if !skip_boundary {
+    let boundary_filter = if !skip_boundary && any_multi_chunk {
         match build_boundary_pair_filter(pack, needle, case_insensitive)? {
             Some(BoundaryPairFilter::RejectAll) => {
                 skip_boundary = true;
@@ -3053,7 +3061,7 @@ fn search_short_needle_rows(
         None
     };
 
-    if surviving_chunks.is_empty() && skip_boundary {
+    if surviving_chunks.is_empty() && (skip_boundary || !any_multi_chunk) {
         return Ok(());
     }
 
@@ -3074,7 +3082,7 @@ fn search_short_needle_rows(
             if refs.iter().any(|&(p, cid)| p == pack_idx && bitset_get(&matched_bits, cid as usize)))
     };
 
-    if skip_boundary {
+    if skip_boundary || !any_multi_chunk {
         if any_matched {
             for &row_idx in chunk_rows {
                 if row_has_matched_chunk(row_idx) {
@@ -5260,23 +5268,33 @@ fn build_boundary_pair_filter(
         return Ok(None);
     }
 
-    let (prefix, suffix): (&[u8], &[u8]) = if !case_insensitive || needle.is_ascii() {
+    let (p_probes, s_probes) = if !case_insensitive || needle.is_ascii() {
         let mid = needle.len() / 2;
-        (&needle[..mid], &needle[mid..])
+        (
+            extract_needle_trigram_probes(&needle[..mid], case_insensitive),
+            extract_needle_trigram_probes(&needle[mid..], case_insensitive),
+        )
     } else if let Ok(s) = std::str::from_utf8(needle) {
-        let Some(k) = snap_unicode_split(s, needle.len() / 2) else {
-            return Ok(None);
-        };
-        if !(3 <= k && k + 3 <= needle.len()) || needle[k..].starts_with(&[0xCC, 0x87]) {
+        let mut uni_lower = String::new();
+        unicode_lowercase_context_free_into(s, &mut uni_lower);
+        let nl = uni_lower.as_bytes();
+        if nl.len() < 6 {
             return Ok(None);
         }
-        (&needle[..k], &needle[k..])
+        let Some(k) = snap_unicode_split(&uni_lower, nl.len() / 2) else {
+            return Ok(None);
+        };
+        if !(3 <= k && k + 3 <= nl.len()) || nl[k..].starts_with(&[0xCC, 0x87]) {
+            return Ok(None);
+        }
+        (
+            extract_unicode_ilike_trigram_probes_in_slice(nl, 0, k),
+            extract_unicode_ilike_trigram_probes_in_slice(nl, k, nl.len()),
+        )
     } else {
         return Ok(None);
     };
 
-    let p_probes = extract_needle_trigram_probes(prefix, case_insensitive);
-    let s_probes = extract_needle_trigram_probes(suffix, case_insensitive);
     if p_probes.is_empty() || s_probes.is_empty() {
         return Ok(None);
     }
@@ -11046,11 +11064,7 @@ mod tests {
             builder.enable_boundary_tracking();
 
             let mut cids = Vec::with_capacity(chunks_data.len());
-            for (idx, chunk) in chunks_data.iter().enumerate() {
-                if idx == u_li {
-                    // Flush prior chunks so the unindexed test pair lands in its own tiny frame if possible,
-                    // and mark boundary chunks explicitly.
-                }
+            for chunk in &chunks_data {
                 cids.push(builder.intern_chunk(chunk).unwrap());
             }
             for &(li, ri) in &[
@@ -11170,7 +11184,7 @@ mod tests {
             assert!(matches!(bf_absent, BoundaryPairFilter::RejectAll));
         }
 
-        // Also test unindexed_frames preservation inside BoundaryPairFilter::Sides.
+        // Exercise build_boundary_pair_filter on a real pack with non-empty ts.unindexed_frames.
         let mut pb_unidx = ChunkPackBuilder::new(
             [0xC9u8; 16],
             PackWriteOptions {
@@ -11196,24 +11210,244 @@ mod tests {
             pb_unidx.mark_boundary_chunks(&[l, r]);
             d_cids.push((l, r));
         }
-        // Force an unindexed frame by keeping chunk length tiny? Wait: let's check via
-        // `BoundaryPairFilter::Sides` unit assertion directly on `unindexed_frames`.
+        let u_l_cid = pb_unidx
+            .append_raw_bypass_with_edge(b"ABSENT_PAIR_", true)
+            .unwrap();
+        let u_r_cid = pb_unidx
+            .append_raw_bypass_with_edge(b"NEEDLE_XYZ", true)
+            .unwrap();
+        pb_unidx.mark_boundary_chunks(&[u_l_cid, u_r_cid]);
         let mut pb_bytes = Vec::new();
         pb_unidx.finish(&mut pb_bytes).unwrap();
         let pack_u = ChunkPackReader::open(Arc::new(SliceReader::new(pb_bytes))).unwrap();
-        let u_fid = pack_u.toc().chunks[d_cids[0].0 as usize].frame_id;
-        let bf_mixed = BoundaryPairFilter::Sides {
-            granularity: PackPostingGranularity::Chunk,
-            left: BoundarySideFilter::Empty,
-            right: BoundarySideFilter::Empty,
-            unindexed_frames: vec![u_fid],
-        };
-        assert!(bf_mixed.pair_may_match(d_cids[0].0, d_cids[0].1, &pack_u.toc().chunks));
-        if let Some(&(other_l, other_r)) = d_cids.iter().find(|&&(l, r)| {
-            pack_u.toc().chunks[l as usize].frame_id != u_fid
-                && pack_u.toc().chunks[r as usize].frame_id != u_fid
-        }) {
+        let ts_u = pack_u.trigram_section_cached().unwrap();
+        let u_fid = pack_u.toc().chunks[u_l_cid as usize].frame_id;
+        assert!(
+            ts_u.unindexed_frames.contains(&u_fid),
+            "bypass frame must appear in ts.unindexed_frames"
+        );
+
+        let bf_mixed = build_boundary_pair_filter(&pack_u, b"ABSENT_PAIR_NEEDLE_XYZ", false)
+            .unwrap()
+            .expect("pack with non-empty unindexed_frames must return Sides filter");
+        assert!(matches!(
+            bf_mixed,
+            BoundaryPairFilter::Sides {
+                ref unindexed_frames,
+                ..
+            } if unindexed_frames.contains(&u_fid)
+        ));
+        assert!(bf_mixed.pair_may_match(u_l_cid, u_r_cid, &pack_u.toc().chunks));
+        for &(other_l, other_r) in &d_cids {
             assert!(!bf_mixed.pair_may_match(other_l, other_r, &pack_u.toc().chunks));
+        }
+
+        let mut rows_u: Vec<PayloadRefRow> = d_cids
+            .iter()
+            .map(|&(l, r)| PayloadRefRow::Chunks(vec![(0, l), (0, r)]))
+            .collect();
+        let unidx_row_idx = rows_u.len();
+        rows_u.push(PayloadRefRow::Chunks(vec![(0, u_l_cid), (0, u_r_cid)]));
+        let bm_u = search_pack_rows(&pack_u, &rows_u, 0, b"ABSENT_PAIR_NEEDLE_XYZ", false).unwrap();
+        assert_eq!(bm_u.iter_ones().collect::<Vec<_>>(), vec![unidx_row_idx]);
+    }
+
+    #[test]
+    fn boundary_pair_filter_ilike_trailing_i_and_slavonic_zero_false_negatives() {
+        let make_pad = |seed: u64, base: u8, len: usize| -> Vec<u8> {
+            let mut v = Vec::with_capacity(len);
+            let mut x = seed;
+            for _ in 0..len {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                v.push(base + ((x >> 24) as u8 % 4));
+            }
+            v
+        };
+
+        let mut chunks_data: Vec<Vec<u8>> = Vec::new();
+        let mut add_pair = |left_tail: &[u8], right_head: &[u8], seed: u64| -> (usize, usize) {
+            let mut l = make_pad(seed, b'a', 320);
+            l.extend_from_slice(left_tail);
+            let mut r = right_head.to_vec();
+            r.extend_from_slice(&make_pad(seed ^ 0x9E37, b'f', 320));
+            let li = chunks_data.len();
+            chunks_data.push(l);
+            let ri = chunks_data.len();
+            chunks_data.push(r);
+            (li, ri)
+        };
+
+        // 0: padded 2-chunk row `"..éx" | "yab_\u{0130}.."`
+        let p_padded = add_pair("éx".as_bytes(), "yab_\u{0130}".as_bytes(), 11);
+        // 1: Cyrillic + Church Slavonic boundary hit `"при" | "\u{1C80}е\u{1C84}"`
+        let p_cyr_archaic = add_pair("при".as_bytes(), "\u{1C80}е\u{1C84}".as_bytes(), 22);
+        // 2: Cyrillic standard boundary hit `"пр" | "ивет"`
+        let p_cyr_mid = add_pair("пр".as_bytes(), "ивет".as_bytes(), 33);
+
+        let mut distractors = Vec::new();
+        for d in 0..32u64 {
+            distractors.push(add_pair(
+                &make_pad(100 + d, b'm', 16),
+                &make_pad(200 + d, b'u', 16),
+                300 + d,
+            ));
+        }
+
+        // 3: bare 2-chunk row `"éx" | "yab_\u{0130}"` (no padding)
+        let bare_l = chunks_data.len();
+        chunks_data.push("éx".as_bytes().to_vec());
+        let bare_r = chunks_data.len();
+        chunks_data.push("yab_\u{0130}".as_bytes().to_vec());
+        let p_bare = (bare_l, bare_r);
+
+        for &gran in &[
+            PackPostingGranularity::Frame,
+            PackPostingGranularity::Block16,
+            PackPostingGranularity::Hybrid,
+            PackPostingGranularity::Chunk,
+        ] {
+            let mut builder = ChunkPackBuilder::new(
+                [0xD3u8; 16],
+                PackWriteOptions {
+                    target_frame_raw_bytes: 2048,
+                    codec: Codec::None,
+                    zstd_level: 1,
+                    enable_trigram_skip: true,
+                    posting_granularity: gran,
+                    compress_toc_lz4: false,
+                    write_threads: 1,
+                    ..PackWriteOptions::default()
+                },
+            );
+            builder.enable_boundary_tracking();
+
+            let mut cids = Vec::with_capacity(chunks_data.len());
+            for chunk in &chunks_data {
+                cids.push(builder.intern_chunk(chunk).unwrap());
+            }
+            for &(li, ri) in &[p_bare, p_padded, p_cyr_archaic, p_cyr_mid] {
+                builder.mark_boundary_chunks(&[cids[li], cids[ri]]);
+            }
+            for &(li, ri) in &distractors {
+                builder.mark_boundary_chunks(&[cids[li], cids[ri]]);
+            }
+
+            let mut pack_bytes = Vec::new();
+            builder.finish(&mut pack_bytes).unwrap();
+            let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+            let toc_chunks = &pack.toc().chunks;
+
+            let mut rows = vec![
+                PayloadRefRow::Chunks(vec![(0, cids[p_bare.0]), (0, cids[p_bare.1])]),
+                PayloadRefRow::Chunks(vec![(0, cids[p_padded.0]), (0, cids[p_padded.1])]),
+                PayloadRefRow::Chunks(vec![(0, cids[p_cyr_archaic.0]), (0, cids[p_cyr_archaic.1])]),
+                PayloadRefRow::Chunks(vec![(0, cids[p_cyr_mid.0]), (0, cids[p_cyr_mid.1])]),
+            ];
+            for &(li, ri) in &distractors {
+                rows.push(PayloadRefRow::Chunks(vec![(0, cids[li]), (0, cids[ri])]));
+            }
+            let mut enc = Vec::new();
+            crate::payload::encode_payload_refs(&rows, &mut enc).unwrap();
+            let flat = Arc::new(
+                crate::payload::decode_payload_refs_flat(&enc, rows.len(), 64 * 1024).unwrap(),
+            );
+            let active = Arc::new((0..rows.len()).collect::<Vec<_>>());
+
+            struct QueryCase<'a> {
+                needle: &'a [u8],
+                expected: [usize; 2],
+                pairs: [(usize, usize); 2],
+            }
+            let queries = [
+                QueryCase {
+                    needle: "éxyab_i".as_bytes(),
+                    expected: [0, 1],
+                    pairs: [p_bare, p_padded],
+                },
+                QueryCase {
+                    needle: "ÉXYAB_I".as_bytes(),
+                    expected: [0, 1],
+                    pairs: [p_bare, p_padded],
+                },
+                QueryCase {
+                    needle: "при\u{1C80}е\u{1C84}".as_bytes(),
+                    expected: [2, 3],
+                    pairs: [p_cyr_archaic, p_cyr_mid],
+                },
+            ];
+
+            for QueryCase {
+                needle,
+                expected,
+                pairs: expected_pairs,
+            } in queries
+            {
+                let bf = build_boundary_pair_filter(&pack, needle, true)
+                    .unwrap()
+                    .expect("non-ASCII ILIKE needle must build BoundaryPairFilter");
+                assert!(
+                    !matches!(bf, BoundaryPairFilter::RejectAll),
+                    "gran={gran:?} unexpectedly rejected needle"
+                );
+                for (li, ri) in expected_pairs {
+                    assert!(
+                        bf.pair_may_match(cids[li], cids[ri], toc_chunks),
+                        "gran={gran:?} false negative in BoundaryPairFilter"
+                    );
+                }
+                let pruned = distractors
+                    .iter()
+                    .filter(|&&(li, ri)| !bf.pair_may_match(cids[li], cids[ri], toc_chunks))
+                    .count();
+                assert!(
+                    pruned > distractors.len() / 2,
+                    "gran={gran:?} expected distractors pruned, got {pruned}/{}",
+                    distractors.len()
+                );
+
+                let bm_rows = search_pack_rows(&pack, &rows, 0, needle, true).unwrap();
+                let bm_flat_1 = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                    &pack,
+                    std::slice::from_ref(&flat),
+                    std::slice::from_ref(&active),
+                    0,
+                    needle,
+                    true,
+                    1,
+                    None,
+                    None,
+                )
+                .unwrap();
+                let bm_flat_4 = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                    &pack,
+                    std::slice::from_ref(&flat),
+                    std::slice::from_ref(&active),
+                    0,
+                    needle,
+                    true,
+                    4,
+                    None,
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    bm_rows.iter_ones().collect::<Vec<_>>(),
+                    expected,
+                    "gran={gran:?} rows mismatch"
+                );
+                assert_eq!(
+                    bm_flat_1[0].iter_ones().collect::<Vec<_>>(),
+                    expected,
+                    "gran={gran:?} flat-1 mismatch"
+                );
+                assert_eq!(
+                    bm_flat_4[0].iter_ones().collect::<Vec<_>>(),
+                    expected,
+                    "gran={gran:?} flat-4 mismatch"
+                );
+            }
         }
     }
 }

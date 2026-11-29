@@ -913,7 +913,7 @@ struct CompiledScanSpec {
 
 /// Returns `true` iff every Unicode Simple Case Folding peer of `c` (under `regex (?i)`)
 /// maps to the exact same output under `cetra_statam`'s context-free Unicode lowercasing
-/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3}` and Church Slavonic
+/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3` and Church Slavonic
 /// `U+1C80..=U+1C88` -> lowercase Cyrillic peers).
 ///
 /// The excluded 41 codepoints are the exhaustive set across `regex-syntax 0.8.12`
