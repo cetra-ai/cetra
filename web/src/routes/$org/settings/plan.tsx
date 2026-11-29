@@ -123,7 +123,7 @@ function OrgPlanPage() {
   const { query, allows, upgradeUrl } = useOrgEntitlements(org);
   const offers = useQuery(orgOffersQuery(org));
 
-  if (query.error) {
+  if (query.error && query.data === undefined) {
     throw query.error;
   }
 

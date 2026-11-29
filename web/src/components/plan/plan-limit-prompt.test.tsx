@@ -1,5 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
@@ -18,7 +23,9 @@ async function renderPrompt(props: Partial<Parameters<typeof PlanLimitPrompt>[0]
     defaultOptions: { queries: { retry: false } },
   });
   const root = createRootRoute({
-    component: () => <PlanLimitPrompt org="acme" limit="max_alert_rules" detail={DETAIL} {...props} />,
+    component: () => (
+      <PlanLimitPrompt org="acme" limit="max_alert_rules" detail={DETAIL} {...props} />
+    ),
   });
   const router = createRouter({
     routeTree: root,

@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -387,6 +387,73 @@ it("the Teams card offers the add-on on Pro", async () => {
   );
 });
 
+it("a paid card below the current plan reads Switch to", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "pro", name: "Pro", add_ons: [], source: "token" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  const starter = await screen.findByRole("article", { name: "Starter" });
+  const starterCheckout = offersFixture.plans.find((plan) => plan.id === "starter")?.checkout_url;
+  expect(within(starter).getByRole("link", { name: "Switch to Starter" })).toHaveAttribute(
+    "href",
+    starterCheckout,
+  );
+});
+
+it("the Teams card says Included when the plan has it", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "pro", name: "Pro", add_ons: ["teams"], source: "token" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  const teams = await screen.findByRole("article", { name: "Teams" });
+  expect(within(teams).getByText("Included")).toBeInTheDocument();
+  expect(within(teams).queryByRole("link", { name: /Add Teams/ })).toBeNull();
+});
+
+it("Free has no Buy credits", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const credits = await screen.findByRole("region", { name: "Usage credits" });
+  expect(within(credits).queryByRole("link", { name: "Buy credits" })).toBeNull();
+  expect(within(credits).getByRole("link", { name: "See your balance" })).toBeInTheDocument();
+});
+
+it("hides Features and Limits while the offers load", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/orgs/:org/offers", async () => {
+      await gate;
+      return HttpResponse.json(offersFixture);
+    }),
+  );
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Features" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Limits" })).toBeNull();
+  expect(screen.queryByRole("link", { name: /Manage plan|Upgrade/ })).toBeNull();
+
+  release();
+  expect(await screen.findByRole("region", { name: "Features" })).toBeInTheDocument();
+  expect(await screen.findByRole("region", { name: "Limits" })).toBeInTheDocument();
+});
+
 it("the Teams card points to Pro on Starter", async () => {
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () =>
@@ -548,5 +615,45 @@ describe("after Stripe Checkout", () => {
     await renderApp("/acme/settings/plan?checkout=cancelled");
 
     expect(await screen.findByText("Checkout was cancelled. Nothing changed.")).toBeInTheDocument();
+  });
+
+  it("a failed poll after checkout keeps the page", async () => {
+    let calls = 0;
+    server.use(
+      http.get("/api/v1/orgs/:org/entitlements", () => {
+        calls += 1;
+        return calls === 1
+          ? HttpResponse.json(FREE_ENTITLEMENTS)
+          : HttpResponse.json({ title: "Server error", status: 500 }, { status: 500 });
+      }),
+    );
+    await renderApp("/acme/settings/plan?checkout=done");
+
+    expect(await screen.findByRole("heading", { name: "Plans" })).toBeInTheDocument();
+    // The poll runs every 2 s: wait for a few failed polls.
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    expect(calls).toBeGreaterThan(1);
+    expect(screen.getByRole("heading", { name: "Plans" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Thanks. Your new plan applies as soon as the payment is confirmed."),
+    ).toBeInTheDocument();
+  }, 15_000);
+
+  it("after 60 s unchanged, says payment received", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      asFree();
+      await renderApp("/acme/settings/plan?checkout=done");
+
+      expect(
+        await screen.findByText(
+          "Thanks. Your new plan applies as soon as the payment is confirmed.",
+        ),
+      ).toBeInTheDocument();
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await screen.findByText(/^Payment received\./)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -291,7 +291,10 @@ export function Comparison({ offers }: { offers: Offers }) {
         <TableBody>
           {offers.comparison.map((row) => (
             <TableRow key={row.key}>
-              <TableHead scope="row" className="font-normal tracking-normal normal-case text-foreground">
+              <TableHead
+                scope="row"
+                className="font-normal tracking-normal normal-case text-foreground"
+              >
                 {row.label}
               </TableHead>
               {offers.plans.map((plan) => (
