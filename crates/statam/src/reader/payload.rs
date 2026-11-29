@@ -3467,22 +3467,46 @@ fn scan_l0_single_frame(
 ) -> Result<Vec<(usize, usize)>, StatamError> {
     let decoded = l0.decompress_frame_into(fid, decompressor)?;
     cid_rows.sort_unstable_by_key(|&(cid, _, _)| cid);
-    let mut hits = Vec::new();
+    let mut unique_chunks: Vec<(u32, usize, usize)> = Vec::new();
+    let mut unique_ranges: Vec<(usize, usize)> = Vec::new();
     let mut idx = 0usize;
     while idx < cid_rows.len() {
         let cid = cid_rows[idx].0;
-        let loc = l0.chunks[cid as usize];
-        let s = loc.offset_in_frame as usize;
-        let e = s + loc.raw_len as usize;
-        let slice = decoded.get(s..e).ok_or(StatamError::Corrupt {
+        let loc = l0.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
             reason: "L0 chunk slice out of frame bounds",
         })?;
-        let hit = matcher.matches(slice);
+        let s = loc.offset_in_frame as usize;
+        let e = s
+            .checked_add(loc.raw_len as usize)
+            .ok_or(StatamError::Corrupt {
+                reason: "L0 chunk slice out of frame bounds",
+            })?;
+        if e > decoded.len() {
+            return Err(StatamError::Corrupt {
+                reason: "L0 chunk slice out of frame bounds",
+            });
+        }
+        let rs = idx;
         while idx < cid_rows.len() && cid_rows[idx].0 == cid {
-            if hit {
-                hits.push((cid_rows[idx].1, cid_rows[idx].2));
-            }
             idx += 1;
+        }
+        unique_chunks.push((cid, s, e));
+        unique_ranges.push((rs, idx));
+    }
+    let mut matched_cids = Vec::new();
+    matcher.scan_frame_chunks(decoded, &unique_chunks, &mut matched_cids);
+    let mut hits = Vec::new();
+    let mut u_idx = 0usize;
+    for mcid in matched_cids {
+        while u_idx < unique_chunks.len() && unique_chunks[u_idx].0 != mcid {
+            u_idx += 1;
+        }
+        if u_idx < unique_chunks.len() {
+            let (rs, re) = unique_ranges[u_idx];
+            for &(_, m, r) in &cid_rows[rs..re] {
+                hits.push((m, r));
+            }
+            u_idx += 1;
         }
     }
     Ok(hits)

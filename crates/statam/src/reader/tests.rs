@@ -12731,8 +12731,8 @@ fn m35_m1_multiframe_stpk_search_dispatches_on_task_executor() {
     )
     .unwrap();
 
-    // Test BOTH non-retained path (projection = [0], `scan_chunks_in_frames_parallel_static_cancellable`)
-    // AND retained path (projection = [0, 1], `scan_frames_parallel_static_cancellable`).
+    // Test BOTH non-retained path (projection = [0]) AND retained path (projection = [0, 1]),
+    // both of which use `scan_frames_parallel_static_cancellable`.
     for (label, proj) in [("non_retained", vec![0]), ("retained", vec![0, 1])] {
         let calls = Arc::new(AtomicUsize::new(0));
         let exec: Arc<dyn TaskExecutor> = Arc::new(CountingExecutor {

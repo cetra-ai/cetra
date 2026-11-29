@@ -782,6 +782,66 @@ impl AsciiIlikeFinder {
         }
     }
 
+    /// Finds the next candidate `(p0, p1, idx0)` in `frame[pos..frame_end]`.
+    /// - When `self.pair` is `Some(p)`: searches `frame[pos..frame_end]` with `find_ascii_icase_pair`,
+    ///   returning `(p0, p0 + p.dist, p.idx0)`.
+    /// - When `self.pair` is `None`: searches `frame[pos..frame_end]` with `self.find_anchor`,
+    ///   returning `(anchor_pos, anchor_pos, self.anchor_idx)`.
+    #[inline]
+    fn find_next_candidate(
+        &self,
+        frame: &[u8],
+        pos: usize,
+        frame_end: usize,
+    ) -> Option<(usize, usize, usize)> {
+        if pos >= frame_end {
+            return None;
+        }
+        if let Some(p) = self.pair {
+            let rel = find_ascii_icase_pair(
+                &frame[pos..frame_end],
+                p.b0,
+                p.b0_alpha,
+                p.dist,
+                p.b1,
+                p.b1_alpha,
+            )?;
+            let p0 = pos + rel;
+            Some((p0, p0 + p.dist, p.idx0))
+        } else {
+            let rel = self.find_anchor(&frame[pos..frame_end])?;
+            let p0 = pos + rel;
+            Some((p0, p0, self.anchor_idx))
+        }
+    }
+
+    #[inline]
+    fn ks_window_bounds(&self) -> (usize, usize) {
+        match self.pair {
+            Some(p) => (p.max_prefix_bytes, p.max_suffix_bytes),
+            None => (self.max_prefix_bytes, self.max_suffix_bytes),
+        }
+    }
+
+    #[inline]
+    fn min_suffix_after_p1(&self) -> usize {
+        let n = self.lowered.len();
+        match self.pair {
+            Some(p) => n - 1 - (p.idx0 + p.dist),
+            None => n - 1 - self.anchor_idx,
+        }
+    }
+
+    #[inline]
+    fn check_secondary_at(&self, frame: &[u8], start: usize) -> bool {
+        if self.pair.is_some() {
+            return true;
+        }
+        self.check_idx.is_none_or(|cj| {
+            matches_ascii_icase_byte(frame[start + cj], self.check_lo, self.check_is_alpha)
+        })
+    }
+
     fn matches_ascii_only(&self, haystack: &[u8]) -> bool {
         if self.lowered.is_empty() {
             return true;
@@ -931,6 +991,48 @@ impl AsciiIlikeFinder {
     }
 }
 
+fn matches_unicode_ilike_after_anchor(
+    finder: &memmem::Finder<'static>,
+    needle_has_non_ascii: bool,
+    needle_raw_lower: &[u8],
+    scratch: &mut Vec<u8>,
+    uni_scratch: &mut Vec<u8>,
+    haystack: &[u8],
+) -> bool {
+    if needle_has_non_ascii && haystack.is_ascii() {
+        return false;
+    }
+    if let Ok(s) = std::str::from_utf8(haystack) {
+        unicode_lowercase_context_free_into_bytes(s, uni_scratch);
+        finder.find(uni_scratch).is_some()
+    } else {
+        // Fallback for invalid UTF-8 slices (e.g. clipped boundary edge):
+        // try lossy UTF-8 Unicode lowercase AND raw ASCII lowercase.
+        let lossy = String::from_utf8_lossy(haystack);
+        unicode_lowercase_context_free_into_bytes(&lossy, uni_scratch);
+        if finder.find(uni_scratch).is_some() {
+            return true;
+        }
+        ascii_lowercase_into(haystack, scratch);
+        memmem::find(scratch, needle_raw_lower).is_some()
+    }
+}
+
+/// Minimum chunks in a single decompressed frame before using whole-frame contiguous SIMD
+/// scanning instead of per-chunk `self.matches(slice)`.
+const WHOLE_FRAME_SCAN_MIN_CHUNKS: usize = 4;
+
+fn chunks_monotonic_non_overlapping(chunks: &[(u32, usize, usize)], frame_len: usize) -> bool {
+    let mut prev_end = 0usize;
+    for &(_, start, end) in chunks {
+        if start > end || end > frame_len || start < prev_end {
+            return false;
+        }
+        prev_end = end;
+    }
+    true
+}
+
 pub(crate) enum NeedleMatcher {
     Exact(memmem::Finder<'static>),
     AsciiIlike {
@@ -1006,19 +1108,236 @@ impl NeedleMatcher {
                 {
                     return false;
                 }
-                if let Ok(s) = std::str::from_utf8(haystack) {
-                    unicode_lowercase_context_free_into_bytes(s, uni_scratch);
-                    finder.find(uni_scratch).is_some()
-                } else {
-                    // Fallback for invalid UTF-8 slices (e.g. clipped boundary edge):
-                    // try lossy UTF-8 Unicode lowercase AND raw ASCII lowercase.
-                    let lossy = String::from_utf8_lossy(haystack);
-                    unicode_lowercase_context_free_into_bytes(&lossy, uni_scratch);
-                    if finder.find(uni_scratch).is_some() {
-                        return true;
+                matches_unicode_ilike_after_anchor(
+                    finder,
+                    *needle_has_non_ascii,
+                    needle_raw_lower,
+                    scratch,
+                    uni_scratch,
+                    haystack,
+                )
+            }
+        }
+    }
+
+    /// Scans all `(cid, start, end)` chunk spans inside a single decompressed `frame` buffer,
+    /// appending every matching `cid` (in input order) to `out_matched_cids`.
+    ///
+    /// Uses a single uninterrupted SIMD scan across the contiguous frame buffer when
+    /// `chunks.len() >= WHOLE_FRAME_SCAN_MIN_CHUNKS` and the chunk spans are strictly
+    /// non-overlapping and ascending (`chunks[i].1 >= chunks[i - 1].2`), falling back to
+    /// panic-free per-chunk `frame.get(start..end)` + `self.matches` otherwise.
+    pub(crate) fn scan_frame_chunks(
+        &mut self,
+        frame: &[u8],
+        chunks: &[(u32, usize, usize)],
+        out_matched_cids: &mut Vec<u32>,
+    ) {
+        if chunks.len() < WHOLE_FRAME_SCAN_MIN_CHUNKS
+            || !chunks_monotonic_non_overlapping(chunks, frame.len())
+        {
+            for &(cid, start, end) in chunks {
+                if let Some(slice) = frame.get(start..end)
+                    && self.matches(slice)
+                {
+                    out_matched_cids.push(cid);
+                }
+            }
+            return;
+        }
+
+        let frame_start = chunks[0].1;
+        let frame_end = chunks[chunks.len() - 1].2;
+
+        match self {
+            Self::Exact(finder) => {
+                if finder.needle().is_empty() {
+                    for &(cid, _, _) in chunks {
+                        out_matched_cids.push(cid);
                     }
-                    ascii_lowercase_into(haystack, scratch);
-                    memmem::find(scratch, needle_raw_lower).is_some()
+                    return;
+                }
+                let n = finder.needle().len();
+                let mut ci = 0usize;
+                let mut pos = frame_start;
+                while ci < chunks.len() && pos <= frame_end && frame_end - pos >= n {
+                    let Some(rel) = finder.find(&frame[pos..frame_end]) else {
+                        break;
+                    };
+                    let hit_start = pos + rel;
+                    while ci < chunks.len() && chunks[ci].2 <= hit_start {
+                        ci += 1;
+                    }
+                    if ci >= chunks.len() {
+                        break;
+                    }
+                    let (cid, c_start, c_end) = chunks[ci];
+                    if hit_start < c_start {
+                        pos = c_start;
+                        continue;
+                    }
+                    if hit_start + n <= c_end {
+                        out_matched_cids.push(cid);
+                    }
+                    ci += 1;
+                    if ci >= chunks.len() {
+                        break;
+                    }
+                    pos = chunks[ci].1;
+                }
+            }
+            Self::AsciiIlike { finder, scratch } => {
+                if finder.lowered.is_empty() {
+                    for &(cid, _, _) in chunks {
+                        out_matched_cids.push(cid);
+                    }
+                    return;
+                }
+                if finder.has_ks && !finder.anchor_guards_ks && finder.pair.is_none() {
+                    for &(cid, start, end) in chunks {
+                        if let Some(slice) = frame.get(start..end)
+                            && finder.matches(slice, scratch)
+                        {
+                            out_matched_cids.push(cid);
+                        }
+                    }
+                    return;
+                }
+                let n = finder.lowered.len();
+                let (max_prefix, max_suffix) = finder.ks_window_bounds();
+                let min_suffix = finder.min_suffix_after_p1();
+                let mut ci = 0usize;
+                let mut pos = frame_start;
+                while ci < chunks.len() && pos < frame_end {
+                    let Some((p0, p1, idx0)) = finder.find_next_candidate(frame, pos, frame_end)
+                    else {
+                        break;
+                    };
+                    while ci < chunks.len() && chunks[ci].2 <= p0 {
+                        ci += 1;
+                    }
+                    if ci >= chunks.len() {
+                        break;
+                    }
+                    let (cid, c_start, c_end) = chunks[ci];
+                    if p0 < c_start {
+                        pos = c_start;
+                        continue;
+                    }
+                    if p0 - c_start >= idx0 {
+                        let start = p0 - idx0;
+                        if c_end - start >= n
+                            && finder.check_secondary_at(frame, start)
+                            && frame[start..start + n].eq_ignore_ascii_case(&finder.lowered)
+                        {
+                            out_matched_cids.push(cid);
+                            ci += 1;
+                            if ci >= chunks.len() {
+                                break;
+                            }
+                            pos = chunks[ci].1;
+                            continue;
+                        }
+                    }
+                    if finder.has_ks
+                        && p0 - c_start >= idx0
+                        && p1 < c_end
+                        && c_end - 1 - p1 >= min_suffix
+                    {
+                        let win_start = p0.saturating_sub(max_prefix).max(c_start);
+                        let win_end = p1.saturating_add(1).saturating_add(max_suffix).min(c_end);
+                        let win = &frame[win_start..win_end];
+                        if contains_kelvin_or_long_s(win) {
+                            ascii_lowercase_fold_ks_into(win, scratch);
+                            if memmem::find(scratch, &finder.lowered).is_some() {
+                                out_matched_cids.push(cid);
+                                ci += 1;
+                                if ci >= chunks.len() {
+                                    break;
+                                }
+                                pos = chunks[ci].1;
+                                continue;
+                            }
+                        }
+                    }
+                    pos = p0 + 1;
+                }
+            }
+            Self::UnicodeIlike {
+                finder,
+                ascii_anchor,
+                needle_has_non_ascii,
+                needle_raw_lower,
+                scratch,
+                uni_scratch,
+            } => {
+                if let Some(anchor) = ascii_anchor.as_deref()
+                    && !anchor.lowered.is_empty()
+                {
+                    let an = anchor.lowered.len();
+                    let mut ci = 0usize;
+                    let mut pos = frame_start;
+                    while ci < chunks.len() && pos < frame_end {
+                        let Some((p0, _p1, idx0)) =
+                            anchor.find_next_candidate(frame, pos, frame_end)
+                        else {
+                            break;
+                        };
+                        while ci < chunks.len() && chunks[ci].2 <= p0 {
+                            ci += 1;
+                        }
+                        if ci >= chunks.len() {
+                            break;
+                        }
+                        let (cid, c_start, c_end) = chunks[ci];
+                        if p0 < c_start {
+                            pos = c_start;
+                            continue;
+                        }
+                        let anchor_matched = p0 - c_start >= idx0 && {
+                            let start = p0 - idx0;
+                            c_end - start >= an
+                                && anchor.check_secondary_at(frame, start)
+                                && frame[start..start + an].eq_ignore_ascii_case(&anchor.lowered)
+                        };
+                        if anchor_matched {
+                            if matches_unicode_ilike_after_anchor(
+                                finder,
+                                *needle_has_non_ascii,
+                                needle_raw_lower,
+                                scratch,
+                                uni_scratch,
+                                &frame[c_start..c_end],
+                            ) {
+                                out_matched_cids.push(cid);
+                            }
+                            // Whole chunk `chunks[ci]` was just verified — advance to next chunk.
+                            ci += 1;
+                            if ci >= chunks.len() {
+                                break;
+                            }
+                            pos = chunks[ci].1;
+                        } else {
+                            // Pair/anchor false positive inside `chunks[ci]`: advance past `p0` ONLY
+                            // (do NOT skip `chunks[ci]`, since a real anchor match may follow later in it).
+                            pos = p0 + 1;
+                        }
+                    }
+                } else {
+                    for &(cid, start, end) in chunks {
+                        if let Some(slice) = frame.get(start..end)
+                            && matches_unicode_ilike_after_anchor(
+                                finder,
+                                *needle_has_non_ascii,
+                                needle_raw_lower,
+                                scratch,
+                                uni_scratch,
+                                slice,
+                            )
+                        {
+                            out_matched_cids.push(cid);
+                        }
+                    }
                 }
             }
         }
@@ -1182,113 +1501,110 @@ fn scan_short_needle_step_a(
         return Ok((matched_bits, any_matched));
     }
 
-    if let Some((pack_id, retained)) = retain
-        && retained.remaining_bytes() > 0
-    {
-        let toc_arc = Arc::clone(pack.toc_arc());
-        let same_frame_siblings = Arc::new(build_siblings(&toc_arc.chunks));
-        let retained_owned = retained.clone();
-        let needle_owned: Arc<[u8]> = Arc::from(needle);
-        let frame_results = pack.scan_frames_parallel_static_cancellable(
-            surviving_chunks,
-            read_threads,
-            cancel,
-            move || Ok(NeedleMatcher::new(&needle_owned, case_insensitive)),
-            move |m, _fid, decoded, cids| {
-                let toc_chunks = &toc_arc.chunks;
-                let mut matched_cids = Vec::new();
-                for &cid in cids {
-                    let loc = &toc_chunks[cid as usize];
-                    let start = loc.offset_in_frame as usize;
-                    let end = start + loc.raw_len as usize;
-                    let slice = decoded.get(start..end).ok_or(StatamError::Corrupt {
+    let toc_arc = Arc::clone(pack.toc_arc());
+    let retain_ctx: Option<([u8; 16], RetainedPackChunks, Arc<SameFrameSiblings>)> =
+        if let Some((pack_id, retained)) = retain
+            && retained.remaining_bytes() > 0
+        {
+            let same_frame_siblings = Arc::new(build_siblings(&toc_arc.chunks));
+            Some((pack_id, retained.clone(), same_frame_siblings))
+        } else {
+            None
+        };
+    let needle_owned: Arc<[u8]> = Arc::from(needle);
+    let frame_results = pack.scan_frames_parallel_static_cancellable(
+        surviving_chunks,
+        read_threads,
+        cancel,
+        move || {
+            Ok((
+                NeedleMatcher::new(&needle_owned, case_insensitive),
+                Vec::<(u32, usize, usize)>::new(),
+            ))
+        },
+        move |(m, chunk_spans), _fid, decoded, cids| {
+            let toc_chunks = &toc_arc.chunks;
+            chunk_spans.clear();
+            chunk_spans.reserve(cids.len());
+            for &cid in cids {
+                let loc = toc_chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+                    reason: "chunk slice out of decoded frame bounds",
+                })?;
+                let start = loc.offset_in_frame as usize;
+                let end = start
+                    .checked_add(loc.raw_len as usize)
+                    .ok_or(StatamError::Corrupt {
                         reason: "chunk slice out of decoded frame bounds",
                     })?;
-                    if m.matches(slice) {
-                        matched_cids.push(cid);
+                if end > decoded.len() {
+                    return Err(StatamError::Corrupt {
+                        reason: "chunk slice out of decoded frame bounds",
+                    });
+                }
+                chunk_spans.push((cid, start, end));
+            }
+            let mut matched_cids = Vec::new();
+            m.scan_frame_chunks(decoded, chunk_spans, &mut matched_cids);
+            if matched_cids.is_empty() {
+                return Ok(None);
+            }
+            if let Some((pack_id, retained_owned, same_frame_siblings)) = &retain_ctx
+                && retained_owned.remaining_bytes() > 0
+            {
+                let mut kept = ReservedFrameChunks::new(retained_owned);
+                let mut seen_in_frame: HashSet<u32> = if same_frame_siblings.is_empty() {
+                    HashSet::new()
+                } else {
+                    HashSet::with_capacity(matched_cids.len())
+                };
+                let mut visited_groups: HashSet<usize> = HashSet::new();
+                'retain: for &cid in &matched_cids {
+                    if retained_owned.remaining_bytes() == 0 {
+                        break;
                     }
-                }
-                if matched_cids.is_empty() {
-                    return Ok(None);
-                }
-                if retained_owned.remaining_bytes() > 0 {
-                    let mut kept = ReservedFrameChunks::new(&retained_owned);
-                    let mut seen_in_frame: HashSet<u32> = if same_frame_siblings.is_empty() {
-                        HashSet::new()
-                    } else {
-                        HashSet::with_capacity(matched_cids.len())
-                    };
-                    let mut visited_groups: HashSet<usize> = HashSet::new();
-                    'retain: for &cid in &matched_cids {
-                        if retained_owned.remaining_bytes() == 0 {
-                            break;
-                        }
-                        if same_frame_siblings.is_empty() || seen_in_frame.insert(cid) {
-                            let loc = &toc_chunks[cid as usize];
-                            let start = loc.offset_in_frame as usize;
-                            let end = start + loc.raw_len as usize;
-                            let slice = decoded.get(start..end).ok_or(StatamError::Corrupt {
-                                reason: "chunk slice out of decoded frame bounds",
-                            })?;
-                            let _ = kept.try_push(cid, slice);
-                        }
-                        if let Some(group_idxs) = same_frame_siblings.group_indices(cid) {
-                            for &gidx in group_idxs {
-                                if visited_groups.insert(gidx) {
-                                    for &sib_cid in same_frame_siblings.group(gidx) {
-                                        if retained_owned.remaining_bytes() == 0 {
-                                            break 'retain;
-                                        }
-                                        if seen_in_frame.insert(sib_cid) {
-                                            let loc = &toc_chunks[sib_cid as usize];
-                                            let start = loc.offset_in_frame as usize;
-                                            let end = start + loc.raw_len as usize;
-                                            let slice = decoded.get(start..end).ok_or(
-                                                StatamError::Corrupt {
-                                                    reason: "sibling chunk slice out of decoded frame bounds",
-                                                },
-                                            )?;
-                                            let _ = kept.try_push(sib_cid, slice);
-                                        }
+                    if same_frame_siblings.is_empty() || seen_in_frame.insert(cid) {
+                        let loc = &toc_chunks[cid as usize];
+                        let start = loc.offset_in_frame as usize;
+                        let end = start + loc.raw_len as usize;
+                        let slice = decoded.get(start..end).ok_or(StatamError::Corrupt {
+                            reason: "chunk slice out of decoded frame bounds",
+                        })?;
+                        let _ = kept.try_push(cid, slice);
+                    }
+                    if let Some(group_idxs) = same_frame_siblings.group_indices(cid) {
+                        for &gidx in group_idxs {
+                            if visited_groups.insert(gidx) {
+                                for &sib_cid in same_frame_siblings.group(gidx) {
+                                    if retained_owned.remaining_bytes() == 0 {
+                                        break 'retain;
+                                    }
+                                    if seen_in_frame.insert(sib_cid) {
+                                        let loc = &toc_chunks[sib_cid as usize];
+                                        let start = loc.offset_in_frame as usize;
+                                        let end = start + loc.raw_len as usize;
+                                        let slice = decoded.get(start..end).ok_or(
+                                            StatamError::Corrupt {
+                                                reason:
+                                                    "sibling chunk slice out of decoded frame bounds",
+                                            },
+                                        )?;
+                                        let _ = kept.try_push(sib_cid, slice);
                                     }
                                 }
                             }
                         }
                     }
-                    kept.commit(pack_id);
                 }
-                Ok(Some(matched_cids))
-            },
-        )?;
-        for matched_cids in frame_results {
-            for cid in matched_cids {
-                bitset_set(&mut matched_bits, cid as usize);
-                any_matched = true;
+                kept.commit(*pack_id);
             }
-        }
-    } else if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1
-        && !crate::parallel::in_parallel_scope()
-    {
-        let needle_owned: Arc<[u8]> = Arc::from(needle);
-        let matched = pack.scan_chunks_in_frames_parallel_static_cancellable(
-            surviving_chunks,
-            read_threads,
-            cancel,
-            move || Ok(NeedleMatcher::new(&needle_owned, case_insensitive)),
-            |m, cid, bytes| m.matches(bytes).then_some(cid),
-        )?;
-        for cid in matched {
+            Ok(Some(matched_cids))
+        },
+    )?;
+    for matched_cids in frame_results {
+        for cid in matched_cids {
             bitset_set(&mut matched_bits, cid as usize);
             any_matched = true;
         }
-    } else {
-        let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-        pack.scan_chunks_in_frames_cancellable(surviving_chunks, cancel, |cid, bytes| {
-            if matcher.matches(bytes) {
-                bitset_set(&mut matched_bits, cid as usize);
-                any_matched = true;
-            }
-        })?;
     }
 
     Ok((matched_bits, any_matched))
@@ -4945,6 +5261,286 @@ mod tests {
                 let expected = memmem::find(&ref_hay, &ref_needle).is_some();
                 proptest::prop_assert_eq!(matcher.matches(hay), expected);
             }
+        }
+    }
+
+    fn assert_scan_frame_parity(
+        matcher: &mut NeedleMatcher,
+        frame: &[u8],
+        chunks: &[(u32, usize, usize)],
+    ) -> Vec<u32> {
+        let mut expected = Vec::new();
+        for &(cid, start, end) in chunks {
+            if let Some(slice) = frame.get(start..end)
+                && matcher.matches(slice)
+            {
+                expected.push(cid);
+            }
+        }
+        let mut got = Vec::new();
+        matcher.scan_frame_chunks(frame, chunks, &mut got);
+        assert_eq!(got, expected);
+        got
+    }
+
+    #[test]
+    fn scan_frame_chunks_matches_per_chunk_exact_ilike_unicode_and_cross_boundary() {
+        // 16 chunks laid out inside one contiguous frame buffer, with unrequested gaps
+        // containing decoy needles in between several chunks.
+        let chunk_payloads: [&[u8]; 16] = [
+            // 0: prefix of cross-boundary "needle"
+            b"padding_before_need",
+            // 1: suffix of cross-boundary "needle"
+            b"le_after_boundary",
+            // 2: real exact + ASCII ILIKE match for "needle"
+            b"01234567890123456789012345678901__NeEdLe__ok",
+            // 3: prefix of cross-boundary "z_kk_xy_kk" (p0='x', p1='y' inside chunk 3, suffix split)
+            b"prefix_z_\xE2\x84\xAA\xE2\x84\xAA_xy",
+            // 4: suffix of cross-boundary "z_kk_xy_kk"
+            b"_kk_split_tail",
+            // 5: prefix of cross-boundary "z_kk_xy_kk" (prefix split before xy)
+            b"split_z_\xE2\x84\xAA",
+            // 6: remainder of cross-boundary "z_kk_xy_kk"
+            b"\xE2\x84\xAA_xy_kk_tail",
+            // 7: real inside-chunk Kelvin match for "z_kk_xy_kk"
+            b"01234567890123456789012345678901 z_\xE2\x84\xAA\xE2\x84\xAA_XY_kk end",
+            // 8: real inside-chunk Kelvin+long-s match for "skaks" (pair == None)
+            b"aaa \xC5\xBF\xE2\x84\xAAa\xE2\x84\xAA\xC5\xBF bbb",
+            // 9: prefix of cross-boundary "skaks" (and "sk")
+            b"end_with_\xC5\xBF",
+            // 10: suffix of cross-boundary "skaks" (and "sk")
+            b"\xE2\x84\xAAa\xE2\x84\xAA\xC5\xBF_start",
+            // 11: UnicodeIlike "Alienación" with false-positive pair hits earlier in the SAME chunk
+            // (e.g. "al" / "li" / "ac" / "alienaci" near start) followed by real "ALIENACIÓN"!
+            "al_ac_li_false_alienaci_not_accented padding ALIENACIÓN tail".as_bytes(),
+            // 12: UnicodeIlike ASCII-only decoy (must NOT match "Alienación")
+            b"alienacion without accent",
+            // 13: UnicodeIlike cross-boundary "Alienaci" | "ón"
+            "cross_boundary_alienaci".as_bytes(),
+            // 14: suffix of cross-boundary "Alienaci" | "ón" + real Sigma "Σ" & dotted-I "İ"
+            "ón_tail sigma=\u{03A3} dotted=\u{0130}".as_bytes(),
+            // 15: all-k/s inside-chunk match for "sk" + plain noise
+            b"tail_\xC5\xBF\xE2\x84\xAA_done",
+        ];
+
+        let mut frame = Vec::new();
+        let mut chunks = Vec::with_capacity(16);
+        for (i, payload) in chunk_payloads.iter().enumerate() {
+            if i % 3 == 1 {
+                // Unrequested gap containing every needle — MUST NEVER be reported.
+                frame.extend_from_slice(
+                    "GAP_needle_z_\u{212A}\u{212A}_xy_kk_\u{017F}\u{212A}A\u{212A}\u{017F}_ALIENACIÓN_\u{03A3}_\u{0130}_GAP"
+                        .as_bytes(),
+                );
+            }
+            let start = frame.len();
+            frame.extend_from_slice(payload);
+            let end = frame.len();
+            chunks.push((i as u32 * 2 + 10, start, end));
+        }
+
+        // Exact needle (must NOT match boundary 0|1 or gap).
+        let mut exact_needle = NeedleMatcher::new(b"needle", false);
+        assert!(assert_scan_frame_parity(&mut exact_needle, &frame, &chunks).is_empty());
+
+        let mut exact_ne_edle = NeedleMatcher::new(b"NeEdLe", false);
+        assert_eq!(
+            assert_scan_frame_parity(&mut exact_ne_edle, &frame, &chunks),
+            vec![chunks[2].0]
+        );
+
+        // ASCII ILIKE with PackedPair + Kelvin/long-s.
+        let mut ilike_needle = NeedleMatcher::new(b"needle", true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut ilike_needle, &frame, &chunks),
+            vec![chunks[2].0]
+        );
+
+        let mut zkk = NeedleMatcher::new(b"z_kk_xy_kk", true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut zkk, &frame, &chunks),
+            vec![chunks[7].0]
+        );
+
+        // ASCII ILIKE with pair == None ("skaks") and all-k/s ("sk").
+        let mut skaks = NeedleMatcher::new(b"skaks", true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut skaks, &frame, &chunks),
+            vec![chunks[8].0]
+        );
+
+        let mut sk = NeedleMatcher::new(b"sk", true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut sk, &frame, &chunks),
+            vec![chunks[8].0, chunks[15].0]
+        );
+
+        // UnicodeIlike with ASCII anchor + earlier false-positive pair in same chunk.
+        let mut uni_anchored = NeedleMatcher::new("Alienación".as_bytes(), true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut uni_anchored, &frame, &chunks),
+            vec![chunks[11].0]
+        );
+
+        // UnicodeIlike without ASCII anchor (Greek final/upper sigma and Turkish dotted I).
+        let mut uni_sigma = NeedleMatcher::new("\u{03C2}".as_bytes(), true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut uni_sigma, &frame, &chunks),
+            vec![chunks[14].0]
+        );
+        let mut uni_dotted = NeedleMatcher::new("\u{0130}".as_bytes(), true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut uni_dotted, &frame, &chunks),
+            vec![chunks[14].0]
+        );
+
+        // Empty needle matches every chunk in both exact and ILIKE modes.
+        let all_cids: Vec<u32> = chunks.iter().map(|&(cid, _, _)| cid).collect();
+        let mut empty_exact = NeedleMatcher::new(b"", false);
+        assert_eq!(
+            assert_scan_frame_parity(&mut empty_exact, &frame, &chunks),
+            all_cids
+        );
+        let mut empty_ilike = NeedleMatcher::new(b"", true);
+        assert_eq!(
+            assert_scan_frame_parity(&mut empty_ilike, &frame, &chunks),
+            all_cids
+        );
+
+        // Fallback cases: < 4 chunks, unsorted, overlapping, out-of-bounds.
+        assert_scan_frame_parity(&mut ilike_needle, &frame, &chunks[..3]);
+
+        let unsorted = vec![chunks[2], chunks[1], chunks[0], chunks[7]];
+        assert_scan_frame_parity(&mut ilike_needle, &frame, &unsorted);
+        assert_scan_frame_parity(&mut zkk, &frame, &unsorted);
+        assert_scan_frame_parity(
+            &mut uni_anchored,
+            &frame,
+            &[chunks[11], chunks[2], chunks[0], chunks[1]],
+        );
+
+        let overlapping = vec![
+            (100, chunks[2].1, chunks[2].2),
+            (101, chunks[2].1 + 4, chunks[2].2 + 4),
+            chunks[7],
+            chunks[11],
+        ];
+        assert_scan_frame_parity(&mut ilike_needle, &frame, &overlapping);
+        assert_scan_frame_parity(&mut zkk, &frame, &overlapping);
+
+        let oob = vec![
+            chunks[2],
+            chunks[7],
+            chunks[11],
+            (999, frame.len().saturating_sub(2), frame.len() + 10),
+        ];
+        assert_scan_frame_parity(&mut ilike_needle, &frame, &oob);
+        assert_scan_frame_parity(&mut uni_anchored, &frame, &oob);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_scan_frame_chunks_matches_per_chunk(
+            needle_kind in 0u8..=4u8,
+            raw_ascii_needle in proptest::collection::vec(0x20u8..=0x7Eu8, 0..=14),
+            ks_needle in proptest::collection::vec(
+                proptest::sample::select(vec![b'k', b'K', b's', b'S', b'a', b'z', b'_']),
+                1..=10,
+            ),
+            all_ks_needle in proptest::collection::vec(
+                proptest::sample::select(vec![b'k', b'K', b's', b'S']),
+                1..=6,
+            ),
+            chunk_specs in proptest::collection::vec(
+                (
+                    proptest::collection::vec(
+                        proptest::prop_oneof![
+                            4 => (0x20u8..=0x7Eu8).prop_map(|b| vec![b]),
+                            1 => proptest::sample::select(vec![
+                                vec![0xE2, 0x84, 0xAA],
+                                vec![0xC5, 0xBF],
+                                vec![0xC3, 0xB3], // ó
+                                vec![0xC3, 0x93], // Ó
+                                vec![0xC4, 0xB0], // İ
+                                vec![0xCE, 0xA3], // Σ
+                                vec![0xCF, 0x82], // ς
+                                vec![0xFF],
+                            ]),
+                        ],
+                        0..=48,
+                    ),
+                    0usize..=24usize,
+                    0u8..=5u8,
+                ),
+                4..=24,
+            ),
+        ) {
+            let (needle, case_insensitive): (Vec<u8>, bool) = match needle_kind {
+                0 => (raw_ascii_needle, false),
+                1 => (raw_ascii_needle, true),
+                2 => (ks_needle, true),
+                3 => (all_ks_needle, true),
+                _ => {
+                    let choices: [&[u8]; 3] = [
+                        "Alienación".as_bytes(),
+                        "\u{0130}".as_bytes(),
+                        "\u{03C2}".as_bytes(),
+                    ];
+                    let idx = raw_ascii_needle.first().copied().unwrap_or(0) as usize % choices.len();
+                    (choices[idx].to_vec(), true)
+                }
+            };
+
+            let mut frame = Vec::new();
+            let mut chunks = Vec::with_capacity(chunk_specs.len());
+            for (i, (tokens, gap_len, inject_mode)) in chunk_specs.into_iter().enumerate() {
+                // Optional gap before chunk; sometimes inject a decoy copy of `needle`.
+                if gap_len > 0 {
+                    if inject_mode == 4 && !needle.is_empty() {
+                        frame.extend_from_slice(&needle);
+                    }
+                    frame.resize(frame.len() + gap_len, b'.');
+                }
+                let start = frame.len();
+                let body: Vec<u8> = tokens.into_iter().flatten().collect();
+                frame.extend_from_slice(&body);
+                if inject_mode == 1 && !needle.is_empty() {
+                    if case_insensitive {
+                        for &b in &needle {
+                            if b == b'k' || b == b'K' {
+                                frame.extend_from_slice("\u{212A}".as_bytes());
+                            } else if b == b's' || b == b'S' {
+                                frame.extend_from_slice("\u{017F}".as_bytes());
+                            } else {
+                                frame.push(b.to_ascii_uppercase());
+                            }
+                        }
+                    } else {
+                        frame.extend_from_slice(&needle);
+                    }
+                } else if inject_mode == 2 && needle.len() >= 2 {
+                    // Split needle across end of this chunk into the gap/next chunk.
+                    frame.extend_from_slice(&needle[..needle.len() / 2]);
+                }
+                let end = frame.len();
+                chunks.push((i as u32 * 3, start, end));
+                if inject_mode == 2 && needle.len() >= 2 {
+                    frame.extend_from_slice(&needle[needle.len() / 2..]);
+                }
+            }
+
+            let mut matcher = NeedleMatcher::new(&needle, case_insensitive);
+            let mut expected = Vec::new();
+            for &(cid, start, end) in &chunks {
+                if let Some(slice) = frame.get(start..end)
+                    && matcher.matches(slice)
+                {
+                    expected.push(cid);
+                }
+            }
+            let mut got = Vec::new();
+            matcher.scan_frame_chunks(&frame, &chunks, &mut got);
+            proptest::prop_assert_eq!(got, expected);
         }
     }
 }
