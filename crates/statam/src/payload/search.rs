@@ -1892,6 +1892,79 @@ fn match_edge_pair(
     Ok(matcher.matches(combined))
 }
 
+fn match_edge_pairs_for_window(
+    pack: &ChunkPackReader,
+    distinct_pairs: Vec<(u32, u32)>,
+    window: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>>, StatamError> {
+    if distinct_pairs.is_empty() {
+        return Ok(HashSet::default());
+    }
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(StatamError::Cancelled);
+    }
+
+    let edges = pack.read_edge_table_flat()?;
+    let threads = read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS);
+    let mut matched_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
+        HashSet::default();
+
+    if threads > 1
+        && !crate::parallel::in_parallel_scope()
+        && distinct_pairs.len() >= EDGE_PAIR_PARALLEL_MIN_PAIRS
+    {
+        let chunk_size = distinct_pairs.len().div_ceil(threads * 4).max(256);
+        let pair_chunks: Vec<Vec<(u32, u32)>> = distinct_pairs
+            .chunks(chunk_size)
+            .map(<[(u32, u32)]>::to_vec)
+            .collect();
+        let needle_arc: Arc<[u8]> = Arc::from(window);
+        let cancel_opt = cancel.cloned();
+        let workers = threads.min(pair_chunks.len());
+        let chunk_hits = crate::parallel::parallel_map_in_order_static_with_ctx(
+            (edges, needle_arc, case_insensitive, cancel_opt),
+            pair_chunks,
+            workers,
+            |(edges_ctx, needle_ctx, ci, cancel_ctx), worker| {
+                worker.run_with_init(
+                    || Ok((NeedleMatcher::new(needle_ctx, *ci), Vec::with_capacity(126))),
+                    |(m_state, combined), pairs_chunk| {
+                        let mut hits = Vec::new();
+                        for (left_cid, right_cid) in pairs_chunk {
+                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
+                            if match_edge_pair(edges_ctx, left_cid, right_cid, m_state, combined)? {
+                                hits.push((left_cid, right_cid));
+                            }
+                        }
+                        Ok(hits)
+                    },
+                )
+            },
+        )?;
+        for hits in chunk_hits {
+            matched_pairs.extend(hits);
+        }
+    } else {
+        let mut matcher = NeedleMatcher::new(window, case_insensitive);
+        let mut combined = Vec::with_capacity(126);
+        for (left_cid, right_cid) in distinct_pairs {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(StatamError::Cancelled);
+            }
+            if match_edge_pair(&edges, left_cid, right_cid, &mut matcher, &mut combined)? {
+                matched_pairs.insert((left_cid, right_cid));
+            }
+        }
+    }
+
+    Ok(matched_pairs)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scan_short_needle_step_a(
     pack: &ChunkPackReader,
@@ -2508,66 +2581,15 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
         if !need_boundary || merged_pairs.is_empty() {
             return Ok(out);
         }
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return Err(StatamError::Cancelled);
-        }
-
-        let edges = pack.read_edge_table_flat()?;
         let distinct_pairs: Vec<(u32, u32)> = merged_pairs.into_iter().collect();
-        let mut matched_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
-            HashSet::default();
-
-        if threads > 1
-            && !crate::parallel::in_parallel_scope()
-            && distinct_pairs.len() >= EDGE_PAIR_PARALLEL_MIN_PAIRS
-        {
-            let chunk_size = distinct_pairs.len().div_ceil(threads * 4).max(256);
-            let pair_chunks: Vec<Vec<(u32, u32)>> = distinct_pairs
-                .chunks(chunk_size)
-                .map(<[(u32, u32)]>::to_vec)
-                .collect();
-            let needle_arc: Arc<[u8]> = Arc::from(needle);
-            let cancel_opt = cancel.cloned();
-            let workers = threads.min(pair_chunks.len());
-            let chunk_hits = crate::parallel::parallel_map_in_order_static_with_ctx(
-                (edges, needle_arc, case_insensitive, cancel_opt),
-                pair_chunks,
-                workers,
-                |(edges_ctx, needle_ctx, ci, cancel_ctx), worker| {
-                    worker.run_with_init(
-                        || Ok((NeedleMatcher::new(needle_ctx, *ci), Vec::with_capacity(126))),
-                        |(m_state, combined), pairs_chunk| {
-                            let mut hits = Vec::new();
-                            for (left_cid, right_cid) in pairs_chunk {
-                                if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
-                                    return Err(StatamError::Cancelled);
-                                }
-                                if match_edge_pair(
-                                    edges_ctx, left_cid, right_cid, m_state, combined,
-                                )? {
-                                    hits.push((left_cid, right_cid));
-                                }
-                            }
-                            Ok(hits)
-                        },
-                    )
-                },
-            )?;
-            for hits in chunk_hits {
-                matched_pairs.extend(hits);
-            }
-        } else {
-            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-            let mut combined = Vec::with_capacity(126);
-            for (left_cid, right_cid) in distinct_pairs {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    return Err(StatamError::Cancelled);
-                }
-                if match_edge_pair(&edges, left_cid, right_cid, &mut matcher, &mut combined)? {
-                    matched_pairs.insert((left_cid, right_cid));
-                }
-            }
-        }
+        let matched_pairs = match_edge_pairs_for_window(
+            pack,
+            distinct_pairs,
+            needle,
+            case_insensitive,
+            read_threads,
+            cancel,
+        )?;
 
         if !matched_pairs.is_empty() {
             for (m, multi_rem) in slice_multi_remaining.iter().enumerate() {
@@ -2655,6 +2677,22 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
             });
         }
     }
+
+    multi_rows = prefilter_long_multi_rows_with_short_window(
+        pack,
+        multi_rows,
+        pack_idx,
+        pack_chunk_count,
+        bitset_words,
+        needle,
+        case_insensitive,
+        read_threads,
+        cancel,
+        |(m, r)| {
+            let (ps, cs) = mb_refs[m].chunk_refs(r);
+            ps.iter().copied().zip(cs.iter().copied())
+        },
+    )?;
 
     let mut multi_needed_bits = if multi_rows.is_empty() {
         Vec::new()
@@ -2872,7 +2910,6 @@ fn search_pack_rows_impl(
             needle,
             case_insensitive,
             read_threads,
-            &mut matcher,
             &chunk_rows,
             &needed_bits,
             &mut results,
@@ -2908,7 +2945,6 @@ fn search_short_needle_rows(
     needle: &[u8],
     case_insensitive: bool,
     read_threads: usize,
-    matcher: &mut NeedleMatcher,
     chunk_rows: &[usize],
     needed_bits: &[u64],
     results: &mut Bitmap,
@@ -3024,19 +3060,14 @@ fn search_short_needle_rows(
         return Ok(());
     }
 
-    let edges = pack.read_edge_table_flat()?;
-    let mut matched_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
-        HashSet::default();
-    let mut combined = Vec::with_capacity(126);
-
-    for (left_cid, right_cid) in distinct_pairs {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
-            return Err(StatamError::Cancelled);
-        }
-        if match_edge_pair(&edges, left_cid, right_cid, matcher, &mut combined)? {
-            matched_pairs.insert((left_cid, right_cid));
-        }
-    }
+    let matched_pairs = match_edge_pairs_for_window(
+        pack,
+        distinct_pairs.into_iter().collect(),
+        needle,
+        case_insensitive,
+        read_threads,
+        cancel,
+    )?;
 
     if !matched_pairs.is_empty() {
         for &row_idx in remaining_rows {
@@ -3685,6 +3716,22 @@ fn search_long_needle_rows(
         }
     }
 
+    multi_rows = prefilter_long_multi_rows_with_short_window(
+        pack,
+        multi_rows,
+        pack_idx,
+        pack_chunk_count,
+        bitset_words,
+        needle,
+        case_insensitive,
+        read_threads,
+        cancel,
+        |row_idx| match &row_refs[row_idx] {
+            PayloadRefRow::Chunks(refs) => refs.iter().copied(),
+            _ => [].iter().copied(),
+        },
+    )?;
+
     let mut multi_needed_bits = if multi_rows.is_empty() {
         Vec::new()
     } else {
@@ -4135,6 +4182,34 @@ fn split_short_needle_windows<'a>(needle: &'a [u8], case_insensitive: bool) -> V
         spans.push((start, end, expand_cost, ch == '\u{0307}'));
     }
 
+    let push_window =
+        |out: &mut Vec<&'a [u8]>, w_start: usize, mut w_end: usize| -> Option<usize> {
+            let mut w = &needle[w_start..w_end];
+            if w.is_ascii()
+                && matches!(w.last(), Some(b'i' | b'I'))
+                && (w_end == needle.len() || needle[w_end..].starts_with(&[0xCC, 0x87]))
+            {
+                w_end -= 1;
+                w = &needle[w_start..w_end];
+            }
+            while w.len() >= 5 && max_haystack_match_bytes(w, true) > MAX_EDGE_NEEDLE_LEN {
+                let Ok(ws) = std::str::from_utf8(w) else {
+                    return None;
+                };
+                let (last_idx, _) = ws.char_indices().next_back()?;
+                w_end = w_start + last_idx;
+                w = &needle[w_start..w_end];
+            }
+            if w.len() >= 5 && max_haystack_match_bytes(w, true) <= MAX_EDGE_NEEDLE_LEN {
+                if out.last().copied() != Some(w) {
+                    out.push(w);
+                }
+                Some(w_end)
+            } else {
+                None
+            }
+        };
+
     let mut out: Vec<&'a [u8]> = Vec::new();
     let mut start_idx = 0usize;
     let mut last_covered_end = 0usize;
@@ -4162,9 +4237,8 @@ fn split_short_needle_windows<'a>(needle: &'a [u8], case_insensitive: bool) -> V
         }
         let w_start = spans[start_idx].0;
         let w_end = spans[end_idx - 1].1;
-        if w_end - w_start >= 5 {
-            out.push(&needle[w_start..w_end]);
-            last_covered_end = w_end;
+        if let Some(pushed_end) = push_window(&mut out, w_start, w_end) {
+            last_covered_end = pushed_end;
         }
         start_idx = end_idx;
     }
@@ -4193,14 +4267,247 @@ fn split_short_needle_windows<'a>(needle: &'a [u8], case_insensitive: bool) -> V
             tail_start_idx += 1;
         }
         if tail_start_idx < spans.len() {
-            let tail = &needle[spans[tail_start_idx].0..];
-            if tail.len() >= 5 && out.last().copied() != Some(tail) {
-                out.push(tail);
-            }
+            let _ = push_window(&mut out, spans[tail_start_idx].0, needle.len());
         }
     }
 
     out
+}
+
+#[inline]
+fn window_pair_rank_sum(w: &[u8]) -> u16 {
+    let mut min1 = u16::MAX;
+    let mut min2 = u16::MAX;
+    for &b in w {
+        let r = if b < 0x80 {
+            u16::from(ASCII_BYTE_FREQ_RANK[b.to_ascii_lowercase() as usize])
+        } else {
+            u16::from(masked_byte_freq_rank(b, 0))
+        };
+        if r < min1 {
+            min2 = min1;
+            min1 = r;
+        } else if r < min2 {
+            min2 = r;
+        }
+    }
+    min1.saturating_add(min2)
+}
+
+fn select_best_short_window<'a>(
+    pack: &ChunkPackReader,
+    needle: &'a [u8],
+    case_insensitive: bool,
+) -> Result<Option<&'a [u8]>, StatamError> {
+    let candidates: Vec<&'a [u8]> = split_short_needle_windows(needle, case_insensitive)
+        .into_iter()
+        .filter(|w| {
+            w.len() >= 5 && max_haystack_match_bytes(w, case_insensitive) <= MAX_EDGE_NEEDLE_LEN
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+
+    if pack.toc().postscript.trigram_len > 0 {
+        let ts = pack.trigram_section_cached()?;
+        let edge_blooms = ts.edge_blooms.as_ref();
+        Ok(candidates.into_iter().min_by_key(|&w| {
+            let probes = extract_needle_trigram_probes(w, case_insensitive);
+            let surviving_groups = if probes.is_empty() {
+                ts.group_blooms.len()
+            } else {
+                ts.group_blooms
+                    .iter()
+                    .filter(|opt| opt.as_ref().is_none_or(|b| probes.may_match(b)))
+                    .count()
+            };
+            let boundary_rejected =
+                pack_rejects_boundary_pigeonhole(edge_blooms, w, case_insensitive);
+            (
+                probes.is_empty(),
+                surviving_groups,
+                !boundary_rejected,
+                window_pair_rank_sum(w),
+                usize::MAX - w.len(),
+            )
+        }))
+    } else {
+        Ok(candidates
+            .into_iter()
+            .min_by_key(|&w| (window_pair_rank_sum(w), usize::MAX - w.len())))
+    }
+}
+
+fn row_has_tiny_interior_chunk(
+    refs: impl Iterator<Item = (u16, u32)>,
+    pack_idx: u16,
+    toc_chunks: &[ChunkLoc],
+    min_len: usize,
+) -> bool {
+    let mut run_len = 0usize;
+    let mut prev_was_tiny = false;
+    for (p, cid) in refs {
+        if p == pack_idx {
+            if run_len >= 2 && prev_was_tiny {
+                return true;
+            }
+            let len = toc_chunks
+                .get(cid as usize)
+                .map_or(0, |l| l.raw_len as usize);
+            prev_was_tiny = run_len >= 1 && len < min_len;
+            run_len += 1;
+        } else {
+            run_len = 0;
+            prev_was_tiny = false;
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prefilter_long_multi_rows_with_short_window<R, I>(
+    pack: &ChunkPackReader,
+    multi_rows: Vec<R>,
+    pack_idx: u16,
+    pack_chunk_count: usize,
+    bitset_words: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    cancel: Option<&CancelToken>,
+    row_refs_iter: impl Fn(R) -> I,
+) -> Result<Vec<R>, StatamError>
+where
+    R: Copy,
+    I: Iterator<Item = (u16, u32)>,
+{
+    if !pack.supports_parallel_local_reads()
+        || multi_rows.is_empty()
+        || pack.postscript().edge_table_len == 0
+    {
+        return Ok(multi_rows);
+    }
+    let Some(window) = select_best_short_window(pack, needle, case_insensitive)? else {
+        return Ok(multi_rows);
+    };
+
+    let toc_chunks = &pack.toc().chunks;
+    let window_min_len = max_haystack_match_bytes(window, case_insensitive);
+    let mut prefilter_rows = Vec::new();
+    let mut bypass_rows = Vec::new();
+    for row in multi_rows {
+        if row_has_tiny_interior_chunk(row_refs_iter(row), pack_idx, toc_chunks, window_min_len) {
+            bypass_rows.push(row);
+        } else {
+            prefilter_rows.push(row);
+        }
+    }
+    if prefilter_rows.is_empty() {
+        return Ok(bypass_rows);
+    }
+
+    let skip_w_boundary = pack.toc().postscript.trigram_len > 0 && {
+        let ts = pack.trigram_section_cached()?;
+        pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), window, case_insensitive)
+    };
+
+    let mut pref_needed_bits = vec![0u64; bitset_words];
+    for &row in &prefilter_rows {
+        for (p, cid) in row_refs_iter(row) {
+            if p == pack_idx {
+                bitset_set(&mut pref_needed_bits, cid as usize);
+            }
+        }
+    }
+    let pref_cids = filter_needed_bits_by_trigram(
+        pack,
+        &pref_needed_bits,
+        pack_chunk_count,
+        window,
+        case_insensitive,
+    )?;
+    let (matched_bits, any_matched) = if pref_cids.is_empty() {
+        (Vec::new(), false)
+    } else {
+        scan_short_needle_step_a(
+            pack,
+            &pref_cids,
+            bitset_words,
+            window,
+            case_insensitive,
+            read_threads,
+            None,
+            cancel,
+            |_| SameFrameSiblings::empty(),
+        )?
+    };
+
+    let mut surviving_multi = Vec::new();
+    let mut rem_pref_rows = Vec::new();
+    for row in prefilter_rows {
+        if any_matched
+            && row_refs_iter(row)
+                .any(|(p, cid)| p == pack_idx && bitset_get(&matched_bits, cid as usize))
+        {
+            surviving_multi.push(row);
+        } else if !skip_w_boundary {
+            rem_pref_rows.push(row);
+        }
+    }
+
+    if !skip_w_boundary && !rem_pref_rows.is_empty() {
+        let mut distinct_pairs: HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>> =
+            HashSet::default();
+        for &row in &rem_pref_rows {
+            let mut prev_cid: Option<u32> = None;
+            for (p, cid) in row_refs_iter(row) {
+                if p == pack_idx {
+                    if let Some(left) = prev_cid {
+                        distinct_pairs.insert((left, cid));
+                    }
+                    prev_cid = Some(cid);
+                } else {
+                    prev_cid = None;
+                }
+            }
+        }
+        if !distinct_pairs.is_empty() {
+            let matched_pairs = match_edge_pairs_for_window(
+                pack,
+                distinct_pairs.into_iter().collect(),
+                window,
+                case_insensitive,
+                read_threads,
+                cancel,
+            )?;
+            if !matched_pairs.is_empty() {
+                for row in rem_pref_rows {
+                    let mut prev_cid: Option<u32> = None;
+                    let mut pair_hit = false;
+                    for (p, cid) in row_refs_iter(row) {
+                        if p == pack_idx {
+                            if let Some(left) = prev_cid
+                                && matched_pairs.contains(&(left, cid))
+                            {
+                                pair_hit = true;
+                                break;
+                            }
+                            prev_cid = Some(cid);
+                        } else {
+                            prev_cid = None;
+                        }
+                    }
+                    if pair_hit {
+                        surviving_multi.push(row);
+                    }
+                }
+            }
+        }
+    }
+
+    surviving_multi.extend(bypass_rows);
+    Ok(surviving_multi)
 }
 
 #[inline]
@@ -8725,6 +9032,319 @@ mod tests {
                     "false negative on Unicode ILIKE cut={cut} needle={needle:?} hay={hay_match:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn long_needle_short_window_prefilter_selects_rare_window_and_preserves_exact_parity() {
+        use crate::io::RangeReader;
+        let common_prefix = b"common_prefix_in_every_frame_0123456789_0123456789_0123456789_01";
+        assert_eq!(common_prefix.len(), 64);
+        let rare_suffix = b"RARE_ZQXJ_9";
+        assert_eq!(rare_suffix.len(), 11);
+        let mut needle_75 = Vec::with_capacity(75);
+        needle_75.extend_from_slice(common_prefix);
+        needle_75.extend_from_slice(rare_suffix);
+        assert_eq!(needle_75.len(), 75);
+
+        let pack_id = [0xF4u8; 16];
+        let mut builder = ChunkPackBuilder::new(
+            pack_id,
+            PackWriteOptions {
+                target_frame_raw_bytes: 1024,
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                ..PackWriteOptions::default()
+            },
+        );
+
+        let pad_frame = |tag: &str| -> Vec<u8> {
+            let mut v = Vec::with_capacity(900);
+            v.extend_from_slice(common_prefix);
+            v.extend_from_slice(tag.as_bytes());
+            while v.len() < 900 {
+                v.push(b'_');
+                v.extend_from_slice(common_prefix);
+            }
+            v
+        };
+
+        // Frame 0: single-chunk full hit + filler so it occupies its own frame group.
+        let mut c_single_hit = pad_frame("SINGLE_HIT_");
+        c_single_hit.extend_from_slice(&needle_75);
+        c_single_hit.extend_from_slice(b"_END");
+        let cid_single_hit = builder.intern_chunk(&c_single_hit).unwrap();
+
+        // Frame 1: single-chunk false positive (has rare_suffix, lacks full common_prefix).
+        let mut c_single_fp = pad_frame("SINGLE_FP_");
+        c_single_fp.extend_from_slice(b"different_prefix_");
+        c_single_fp.extend_from_slice(rare_suffix);
+        let cid_single_fp = builder.intern_chunk(&c_single_fp).unwrap();
+
+        // Frame 2..3: 2-chunk boundary hit (split inside needle_75 across chunks).
+        let mut c_m2_l = pad_frame("M2_HIT_L_");
+        c_m2_l.extend_from_slice(&needle_75[..68]); // crosses prefix + start of rare_suffix
+        let mut c_m2_r = needle_75[68..].to_vec();
+        c_m2_r.extend_from_slice(&pad_frame("M2_HIT_R_"));
+        let cid_m2_l = builder.intern_chunk(&c_m2_l).unwrap();
+        let cid_m2_r = builder.intern_chunk(&c_m2_r).unwrap();
+
+        // Frame 4..5: 2-chunk false positive (rare_suffix across boundary, missing common_prefix).
+        let mut c_fp2_l = pad_frame("FP2_L_");
+        c_fp2_l.extend_from_slice(b"other_prefix_");
+        c_fp2_l.extend_from_slice(&rare_suffix[..5]);
+        let mut c_fp2_r = rare_suffix[5..].to_vec();
+        c_fp2_r.extend_from_slice(&pad_frame("FP2_R_"));
+        let cid_fp2_l = builder.intern_chunk(&c_fp2_l).unwrap();
+        let cid_fp2_r = builder.intern_chunk(&c_fp2_r).unwrap();
+
+        // 3-chunk hit with normal (>= 64 B) middle chunk.
+        let mut c_m3_norm_0 = pad_frame("M3_NORM_0_");
+        c_m3_norm_0.extend_from_slice(&needle_75[..5]);
+        let c_m3_norm_1 = needle_75[5..70].to_vec(); // 65 B >= 64 B
+        let mut c_m3_norm_2 = needle_75[70..].to_vec();
+        c_m3_norm_2.extend_from_slice(&pad_frame("M3_NORM_2_"));
+        let cid_m3_norm_0 = builder.intern_chunk(&c_m3_norm_0).unwrap();
+        let cid_m3_norm_1 = builder.intern_chunk(&c_m3_norm_1).unwrap();
+        let cid_m3_norm_2 = builder.intern_chunk(&c_m3_norm_2).unwrap();
+
+        // 3-chunk hit with tiny 16 B middle chunk spanning across rare_suffix (`row_has_tiny_interior_chunk`).
+        let mut c_m3_tiny_0 = pad_frame("M3_TINY_0_");
+        c_m3_tiny_0.extend_from_slice(&needle_75[..56]);
+        let c_m3_tiny_1 = needle_75[56..72].to_vec(); // 16 B tiny middle chunk!
+        assert_eq!(c_m3_tiny_1.len(), 16);
+        let mut c_m3_tiny_2 = needle_75[72..].to_vec();
+        c_m3_tiny_2.extend_from_slice(&pad_frame("M3_TINY_2_"));
+        let cid_m3_tiny_0 = builder.intern_chunk(&c_m3_tiny_0).unwrap();
+        let cid_m3_tiny_1 = builder.intern_chunk(&c_m3_tiny_1).unwrap();
+        let cid_m3_tiny_2 = builder.intern_chunk(&c_m3_tiny_2).unwrap();
+
+        // Multi-frame miss chunks (contain common_prefix, no rare_suffix).
+        let cid_miss_a = builder.intern_chunk(&pad_frame("MISS_A_")).unwrap();
+        let cid_miss_b = builder.intern_chunk(&pad_frame("MISS_B_")).unwrap();
+        let cid_miss_c = builder.intern_chunk(&pad_frame("MISS_C_")).unwrap();
+
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+
+        let local_reader = Arc::new(SliceReader::new(pack_bytes.clone()));
+        assert!(local_reader.supports_parallel_local_reads());
+        let local_pack = ChunkPackReader::open(local_reader).unwrap();
+        assert!(local_pack.supports_parallel_local_reads());
+        assert!(local_pack.toc().frames.len() >= 6);
+
+        let s3_reader = Arc::new(SimulatedS3Reader::from_bytes(
+            pack_bytes,
+            SimulatedS3Config::default(),
+        ));
+        assert!(!s3_reader.supports_parallel_local_reads());
+        let s3_pack = ChunkPackReader::open(s3_reader).unwrap();
+        assert!(!s3_pack.supports_parallel_local_reads());
+
+        // Verify rare suffix window is selected over common prefix window!
+        let selected = select_best_short_window(&local_pack, &needle_75, false)
+            .unwrap()
+            .expect("must select a short window");
+        assert!(
+            selected
+                .windows(rare_suffix.len())
+                .any(|w| w == rare_suffix),
+            "expected rare suffix window to be selected, got {:?}",
+            String::from_utf8_lossy(selected)
+        );
+
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, cid_single_hit)]), // 0: hit
+            PayloadRefRow::Chunks(vec![(0, cid_single_fp)]),  // 1: FP (suffix only)
+            PayloadRefRow::Chunks(vec![(0, cid_m2_l), (0, cid_m2_r)]), // 2: 2-chunk hit
+            PayloadRefRow::Chunks(vec![(0, cid_fp2_l), (0, cid_fp2_r)]), // 3: 2-chunk FP
+            PayloadRefRow::Chunks(vec![
+                (0, cid_m3_norm_0),
+                (0, cid_m3_norm_1),
+                (0, cid_m3_norm_2),
+            ]), // 4: 3-chunk hit
+            PayloadRefRow::Chunks(vec![
+                (0, cid_m3_tiny_0),
+                (0, cid_m3_tiny_1),
+                (0, cid_m3_tiny_2),
+            ]), // 5: 3-chunk tiny-mid hit
+            PayloadRefRow::Chunks(vec![(0, cid_single_hit), (0, cid_miss_a)]), // 6: 2-chunk interior hit
+            PayloadRefRow::Chunks(vec![(0, cid_single_fp), (0, cid_miss_a)]), // 7: 2-chunk interior FP
+            PayloadRefRow::Chunks(vec![(0, cid_miss_a), (0, cid_miss_b), (0, cid_miss_c)]), // 8: 3-chunk miss
+            PayloadRefRow::Chunks(vec![(1, 0), (1, 1)]), // 9: other pack (0 refs in pack 0)
+        ];
+        let expected_hits = vec![0usize, 2, 4, 5, 6];
+        let expected_retained_cids: HashSet<u32> = [
+            cid_single_hit,
+            cid_m2_l,
+            cid_m2_r,
+            cid_m3_norm_0,
+            cid_m3_norm_1,
+            cid_m3_norm_2,
+            cid_m3_tiny_0,
+            cid_m3_tiny_1,
+            cid_m3_tiny_2,
+            cid_miss_a,
+        ]
+        .into_iter()
+        .collect();
+
+        let mut encoded = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded).unwrap();
+        let flat = Arc::new(
+            crate::payload::decode_payload_refs_flat(&encoded, rows.len(), 1024 * 1024).unwrap(),
+        );
+        let active_rows = Arc::new((0..rows.len()).collect::<Vec<_>>());
+        let mb_refs = vec![Arc::clone(&flat)];
+        let mb_chunk_rows = vec![Arc::clone(&active_rows)];
+
+        for &ci in &[false, true] {
+            for threads in [1usize, 4] {
+                let bm_s3 = search_pack_rows_impl(
+                    &s3_pack, &rows, None, 0, &needle_75, ci, threads, None, None,
+                )
+                .unwrap();
+                assert_eq!(bm_s3.iter_ones().collect::<Vec<_>>(), expected_hits);
+
+                let ret_rows = RetainedPackChunks::new(1024 * 1024);
+                let bm_local_rows = search_pack_rows_impl(
+                    &local_pack,
+                    &rows,
+                    None,
+                    0,
+                    &needle_75,
+                    ci,
+                    threads,
+                    Some((pack_id, &ret_rows)),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(bm_local_rows.iter_ones().collect::<Vec<_>>(), expected_hits);
+                let retained_row_cids: HashSet<u32> = ret_rows
+                    .into_map()
+                    .into_keys()
+                    .map(|(_, cid)| cid)
+                    .collect();
+                assert_eq!(
+                    retained_row_cids, expected_retained_cids,
+                    "RetainedPackChunks must retain ONLY verified full hits (rows, ci={ci}, threads={threads})"
+                );
+
+                let ret_flat = RetainedPackChunks::new(1024 * 1024);
+                let bms_local_flat = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                    &local_pack,
+                    &mb_refs,
+                    &mb_chunk_rows,
+                    0,
+                    &needle_75,
+                    ci,
+                    threads,
+                    Some((pack_id, &ret_flat)),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    bms_local_flat[0].iter_ones().collect::<Vec<_>>(),
+                    expected_hits
+                );
+                let retained_flat_cids: HashSet<u32> = ret_flat
+                    .into_map()
+                    .into_keys()
+                    .map(|(_, cid)| cid)
+                    .collect();
+                assert_eq!(
+                    retained_flat_cids, expected_retained_cids,
+                    "RetainedPackChunks must retain ONLY verified full hits (flat, ci={ci}, threads={threads})"
+                );
+            }
+        }
+
+        // Soundness regression: `"é" + "x".repeat(70) + "i"` (73 B) must match `"É" + "X".repeat(70) + "İ"`,
+        // and `split_short_needle_windows` must trim trailing `'i'` on pure-ASCII sub-windows.
+        let i_dot_needle = format!("é{}i", "x".repeat(70));
+        assert!(i_dot_needle.len() > MAX_EDGE_NEEDLE_LEN);
+        for w in split_short_needle_windows(i_dot_needle.as_bytes(), true) {
+            if w.is_ascii() {
+                assert!(
+                    !matches!(w.last(), Some(b'i' | b'I')),
+                    "pure-ASCII sub-window {:?} must not end in 'i'/'I'",
+                    String::from_utf8_lossy(w)
+                );
+            }
+        }
+
+        let i_dot_hay = format!("É{}İ", "X".repeat(70));
+        let mut b2 = ChunkPackBuilder::new(
+            [0xF5u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut single_idot = vec![b'p'; 260];
+        single_idot.extend_from_slice(i_dot_hay.as_bytes());
+        single_idot.extend_from_slice(&[b'q'; 260]);
+        let cid_idot_single = b2.intern_chunk(&single_idot).unwrap();
+
+        let split_at = i_dot_hay.len() / 2;
+        let mut m2_idot_l = vec![b'p'; 260];
+        m2_idot_l.extend_from_slice(&i_dot_hay.as_bytes()[..split_at]);
+        let mut m2_idot_r = i_dot_hay.as_bytes()[split_at..].to_vec();
+        m2_idot_r.extend_from_slice(&[b'q'; 260]);
+        let cid_idot_m2_l = b2.intern_chunk(&m2_idot_l).unwrap();
+        let cid_idot_m2_r = b2.intern_chunk(&m2_idot_r).unwrap();
+
+        let mut miss_idot = vec![b'p'; 260];
+        miss_idot.extend_from_slice(format!("é{}y", "x".repeat(70)).as_bytes());
+        let cid_idot_miss = b2.intern_chunk(&miss_idot).unwrap();
+
+        let mut b2_bytes = Vec::new();
+        b2.finish(&mut b2_bytes).unwrap();
+        let pack_idot = ChunkPackReader::open(Arc::new(SliceReader::new(b2_bytes))).unwrap();
+        assert!(pack_idot.supports_parallel_local_reads());
+
+        let rows_idot = vec![
+            PayloadRefRow::Chunks(vec![(0, cid_idot_single)]),
+            PayloadRefRow::Chunks(vec![(0, cid_idot_m2_l), (0, cid_idot_m2_r)]),
+            PayloadRefRow::Chunks(vec![(0, cid_idot_miss)]),
+        ];
+        let mut enc2 = Vec::new();
+        crate::payload::encode_payload_refs(&rows_idot, &mut enc2).unwrap();
+        let flat2 = Arc::new(
+            crate::payload::decode_payload_refs_flat(&enc2, rows_idot.len(), 1024 * 1024).unwrap(),
+        );
+        let active2 = Arc::new((0..rows_idot.len()).collect::<Vec<_>>());
+
+        for threads in [1usize, 4] {
+            let bm_rows = search_pack_rows_impl(
+                &pack_idot,
+                &rows_idot,
+                None,
+                0,
+                i_dot_needle.as_bytes(),
+                true,
+                threads,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(bm_rows.iter_ones().collect::<Vec<_>>(), vec![0, 1]);
+
+            let bms_flat = search_pack_rows_flat_multi_chunk_rows_with_threads(
+                &pack_idot,
+                &[Arc::clone(&flat2)],
+                &[Arc::clone(&active2)],
+                0,
+                i_dot_needle.as_bytes(),
+                true,
+                threads,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(bms_flat[0].iter_ones().collect::<Vec<_>>(), vec![0, 1]);
         }
     }
 }

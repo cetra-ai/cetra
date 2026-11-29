@@ -3309,6 +3309,11 @@ impl ChunkPackReader {
         &self.toc
     }
 
+    #[inline]
+    pub(crate) fn supports_parallel_local_reads(&self) -> bool {
+        self.reader.supports_parallel_local_reads()
+    }
+
     fn decompress_and_visit_frame<'a, F>(
         &self,
         fid: u32,
