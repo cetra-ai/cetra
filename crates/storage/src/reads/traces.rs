@@ -750,8 +750,6 @@ async fn run_trace_list_two_phase_with_joins(
                         .fold(0u64, u64::saturating_add);
                     idx = end;
                     let remaining = kept_files.len() - idx;
-                    wave_size =
-                        next_span_wave_size(wave_size, wave_rows, remaining, &mut held_small_wave);
 
                     let wave_streams =
                         spans_statam.open_partitions_for_files(&span_spec, wave_files, exec_ctx)?;
@@ -762,6 +760,14 @@ async fn run_trace_list_two_phase_with_joins(
                         wave_winners,
                         &mut winning_times,
                     )?;
+                    wave_size = next_span_wave_size(
+                        wave_size,
+                        wave_rows,
+                        remaining,
+                        winning_times.len(),
+                        fetch,
+                        &mut held_small_wave,
+                    );
                 }
 
                 winner_batches
@@ -1187,18 +1193,24 @@ const SMALL_WAVE_ROW_THRESHOLD: u64 = 65_536;
 
 /// Computes the next file count for `span_list`'s wave-ordered disk scan.
 ///
-/// Holds `wave_size` at `1` at most once when Wave 1 covered fewer than
-/// [`SMALL_WAVE_ROW_THRESHOLD`] rows, then doubles exponentially (`1 -> 2 -> 4 -> ...`).
+/// Holds `wave_size` at `1` when at least half of `distinct_needed` winners are already known,
+/// or at most once when Wave 1 covered fewer than [`SMALL_WAVE_ROW_THRESHOLD`] rows; otherwise
+/// doubles exponentially (`1 -> 2 -> 4 -> ...`).
 fn next_span_wave_size(
     wave_size: usize,
     wave_rows: u64,
     remaining: usize,
+    distinct_count: usize,
+    distinct_needed: usize,
     held_small_wave: &mut bool,
 ) -> usize {
     if remaining == 0 {
         return 0;
     }
-    if wave_size == 1 && !*held_small_wave && wave_rows < SMALL_WAVE_ROW_THRESHOLD {
+    if wave_size == 1 && distinct_needed > 0 && distinct_count.saturating_mul(2) >= distinct_needed
+    {
+        1
+    } else if wave_size == 1 && !*held_small_wave && wave_rows < SMALL_WAVE_ROW_THRESHOLD {
         *held_small_wave = true;
         1
     } else {
@@ -1251,12 +1263,14 @@ pub(crate) async fn span_list_capped(
             return Err(RunError::Timeout);
         }
 
+        let distinct_needed = request.limit.saturating_add(1).min(fetch);
         let batches = run_span_list_attempt(
             ctx,
             &request,
             compiled.as_ref(),
             cursor.as_ref(),
             fetch,
+            distinct_needed,
             remaining,
         )
         .await?;
@@ -1288,6 +1302,7 @@ async fn run_span_list_attempt(
     compiled: Option<&CompiledFilter>,
     cursor: Option<&Cursor>,
     fetch: usize,
+    distinct_needed: usize,
     timeout: Duration,
 ) -> Result<Vec<Batch>, RunError> {
     let ctx_c = ctx.clone();
@@ -1441,9 +1456,12 @@ async fn run_span_list_attempt(
                             }
                             None => Vec::new(),
                         };
-                        let mem_times = extract_start_times(&mem_winners)?;
-                        let mut combined_times =
-                            rebuild_combined_times(&mem_times, &[], order, fetch);
+                        let mut combined_distinct_times = extract_distinct_sorted_times(
+                            &[],
+                            &mem_winners,
+                            order,
+                            distinct_needed,
+                        )?;
 
                         // Step 3: Wave-ordered scan across pruned disk files.
                         match order {
@@ -1469,8 +1487,10 @@ async fn run_span_list_attempt(
                             if exec_ctx.eval.cancel.is_cancelled() {
                                 return Err(QueryError::Cancelled);
                             }
-                            if combined_times.len() >= fetch {
-                                let kth_time = combined_times[fetch - 1];
+                            if distinct_needed > 0
+                                && combined_distinct_times.len() >= distinct_needed
+                            {
+                                let kth_time = combined_distinct_times[distinct_needed - 1];
                                 let can_stop = match order {
                                     SortOrder::Desc => kth_time > kept_files[idx].1.max_time,
                                     SortOrder::Asc => kth_time < kept_files[idx].1.min_time,
@@ -1488,19 +1508,12 @@ async fn run_span_list_attempt(
                                 .fold(0u64, u64::saturating_add);
                             idx = end;
                             let remaining = kept_files.len() - idx;
-                            wave_size = next_span_wave_size(
-                                wave_size,
-                                wave_rows,
-                                remaining,
-                                &mut held_small_wave,
-                            );
 
                             let (mut wave_streams, p1_coord_schema) = spans_statam
                                 .open_with_row_coords_for_files(&p1_spec, wave_files, exec_ctx)?;
-                            if wave_streams.is_empty() {
-                                continue;
-                            }
-                            if let Some(sf) = &strict_filter {
+                            let wave_empty = if wave_streams.is_empty() {
+                                true
+                            } else if let Some(sf) = &strict_filter {
                                 wave_streams = apply_strict_exclusions_spans(
                                     sf,
                                     &ctx_c,
@@ -1508,66 +1521,80 @@ async fn run_span_list_attempt(
                                     wave_streams,
                                     Arc::clone(&p1_coord_schema),
                                 )?;
-                                if wave_streams.is_empty() {
-                                    continue;
+                                wave_streams.is_empty()
+                            } else {
+                                false
+                            };
+
+                            if !wave_empty {
+                                let p1_sort_keys =
+                                    span_p1_sort_keys(&p1_coord_schema, sort_col, order)?;
+                                let sink_schema = Arc::clone(&p1_coord_schema);
+                                let sink_keys = p1_sort_keys.clone();
+                                let sink_ctx = exec_ctx.clone();
+                                let mut wave_sinks = exec_run_pipeline(
+                                    exec_ctx,
+                                    wave_streams,
+                                    |_| Ok(Vec::new()),
+                                    move |_| {
+                                        Ok(TopKSink::new(
+                                            Arc::clone(&sink_schema),
+                                            sink_keys.clone(),
+                                            fetch,
+                                            0,
+                                            sink_ctx.clone(),
+                                        ))
+                                    },
+                                )?;
+                                if wave_sinks.iter().all(|s| s.reserved_bytes() == 0) {
+                                    drop(wave_sinks);
+                                } else {
+                                    if !disk_winners.is_empty() {
+                                        let mut prev_sink = TopKSink::new(
+                                            Arc::clone(&p1_coord_schema),
+                                            p1_sort_keys.clone(),
+                                            fetch,
+                                            0,
+                                            exec_ctx.clone(),
+                                        );
+                                        let mut prev_res =
+                                            exec_ctx.pool.register("span_list_wave_prev", false);
+                                        for batch in disk_winners.drain(..) {
+                                            if batch.is_empty() {
+                                                continue;
+                                            }
+                                            let bytes = batch.memory_bytes();
+                                            prev_res.try_grow(bytes)?;
+                                            prev_sink.consume(batch, &mut prev_res)?;
+                                            prev_res.free();
+                                        }
+                                        wave_sinks.push(prev_sink);
+                                    }
+                                    disk_winners = TopKSink::merge(
+                                        wave_sinks,
+                                        p1_coord_schema,
+                                        &p1_sort_keys,
+                                        0,
+                                        fetch,
+                                        exec_ctx,
+                                    )?;
+                                    combined_distinct_times = extract_distinct_sorted_times(
+                                        &disk_winners,
+                                        &mem_winners,
+                                        order,
+                                        distinct_needed,
+                                    )?;
                                 }
                             }
 
-                            let p1_sort_keys =
-                                span_p1_sort_keys(&p1_coord_schema, sort_col, order)?;
-                            let sink_schema = Arc::clone(&p1_coord_schema);
-                            let sink_keys = p1_sort_keys.clone();
-                            let sink_ctx = exec_ctx.clone();
-                            let mut wave_sinks = exec_run_pipeline(
-                                exec_ctx,
-                                wave_streams,
-                                |_| Ok(Vec::new()),
-                                move |_| {
-                                    Ok(TopKSink::new(
-                                        Arc::clone(&sink_schema),
-                                        sink_keys.clone(),
-                                        fetch,
-                                        0,
-                                        sink_ctx.clone(),
-                                    ))
-                                },
-                            )?;
-                            if wave_sinks.iter().all(|s| s.reserved_bytes() == 0) {
-                                drop(wave_sinks);
-                                continue;
-                            }
-                            if !disk_winners.is_empty() {
-                                let mut prev_sink = TopKSink::new(
-                                    Arc::clone(&p1_coord_schema),
-                                    p1_sort_keys.clone(),
-                                    fetch,
-                                    0,
-                                    exec_ctx.clone(),
-                                );
-                                let mut prev_res =
-                                    exec_ctx.pool.register("span_list_wave_prev", false);
-                                for batch in disk_winners.drain(..) {
-                                    if batch.is_empty() {
-                                        continue;
-                                    }
-                                    let bytes = batch.memory_bytes();
-                                    prev_res.try_grow(bytes)?;
-                                    prev_sink.consume(batch, &mut prev_res)?;
-                                    prev_res.free();
-                                }
-                                wave_sinks.push(prev_sink);
-                            }
-                            disk_winners = TopKSink::merge(
-                                wave_sinks,
-                                p1_coord_schema,
-                                &p1_sort_keys,
-                                0,
-                                fetch,
-                                exec_ctx,
-                            )?;
-                            let disk_times = extract_start_times(&disk_winners)?;
-                            combined_times =
-                                rebuild_combined_times(&mem_times, &disk_times, order, fetch);
+                            wave_size = next_span_wave_size(
+                                wave_size,
+                                wave_rows,
+                                remaining,
+                                combined_distinct_times.len(),
+                                distinct_needed,
+                                &mut held_small_wave,
+                            );
                         }
 
                         // Step 4: Drop strict filter reservation before Phase-2 `take_rows`.
@@ -1885,21 +1912,154 @@ fn extract_start_times(batches: &[Batch]) -> Result<Vec<i64>, QueryError> {
     Ok(times)
 }
 
-fn rebuild_combined_times(
-    mem_times: &[i64],
-    disk_times: &[i64],
+fn extract_distinct_sorted_times(
+    disk_batches: &[Batch],
+    mem_batches: &[Batch],
     order: SortOrder,
-    fetch: usize,
-) -> Vec<i64> {
-    let mut combined = Vec::with_capacity(mem_times.len() + disk_times.len());
-    combined.extend_from_slice(mem_times);
-    combined.extend_from_slice(disk_times);
-    match order {
-        SortOrder::Desc => combined.sort_unstable_by(|a, b| b.cmp(a)),
-        SortOrder::Asc => combined.sort_unstable(),
+    distinct_needed: usize,
+) -> Result<Vec<i64>, QueryError> {
+    if distinct_needed == 0 {
+        return Ok(Vec::new());
     }
-    combined.truncate(fetch);
-    combined
+    let mut keys: Vec<(i64, [u8; 8], [u8; 16])> = Vec::new();
+    collect_span_keys(disk_batches, &mut keys)?;
+    collect_span_keys(mem_batches, &mut keys)?;
+    match order {
+        SortOrder::Desc => keys.sort_unstable_by(|a, b| b.cmp(a)),
+        SortOrder::Asc => keys.sort_unstable(),
+    }
+    keys.dedup();
+    keys.truncate(distinct_needed);
+    Ok(keys
+        .into_iter()
+        .map(|(start_time, _, _)| start_time)
+        .collect())
+}
+
+fn collect_span_keys(
+    batches: &[Batch],
+    out: &mut Vec<(i64, [u8; 8], [u8; 16])>,
+) -> Result<(), QueryError> {
+    for batch in batches {
+        if batch.is_empty() {
+            continue;
+        }
+        let start_col = require_col(batch, SPAN_KEY[0]).map_err(run_err_to_query)?;
+        let span_col = require_col(batch, SPAN_KEY[1]).map_err(run_err_to_query)?;
+        let trace_col = require_col(batch, SPAN_KEY[2]).map_err(run_err_to_query)?;
+        for phys_row in active_rows(batch) {
+            if start_col.is_null(phys_row) {
+                continue;
+            }
+            let start_time = raw_time_at(start_col, phys_row).map_err(run_err_to_query)?;
+            let span_id = raw_span_id_at(span_col, phys_row)?;
+            let trace_id = raw_trace_id_at(trace_col, phys_row)?;
+            out.push((start_time, span_id, trace_id));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_flat_col_row<'a>(
+    col: &'a Column,
+    phys_row: usize,
+    name: &str,
+) -> Result<(&'a FlatColumn, usize), QueryError> {
+    match col {
+        Column::Flat(fc) => Ok((fc, phys_row)),
+        Column::Dict(d) => {
+            let code =
+                *d.codes().get(phys_row).ok_or_else(|| {
+                    QueryError::internal(format!("{name} dict code out of bounds"))
+                })? as usize;
+            if code >= d.values().len() || d.values().is_null(code) {
+                return Err(QueryError::internal(format!("{name} dict entry invalid")));
+            }
+            Ok((d.values(), code))
+        }
+        Column::Rle(r) => {
+            let run = r
+                .run_ends()
+                .partition_point(|&end| (end as usize) <= phys_row);
+            if run >= r.values().len() || r.values().is_null(run) {
+                return Err(QueryError::internal(format!("{name} rle entry invalid")));
+            }
+            Ok((r.values(), run))
+        }
+        Column::Const { .. } => Err(QueryError::internal(format!(
+            "{name} const scalar mismatch"
+        ))),
+    }
+}
+
+fn raw_span_id_at(col: &Column, phys_row: usize) -> Result<[u8; 8], QueryError> {
+    if phys_row >= col.len() || col.is_null(phys_row) {
+        return Err(QueryError::internal("span_id is null or out of bounds"));
+    }
+    match col.data_type() {
+        DataType::Utf8 => {
+            let text = raw_string_at(col, phys_row)
+                .map_err(run_err_to_query)?
+                .ok_or_else(|| QueryError::internal("span_id is null in batch"))?;
+            decode_hex_array_q::<8>(&text, "span_id")
+        }
+        DataType::FixedBytes8 => {
+            if let Column::Const {
+                value: ScalarValue::FixedBytes8(bytes),
+                ..
+            } = col
+            {
+                return Ok(*bytes);
+            }
+            let (fc, idx) = resolve_flat_col_row(col, phys_row, "span_id")?;
+            match fc.data() {
+                FlatData::FixedBytes8(vals) => vals
+                    .get(idx)
+                    .copied()
+                    .ok_or_else(|| QueryError::internal("span_id index out of bounds")),
+                _ => Err(QueryError::internal("span_id flat storage mismatch")),
+            }
+        }
+        other => Err(QueryError::internal(format!(
+            "unsupported span_id type {}",
+            other.display_name()
+        ))),
+    }
+}
+
+fn raw_trace_id_at(col: &Column, phys_row: usize) -> Result<[u8; 16], QueryError> {
+    if phys_row >= col.len() || col.is_null(phys_row) {
+        return Err(QueryError::internal("trace_id is null or out of bounds"));
+    }
+    match col.data_type() {
+        DataType::Utf8 => {
+            let text = raw_string_at(col, phys_row)
+                .map_err(run_err_to_query)?
+                .ok_or_else(|| QueryError::internal("trace_id is null in batch"))?;
+            decode_hex_array_q::<16>(&text, "trace_id")
+        }
+        DataType::FixedBytes16 => {
+            if let Column::Const {
+                value: ScalarValue::FixedBytes16(bytes),
+                ..
+            } = col
+            {
+                return Ok(*bytes);
+            }
+            let (fc, idx) = resolve_flat_col_row(col, phys_row, "trace_id")?;
+            match fc.data() {
+                FlatData::FixedBytes16(vals) => vals
+                    .get(idx)
+                    .copied()
+                    .ok_or_else(|| QueryError::internal("trace_id index out of bounds")),
+                _ => Err(QueryError::internal("trace_id flat storage mismatch")),
+            }
+        }
+        other => Err(QueryError::internal(format!(
+            "unsupported trace_id type {}",
+            other.display_name()
+        ))),
+    }
 }
 
 fn scan_mem_span_winners(
@@ -3666,15 +3826,18 @@ fn decode_hex_16(text: &str, width: usize, name: &str) -> Result<[u8; 16], RunEr
     )))
 }
 
-fn decode_hex_16_q(text: &str) -> Result<[u8; 16], QueryError> {
-    if text.len() == 32 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let bytes =
-            hex::decode(text).map_err(|_| QueryError::internal("invalid hex trace_id in batch"))?;
-        return bytes
-            .try_into()
-            .map_err(|_| QueryError::internal("invalid trace_id length in batch"));
+fn decode_hex_array_q<const N: usize>(text: &str, name: &str) -> Result<[u8; N], QueryError> {
+    if text.len() == N * 2 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let mut out = [0u8; N];
+        hex::decode_to_slice(text, &mut out)
+            .map_err(|_| QueryError::internal(format!("invalid hex {name} in batch")))?;
+        return Ok(out);
     }
-    Err(QueryError::internal("invalid hex trace_id in batch"))
+    Err(QueryError::internal(format!("invalid hex {name} in batch")))
+}
+
+fn decode_hex_16_q(text: &str) -> Result<[u8; 16], QueryError> {
+    decode_hex_array_q::<16>(text, "trace_id")
 }
 
 fn decode_hex_8(text: &str, width: usize, name: &str) -> Result<[u8; 8], RunError> {
@@ -5081,7 +5244,7 @@ mod tests {
             let f1 = vec![mk(5, 0, 20), mk(6, 0, 21), mk(7, 0, 22), mk(8, 0, 23)];
             // File 2: [30s..40s], including winning tie rows at 40s with small span_id (1, 2).
             let f2 = vec![mk(9, 0, 30), mk(10, 0, 31), mk(11, 1, 40), mk(12, 2, 40)];
-            // File 3 (newest): [40s..42s], 4 rows so fetch=4 fills with kth_time = 40s == f2.max_time!
+            // File 3 (newest): [40s..42s], 4 rows so distinct_needed=4 fills with kth_time = 40s == f2.max_time!
             let f3 = vec![mk(13, 30, 40), mk(14, 31, 40), mk(15, 0, 41), mk(16, 0, 42)];
 
             for batch in [f0, f1, f2, f3] {
@@ -5104,7 +5267,7 @@ mod tests {
             let ctx_2p = QueryContext::from_engine(two_phase_eng);
             let ctx_1p = QueryContext::from_engine(single_phase_eng);
 
-            // limit = 1 -> fetch = 4. File 3 yields [42s, 41s, 40s(30), 40s(31)], so kth_time = 40s.
+            // limit = 3 -> distinct_needed = 4. File 3 yields [42s, 41s, 40s(30), 40s(31)], so kth_time = 40s.
             // Because File 2 has max_time == 40s, strict `>` MUST NOT stop before File 2; File 2's
             // winning tie rows 40s(1) and 40s(2) are picked up, and File 0 (max_time 13s < 40s) is skipped!
             let page_desc = span_list(
@@ -5116,7 +5279,7 @@ mod tests {
                     strict_exclusions: false,
                     sort: SpanSort::StartTime,
                     order: SortOrder::Desc,
-                    limit: 1,
+                    limit: 3,
                     cursor: None,
                     timeout: TIMEOUT,
                 },
@@ -5147,7 +5310,7 @@ mod tests {
                     .is_none(),
                 "oldest file with max_time < kth_time must be stopped before"
             );
-            assert_eq!(qe_rows(&page_desc.batches).len(), 1);
+            assert_eq!(qe_rows(&page_desc.batches).len(), 3);
 
             // Verify tie-breaking order across the 40s boundary via full cursor pagination vs force_range_mode.
             let paged_2p =
@@ -5190,7 +5353,7 @@ mod tests {
                 row
             };
 
-            // File 0 (oldest): [10s..12s], 4 rows so fetch=4 fills with kth_time = 12s == f1.min_time!
+            // File 0 (oldest): [10s..12s], 4 rows so distinct_needed=4 fills with kth_time = 12s == f1.min_time!
             let f0 = vec![mk(1, 0, 10), mk(2, 0, 11), mk(3, 30, 12), mk(4, 31, 12)];
             // File 1: [12s..15s], including winning tie rows at 12s with small span_id (1, 2).
             let f1 = vec![mk(5, 1, 12), mk(6, 2, 12), mk(7, 0, 14), mk(8, 0, 15)];
@@ -5219,7 +5382,7 @@ mod tests {
             let ctx_2p = QueryContext::from_engine(two_phase_eng);
             let ctx_1p = QueryContext::from_engine(single_phase_eng);
 
-            // limit = 1 -> fetch = 4. File 0 yields kth_time = 12s == f1.min_time, so File 1 MUST be opened,
+            // limit = 3 -> distinct_needed = 4. File 0 yields kth_time = 12s == f1.min_time, so File 1 MUST be opened,
             // while File 3 (min_time 30s > 12s) must NOT be opened.
             let page_asc = span_list(
                 &ctx_2p,
@@ -5230,7 +5393,7 @@ mod tests {
                     strict_exclusions: false,
                     sort: SpanSort::StartTime,
                     order: SortOrder::Asc,
-                    limit: 1,
+                    limit: 3,
                     cursor: None,
                     timeout: TIMEOUT,
                 },
@@ -5260,7 +5423,7 @@ mod tests {
                     .is_none(),
                 "newest file with min_time > kth_time must be stopped before"
             );
-            assert_eq!(qe_rows(&page_asc.batches).len(), 1);
+            assert_eq!(qe_rows(&page_asc.batches).len(), 3);
 
             let paged_2p =
                 collect_span_list_pages(&ctx_2p, scope, false, None, SortOrder::Asc, 2).await;
@@ -5751,57 +5914,79 @@ mod tests {
     fn next_span_wave_size_holds_once_after_small_wave_then_doubles() {
         let mut held = false;
         // Wave 1 is a small L0 file (9,067 rows < 65,536) with 10 files remaining: hold at 1 once.
-        let w2 = next_span_wave_size(1, 9_067, 10, &mut held);
+        let w2 = next_span_wave_size(1, 9_067, 10, 0, 100, &mut held);
         assert_eq!(w2, 1);
         assert!(held);
 
         // A second small wave must NOT hold again: doubles 1 -> 2.
-        let w3 = next_span_wave_size(w2, 9_067, 9, &mut held);
+        let w3 = next_span_wave_size(w2, 9_067, 9, 0, 100, &mut held);
         assert_eq!(w3, 2);
 
         // Subsequent waves double exponentially: 2 -> 4 -> 7 (clamped to remaining).
-        let w4 = next_span_wave_size(w3, 176_512, 7, &mut held);
+        let w4 = next_span_wave_size(w3, 176_512, 7, 0, 100, &mut held);
         assert_eq!(w4, 4);
-        let w5 = next_span_wave_size(w4, 176_512, 3, &mut held);
+        let w5 = next_span_wave_size(w4, 176_512, 3, 0, 100, &mut held);
         assert_eq!(w5, 3);
     }
 
     #[test]
     fn next_span_wave_size_doubles_immediately_after_large_wave() {
         let mut held = false;
-        let w2 = next_span_wave_size(1, 176_512, 10, &mut held);
+        let w2 = next_span_wave_size(1, 176_512, 10, 0, 100, &mut held);
         assert_eq!(w2, 2);
         assert!(!held);
 
-        let w3 = next_span_wave_size(w2, 176_512, 8, &mut held);
+        let w3 = next_span_wave_size(w2, 176_512, 8, 0, 100, &mut held);
         assert_eq!(w3, 4);
         assert!(!held);
+
+        // Reaching >= 50% of `distinct_needed` holds wave_size at 1 even after a large wave.
+        let mut held_half = false;
+        assert_eq!(
+            next_span_wave_size(1, 176_512, 10, 26, 51, &mut held_half),
+            1
+        );
+        assert!(!held_half);
+        // Below 50% (25 * 2 = 50 < 51) still doubles on a large wave.
+        assert_eq!(
+            next_span_wave_size(1, 176_512, 10, 25, 51, &mut held_half),
+            2
+        );
     }
 
     #[test]
     fn next_span_wave_size_handles_boundary_and_empty_remaining() {
         // Exact boundary below threshold (65,535) holds once.
         let mut held_below = false;
-        assert_eq!(next_span_wave_size(1, 65_535, 5, &mut held_below), 1);
+        assert_eq!(
+            next_span_wave_size(1, 65_535, 5, 0, 100, &mut held_below),
+            1
+        );
         assert!(held_below);
-        assert_eq!(next_span_wave_size(1, 65_535, 4, &mut held_below), 2);
+        assert_eq!(
+            next_span_wave_size(1, 65_535, 4, 0, 100, &mut held_below),
+            2
+        );
 
         // Exact threshold (65,536) doubles immediately.
         let mut held_at = false;
-        assert_eq!(next_span_wave_size(1, 65_536, 5, &mut held_at), 2);
+        assert_eq!(next_span_wave_size(1, 65_536, 5, 0, 100, &mut held_at), 2);
         assert!(!held_at);
 
         // Empty remaining returns 0 regardless of wave size or row count.
         let mut held_empty = false;
-        assert_eq!(next_span_wave_size(1, 100, 0, &mut held_empty), 0);
+        assert_eq!(next_span_wave_size(1, 100, 0, 0, 100, &mut held_empty), 0);
         assert!(!held_empty);
 
         // remaining == 1 clamps to 1 whether held or doubled.
         let mut held_one = false;
-        assert_eq!(next_span_wave_size(1, 100, 1, &mut held_one), 1);
+        assert_eq!(next_span_wave_size(1, 100, 1, 0, 100, &mut held_one), 1);
         assert!(held_one);
         let mut held_one_large = false;
-        assert_eq!(next_span_wave_size(1, 100_000, 1, &mut held_one_large), 1);
+        assert_eq!(
+            next_span_wave_size(1, 100_000, 1, 0, 100, &mut held_one_large),
+            1
+        );
         assert!(!held_one_large);
     }
 
@@ -6213,6 +6398,174 @@ mod tests {
         .expect("tie range");
         assert_eq!(trace_ids_of(&tie_w.batches), trace_ids_of(&tie_r.batches));
         assert_eq!(tie_w.next_cursor, tie_r.next_cursor);
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn span_list_wave_stops_on_distinct_limit_plus_one_not_doubled_fetch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(dir.path());
+        cfg.compaction.l0_files = 2;
+        cfg.compaction.interval = Duration::from_secs(3_600);
+        let storage = Storage::open(cfg).await.expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000012".parse().expect("pid");
+
+        let days = [
+            parse_rfc3339("2026-01-01T12:00:00Z").expect("d1"),
+            parse_rfc3339("2026-01-02T12:00:00Z").expect("d2"),
+            parse_rfc3339("2026-01-03T12:00:00Z").expect("d3"),
+            parse_rfc3339("2026-01-04T12:00:00Z").expect("d4"),
+            parse_rfc3339("2026-01-05T12:00:00Z").expect("d5"),
+        ];
+        let sec = 1_000_000_000_i64;
+        let mk_span = |trace: u16, span: u8, base: i64, s: i64| {
+            let start = base + s * sec;
+            let mut row = span_row(trace, span, start, start + 1_000);
+            row.project_id = project;
+            row.name = format!("span-{trace}-{s}");
+            row.input = Some(format!("distinct_wave_hit_{trace}_{s}"));
+            row
+        };
+
+        // 5 time-disjoint days, 2 L0 batches of 15 (= 30 spans/day) -> 5 settled L1 files.
+        let mut day5_rows = Vec::new();
+        for (day_idx, base) in days.into_iter().enumerate() {
+            for batch_idx in 0..2u16 {
+                let batch: Vec<_> = (0..15u16)
+                    .map(|k| {
+                        let seq = batch_idx * 15 + k;
+                        let trace = (day_idx as u16) * 100 + seq + 1;
+                        mk_span(trace, 0, base, i64::from(seq))
+                    })
+                    .collect();
+                if day_idx == 4 {
+                    day5_rows.extend(batch.clone());
+                }
+                storage
+                    .append_spans(project, span_rows(&batch))
+                    .await
+                    .expect("append");
+                storage.flush_now(TIMEOUT).await.expect("flush");
+            }
+        }
+
+        let compact_report = storage
+            .compact(days[4] + 2 * 3_600 * sec)
+            .await
+            .expect("compact");
+        assert_eq!(compact_report.failed, 0);
+
+        let mut files = storage.catalog_files(crate::wal::Table::Spans);
+        files.sort_by_key(|f| std::cmp::Reverse(f.max_time));
+        assert_eq!(files.len(), 5);
+        assert!(
+            files.iter().all(|f| f.level == 1),
+            "expected 5 settled L1 files"
+        );
+
+        // Append 25 duplicates of day5 (newest L1 file) into the memtable without flushing:
+        // memtable (25 Utf8-hex rows) + file 1 (30 FixedBytes rows) = 55 raw rows (>= 51)
+        // but only 30 distinct spans (< 51), forcing Wave 2 to open file 2 (30 more -> 60 distinct,
+        // >= 51 and < fetch=102) and stop before files 3, 4, 5!
+        let mem_dups: Vec<_> = day5_rows
+            .iter()
+            .take(25)
+            .map(|r| {
+                let mut dup = r.clone();
+                dup.ingest_time = r.ingest_time + 1_000_000;
+                dup
+            })
+            .collect();
+        storage
+            .append_spans(project, span_rows(&mem_dups))
+            .await
+            .expect("append mem dups");
+
+        let win = TimeWindow::new(days[0] - sec, days[4] + 100 * sec).expect("win");
+        let scope = ListScope {
+            window: Some(win),
+            include_eval: false,
+            include_experiments: false,
+        };
+
+        let eng_2p = EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+            .expect("2p");
+        assert!(eng_2p.spans_statam.is_some());
+        assert!(eng_2p.spans_mem.is_some());
+        let mut eng_1p = eng_2p.clone();
+        eng_1p.set_force_range_mode(true);
+        let ctx_2p = QueryContext::from_engine(eng_2p);
+        let ctx_1p = QueryContext::from_engine(eng_1p);
+
+        let page_2p = span_list(
+            &ctx_2p,
+            SpanListRequest {
+                filter: None,
+                search: Some("distinct_wave_hit"),
+                scope,
+                strict_exclusions: false,
+                sort: SpanSort::StartTime,
+                order: SortOrder::Desc,
+                limit: 50,
+                cursor: None,
+                timeout: TIMEOUT,
+            },
+        )
+        .await
+        .expect("2p page");
+
+        // Files 1 & 2 (newest: files[0], files[1]) MUST be opened; files 3, 4, 5 (files[2..=4]) MUST NOT.
+        assert!(
+            storage
+                .qe_runtime
+                .metadata_cache
+                .get_statam(files[0].id)
+                .is_some(),
+            "newest file 1 must be opened"
+        );
+        assert!(
+            storage
+                .qe_runtime
+                .metadata_cache
+                .get_statam(files[1].id)
+                .is_some(),
+            "file 2 must be opened because memtable+file1 only had 30 distinct hits (< 51)"
+        );
+        for (idx, skipped) in files.iter().enumerate().skip(2) {
+            assert!(
+                storage
+                    .qe_runtime
+                    .metadata_cache
+                    .get_statam(skipped.id)
+                    .is_none(),
+                "older file {} must NOT be opened once 51 distinct winners beat its max_time",
+                idx + 1
+            );
+        }
+
+        let page_1p = span_list(
+            &ctx_1p,
+            SpanListRequest {
+                filter: None,
+                search: Some("distinct_wave_hit"),
+                scope,
+                strict_exclusions: false,
+                sort: SpanSort::StartTime,
+                order: SortOrder::Desc,
+                limit: 50,
+                cursor: None,
+                timeout: TIMEOUT,
+            },
+        )
+        .await
+        .expect("1p page");
+
+        let rows_2p = qe_rows(&page_2p.batches);
+        let rows_1p = qe_rows(&page_1p.batches);
+        assert_eq!(rows_2p.len(), 50);
+        assert_eq!(rows_2p, rows_1p);
+        assert_eq!(page_2p.next_cursor, page_1p.next_cursor);
 
         let _ = storage.shutdown().await;
     }

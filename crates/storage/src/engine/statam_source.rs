@@ -363,6 +363,12 @@ impl StatamSource {
                     .insert_statam(file.id, Arc::clone(&meta));
                 meta
             };
+            let _refresh_guard = ActiveWeightsGuard {
+                cache: &self.metadata_cache,
+                file_id: file.id,
+                pack_id: file.pack.as_ref().map(|p| p.id),
+                armed: true,
+            };
 
             let full_to_file = validate_file_schema(
                 &self.schema,
@@ -2540,8 +2546,31 @@ struct ScanBatchFill {
     slots: Vec<ScanColSlot>,
 }
 
+fn refresh_active_weights(cache: &MetadataCache, file_id: FileId, pack_id: Option<[u8; 16]>) {
+    cache.refresh_statam_weight(file_id);
+    if let Some(pid) = pack_id {
+        cache.refresh_pack_weight(pid);
+    }
+}
+
+struct ActiveWeightsGuard<'a> {
+    cache: &'a MetadataCache,
+    file_id: FileId,
+    pack_id: Option<[u8; 16]>,
+    armed: bool,
+}
+
+impl Drop for ActiveWeightsGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            refresh_active_weights(self.cache, self.file_id, self.pack_id);
+        }
+    }
+}
+
 struct ActiveFileScan {
     file_id: FileId,
+    pack_id: Option<[u8; 16]>,
     cursor: FileScanCursor,
     fill_layout: Option<ScanBatchFill>,
     coord_scan_schema: Option<Arc<Schema>>,
@@ -2605,6 +2634,7 @@ impl StatamPartitionStream {
                 let chunk_size = self.batch_size.clamp(1, ZERO_IO_COUNT_MAX_CHUNK);
                 return Ok(Some(ActiveFileScan {
                     file_id: file.id,
+                    pack_id: None,
                     cursor: FileScanCursor::ZeroIoCount {
                         schema: Arc::clone(&self.plan.projected_schema),
                         remaining_rows,
@@ -2638,6 +2668,13 @@ impl StatamPartitionStream {
                 self.metadata_cache
                     .insert_statam(file.id, Arc::clone(&meta));
                 meta
+            };
+            let pack_id = file.pack.as_ref().map(|p| p.id);
+            let mut refresh_guard = ActiveWeightsGuard {
+                cache: &self.metadata_cache,
+                file_id: file.id,
+                pack_id,
+                armed: true,
             };
 
             // Resolve every target schema column against the file's schema by name
@@ -2900,8 +2937,10 @@ impl StatamPartitionStream {
                 }
             };
 
+            refresh_guard.armed = false;
             return Ok(Some(ActiveFileScan {
                 file_id: file.id,
+                pack_id,
                 cursor,
                 fill_layout,
                 coord_scan_schema,
@@ -2911,6 +2950,22 @@ impl StatamPartitionStream {
             }));
         }
         Ok(None)
+    }
+
+    fn refresh_active_weights(&self, file_id: FileId, pack_id: Option<[u8; 16]>) {
+        refresh_active_weights(&self.metadata_cache, file_id, pack_id);
+    }
+
+    fn clear_active_file(&mut self) {
+        if let Some(active) = self.active_file.take() {
+            self.refresh_active_weights(active.file_id, active.pack_id);
+        }
+    }
+}
+
+impl Drop for StatamPartitionStream {
+    fn drop(&mut self) {
+        self.clear_active_file();
     }
 }
 
@@ -3053,7 +3108,10 @@ impl PartitionStream for StatamPartitionStream {
 
             if self.active_file.is_none() {
                 match self.open_next_file(cancel) {
-                    Ok(Some(active)) => self.active_file = Some(active),
+                    Ok(Some(active)) => {
+                        self.clear_active_file();
+                        self.active_file = Some(active);
+                    }
                     Ok(None) => {
                         rollback_res(res, before);
                         return Ok(None);
@@ -3074,12 +3132,12 @@ impl PartitionStream for StatamPartitionStream {
             let (raw_batch, coords_opt) = match pulled {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {
-                    self.active_file = None;
+                    self.clear_active_file();
                     rollback_res(res.as_deref_mut(), before);
                     continue;
                 }
                 Err(err) => {
-                    self.active_file = None;
+                    self.clear_active_file();
                     rollback_res(res, before);
                     return Err(map_statam_err(&self.suspects, file_id, err));
                 }
