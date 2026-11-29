@@ -88,6 +88,7 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
         "/api/v1/orgs/{org}/entitlements",
         "get_org_entitlements",
     ),
+    ("get", "/api/v1/orgs/{org}/offers", "get_org_offers"),
     ("get", "/api/v1/orgs/{org}/usage", "get_org_usage"),
     ("get", "/api/v1/orgs/{org}/sso", "get_org_sso"),
     ("get", "/api/v1/orgs/{org}/scim", "get_org_scim"),

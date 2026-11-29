@@ -221,7 +221,7 @@ it("names the Free plan and its limit", async () => {
   ).toBeInTheDocument();
   expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -247,7 +247,7 @@ it("shows the plan limit with its hint and an Upgrade link", async () => {
   ).toBeInTheDocument();
   expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

@@ -582,7 +582,7 @@ it("explains a project past the plan limit and offers an upgrade", async () => {
   expect(await within(dialog).findByText("Your plan allows 1 project.")).toBeInTheDocument();
   expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(
     within(dialog).queryByText("Only admins and owners can create projects."),
@@ -651,6 +651,6 @@ it("names the Starter plan and its project limit", async () => {
   expect(await within(dialog).findByText("Starter includes 3 projects.")).toBeInTheDocument();
   expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });

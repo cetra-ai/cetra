@@ -758,6 +758,9 @@ pub struct EntitlementsConfig {
     /// default), every `/api/internal/v1/*` route answers 404, stored and pushed org tokens are
     /// ignored, and `cetra1.` bearer tokens are refused: only licence keys are trusted.
     pub control_plane: bool,
+    /// cetra-control's base URL, e.g. `https://app.cetra.sh` (D-P-77): where the cell reads the
+    /// public plan list and where the Plan page's checkout links go. Only with `control_plane`.
+    pub control_plane_url: Option<String>,
 }
 
 impl Default for EntitlementsConfig {
@@ -767,6 +770,7 @@ impl Default for EntitlementsConfig {
             defaults: EntitlementDefaults::default(),
             control_plane_provider: "oidc:cloud".to_owned(),
             control_plane: false,
+            control_plane_url: None,
         }
     }
 }
@@ -1847,6 +1851,34 @@ fn hex_digit(byte: u8) -> Result<u8, ()> {
 fn validate_entitlements(entitlements: &mut EntitlementsConfig) -> Result<(), ConfigError> {
     if let Some(template) = entitlements.upgrade_url.as_deref() {
         validate_upgrade_url(template)?;
+    }
+    if let Some(raw) = entitlements.control_plane_url.as_deref() {
+        let trimmed = raw.trim().trim_end_matches('/').to_owned();
+        let plain = url::Url::parse(&trimmed).is_ok_and(|url| {
+            url.query().is_none()
+                && url.fragment().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+        });
+        if !is_http_url(&trimmed) || !plain {
+            return Err(ConfigError::Invalid {
+                key: "entitlements.control_plane_url",
+                reason: "must be an http or https URL with no query or fragment",
+            });
+        }
+        if !entitlements.control_plane {
+            return Err(ConfigError::Invalid {
+                key: "entitlements.control_plane_url",
+                reason: "needs entitlements.control_plane = true",
+            });
+        }
+        if entitlements.upgrade_url.is_none() {
+            return Err(ConfigError::Invalid {
+                key: "entitlements.control_plane_url",
+                reason: "needs entitlements.upgrade_url",
+            });
+        }
+        entitlements.control_plane_url = Some(trimmed);
     }
     let provider = entitlements.control_plane_provider.trim().to_owned();
     if provider.is_empty() {
@@ -3909,6 +3941,108 @@ mod tests {
     fn control_plane_from_env() {
         let config = load_from(None, &[("CETRA_ENTITLEMENTS__CONTROL_PLANE", "true")]).unwrap();
         assert!(config.entitlements.control_plane);
+    }
+
+    #[test]
+    fn control_plane_url_defaults_to_unset() {
+        let config = load_from(None, &[]).unwrap();
+        assert_eq!(config.entitlements.control_plane_url, None);
+    }
+
+    #[test]
+    fn control_plane_url_is_trimmed() {
+        let config = load_from(
+            Some("[entitlements]\nupgrade_url = \"https://app.cetra.sh/orgs/{org}/billing\"\ncontrol_plane = true\ncontrol_plane_url = \"https://app.cetra.sh/ \"\n"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            config.entitlements.control_plane_url.as_deref(),
+            Some("https://app.cetra.sh")
+        );
+    }
+
+    #[test]
+    fn control_plane_url_needs_the_control_plane() {
+        let error = load_from(
+            Some("[entitlements]\ncontrol_plane_url = \"https://app.cetra.sh\"\n"),
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ConfigError::Invalid {
+                    key: "entitlements.control_plane_url",
+                    reason: "needs entitlements.control_plane = true",
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn control_plane_url_needs_an_upgrade_url() {
+        let error = load_from(
+            Some("[entitlements]\ncontrol_plane = true\ncontrol_plane_url = \"https://app.cetra.sh\"\n"),
+            &[],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ConfigError::Invalid {
+                    key: "entitlements.control_plane_url",
+                    reason: "needs entitlements.upgrade_url",
+                }
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn control_plane_url_refuses_bad_urls() {
+        for value in [
+            "ftp://x",
+            "https://x/?a=1",
+            "https://x/#f",
+            "not a url",
+            "https://u:p@x",
+        ] {
+            let toml =
+                format!("[entitlements]\ncontrol_plane = true\ncontrol_plane_url = \"{value}\"\n");
+            let error = load_from(Some(&toml), &[]).unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    ConfigError::Invalid {
+                        key: "entitlements.control_plane_url",
+                        reason: "must be an http or https URL with no query or fragment",
+                    }
+                ),
+                "{value}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn control_plane_url_from_env() {
+        let config = load_from(
+            None,
+            &[
+                ("CETRA_ENTITLEMENTS__CONTROL_PLANE", "true"),
+                ("CETRA_ENTITLEMENTS__UPGRADE_URL", "https://app.cetra.sh/up"),
+                (
+                    "CETRA_ENTITLEMENTS__CONTROL_PLANE_URL",
+                    "https://app.cetra.sh",
+                ),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            config.entitlements.control_plane_url.as_deref(),
+            Some("https://app.cetra.sh")
+        );
     }
 
     #[test]

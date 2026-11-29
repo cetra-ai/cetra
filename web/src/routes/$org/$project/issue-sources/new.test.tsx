@@ -166,7 +166,7 @@ it("shows the plan limit with the upgrade link", async () => {
   expect(within(alert).getByText("Your plan allows 1 active issue source.")).toBeInTheDocument();
   expect(await within(alert).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -194,6 +194,6 @@ it("names the Starter plan and its limit", async () => {
   ).toBeInTheDocument();
   expect(within(alert).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });

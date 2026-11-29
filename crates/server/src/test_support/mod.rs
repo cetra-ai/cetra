@@ -409,6 +409,7 @@ impl TestApp {
         if let Some(worker) = analytics_worker {
             drop(tokio::spawn(worker.run()));
         }
+        let offers = crate::entitlements::offers::Offers::new(&config);
         let state = AppState::new(AppInner {
             config,
             meta,
@@ -442,6 +443,7 @@ impl TestApp {
             eval_runner,
             connections: crate::eval::connection::ConnectionCache::default(),
             entitlements,
+            offers,
             ingest_rate: crate::entitlements::rate::IngestRate::default(),
             trace_loads: crate::eval::trace_load::TraceLoads::new(
                 permit_wait.unwrap_or(crate::routes::read::READ_TIMEOUT),
@@ -1275,7 +1277,7 @@ pub(crate) async fn session_cookie_via(
         .to_owned()
 }
 
-fn default_config(data_dir: &std::path::Path) -> ServerConfig {
+pub(crate) fn default_config(data_dir: &std::path::Path) -> ServerConfig {
     ServerConfig {
         data_dir: data_dir.to_path_buf(),
         public_url: PublicUrl::default(),

@@ -439,7 +439,7 @@ it("shows the Pro plan message and an Upgrade link when retention is refused by 
   );
   expect(await screen.findByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -466,7 +466,7 @@ it("locks the retention days without retention_management and keeps Keep data fo
   expect(lock).toHaveTextContent("Available on the Pro plan.");
   expect(within(lock).getByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(screen.getByLabelText("Retention")).toBeDisabled();
   expect(screen.getByRole("checkbox", { name: "Keep data forever" })).toBeEnabled();

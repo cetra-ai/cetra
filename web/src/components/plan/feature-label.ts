@@ -2,6 +2,17 @@ import type { Schema } from "@/api/types";
 
 export type Feature = Schema<"Feature">;
 
+/** The name of each cell feature, as the Plan page lists it. */
+export const FEATURE_NAMES: Record<Feature, string> = {
+  retention_management: "Retention management",
+  project_roles: "Project roles",
+  sso_enforcement: "SSO enforcement",
+  org_sso: "Single sign-on",
+  saml: "SAML single sign-on",
+  scim: "SCIM provisioning",
+  audit_log: "Audit log",
+};
+
 /** What unlocks a feature, as shown next to a lock (D-P-15). */
 export function featureOffer(feature: Feature): string {
   switch (feature) {

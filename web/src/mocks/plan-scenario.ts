@@ -62,34 +62,49 @@ const PLANS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["plan"]> = {
   capped: { id: "starter", name: "Starter", add_ons: [], source: "token", status: "active" },
 };
 
+/** The limits of cetra-control's catalog (D-P-77), so the Plan page's gains read as they do in cloud. */
+const STARTER_LIMITS = {
+  units_included: 200000,
+  ingest_spans_per_sec: 2000,
+  ingest_burst: 20000,
+  data_access_days: 120,
+  max_alert_rules: 20,
+  max_active_online_rules: 10,
+  max_annotation_queues: 3,
+  max_active_issue_sources: 3,
+};
+
 const LIMITS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["limits"]> = {
   free: {
     units_included: 100000,
     units_cap: 100000,
-    ingest_spans_per_sec: 1000,
+    ingest_spans_per_sec: 200,
     ingest_burst: 5000,
+    data_access_days: 30,
+    max_seats: 1,
+    max_projects: 1,
     max_alert_rules: 1,
     max_active_online_rules: 1,
     max_annotation_queues: 1,
     max_active_issue_sources: 1,
   },
-  starter: {
-    units_included: 200000,
-    max_alert_rules: 20,
-    max_active_online_rules: 10,
-    max_annotation_queues: 3,
-    max_active_issue_sources: 3,
+  starter: STARTER_LIMITS,
+  pro: {
+    units_included: 400000,
+    ingest_spans_per_sec: 20000,
+    ingest_burst: 100000,
+    data_access_days: 1825,
   },
-  pro: { units_included: 400000 },
   // A paid plan whose spend cap buys no overage: the cap is the included count.
-  capped: {
-    units_included: 200000,
-    units_cap: 200000,
-    max_alert_rules: 20,
-    max_active_online_rules: 10,
-    max_annotation_queues: 3,
-    max_active_issue_sources: 3,
-  },
+  capped: { ...STARTER_LIMITS, units_cap: 200000 },
+};
+
+/** The cell features each scenario holds: Pro carries retention management. */
+const FEATURES: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["features"]> = {
+  free: [],
+  starter: [],
+  pro: ["retention_management"],
+  capped: [],
 };
 
 /** The entitlements a scenario stands for, with this month's usage at `now` (UTC). */
@@ -98,7 +113,7 @@ export function scenarioEntitlements(scenario: PlanScenario, now: Date): Schema<
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
   const notice = { 50: "none", 85: "warning", 100: "reached" } as const;
   return {
-    features: [],
+    features: FEATURES[scenario.plan],
     plan: PLANS[scenario.plan],
     limits: LIMITS[scenario.plan],
     usage: {

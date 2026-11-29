@@ -41,7 +41,7 @@ it("locks presets beyond the window and links to the upgrade page", async () => 
   expect(within(dialog).getByRole("note")).toHaveTextContent(NOTE);
   expect(within(dialog).getByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

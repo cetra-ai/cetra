@@ -15,7 +15,7 @@ GitHub and Google also accept the split form (`CETRA_AUTH__GITHUB__CLIENT_ID`, `
 | `grpc_addr` | `CETRA_GRPC_ADDR` | `0.0.0.0:4317` (empty = disabled; a config key from track G M3) |
 | `otlp_http_addr` | `CETRA_OTLP_HTTP_ADDR` | `0.0.0.0:4318` (empty = disabled) |
 | `metrics_addr` | `CETRA_METRICS_ADDR` | unset (off). Prometheus `/metrics`; no authentication, bind it to a private address (D-N-28) |
-| `restore_mode` | | `false`. No outbound work: alert deliveries, webhooks, audit streams (EA D-EA-11), judges, the assistant, email and identity providers are off, and so is the SAML metadata refresh; for restore drills (D-N-25). The self-monitoring export to the operator's own endpoint stays on (D-TL-1). Nothing is sent to us: the heartbeat and crash reports are off (D-TL-11). |
+| `restore_mode` | | `false`. No outbound work: alert deliveries, webhooks, audit streams (EA D-EA-11), judges, the assistant, email and identity providers are off, and so are the SAML metadata refresh and the plan-list fetch (D-P-77); for restore drills (D-N-25). The self-monitoring export to the operator's own endpoint stays on (D-TL-1). Nothing is sent to us: the heartbeat and crash reports are off (D-TL-11). |
 | `storage.object_store` | `CETRA_OBJECT_STORE` | `file://<data_dir>/objects`. A set value is `file://<absolute path>` or `s3://<bucket>[/<prefix>]` |
 | `storage.s3.region` | | unset: the `AWS_REGION` environment variable (not an alias; the loader has none) |
 | `storage.s3.endpoint` | | unset (MinIO, R2, …) |
@@ -35,6 +35,7 @@ GitHub and Google also accept the split form (`CETRA_AUTH__GITHUB__CLIENT_ID`, `
 | `entitlements.upgrade_url` | | unset: no Upgrade button. `{org}` is replaced by the org id (D-P-15) |
 | `entitlements.control_plane_provider` | | `"oidc:cloud"`: the identity provider whose subjects the control plane uses (D-P-39) |
 | `entitlements.control_plane` | | `false`; `true` on a cloud cell only: the cell accepts org tokens and control-plane requests. When false, `/api/internal/v1/*` answers 404, stored org tokens are ignored and only licence keys are trusted (D-P-50) |
+| `entitlements.control_plane_url` | | unset; on a cloud cell, with `entitlements.control_plane`: cetra-control's base URL, where the cell reads the plan list and the checkout links go (D-P-77) |
 | `smtp_url`, `email_from` | `CETRA_SMTP_URL`, `CETRA_EMAIL_FROM` | unset (email off) |
 | `auth.*` | see 08 | |
 | `init.admin_email` | `CETRA_INIT_ADMIN_EMAIL` | unset |

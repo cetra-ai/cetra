@@ -813,6 +813,13 @@ async fn generate() -> (BTreeMap<String, String>, Vec<Example>) {
             "application/json",
         ),
         example(
+            "get_org_offers",
+            params(&[("org", "acme")]),
+            BTreeMap::new(),
+            "static/org-offers.json",
+            "application/json",
+        ),
+        example(
             "get_org_sso",
             params(&[("org", "acme")]),
             BTreeMap::new(),

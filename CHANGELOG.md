@@ -7,6 +7,15 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+### Added
+
+- On cetra Cloud, the Plan page lists the plans, the Teams add-on and usage credits, and starts Checkout.
+- `entitlements.control_plane_url`.
+
+### Changed
+
+- Upgrade buttons lead to the Plan page in the same tab instead of opening the upgrade URL.
+
 ## [0.1.0-rc.3] - 2026-11-28
 
 ### Upgrade notes

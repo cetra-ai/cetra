@@ -154,7 +154,7 @@ it("shows the plan limit with the upgrade line", async () => {
   expect(screen.getByText("Disable another rule, or save this one disabled.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -180,7 +180,7 @@ it("names the Free plan and its limit", async () => {
   expect(screen.getByText("Disable another rule, or save this one disabled.")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

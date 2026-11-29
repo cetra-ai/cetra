@@ -1,0 +1,349 @@
+{
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "price_cents": 0,
+      "paid": false,
+      "limits": {
+        "units_included": 100000,
+        "units_cap": 100000,
+        "ingest_spans_per_sec": 200,
+        "data_access_days": 30,
+        "max_seats": 1,
+        "max_projects": 1,
+        "max_alert_rules": 1,
+        "max_active_online_rules": 1,
+        "max_active_issue_sources": 1,
+        "max_annotation_queues": 1
+      },
+      "features": [],
+      "points": [
+        "100,000 units a month",
+        "30 days of data",
+        "1 seat, 1 project",
+        "1 alert rule, 1 online rule",
+        "200 spans/s ingest"
+      ]
+    },
+    {
+      "id": "starter",
+      "name": "Starter",
+      "price_cents": 3000,
+      "paid": true,
+      "limits": {
+        "units_included": 200000,
+        "ingest_spans_per_sec": 2000,
+        "data_access_days": 120,
+        "max_alert_rules": 20,
+        "max_active_online_rules": 10,
+        "max_active_issue_sources": 3,
+        "max_annotation_queues": 3
+      },
+      "features": [],
+      "points": [
+        "200,000 units included, then pay as you go",
+        "120 days of data",
+        "Unlimited seats and projects",
+        "20 alert rules, 10 online rules, 3 issue sources and 3 annotation queues",
+        "2,000 spans/s ingest"
+      ],
+      "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?plan=starter&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "price_cents": 15000,
+      "paid": true,
+      "limits": {
+        "units_included": 400000,
+        "ingest_spans_per_sec": 20000,
+        "data_access_days": 1825
+      },
+      "features": [
+        "retention_management"
+      ],
+      "points": [
+        "Everything in Starter",
+        "400,000 units included, then pay as you go",
+        "5 years of data",
+        "Unlimited alerts, online rules, issue sources and queues",
+        "20,000 spans/s ingest",
+        "Retention management",
+        "Teams add-on"
+      ],
+      "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?plan=pro&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
+    }
+  ],
+  "recommended_plan": "pro",
+  "add_ons": [
+    {
+      "id": "teams",
+      "name": "Teams",
+      "price_cents": 30000,
+      "plans": [
+        "pro"
+      ],
+      "features": [
+        "project_roles"
+      ],
+      "points": [
+        "Project roles",
+        "Single sign-on"
+      ],
+      "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?add_on=teams&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
+    }
+  ],
+  "credits": {
+    "tiers": [
+      {
+        "up_to": 10000000,
+        "cents_per_1000": 4.0
+      },
+      {
+        "up_to": 50000000,
+        "cents_per_1000": 3.0
+      },
+      {
+        "cents_per_1000": 2.0
+      }
+    ],
+    "rows": [
+      {
+        "range": "Up to 10M",
+        "price": "$0.04 per 1,000"
+      },
+      {
+        "range": "10M to 50M",
+        "price": "$0.03 per 1,000"
+      },
+      {
+        "range": "Above 50M",
+        "price": "$0.02 per 1,000"
+      }
+    ],
+    "min_dollars": 50,
+    "max_dollars": 10000,
+    "buy_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?credits=&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
+  },
+  "comparison": [
+    {
+      "key": "price",
+      "label": "Price",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "$0"
+        },
+        {
+          "plan": "starter",
+          "text": "$30 a month"
+        },
+        {
+          "plan": "pro",
+          "text": "$150 a month"
+        }
+      ]
+    },
+    {
+      "key": "units",
+      "label": "Units included",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "100,000"
+        },
+        {
+          "plan": "starter",
+          "text": "200,000"
+        },
+        {
+          "plan": "pro",
+          "text": "400,000"
+        }
+      ]
+    },
+    {
+      "key": "data",
+      "label": "Data access",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "30 days"
+        },
+        {
+          "plan": "starter",
+          "text": "120 days"
+        },
+        {
+          "plan": "pro",
+          "text": "5 years"
+        }
+      ]
+    },
+    {
+      "key": "ingest",
+      "label": "Ingest rate",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "200 spans/s"
+        },
+        {
+          "plan": "starter",
+          "text": "2,000 spans/s"
+        },
+        {
+          "plan": "pro",
+          "text": "20,000 spans/s"
+        }
+      ]
+    },
+    {
+      "key": "seats",
+      "label": "Seats",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "Unlimited"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "projects",
+      "label": "Projects",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "Unlimited"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "alert_rules",
+      "label": "Alert rules",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "20"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "online_rules",
+      "label": "Online evaluation rules",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "10"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "issue_sources",
+      "label": "Issue sources",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "3"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "annotation_queues",
+      "label": "Annotation queues",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "1"
+        },
+        {
+          "plan": "starter",
+          "text": "3"
+        },
+        {
+          "plan": "pro",
+          "text": "Unlimited"
+        }
+      ]
+    },
+    {
+      "key": "retention_management",
+      "label": "Retention management",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "No"
+        },
+        {
+          "plan": "starter",
+          "text": "No"
+        },
+        {
+          "plan": "pro",
+          "text": "Yes"
+        }
+      ]
+    },
+    {
+      "key": "teams",
+      "label": "Teams add-on",
+      "cells": [
+        {
+          "plan": "free",
+          "text": "No"
+        },
+        {
+          "plan": "starter",
+          "text": "No"
+        },
+        {
+          "plan": "pro",
+          "text": "Add-on"
+        }
+      ]
+    }
+  ],
+  "billing_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/billing",
+  "can_buy": true
+}

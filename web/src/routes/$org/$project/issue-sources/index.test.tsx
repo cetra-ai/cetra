@@ -76,7 +76,7 @@ it("shows the plan limit and the upgrade link when enabling is refused", async (
   expect(screen.getByText("Disable another source.")).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -102,7 +102,7 @@ it("names the Free plan's active-source limit when enabling is refused", async (
   expect(screen.getByText("Disable another source.")).toBeInTheDocument();
   expect(await screen.findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

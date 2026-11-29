@@ -1,3 +1,4 @@
+import { useMatchRoute } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { useState } from "react";
 import type { Schema } from "@/api/types";
@@ -13,13 +14,18 @@ type Entitlements = Schema<"OrgEntitlements">;
 /**
  * This month's usage notice for an org (D-P-38, wording D-P-76): 80 % of `units_included`, or
  * 100 %. Names the plan and its included units. Shown to owners and admins only, by the org
- * layout. Renders nothing at `none` or while loading. Dismissible per browser until the month or
+ * layout. Renders nothing at `none` or while loading, and on the Plan page, which shows the same
+ * message with its own button (D-P-77). Dismissible per browser until the month or
  * the notice level changes, except at `reached` on a hard-capped plan.
  */
 export function UsageBanner({ org }: { org: string }) {
-  const { query, upgradeUrl } = useOrgEntitlements(org);
+  const { query } = useOrgEntitlements(org);
+  const matchRoute = useMatchRoute();
   // Read once per mount; the layout keys the banner by org, so another org re-reads its value.
   const [dismissed, setDismissed] = useState(() => readDismissed(org));
+  if (matchRoute({ to: "/$org/settings/plan", params: { org } })) {
+    return null;
+  }
   const entitlements = query.data;
   // Some test mocks answer without `usage`; the banner then shows nothing, as before D-P-76.
   if (entitlements?.usage === undefined || entitlements.usage.notice === "none") {
@@ -38,7 +44,7 @@ export function UsageBanner({ org }: { org: string }) {
       className="flex flex-wrap items-center gap-2 border-b bg-muted px-4 py-2 text-body"
     >
       <span>{usageMessage(entitlements)}</span>
-      <UpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />
+      <UpgradeButton org={org} label={upgradeLabel(plan)} />
       {dismissible ? (
         <Button
           variant="ghost"
@@ -56,7 +62,8 @@ export function UsageBanner({ org }: { org: string }) {
   );
 }
 
-function usageMessage(entitlements: Entitlements): string {
+/** The usage message of D-P-76, shared by the banner and the Plan page's usage card. */
+export function usageMessage(entitlements: Entitlements): string {
   const { usage, limits, plan } = entitlements;
   const included = limits.units_included;
   if (included === undefined) {

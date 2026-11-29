@@ -231,7 +231,7 @@ it("names the Free plan's active-rule limit when enabling is refused", async () 
   expect(within(table).getByText("Disable another rule.")).toBeInTheDocument();
   expect(within(table).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

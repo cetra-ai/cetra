@@ -270,7 +270,7 @@ it("shows the lock and keeps removal when project roles are locked", async () =>
   );
   expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
-    "https://up.example/billing",
+    "/acme/settings/plan",
   );
 
   await user.click(await bobAccess());

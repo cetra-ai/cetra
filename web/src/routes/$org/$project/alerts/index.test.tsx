@@ -807,7 +807,7 @@ it("shows the plan limit when enabling from the panel", async () => {
   expect(within(panel).getByText("Disable another rule.")).toBeInTheDocument();
   expect(within(panel).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 
@@ -834,7 +834,7 @@ it("names the Free plan's enabled-rule limit when enabling from the panel", asyn
   expect(within(panel).getByText("Disable another rule.")).toBeInTheDocument();
   expect(within(panel).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
 });
 

@@ -21,7 +21,7 @@ export function PlanLimitPrompt({
   /** What else the user can do, e.g. "Disable another rule." */
   hint?: string;
 }) {
-  const { query, upgradeUrl } = useOrgEntitlements(org);
+  const { query } = useOrgEntitlements(org);
   const value = query.data?.limits[limit];
   const message =
     value === undefined || query.data === undefined
@@ -31,7 +31,7 @@ export function PlanLimitPrompt({
     <div role="alert" className="flex flex-col items-start gap-1 text-body">
       <p className="text-destructive">{message}</p>
       {hint ? <p className="text-caption">{hint}</p> : null}
-      <UpgradeButton url={upgradeUrl} label="Upgrade for more" />
+      <UpgradeButton org={org} label="Upgrade for more" />
     </div>
   );
 }
