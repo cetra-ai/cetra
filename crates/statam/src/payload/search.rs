@@ -358,46 +358,101 @@ fn ascii_prefix_len(bytes: &[u8]) -> usize {
     bytes.len()
 }
 
-/// Extracts an exact ASCII pre-filter anchor from a context-free Unicode-lowercased `ILIKE` needle.
+/// Returns `true` iff `c` belongs to a proven 100%-caseless Unicode script block where
+/// `c.to_lowercase()` == `c`, `c.to_uppercase()` == `c`, and NO other Unicode scalar in
+/// `0..=0x10FFFF` lowercases or simple-case-folds to `c` (verified exhaustively against
+/// `regex-syntax 0.8.12` `CASE_FOLDING_SIMPLE` / Unicode 16.0 and `rustc 1.99.1` / Unicode 17.0).
+///
+/// Because `ascii_lowercase_append` preserves all bytes `>= 0x80` verbatim, the UTF-8 byte
+/// sequence of every scalar accepted here is strictly invariant in both `.stpk` trigram blooms
+/// and raw payload frames under `ILIKE`.
+#[inline]
+fn is_caseless_unicode_scalar(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0590}'..='\u{06FF}'      // Hebrew & Arabic
+            | '\u{0900}'..='\u{097F}'  // Devanagari
+            | '\u{0E00}'..='\u{0E7F}'  // Thai
+            | '\u{3000}'..='\u{9FFF}'  // CJK punctuation, Hiragana, Katakana, CJK Unified
+            | '\u{AC00}'..='\u{D7AF}'  // Hangul Syllables
+            | '\u{F900}'..='\u{FAFF}'  // CJK Compatibility Ideographs
+            | '\u{1F300}'..='\u{1FAFF}' // Emoji & Pictographs
+            | '\u{20000}'..='\u{2FFFF}' // CJK Extension B..F
+    )
+}
+
+/// Returns a byte mask of length `full.len()` where `mask[i]` is `true` iff byte `full[i]` is
+/// guaranteed to appear at that exact relative byte position (up to ASCII case on `A..=Z`/`a..=z`)
+/// in every raw haystack matching `full` under `ILIKE`.
+///
+/// When `allow_s` is `true` (used for `UnicodeIlike` prefilter anchors, where
+/// `unicode_lowercase_context_free_into` does not fold `'ſ'` -> `'s'`), ASCII `'s'`/`'S'` is kept;
+/// when `allow_s` is `false` (used for `.stpk` trigram bloom pruning, which folds `ſ` -> `s`),
+/// `'s'`/`'S'` is excluded via [`is_safe_ilike_ascii_byte`].
+fn build_safe_ilike_byte_mask(full: &[u8], allow_s: bool) -> Vec<bool> {
+    let ascii_ok = |b: u8| {
+        if allow_s {
+            b < 0x80 && !matches!(b, b'k' | b'K')
+        } else {
+            is_safe_ilike_ascii_byte(b)
+        }
+    };
+    let mut mask = vec![false; full.len()];
+    if let Ok(s) = std::str::from_utf8(full) {
+        for (byte_idx, c) in s.char_indices() {
+            if c.is_ascii() {
+                let b = full[byte_idx];
+                let trailing_i = matches!(b, b'i' | b'I')
+                    && (byte_idx + 1 == full.len()
+                        || full[byte_idx + 1..].starts_with(&[0xCC, 0x87]));
+                mask[byte_idx] = ascii_ok(b) && !trailing_i;
+            } else if is_caseless_unicode_scalar(c) {
+                mask[byte_idx..byte_idx + c.len_utf8()].fill(true);
+            }
+        }
+    } else {
+        for (i, (&b, slot)) in full.iter().zip(&mut mask).enumerate() {
+            let trailing_i = matches!(b, b'i' | b'I')
+                && (i + 1 == full.len() || full[i + 1..].starts_with(&[0xCC, 0x87]));
+            *slot = ascii_ok(b) && !trailing_i;
+        }
+    }
+    mask
+}
+
+/// Extracts an exact SIMD pre-filter anchor (ASCII + caseless Unicode byte runs) from a
+/// context-free Unicode-lowercased `ILIKE` needle.
 ///
 /// Under Rust's `char::to_lowercase()`, the only non-ASCII scalar values (`c >= '\u{0080}'`) whose
 /// lowercase expansion emits any ASCII byte (`0x00..=0x7F`) are:
-/// - `U+0130` (`'İ' -> "i\u{0307}"`), where `'i'` is always immediately followed by non-ASCII `0xCC`,
+/// - `U+0130` (`'İ' -> "i\u{0307}"`), where `'i'` is always immediately followed by `0xCC 0x87`,
 /// - `U+212A` (`'K' -> "k"`).
 ///
-/// Therefore, any contiguous ASCII slice inside `uni_lower` that contains no `b'k'` and does not end
-/// with a trailing `b'i'` at the end of its maximal ASCII run can only arise from matching ASCII
-/// bytes in the haystack (under `ascii_lowercase`). Requiring `memmem::find(needle_raw_lower, cand)`
+/// Any contiguous run accepted by [`build_safe_ilike_byte_mask`] with `allow_s = true` (containing
+/// only safe ASCII bytes and caseless Unicode scalar UTF-8 bytes) can only arise from matching
+/// raw haystack bytes (up to ASCII case). Requiring `memmem::find(needle_raw_lower, cand)`
 /// additionally guarantees zero false negatives on the invalid-UTF-8 raw-ASCII fallback path.
 fn extract_unicode_ilike_ascii_anchor(
     uni_lower: &[u8],
     needle_raw_lower: &[u8],
 ) -> Option<Vec<u8>> {
+    let safe = build_safe_ilike_byte_mask(uni_lower, true);
     let mut best: Option<&[u8]> = None;
     let mut i = 0usize;
     while i < uni_lower.len() {
-        if uni_lower[i] >= 0x80 {
+        while i < uni_lower.len() && !safe[i] {
             i += 1;
-            continue;
         }
         let run_start = i;
-        while i < uni_lower.len() && uni_lower[i] < 0x80 {
+        while i < uni_lower.len() && safe[i] {
             i += 1;
         }
-        let mut run = &uni_lower[run_start..i];
-        // A trailing 'i' at the end of a maximal ASCII run may be followed by non-ASCII `0xCC`
-        // (from `U+0130` -> "i\u{0307}"); an 'i' followed by another ASCII byte inside the run
-        // cannot come from `U+0130`.
-        if run.last() == Some(&b'i') {
-            run = &run[..run.len() - 1];
-        }
-        for cand in run.split(|&b| b == b'k') {
-            if cand.len() >= 2
-                && best.is_none_or(|b| cand.len() > b.len())
-                && memmem::find(needle_raw_lower, cand).is_some()
-            {
-                best = Some(cand);
-            }
+        let cand = &uni_lower[run_start..i];
+        if cand.len() >= 2
+            && best.is_none_or(|b| cand.len() > b.len())
+            && memmem::find(needle_raw_lower, cand).is_some()
+        {
+            best = Some(cand);
         }
     }
     best.map(<[u8]>::to_vec)
@@ -1065,28 +1120,35 @@ impl NeedleMatcher {
             };
         }
 
-        let mut ascii_lowered = Vec::new();
-        ascii_lowercase_into(needle, &mut ascii_lowered);
-        match std::str::from_utf8(needle) {
-            Ok(s) => {
-                let mut uni_lower = Vec::new();
-                unicode_lowercase_context_free_into_bytes(s, &mut uni_lower);
-                let needle_has_non_ascii = !uni_lower.is_ascii();
-                let ascii_anchor = extract_unicode_ilike_ascii_anchor(&uni_lower, &ascii_lowered)
-                    .map(|anchor| Box::new(AsciiIlikeFinder::new(anchor, false)));
-                Self::UnicodeIlike {
-                    finder: memmem::Finder::new(&uni_lower).into_owned(),
-                    ascii_anchor,
-                    needle_has_non_ascii,
-                    needle_raw_lower: ascii_lowered,
-                    scratch: Vec::new(),
-                    uni_scratch: Vec::new(),
-                }
+        if let Ok(s) = std::str::from_utf8(needle) {
+            let all_exact_bytes = s.chars().all(|c| {
+                (c.is_ascii() && !c.is_ascii_alphabetic()) || is_caseless_unicode_scalar(c)
+            });
+            if all_exact_bytes {
+                return Self::Exact(memmem::Finder::new(needle).into_owned());
             }
-            Err(_) => Self::AsciiIlike {
+            let mut ascii_lowered = Vec::new();
+            ascii_lowercase_into(needle, &mut ascii_lowered);
+            let mut uni_lower = Vec::new();
+            unicode_lowercase_context_free_into_bytes(s, &mut uni_lower);
+            let needle_has_non_ascii = !uni_lower.is_ascii();
+            let ascii_anchor = extract_unicode_ilike_ascii_anchor(&uni_lower, &ascii_lowered)
+                .map(|anchor| Box::new(AsciiIlikeFinder::new(anchor, false)));
+            Self::UnicodeIlike {
+                finder: memmem::Finder::new(&uni_lower).into_owned(),
+                ascii_anchor,
+                needle_has_non_ascii,
+                needle_raw_lower: ascii_lowered,
+                scratch: Vec::new(),
+                uni_scratch: Vec::new(),
+            }
+        } else {
+            let mut ascii_lowered = Vec::new();
+            ascii_lowercase_into(needle, &mut ascii_lowered);
+            Self::AsciiIlike {
                 finder: AsciiIlikeFinder::new(ascii_lowered, false),
                 scratch: Vec::new(),
-            },
+            }
         }
     }
 
@@ -2665,11 +2727,9 @@ fn trim_trailing_incomplete_utf8(bytes: &[u8]) -> &[u8] {
 /// Soundly extracts ASCII-lowercased trigram hashes for `ILIKE` pruning.
 ///
 /// - If `needle.is_ascii()`, extracts all lowercased trigrams as before.
-/// - If `!needle.is_ascii()`, splits `needle` into contiguous pure-ASCII byte slices excluding
-///   `'k'`, `'K'`, `'s'`, `'S'` (the only ASCII letters reachable from non-ASCII scalars under
-///   lowercase/case-folding: `U+212A` `K` -> `'k'`, `U+017F` `ſ` -> `'S'`), and trims a trailing
-///   `'i'`/`'I'` when the run reaches the end of `needle` or precedes `"\u{0307}"` (since
-///   `U+0130` `İ` -> `"i\u{0307}"`).
+/// - If `!needle.is_ascii()`, extracts trigrams across contiguous runs of bytes marked safe by
+///   [`build_safe_ilike_byte_mask`] (`allow_s = false`: safe ASCII bytes excluding `'k'`/`'s'` and
+///   trailing `'i'` at end or before `"\u{0307}"`, plus proven-caseless Unicode script UTF-8 runs).
 pub fn extract_ilike_trigram_hashes(needle: &[u8]) -> Vec<u32> {
     if needle.is_ascii() {
         let mut out = Vec::new();
@@ -2684,25 +2744,20 @@ fn extract_unicode_ilike_trigram_hashes_in_slice(
     start: usize,
     end: usize,
 ) -> Vec<u32> {
+    let safe = build_safe_ilike_byte_mask(full, false);
     let mut out = Vec::new();
     let end = end.min(full.len());
     let mut i = start.min(end);
     while i < end {
-        while i < end && !is_safe_ilike_ascii_byte(full[i]) {
+        while i < end && !safe[i] {
             i += 1;
         }
         let run_start = i;
-        while i < end && is_safe_ilike_ascii_byte(full[i]) {
+        while i < end && safe[i] {
             i += 1;
         }
-        let mut run = &full[run_start..i];
-        if (i == full.len() || full[i..].starts_with(&[0xCC, 0x87]))
-            && matches!(run.last(), Some(b'i' | b'I'))
-        {
-            run = &run[..run.len() - 1];
-        }
-        if run.len() >= 3 {
-            extract_trigram_hashes(run, true, &mut out);
+        if i - run_start >= 3 {
+            extract_trigram_hashes(&full[run_start..i], false, &mut out);
         }
     }
     out
@@ -4459,7 +4514,9 @@ mod tests {
             unicode_lowercase_context_free_into_bytes(needle, &mut uni_lower);
             extract_unicode_ilike_ascii_anchor(&uni_lower, &raw_lower)
         };
-        assert_eq!(anchor_for("Alienación").as_deref(), Some(&b"alienac"[..]));
+        assert_eq!(anchor_for("Alienación").as_deref(), Some(&b"alienaci"[..]));
+        assert_eq!(anchor_for("abci\u{0307}ef").as_deref(), Some(&b"abc"[..]));
+        assert_eq!(anchor_for("éabci").as_deref(), Some(&b"abc"[..]));
         assert_eq!(anchor_for("café").as_deref(), Some(&b"caf"[..]));
         assert_eq!(anchor_for("İSTANBUL").as_deref(), Some(&b"stanbul"[..]));
         assert_eq!(anchor_for("Kelvin").as_deref(), Some(&b"elvin"[..]));
@@ -5552,6 +5609,307 @@ mod tests {
             let mut got = Vec::new();
             matcher.scan_frame_chunks(&frame, &chunks, &mut got);
             proptest::prop_assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    fn caseless_unicode_ranges_have_zero_lowercase_or_uppercase_collisions() {
+        for cp in 0u32..=0x10_FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if is_caseless_unicode_scalar(c) {
+                assert_ne!(c, '\u{03C2}');
+                let lo: Vec<char> = c.to_lowercase().collect();
+                let up: Vec<char> = c.to_uppercase().collect();
+                assert_eq!(
+                    lo,
+                    vec![c],
+                    "caseless scalar U+{cp:04X} ({c:?}) changed under to_lowercase: {lo:?}"
+                );
+                assert_eq!(
+                    up,
+                    vec![c],
+                    "caseless scalar U+{cp:04X} ({c:?}) changed under to_uppercase: {up:?}"
+                );
+            }
+            for y in c.to_lowercase() {
+                if is_caseless_unicode_scalar(y) {
+                    assert_eq!(
+                        y, c,
+                        "scalar U+{cp:04X} ({c:?}) lowercases to caseless scalar {y:?}"
+                    );
+                }
+            }
+            for y in c.to_uppercase() {
+                if is_caseless_unicode_scalar(y) {
+                    assert_eq!(
+                        y, c,
+                        "scalar U+{cp:04X} ({c:?}) uppercases to caseless scalar {y:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cjk_arabic_thai_emoji_ilike_extracts_trigrams_prunes_packs_and_matches_exact() {
+        // 1. Trigram extraction counts and NeedleMatcher fast paths.
+        let cjk = "人工智能";
+        assert_eq!(extract_ilike_trigram_hashes(cjk.as_bytes()).len(), 10);
+        assert!(matches!(
+            NeedleMatcher::new(cjk.as_bytes(), true),
+            NeedleMatcher::Exact(_)
+        ));
+
+        let absent_cjk = "不存在的测试查询词九七";
+        assert_eq!(absent_cjk.len(), 33);
+        assert_eq!(
+            extract_ilike_trigram_hashes(absent_cjk.as_bytes()).len(),
+            31
+        );
+        assert!(matches!(
+            NeedleMatcher::new(absent_cjk.as_bytes(), true),
+            NeedleMatcher::Exact(_)
+        ));
+
+        for pure in ["مرحبا", "สวัสดี", "🚀2026"] {
+            let tris = extract_ilike_trigram_hashes(pure.as_bytes());
+            assert_eq!(tris.len(), pure.len() - 2);
+            assert!(matches!(
+                NeedleMatcher::new(pure.as_bytes(), true),
+                NeedleMatcher::Exact(_)
+            ));
+        }
+
+        let mixed = "GPT 人工智能";
+        assert!(!extract_ilike_trigram_hashes(mixed.as_bytes()).is_empty());
+        assert!(matches!(
+            NeedleMatcher::new(mixed.as_bytes(), true),
+            NeedleMatcher::UnicodeIlike {
+                ascii_anchor: Some(_),
+                ..
+            }
+        ));
+
+        let anchor_for = |needle: &str| {
+            let mut raw_lower = Vec::new();
+            ascii_lowercase_into(needle.as_bytes(), &mut raw_lower);
+            let mut uni_lower = Vec::new();
+            unicode_lowercase_context_free_into_bytes(needle, &mut uni_lower);
+            extract_unicode_ilike_ascii_anchor(&uni_lower, &raw_lower)
+        };
+        assert_eq!(
+            anchor_for(mixed).as_deref(),
+            Some("gpt 人工智能".as_bytes())
+        );
+        assert_eq!(anchor_for("spanish_é").as_deref(), Some(&b"spanish_"[..]));
+
+        // 2. Pack trigram bloom pruning + 0-frame-read short-circuit + exact parity across
+        //    single-chunk, multi-chunk boundary seam (including mid-codepoint split), and invalid UTF-8.
+        let mut builder = ChunkPackBuilder::new(
+            [0xD4u8; 16],
+            PackWriteOptions {
+                target_frame_raw_bytes: 8 * 1024,
+                codec: Codec::None,
+                zstd_level: 1,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+
+        let mut filler_q = Vec::with_capacity(3072);
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..3072 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            filler_q.push(b'q' + ((state >> 24) as u8 % 4));
+        }
+        let mut filler_m = Vec::with_capacity(3072);
+        for _ in 0..3072 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            filler_m.push(b'm' + ((state >> 24) as u8 % 4));
+        }
+
+        // Single-chunk match row (valid UTF-8).
+        let mut single_valid = filler_q.clone();
+        single_valid.extend_from_slice(
+            " | 人工智能 | مرحبا | สวัสดี | 🚀2026 | gpt 人工智能 | SPANISH_É | ".as_bytes(),
+        );
+        let cid_single_valid = builder.intern_chunk(&single_valid).unwrap();
+
+        // Single-chunk match row (invalid UTF-8 wrapping valid slices).
+        let mut single_invalid = filler_q[..2048].to_vec();
+        single_invalid.extend_from_slice(&[0xFF, 0xFE]);
+        single_invalid.extend_from_slice("人工智能".as_bytes());
+        single_invalid.push(0x80);
+        single_invalid.extend_from_slice("gpt 人工智能".as_bytes());
+        single_invalid.push(0xC3);
+        let cid_single_invalid = builder.intern_chunk(&single_invalid).unwrap();
+
+        // Multi-chunk mid-codepoint boundary split for "人工智能" (12 B, split at byte 4).
+        let cjk_bytes = cjk.as_bytes();
+        let mut left_cjk = filler_m[..2048].to_vec();
+        left_cjk.extend_from_slice(&cjk_bytes[..4]);
+        let mut right_cjk = cjk_bytes[4..].to_vec();
+        right_cjk.extend_from_slice(&filler_m[..2048]);
+        let cid_cjk_l = builder.intern_chunk(&left_cjk).unwrap();
+        let cid_cjk_r = builder.intern_chunk(&right_cjk).unwrap();
+
+        // Multi-chunk boundary split for "GPT 人工智能", "مرحبا", "สวัสดี", "🚀2026".
+        let mut left_mixed = filler_m[..2048].to_vec();
+        left_mixed.extend_from_slice("gpt 人".as_bytes());
+        let mut right_mixed = "工智能".as_bytes().to_vec();
+        right_mixed.extend_from_slice(" مرح".as_bytes());
+        let mut tail_all = "با ".as_bytes().to_vec();
+        tail_all.extend_from_slice(&"สวัสดี".as_bytes()[..5]);
+        let mut tail_end = "สวัสดี".as_bytes()[5..].to_vec();
+        tail_end.extend_from_slice(&"🚀2026".as_bytes()[..2]);
+        let mut tail_fin = "🚀2026".as_bytes()[2..].to_vec();
+        tail_fin.extend_from_slice(&filler_m[..2048]);
+        let cid_m0 = builder.intern_chunk(&left_mixed).unwrap();
+        let cid_m1 = builder.intern_chunk(&right_mixed).unwrap();
+        let cid_m2 = builder.intern_chunk(&tail_all).unwrap();
+        let cid_m3 = builder.intern_chunk(&tail_end).unwrap();
+        let cid_m4 = builder.intern_chunk(&tail_fin).unwrap();
+
+        // Unrelated chunk in a separate frame.
+        let cid_miss = builder.intern_chunk(&filler_m).unwrap();
+
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+            pack_bytes,
+            SimulatedS3Config::default(),
+        ));
+        let pack = ChunkPackReader::open(s3.clone()).unwrap();
+        assert!(pack.postscript().trigram_len > 0);
+        let _ = pack.trigram_section_cached().unwrap();
+        assert!(pack_short_circuits_all(&pack, absent_cjk.as_bytes(), true).unwrap());
+
+        let payloads: Vec<Vec<u8>> = vec![
+            single_valid.clone(),
+            single_invalid.clone(),
+            [left_cjk.as_slice(), right_cjk.as_slice()].concat(),
+            [
+                left_mixed.as_slice(),
+                right_mixed.as_slice(),
+                tail_all.as_slice(),
+                tail_end.as_slice(),
+                tail_fin.as_slice(),
+            ]
+            .concat(),
+            filler_m.clone(),
+            "inline 🚀2026 spanish_É".as_bytes().to_vec(),
+            [
+                b"\xFF".as_slice(),
+                "人工智能".as_bytes(),
+                b"\x80".as_slice(),
+            ]
+            .concat(),
+            Vec::new(),
+        ];
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, cid_single_valid)]),
+            PayloadRefRow::Chunks(vec![(0, cid_single_invalid)]),
+            PayloadRefRow::Chunks(vec![(0, cid_cjk_l), (0, cid_cjk_r)]),
+            PayloadRefRow::Chunks(vec![
+                (0, cid_m0),
+                (0, cid_m1),
+                (0, cid_m2),
+                (0, cid_m3),
+                (0, cid_m4),
+            ]),
+            PayloadRefRow::Chunks(vec![(0, cid_miss)]),
+            PayloadRefRow::Inline(payloads[5].clone()),
+            PayloadRefRow::Inline(payloads[6].clone()),
+            PayloadRefRow::Null,
+        ];
+        let mut encoded = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded).unwrap();
+        let flat =
+            crate::payload::decode_payload_refs_flat(&encoded, rows.len(), 64 * 1024).unwrap();
+        let mask = Bitmap::new_ones(rows.len());
+
+        // Absent 28-trigram CJK needle must short-circuit with 0 frame reads.
+        let before = s3.counters();
+        let bm_absent_flat = search_flat_masked_for_test(
+            &pack,
+            &flat,
+            &mask,
+            0,
+            absent_cjk.as_bytes(),
+            true,
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        let bm_absent_rows =
+            search_pack_rows(&pack, &rows, 0, absent_cjk.as_bytes(), true).unwrap();
+        let after = s3.counters();
+        assert!(bm_absent_flat.all_zeros());
+        assert!(bm_absent_rows.all_zeros());
+        assert_eq!(
+            after.gets - before.gets,
+            0,
+            "absent caseless CJK needle must short-circuit with 0 frame reads"
+        );
+
+        let naive_ilike_match = |haystack: &[u8], needle_bytes: &[u8]| -> bool {
+            let needle_str = std::str::from_utf8(needle_bytes).unwrap();
+            let mut uni_needle = String::new();
+            unicode_lowercase_context_free_into(needle_str, &mut uni_needle);
+            let mut raw_needle = Vec::new();
+            ascii_lowercase_into(needle_bytes, &mut raw_needle);
+            if let Ok(s) = std::str::from_utf8(haystack) {
+                let mut uni_hay = String::new();
+                unicode_lowercase_context_free_into(s, &mut uni_hay);
+                uni_hay.contains(&uni_needle)
+            } else {
+                let lossy = String::from_utf8_lossy(haystack);
+                let mut uni_hay = String::new();
+                unicode_lowercase_context_free_into(&lossy, &mut uni_hay);
+                if uni_hay.contains(&uni_needle) {
+                    return true;
+                }
+                let mut raw_hay = Vec::new();
+                ascii_lowercase_into(haystack, &mut raw_hay);
+                memmem::find(&raw_hay, &raw_needle).is_some()
+            }
+        };
+
+        for needle in [cjk, "مرحبا", "สวัสดี", "🚀2026", mixed, "spanish_é"] {
+            let nb = needle.as_bytes();
+            let expected: Vec<usize> = payloads
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| {
+                    if idx == 7 {
+                        return None;
+                    }
+                    naive_ilike_match(p, nb).then_some(idx)
+                })
+                .collect();
+            let bm_rows = search_pack_rows(&pack, &rows, 0, nb, true).unwrap();
+            let bm_flat =
+                search_flat_masked_for_test(&pack, &flat, &mask, 0, nb, true, 1, None, None)
+                    .unwrap();
+            assert_eq!(
+                bm_rows.iter_ones().collect::<Vec<_>>(),
+                expected,
+                "search_pack_rows mismatch for {needle:?}"
+            );
+            assert_eq!(
+                bm_flat.iter_ones().collect::<Vec<_>>(),
+                expected,
+                "search_flat mismatch for {needle:?}"
+            );
         }
     }
 }
