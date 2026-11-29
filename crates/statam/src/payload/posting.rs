@@ -618,6 +618,18 @@ pub(crate) enum DecodedDisjointEntry {
     FrameBitset(Vec<u8>),
 }
 
+fn bitset_popcount_bytes(bits: &[u8]) -> usize {
+    let (chunks, rem) = bits.as_chunks::<8>();
+    let mut count = 0usize;
+    for chunk in chunks {
+        count += u64::from_le_bytes(*chunk).count_ones() as usize;
+    }
+    for &b in rem {
+        count += b.count_ones() as usize;
+    }
+    count
+}
+
 /// Decodes and validates a [`PostingEntryRef`] once per pack for [`DecodedDisjointEntry::contains_any`].
 pub(crate) fn decode_disjoint_entry(
     entry: PostingEntryRef<'_>,
@@ -625,11 +637,22 @@ pub(crate) fn decode_disjoint_entry(
     frame_count: u32,
     granularity: PackPostingGranularity,
 ) -> Result<DecodedDisjointEntry, StatamError> {
+    const BITSET_PROMOTE_MIN_IDS: usize = 16;
+    const MAX_BITSET_UNITS: u32 = 2_097_152;
     match entry {
         PostingEntryRef::All => Ok(DecodedDisjointEntry::All),
-        PostingEntryRef::UnitDelta(slice) => Ok(DecodedDisjointEntry::UnitIds(decode_delta_list(
-            slice, unit_count,
-        )?)),
+        PostingEntryRef::UnitDelta(slice) => {
+            let ids = decode_delta_list(slice, unit_count)?;
+            if ids.len() > BITSET_PROMOTE_MIN_IDS && unit_count <= MAX_BITSET_UNITS {
+                let mut bits = vec![0u8; (unit_count as usize).div_ceil(8)];
+                for &id in &ids {
+                    bitset_set_bytes(&mut bits, id as usize);
+                }
+                Ok(DecodedDisjointEntry::UnitBitset(bits))
+            } else {
+                Ok(DecodedDisjointEntry::UnitIds(ids))
+            }
+        }
         PostingEntryRef::UnitBitset(bits) => {
             validate_bitset(bits, unit_count)?;
             Ok(DecodedDisjointEntry::UnitBitset(bits.to_vec()))
@@ -640,10 +663,16 @@ pub(crate) fn decode_disjoint_entry(
                     reason: "frame-level posting tag in non-hybrid pack",
                 });
             }
-            Ok(DecodedDisjointEntry::FrameIds(decode_delta_list(
-                slice,
-                frame_count,
-            )?))
+            let ids = decode_delta_list(slice, frame_count)?;
+            if ids.len() > BITSET_PROMOTE_MIN_IDS && frame_count <= MAX_BITSET_UNITS {
+                let mut bits = vec![0u8; (frame_count as usize).div_ceil(8)];
+                for &id in &ids {
+                    bitset_set_bytes(&mut bits, id as usize);
+                }
+                Ok(DecodedDisjointEntry::FrameBitset(bits))
+            } else {
+                Ok(DecodedDisjointEntry::FrameIds(ids))
+            }
         }
         PostingEntryRef::FrameBitset(bits) => {
             if granularity != PackPostingGranularity::Hybrid {
@@ -658,6 +687,16 @@ pub(crate) fn decode_disjoint_entry(
 }
 
 impl DecodedDisjointEntry {
+    /// Returns the number of set unit/frame IDs in this decoded entry (`usize::MAX` for `All`).
+    #[inline]
+    pub(crate) fn estimated_hits(&self) -> usize {
+        match self {
+            Self::All => usize::MAX,
+            Self::UnitIds(v) | Self::FrameIds(v) => v.len(),
+            Self::UnitBitset(b) | Self::FrameBitset(b) => bitset_popcount_bytes(b),
+        }
+    }
+
     /// Returns `true` if this entry contains any ID from `sorted_unit_ids` / `sorted_frame_ids`.
     #[inline]
     pub(crate) fn contains_any(&self, sorted_unit_ids: &[u32], sorted_frame_ids: &[u32]) -> bool {
@@ -2635,5 +2674,41 @@ mod tests {
             .unwrap();
         let dbg_entry = format!("{entry:?}");
         assert!(dbg_entry.contains("UnitDelta(2)"));
+    }
+
+    #[test]
+    fn decoded_disjoint_entry_promotes_large_delta_lists_to_bitset() {
+        let many_units: Vec<u32> = (0..20).map(|i| i * 3 + 1).collect();
+        let mut unit_delta = Vec::new();
+        encode_delta_payload(&many_units, PB02_TAG_UNIT_DELTA, &mut unit_delta).unwrap();
+        let decoded_unit = decode_disjoint_entry(
+            PostingEntryRef::UnitDelta(&unit_delta[1..]),
+            128,
+            8,
+            PackPostingGranularity::Chunk,
+        )
+        .unwrap();
+        assert!(matches!(decoded_unit, DecodedDisjointEntry::UnitBitset(_)));
+        assert_eq!(decoded_unit.estimated_hits(), 20);
+        assert!(decoded_unit.contains_any(&[4], &[]));
+        assert!(!decoded_unit.contains_any(&[0, 2, 3], &[]));
+
+        let many_frames: Vec<u32> = (0..18).map(|i| i * 2).collect();
+        let mut frame_delta = Vec::new();
+        encode_delta_payload(&many_frames, PB02_TAG_FRAME_DELTA, &mut frame_delta).unwrap();
+        let decoded_frame = decode_disjoint_entry(
+            PostingEntryRef::FrameDelta(&frame_delta[1..]),
+            128,
+            64,
+            PackPostingGranularity::Hybrid,
+        )
+        .unwrap();
+        assert!(matches!(
+            decoded_frame,
+            DecodedDisjointEntry::FrameBitset(_)
+        ));
+        assert_eq!(decoded_frame.estimated_hits(), 18);
+        assert!(decoded_frame.contains_any(&[], &[6]));
+        assert!(!decoded_frame.contains_any(&[], &[1, 3, 5]));
     }
 }

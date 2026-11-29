@@ -91,6 +91,14 @@ impl FlatEdgeTable {
         }
         &self.tail_data[self.tail_offs[idx] as usize..self.tail_offs[idx + 1] as usize]
     }
+
+    pub(crate) fn memory_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(self.head_data.capacity())
+            .saturating_add(self.tail_data.capacity())
+            .saturating_add(self.head_offs.capacity().saturating_mul(size_of::<u32>()))
+            .saturating_add(self.tail_offs.capacity().saturating_mul(size_of::<u32>()))
+    }
 }
 
 /// Fixed 28-byte header size preceding the stored body in `TS03`:
@@ -2155,11 +2163,19 @@ pub struct PackToc {
     /// True iff `frames` partition `0..chunks.len()` contiguously and every `chunks[cid].frame_id`
     /// matches its owning frame index.
     pub(crate) frames_contiguous: bool,
+    /// Minimum `raw_len` across all chunks (`u32::MAX` when `chunks.is_empty()`).
+    pub(crate) min_chunk_raw_len: u32,
     /// Shared lazily-loaded trigram section across all `ChunkPackReader`s built from this `Arc<PackToc>`.
     pub(crate) trigram_cache: OnceLock<TrigramSectionData>,
     pub(crate) trigram_init: Mutex<()>,
     /// Shared lazily-loaded `PB02` posting buckets across readers sharing this `Arc<PackToc>`.
     pub(crate) posting_buckets: Mutex<HashMap<u16, Arc<PostingBucket>>>,
+    /// Shared lazily-loaded Zstd decoder dictionary across readers sharing this `Arc<PackToc>`.
+    pub(crate) dict_cache: OnceLock<Option<Arc<PackDecoderDict>>>,
+    pub(crate) dict_init: Mutex<()>,
+    /// Shared lazily-loaded `EdgeTable` across readers sharing this `Arc<PackToc>`.
+    pub(crate) edge_table_cache: OnceLock<Arc<FlatEdgeTable>>,
+    pub(crate) edge_table_init: Mutex<()>,
 }
 
 impl fmt::Debug for PackToc {
@@ -2174,7 +2190,10 @@ impl fmt::Debug for PackToc {
             .field("frame_count", &self.frames.len())
             .field("chunk_count", &self.chunks.len())
             .field("frames_contiguous", &self.frames_contiguous)
+            .field("min_chunk_raw_len", &self.min_chunk_raw_len)
             .field("trigrams_loaded", &self.trigram_cache.get().is_some())
+            .field("dict_loaded", &self.dict_cache.get().is_some())
+            .field("edge_table_loaded", &self.edge_table_cache.get().is_some())
             .field("cached_posting_buckets", &cached_posting_buckets)
             .finish()
     }
@@ -2186,14 +2205,27 @@ impl Clone for PackToc {
         if let Some(ts) = self.trigram_cache.get() {
             let _ = trigram_cache.set(ts.clone());
         }
+        let dict_cache = OnceLock::new();
+        if let Some(dict) = self.dict_cache.get() {
+            let _ = dict_cache.set(dict.clone());
+        }
+        let edge_table_cache = OnceLock::new();
+        if let Some(et) = self.edge_table_cache.get() {
+            let _ = edge_table_cache.set(Arc::clone(et));
+        }
         Self {
             postscript: self.postscript,
             frames: self.frames.clone(),
             chunks: self.chunks.clone(),
             frames_contiguous: self.frames_contiguous,
+            min_chunk_raw_len: self.min_chunk_raw_len,
             trigram_cache,
             trigram_init: Mutex::new(()),
             posting_buckets: Mutex::new(HashMap::new()),
+            dict_cache,
+            dict_init: Mutex::new(()),
+            edge_table_cache,
+            edge_table_init: Mutex::new(()),
         }
     }
 }
@@ -2204,6 +2236,7 @@ impl PartialEq for PackToc {
             && self.frames == other.frames
             && self.chunks == other.chunks
             && self.frames_contiguous == other.frames_contiguous
+            && self.min_chunk_raw_len == other.min_chunk_raw_len
     }
 }
 
@@ -2265,6 +2298,12 @@ impl PackToc {
             .saturating_add(self.chunks.len().saturating_mul(size_of::<ChunkLoc>()));
         if let Some(ts) = self.trigram_cache.get() {
             bytes = bytes.saturating_add(ts.memory_bytes());
+        }
+        if let Some(et) = self.edge_table_cache.get() {
+            bytes = bytes.saturating_add(et.memory_bytes());
+        }
+        if let Some(Some(_)) = self.dict_cache.get() {
+            bytes = bytes.saturating_add(self.postscript.dict_len as usize);
         }
         let buckets = self
             .posting_buckets
@@ -2430,12 +2469,14 @@ fn read_toc_and_tail(
     let mut prev_frame = u32::MAX;
     let mut prev_end = 0u32;
     let mut expected_fid = 0usize;
+    let mut min_chunk_raw_len = u32::MAX;
     for idx in 0..chunk_count {
         let off = frames_bytes + idx * CHUNK_LOC_LEN;
         let mut loc = ChunkLoc::decode(&toc_raw[off..off + CHUNK_LOC_LEN])?;
         if is_zstd_toc && loc.frame_id == prev_frame {
             loc.offset_in_frame = prev_end.wrapping_add(loc.offset_in_frame);
         }
+        min_chunk_raw_len = min_chunk_raw_len.min(loc.raw_len);
         let frame = frames
             .get(loc.frame_id as usize)
             .ok_or(StatamError::Corrupt {
@@ -2474,9 +2515,14 @@ fn read_toc_and_tail(
         frames,
         chunks,
         frames_contiguous,
+        min_chunk_raw_len,
         trigram_cache: OnceLock::new(),
         trigram_init: Mutex::new(()),
         posting_buckets: Mutex::new(HashMap::new()),
+        dict_cache: OnceLock::new(),
+        dict_init: Mutex::new(()),
+        edge_table_cache: OnceLock::new(),
+        edge_table_init: Mutex::new(()),
     });
     Ok((toc, tail_start, tail, data_end))
 }
@@ -2530,10 +2576,6 @@ pub struct ChunkPackReader {
     inline_posting: Option<Bytes>,
     inline_trigram: Option<Bytes>,
     inline_edge_table: Option<Bytes>,
-    dict_cache: OnceLock<Option<Arc<PackDecoderDict>>>,
-    dict_init: Mutex<()>,
-    edge_table_cache: OnceLock<Arc<FlatEdgeTable>>,
-    edge_table_init: Mutex<()>,
 }
 
 impl fmt::Debug for ChunkPackReader {
@@ -2615,10 +2657,6 @@ impl ChunkPackReader {
             inline_posting,
             inline_trigram,
             inline_edge_table,
-            dict_cache: OnceLock::new(),
-            dict_init: Mutex::new(()),
-            edge_table_cache: OnceLock::new(),
-            edge_table_init: Mutex::new(()),
         })
     }
 
@@ -2653,10 +2691,6 @@ impl ChunkPackReader {
             inline_posting: None,
             inline_trigram: None,
             inline_edge_table: None,
-            dict_cache: OnceLock::new(),
-            dict_init: Mutex::new(()),
-            edge_table_cache: OnceLock::new(),
-            edge_table_init: Mutex::new(()),
         })
     }
 
@@ -2691,7 +2725,7 @@ impl ChunkPackReader {
                 reason: "short read on pack dict section",
             });
         }
-        if let Some(Some(cached)) = self.dict_cache.get() {
+        if let Some(Some(cached)) = self.toc.dict_cache.get() {
             return Ok(Arc::clone(cached));
         }
         let (_, flags, dict_bytes) = read_framed_pack_frame(framed, MAX_PACK_DICT_BYTES)?;
@@ -2701,7 +2735,7 @@ impl ChunkPackReader {
             });
         }
         let decoder_dict = Arc::new(PackDecoderDict::new(&dict_bytes)?);
-        let _ = self.dict_cache.set(Some(Arc::clone(&decoder_dict)));
+        let _ = self.toc.dict_cache.set(Some(Arc::clone(&decoder_dict)));
         Ok(decoder_dict)
     }
 
@@ -2715,10 +2749,10 @@ impl ChunkPackReader {
                 reason: "short read on pack dict section",
             });
         }
-        if let Some(Some(cached)) = self.dict_cache.get() {
+        if let Some(Some(cached)) = self.toc.dict_cache.get() {
             return Ok(Arc::clone(cached));
         }
-        let guard = self.dict_init.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
         self.install_decoder_dict_locked(&guard, framed)
     }
 
@@ -2730,7 +2764,7 @@ impl ChunkPackReader {
         if !needs_dict {
             return Ok((None, false));
         }
-        if let Some(cached) = self.dict_cache.get() {
+        if let Some(cached) = self.toc.dict_cache.get() {
             return Ok((cached.clone(), false));
         }
         if self.inline_dict_framed.is_some() {
@@ -2879,11 +2913,11 @@ impl ChunkPackReader {
         if (ps.flags & PACK_FLAG_HAS_DICT) == 0 || ps.dict_len == 0 {
             return Ok(None);
         }
-        if let Some(cached) = self.dict_cache.get() {
+        if let Some(cached) = self.toc.dict_cache.get() {
             return Ok(cached.clone());
         }
-        let guard = self.dict_init.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(cached) = self.dict_cache.get() {
+        let guard = self.toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = self.toc.dict_cache.get() {
             return Ok(cached.clone());
         }
         if let Some(ref inline) = self.inline_dict_framed {
@@ -4372,21 +4406,22 @@ impl ChunkPackReader {
         })
     }
 
-    /// Reads and decodes the `EdgeTable` into a compact [`FlatEdgeTable`], cached per reader.
+    /// Reads and decodes the `EdgeTable` into a compact [`FlatEdgeTable`], cached on [`PackToc`].
     pub fn read_edge_table_flat(&self) -> Result<Arc<FlatEdgeTable>, StatamError> {
-        if let Some(cached) = self.edge_table_cache.get() {
+        if let Some(cached) = self.toc.edge_table_cache.get() {
             return Ok(Arc::clone(cached));
         }
         let _guard = self
+            .toc
             .edge_table_init
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        if let Some(cached) = self.edge_table_cache.get() {
+        if let Some(cached) = self.toc.edge_table_cache.get() {
             return Ok(Arc::clone(cached));
         }
         let table = Arc::new(self.read_edge_table_flat_uncached(false)?);
-        let _ = self.edge_table_cache.set(Arc::clone(&table));
-        Ok(self.edge_table_cache.get().map_or(table, Arc::clone))
+        let _ = self.toc.edge_table_cache.set(Arc::clone(&table));
+        Ok(self.toc.edge_table_cache.get().map_or(table, Arc::clone))
     }
 
     fn read_edge_table_flat_uncached(
@@ -7092,7 +7127,7 @@ pub(crate) mod tests {
                 reader.inline_dict_framed.is_none(),
                 "Zstd dict must NOT be inline under 256 B tail hint"
             );
-            assert!(reader.dict_cache.get().is_none());
+            assert!(reader.toc().dict_cache.get().is_none());
             (s3, reader)
         };
 
@@ -7111,7 +7146,7 @@ pub(crate) mod tests {
                 1,
                 "cold scan_chunks_in_frames must fetch Zstd dict + frames in 1 wave"
             );
-            assert!(reader.dict_cache.get().is_some());
+            assert!(reader.toc().dict_cache.get().is_some());
             for &cid in &dict_cids {
                 assert_eq!(got.get(&cid).unwrap(), &expected[cid as usize]);
             }
@@ -7134,7 +7169,7 @@ pub(crate) mod tests {
                 1,
                 "cold scan_chunks_in_frames_parallel must fetch Zstd dict + frames in 1 wave"
             );
-            assert!(reader.dict_cache.get().is_some());
+            assert!(reader.toc().dict_cache.get().is_some());
             let got: HashMap<u32, Vec<u8>> = items.into_iter().collect();
             for &cid in &dict_cids {
                 assert_eq!(got.get(&cid).unwrap(), &expected[cid as usize]);
@@ -7167,7 +7202,7 @@ pub(crate) mod tests {
                 1,
                 "cold scan_frames_parallel must fetch Zstd dict + frames in 1 wave"
             );
-            assert!(reader.dict_cache.get().is_some());
+            assert!(reader.toc().dict_cache.get().is_some());
             let got: HashMap<u32, Vec<u8>> = per_frame.into_iter().flatten().collect();
             for &cid in &dict_cids {
                 assert_eq!(got.get(&cid).unwrap(), &expected[cid as usize]);
@@ -7184,7 +7219,7 @@ pub(crate) mod tests {
                 1,
                 "cold read_chunks must fetch Zstd dict + frames in 1 wave"
             );
-            assert!(reader.dict_cache.get().is_some());
+            assert!(reader.toc().dict_cache.get().is_some());
             for &cid in &dict_cids {
                 assert_eq!(got.get(&cid).unwrap(), &expected[cid as usize]);
             }
@@ -7442,7 +7477,7 @@ pub(crate) mod tests {
         assert!(dict_cids.len() >= 2);
         rec_dict.take_calls();
         let got_dict_chunks = dict_pack.read_chunks(&dict_cids).unwrap();
-        assert!(dict_pack.dict_cache.get().is_some());
+        assert!(dict_pack.toc().dict_cache.get().is_some());
         for &cid in &dict_cids {
             assert_eq!(
                 got_dict_chunks.get(&cid).unwrap().as_slice(),
@@ -9303,5 +9338,123 @@ pub(crate) mod tests {
             ChunkPackReader::open(Arc::new(SliceReader::new(rewrite_ps(ps_no_trigram)))),
             Err(StatamError::Corrupt { .. })
         ));
+    }
+
+    #[test]
+    fn pack_toc_shares_edge_table_and_dict_cache_across_readers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CountingReader {
+            data: Bytes,
+            reads: AtomicUsize,
+        }
+        impl RangeReader for CountingReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+            fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+                self.reads.fetch_add(ranges.len(), Ordering::SeqCst);
+                Ok(ranges
+                    .iter()
+                    .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                    .collect())
+            }
+        }
+
+        let mut pb = ChunkPackBuilder::new_with_dict(
+            [0xE7u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 64 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+        let mut min_expected = u32::MAX;
+        let mut dict_cids = Vec::new();
+        for i in 0..1_200u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"model\":\"gpt-4o\",\"idx\":\"{i:05}\",\"body\":\"{}\"}}",
+                "shared_pack_toc_edge_and_dict_cache_segment_".repeat(52 + (i as usize % 5))
+            )
+            .into_bytes();
+            min_expected = min_expected.min(chunk.len() as u32);
+            let cid = pb.intern_chunk(&chunk).unwrap();
+            dict_cids.push(cid);
+        }
+        for pair in dict_cids.windows(2) {
+            pb.mark_boundary_chunks(pair);
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack_data = Bytes::from(pack_bytes);
+
+        let rr_toc = Arc::new(CountingReader {
+            data: pack_data.clone(),
+            reads: AtomicUsize::new(0),
+        });
+        let (toc, _) = PackToc::read_from_with_hint(rr_toc.as_ref(), None).unwrap();
+        assert!(toc.postscript.edge_table_len > 0);
+        assert_ne!(toc.postscript.flags & PACK_FLAG_HAS_DICT, 0);
+        assert_eq!(toc.min_chunk_raw_len, min_expected);
+        let mem_before = toc.memory_bytes();
+
+        let rr1 = Arc::new(CountingReader {
+            data: pack_data.clone(),
+            reads: AtomicUsize::new(0),
+        });
+        let rr2 = Arc::new(CountingReader {
+            data: pack_data,
+            reads: AtomicUsize::new(0),
+        });
+        let r1 = ChunkPackReader::open_with_toc(rr1.clone(), Arc::clone(&toc)).unwrap();
+        let r2 = ChunkPackReader::open_with_toc(rr2.clone(), Arc::clone(&toc)).unwrap();
+
+        let et1 = r1.read_edge_table_flat().unwrap();
+        assert!(rr1.reads.load(Ordering::SeqCst) > 0);
+        assert_eq!(rr2.reads.load(Ordering::SeqCst), 0);
+
+        let et2 = r2.read_edge_table_flat().unwrap();
+        assert_eq!(
+            rr2.reads.load(Ordering::SeqCst),
+            0,
+            "second reader must reuse PackToc edge_table_cache with 0 reads"
+        );
+        assert!(Arc::ptr_eq(&et1, &et2));
+
+        // Also verify Zstd decoder dict cache is shared on PackToc.
+        let d1 = r1.load_decoder_dict().unwrap().expect("pack has Zstd dict");
+        let reads_before_d2 = rr2.reads.load(Ordering::SeqCst);
+        let d2 = r2.load_decoder_dict().unwrap().expect("pack has Zstd dict");
+        assert_eq!(
+            rr2.reads.load(Ordering::SeqCst),
+            reads_before_d2,
+            "second reader must reuse PackToc dict_cache with 0 reads"
+        );
+        assert!(Arc::ptr_eq(&d1, &d2));
+
+        let mem_after = toc.memory_bytes();
+        assert!(
+            mem_after > mem_before,
+            "PackToc::memory_bytes must account for cached edge_table and dict"
+        );
+        let dbg = format!("{toc:?}");
+        assert!(dbg.contains("dict_loaded: true"));
+        assert!(dbg.contains("edge_table_loaded: true"));
+        assert!(dbg.contains(&format!("min_chunk_raw_len: {min_expected}")));
+
+        let cloned = (*toc).clone();
+        assert_eq!(cloned, *toc);
+        assert!(cloned.edge_table_cache.get().is_some());
+        assert!(cloned.dict_cache.get().is_some());
     }
 }
