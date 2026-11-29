@@ -297,13 +297,13 @@ It runs over the corpus in `just test` and as a fuzz target, `sql_differential`,
 
 **Where the test code lives.** A crate `tools/sql-oracle`, a workspace member that no shipped crate depends on: the corpus, the golden record, the dump, the generator, the differential test and, from the end of M3, `lower`. It depends on `cetra-query`, `cetra-column` and, until M4, sqlparser. The fuzz crate depends on it by path for `sql_differential`. M4 deletes `lower`, the differential test and fuzz target and the sqlparser dependency; the corpus, the golden record, the generator and the properties stay as a regression suite.
 
-**Fuzz runs.** The track is one PR, so the nightly workflow never sees `sql_differential`. It runs by hand on `precision-5770-vm`: 8 CPU-hours at the end of M2, 8 at the end of M3, and the exit gate of 24 CPU-hours with no finding before M4 removes sqlparser (A9).
+**Fuzz runs.** The track is one PR, so the nightly workflow never sees `sql_differential`. It runs by hand on `macbook-m4-vm`: 8 CPU-hours at the end of M2, 8 at the end of M3, and the exit gate of 24 CPU-hours with no finding before M4 removes sqlparser (A9).
 
 Rejected: keeping a frozen copy of today's binder as the oracle through the binder's move (20,000 lines of duplicate code, or a git dependency of the repository on itself). Rejected: converting our tree to sqlparser's to reuse the old binder as oracle (building sqlparser trees with spans by hand is larger and more fragile than `lower`). Rejected: full plan dumps for the generated set (tens of megabytes in the repository).
 
 ### D-SP-10 — Targets, and how they are measured
 
-**Compile time.** Measured with the profiling session's script (`cargo build --timings`, cold, dev and test profiles) on `precision-5770-vm`, at the base commit and at the end of the track, three runs each.
+**Compile time.** Measured with the profiling session's script (`cargo build --timings`, cold, dev and test profiles) on `macbook-m4-vm` (aarch64, 10 cores; the heavy-run host since 2026-11-29), at the base commit and at the end of the track, three runs each.
 
 | Measure | Target |
 |---|---|
@@ -333,7 +333,7 @@ Parsing is microseconds beside planning and execution; the target is "no regress
 
 ### D-SP-12 — Who does what
 
-This session coordinates. It writes the plans. A Haiku agent implements each phase, in the worktree, and **never guesses**: when a step is unclear, contradicts the code or cannot be done as written, it stops and reports the question; the coordinator answers from this document, the plan, the spec or the code, updates the plan when the answer changes it, and takes product questions to the user. Cold reviews of this document and of each plan run on Opus and repeat until a round finds no blocker or major (A11). Heavy checks run once per finished plan on `precision-5770-vm`.
+This session coordinates. It writes the plans. A Haiku agent implements each phase, in the worktree, and **never guesses**: when a step is unclear, contradicts the code or cannot be done as written, it stops and reports the question; the coordinator answers from this document, the plan, the spec or the code, updates the plan when the answer changes it, and takes product questions to the user. Cold reviews of this document and of each plan run on Opus and repeat until a round finds no blocker or major (A11). Heavy checks run once per finished plan on `macbook-m4-vm`, in a checkout of this track's own (`~/cetra-own-sql-parser`).
 
 ## Accepted with no effect (A5: kept)
 
