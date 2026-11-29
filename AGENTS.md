@@ -95,6 +95,7 @@ If the code has to deviate from the spec, update the spec **in the same change**
 - Tests cover the current behaviour only.
 - UI tests use the MSW mocks from `fixtures/api/`; a page test overrides an endpoint with `server.use` instead of mocking modules.
 - Captured OTLP fixtures are recorded with `just capture` (tools/capture) and never edited by hand; `just check-capture` before committing one. Every capture runs in a network namespace with only loopback (`unshare --user --net`, D-IN-26 item 11), so no scenario reaches the internet; the capture needs unprivileged user namespaces, `ip` (iproute2) and a tmpfs mount on `/root`, and captures are not run in CI. A capture scenario whose packages cannot share `tools/capture/py`'s lock lives under `tools/capture/envs/<env>/scenarios/` (D-IN-26). A scenario that tolerates a provider probe (`GET /responses`, `POST /api/show`, `GET /models/<id>`) lists it in `tolerated_probes`; otherwise the mock counts the probe as an error.
+- `tools/sql-oracle` replays a corpus of SQL and filter texts against a golden record of their plans, errors and column names (track SP, D-SP-9). A change to the binder, the optimiser or a view schema that changes an outcome on purpose runs `just sql-oracle-bless` and commits the record with a note of why; `just sql-oracle-full` replays the whole generated set. `CETRA_SQL_ORACLE_GENERATED=N` sets how many generated texts `just test` replays.
 - A fuzz crash is fixed with its input in `fuzz/regressions/<target>/` and a named unit test. `just test` replays every corpus and regression on stable. Regressions are never passed to libFuzzer, and a crashing input never goes into `fuzz/corpus/`.
 
 **Reference implementations.** The competitors' source code is checked out in `/home/sebastien/github/{lmnr,phoenix,langfuse,langwatch,helicone,opik,mlflow}`. Read it to compare designs and learn from their mistakes. Never copy code from it.
@@ -137,6 +138,7 @@ tools/                       dev tools (fixture capture, benchmarks); not shippe
 tools/soak/                  soak plots (uv)
 tools/capture/               fixture capture: mock provider, OTLP receiver, scenarios (B2); `harness/` (the Python harness package), `envs/<env>/` (scenario environments), the Java scenario reactor `java/` and .NET projects `dotnet/` (M8), and the tool projects `litellm-proxy/`, `langflow/`, `n8n/`, `promptfoo/` (D-IN-26)
 tools/e2e/                   run.sh for just e2e: a real cetra serve and both SDK suites (D-G-20)
+tools/sql-oracle/            the golden record of the SQL console and filter DSL: corpus, record, generator (track SP)
 fuzz/                        cargo-fuzz targets (nightly only), committed corpus and regressions (track R M3)
 docs/                        decisions, specs, plans, research
 ```
@@ -185,6 +187,8 @@ Run everything through `just`:
 | `just test-shard <k> <n>` | shard `k` of `n` of the nextest tests (`slice:` partition), the last with the crash harness; CI's `rust-test` matrix runs one per job, and `rust-lint` runs `just test-doc` |
 | `just model [cases]` | the storage model test with more cases, in release mode (D-R-14) |
 | `just model-s3 [cases]` | the storage model test on a remote store with injected S3 faults, in release mode (R M4) |
+| `just sql-oracle-bless` | rewrite the SQL oracle's golden record from the current build (track SP) |
+| `just sql-oracle-full` | replay the SQL oracle's whole generated set, in release mode (track SP) |
 | `just s3-chaos` | the S3 fault tests through toxiproxy in front of an S3 endpoint (R M4) |
 | `just lazyfs` | the storage crash tests and a short ingest on a LazyFS mount, which drops unsynced data at each crash (R2.12, D-R-5); needs FUSE 3 (`tools/lazyfs/README.md`) |
 | `just eval-live` | opt-in live provider tests; ignored by `just check` (D167) |
