@@ -1,13 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { Check, ExternalLink, Lock, TriangleAlert } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { BarShapeProps } from "recharts";
 import { Bar, BarChart, CartesianGrid, Legend, XAxis, YAxis } from "recharts";
-import { orgUsageQuery } from "@/api/queries-settings";
+import { orgEntitlementsQuery, orgOffersQuery, orgUsageQuery } from "@/api/queries-settings";
 import type { Schema } from "@/api/types";
 import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
-import { type Feature, featureOffer } from "@/components/plan/feature-label";
+import { FEATURE_NAMES, type Feature, featureOffer } from "@/components/plan/feature-label";
+import { currentPlanId, unlockAnchor } from "@/components/plan/offers";
+import { AddOnCards, Comparison, CreditsCard, PlanCards } from "@/components/plan/plan-cards";
 import { upgradeLabel } from "@/components/plan/plan-kind";
+import { usageMessage } from "@/components/plan/usage-banner";
 import { day, numbers, UsageMeter } from "@/components/plan/usage-meter";
 import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
 import { SettingsCard } from "@/components/settings/settings-card";
@@ -30,8 +34,14 @@ import {
 } from "@/components/ui/table";
 import { formatBytes, formatCost } from "@/lib/format";
 
+type CheckoutResult = "done" | "cancelled";
+
 export const Route = createFileRoute("/$org/settings/plan")({
   component: OrgPlanPage,
+  validateSearch: (search: Record<string, unknown>): { checkout?: CheckoutResult } => ({
+    checkout:
+      search.checkout === "done" || search.checkout === "cancelled" ? search.checkout : undefined,
+  }),
 });
 
 const FEATURES: Feature[] = [
@@ -44,22 +54,15 @@ const FEATURES: Feature[] = [
   "audit_log",
 ];
 
-const FEATURE_NAMES: Record<Feature, string> = {
-  retention_management: "Retention management",
-  project_roles: "Project roles",
-  sso_enforcement: "SSO enforcement",
-  org_sso: "Single sign-on",
-  saml: "SAML single sign-on",
-  scim: "SCIM provisioning",
-  audit_log: "Audit log",
-};
-
 const USAGE_CHART: ChartConfig = {
   spans: { label: "Spans", color: "var(--chart-1)" },
   scores: { label: "Scores", color: "var(--chart-2)" },
 };
 /** The stack of the usage bars, bottom first: the order the segments render in. */
 const USAGE_STACK = ["spans", "scores"] as const;
+
+/** How long the checkout notice waits for the new plan before it asks the user to reload. */
+const CHECKOUT_WAIT_MS = 60_000;
 
 function formatLimit(value: number | undefined): string {
   return value === undefined ? "unlimited" : numbers.format(value);
@@ -77,10 +80,28 @@ function capitalise(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }
 
+type Entitlements = Schema<"OrgEntitlements">;
+type Offers = Schema<"OrgOffers">;
+
+/** The plan and its add-ons, as the plan card's title names them. */
+function planName(entitlements: Entitlements): string {
+  return [entitlements.plan.name, ...entitlements.plan.add_ons.map(capitalise)].join(" + ");
+}
+
+/** Changes when the plan or its add-ons change (the checkout wait compares it). */
+function planKey(entitlements: Entitlements): string {
+  return [entitlements.plan.id ?? "free", ...entitlements.plan.add_ons].join("+");
+}
+
+/** The offers as the page has them: loading, unavailable (today's view), or loaded. */
+type OffersState =
+  | { status: "pending" }
+  | { status: "error" }
+  | { status: "ready"; offers: Offers };
+
 /**
- * The outbound upgrade link of this page (D-P-32): the fallback view and the plan's card
- * action, which go to the instance's `entitlements.upgrade_url` in a new tab. The rest of the
- * UI leads here instead (D-P-77). Renders nothing when the instance sets no URL.
+ * The outbound upgrade link of the fallback view (D-P-32): the instance's
+ * `entitlements.upgrade_url`, in a new tab. Renders nothing when the instance sets no URL.
  */
 function OutboundUpgradeButton({ url, label }: { url: string | undefined; label: string }) {
   if (url === undefined) {
@@ -98,42 +119,112 @@ function OutboundUpgradeButton({ url, label }: { url: string | undefined; label:
 
 function OrgPlanPage() {
   const { org } = Route.useParams();
+  const { checkout } = Route.useSearch();
   const { query, allows, upgradeUrl } = useOrgEntitlements(org);
+  const offers = useQuery(orgOffersQuery(org));
 
   if (query.error) {
     throw query.error;
   }
 
+  const offersState: OffersState =
+    offers.data !== undefined
+      ? { status: "ready", offers: offers.data }
+      : offers.isError
+        ? { status: "error" }
+        : { status: "pending" };
+
   return (
     <SettingsPage title="Plan" description="What this organization's plan includes.">
+      {checkout === undefined ? null : <CheckoutNotice org={org} checkout={checkout} />}
       {query.data === undefined ? (
         <>
           <Skeleton className="h-16 w-full" />
           <Skeleton className="h-48 w-full" />
         </>
       ) : (
-        <PlanDetails org={org} entitlements={query.data} allows={allows} upgradeUrl={upgradeUrl} />
+        <PlanDetails
+          org={org}
+          entitlements={query.data}
+          allows={allows}
+          upgradeUrl={upgradeUrl}
+          offers={offersState}
+        />
       )}
     </SettingsPage>
   );
 }
 
-type Entitlements = Schema<"OrgEntitlements">;
+/**
+ * The notice after Stripe Checkout (D-P-77). On `done` it polls the entitlements every 2 s for a
+ * minute, until the plan changes: the payment is confirmed a few seconds later by the push.
+ */
+function CheckoutNotice({ org, checkout }: { org: string; checkout: CheckoutResult }) {
+  const [startedAt] = useState(() => Date.now());
+  // The plan as it was when the wait began: the first data the notice sees.
+  const initial = useRef<string | undefined>(undefined);
+  const [waited, setWaited] = useState(false);
+
+  useEffect(() => {
+    if (checkout !== "done") {
+      return;
+    }
+    const timer = window.setTimeout(() => setWaited(true), CHECKOUT_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [checkout]);
+
+  const { data } = useQuery({
+    ...orgEntitlementsQuery(org),
+    refetchInterval: (query) => {
+      if (checkout !== "done" || query.state.data === undefined) {
+        return false;
+      }
+      if (initial.current === undefined) {
+        initial.current = planKey(query.state.data);
+      }
+      const unchanged = planKey(query.state.data) === initial.current;
+      return unchanged && Date.now() - startedAt < CHECKOUT_WAIT_MS ? 2000 : false;
+    },
+  });
+
+  let text: string;
+  if (checkout === "cancelled") {
+    text = "Checkout was cancelled. Nothing changed.";
+  } else if (
+    data !== undefined &&
+    initial.current !== undefined &&
+    planKey(data) !== initial.current
+  ) {
+    text = `Your plan is now ${planName(data)}.`;
+  } else if (waited) {
+    text = "Payment received. If the plan above has not changed yet, reload this page in a minute.";
+  } else {
+    text = "Thanks. Your new plan applies as soon as the payment is confirmed.";
+  }
+  return (
+    <p role="status" className="text-body">
+      {text}
+    </p>
+  );
+}
 
 function PlanDetails({
   org,
   entitlements,
   allows,
   upgradeUrl,
+  offers,
 }: {
   org: string;
   entitlements: Entitlements;
   allows: (feature: Feature) => boolean;
   upgradeUrl: string | undefined;
+  offers: OffersState;
 }) {
   const { plan, limits } = entitlements;
-  const name = [plan.name, ...plan.add_ons.map(capitalise)].join(" + ");
+  const name = planName(entitlements);
   const { status, expires_at, grace_ends_at } = plan;
+  const selling = offers.status === "ready" ? offers.offers : undefined;
 
   const limitRows: [string, string][] = [
     ["Units per month (included)", formatLimit(limits.units_included)],
@@ -155,12 +246,23 @@ function PlanDetails({
     ["Audit retention", auditRetention(limits.audit_retention_days)],
   ];
 
+  let planAction: ReactNode;
+  if (selling !== undefined) {
+    planAction = (
+      <Button asChild size="sm" variant="outline">
+        <a href={selling.billing_url}>Manage card and invoices</a>
+      </Button>
+    );
+  } else if (offers.status === "error") {
+    planAction = <OutboundUpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />;
+  }
+
   return (
     <>
       <SettingsCard
         title={name}
         description={plan.source === "defaults" ? "Instance defaults apply." : undefined}
-        actions={<OutboundUpgradeButton url={upgradeUrl} label={upgradeLabel(plan)} />}
+        actions={planAction}
       >
         {status === "grace" && expires_at !== undefined && grace_ends_at !== undefined ? (
           <p role="alert" className="flex items-center gap-2 text-body text-status-warn">
@@ -170,56 +272,110 @@ function PlanDetails({
         ) : null}
       </SettingsCard>
 
-      <UsageSection org={org} entitlements={entitlements} />
+      <UsageSection org={org} entitlements={entitlements} plansLink={selling !== undefined} />
 
-      <SettingsCard title="Features">
-        <ul className="flex flex-col divide-y rounded-md border">
-          {FEATURES.map((feature) => (
-            <li
-              key={feature}
-              className="flex items-center justify-between gap-4 px-3 py-2 text-body"
-            >
-              <span>{FEATURE_NAMES[feature]}</span>
-              {allows(feature) ? (
-                <span className="flex items-center gap-1 text-muted-foreground">
-                  <Check className="size-4" aria-hidden="true" />
-                  Included
-                </span>
-              ) : (
-                <span className="flex items-center gap-1 text-muted-foreground">
-                  <Lock className="size-4" aria-hidden="true" />
-                  {featureOffer(feature)}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      </SettingsCard>
+      {offers.status === "pending" ? <Skeleton className="h-64 w-full" /> : null}
 
-      <SettingsCard title="Limits">
-        <Table aria-label="Limits">
-          <TableHeader>
-            <TableRow>
-              <TableHead>Limit</TableHead>
-              <TableHead className="text-right">Value</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {limitRows.map(([label, value]) => (
-              <TableRow key={label}>
-                <TableCell>{label}</TableCell>
-                <TableCell className="text-right tabular-nums">{value}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </SettingsCard>
+      {selling === undefined ? null : (
+        <>
+          <PlanCards offers={selling} entitlements={entitlements} />
+          <AddOnCards offers={selling} entitlements={entitlements} />
+          <CreditsCard offers={selling} entitlements={entitlements} />
+          <Comparison offers={selling} />
+        </>
+      )}
+
+      {offers.status === "pending" ? null : (
+        <>
+          <SettingsCard title="Features">
+            <ul className="flex flex-col divide-y rounded-md border">
+              {FEATURES.map((feature) => (
+                <li
+                  key={feature}
+                  className="flex items-center justify-between gap-4 px-3 py-2 text-body"
+                >
+                  <span>{FEATURE_NAMES[feature]}</span>
+                  {allows(feature) ? (
+                    <span className="flex items-center gap-1 text-muted-foreground">
+                      <Check className="size-4" aria-hidden="true" />
+                      Included
+                    </span>
+                  ) : (
+                    <LockedFeature
+                      feature={feature}
+                      offers={selling}
+                      current={currentPlanId(plan)}
+                    />
+                  )}
+                </li>
+              ))}
+            </ul>
+          </SettingsCard>
+
+          <SettingsCard title="Limits">
+            <Table aria-label="Limits">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Limit</TableHead>
+                  <TableHead className="text-right">Value</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {limitRows.map(([label, value]) => (
+                  <TableRow key={label}>
+                    <TableCell>{label}</TableCell>
+                    <TableCell className="text-right tabular-nums">{value}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </SettingsCard>
+        </>
+      )}
     </>
   );
 }
 
-function UsageSection({ org, entitlements }: { org: string; entitlements: Entitlements }) {
-  const { usage, limits } = entitlements;
+/**
+ * A feature the plan lacks. With offers, it links to the cheapest card or add-on that unlocks
+ * it (D-P-77); without, it says what unlocks it (D-P-15).
+ */
+function LockedFeature({
+  feature,
+  offers,
+  current,
+}: {
+  feature: Feature;
+  offers: Offers | undefined;
+  current: string;
+}) {
+  const unlock = offers === undefined ? undefined : unlockAnchor(offers, feature, current);
+  return (
+    <span className="flex items-center gap-1 text-muted-foreground">
+      <Lock className="size-4" aria-hidden="true" />
+      {unlock === undefined ? (
+        featureOffer(feature)
+      ) : (
+        <a className="underline underline-offset-4" href={`#${unlock.anchor}`}>
+          {unlock.anchor.startsWith("plan-")
+            ? `Available on ${unlock.name}`
+            : `Available with the ${unlock.name} add-on`}
+        </a>
+      )}
+    </span>
+  );
+}
+
+function UsageSection({
+  org,
+  entitlements,
+  plansLink,
+}: {
+  org: string;
+  entitlements: Entitlements;
+  plansLink: boolean;
+}) {
+  const { usage, limits, plan } = entitlements;
   const query = useQuery(orgUsageQuery(org));
 
   if (query.error) {
@@ -234,6 +390,17 @@ function UsageSection({ org, entitlements }: { org: string; entitlements: Entitl
         included={limits.units_included}
         cap={limits.units_cap}
       />
+      <p className="text-caption text-muted-foreground">Counted live on this server.</p>
+      {usage.notice === "warning" || usage.notice === "reached" ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-body">
+          <span>{usageMessage(entitlements)}</span>
+          {plansLink ? (
+            <Button asChild size="sm" variant="outline">
+              <a href="#plans">{upgradeLabel(plan)}</a>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {query.data === undefined ? (
         <Skeleton className="h-48 w-full" />
       ) : query.data.days.length === 0 ? (

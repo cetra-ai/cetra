@@ -1,10 +1,74 @@
 import { screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { server } from "@/mocks/node";
+import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import entitlementsFixture from "../../../../../fixtures/api/static/org-entitlements.json";
+import offersFixture from "../../../../../fixtures/api/static/org-offers.json";
 import usageFixture from "../../../../../fixtures/api/static/org-usage.json";
+
+const PRO_CHECKOUT =
+  "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?plan=pro&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan";
+const TEAMS_CHECKOUT =
+  "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?add_on=teams&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan";
+const CREDITS_BUY =
+  "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?credits=&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan";
+const BILLING = "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/billing";
+
+/** An org on Free, with Free's limits in cetra-control's catalog. */
+const FREE_ENTITLEMENTS = {
+  features: [],
+  plan: { id: "free", name: "Free", add_ons: [], source: "token" },
+  limits: {
+    units_included: 100000,
+    units_cap: 100000,
+    ingest_spans_per_sec: 200,
+    data_access_days: 30,
+    max_seats: 1,
+    max_projects: 1,
+    max_alert_rules: 1,
+    max_active_online_rules: 1,
+    max_active_issue_sources: 1,
+    max_annotation_queues: 1,
+  },
+  usage: { ...entitlementsFixture.usage, units: 50000, notice: "none" },
+  upgrade_url: entitlementsFixture.upgrade_url,
+};
+
+function asFree() {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () => HttpResponse.json(FREE_ENTITLEMENTS)),
+  );
+}
+
+/** The offers answer with `body`. */
+function answerOffers(body: Record<string, unknown>) {
+  server.use(http.get("/api/v1/orgs/:org/offers", () => HttpResponse.json(body)));
+}
+
+/** Today's page: the offers answer 404 (self-hosted) or 503 (cetra-control unreachable). */
+function withoutOffers(status: 404 | 503 = 404) {
+  server.use(
+    http.get("/api/v1/orgs/:org/offers", () =>
+      problemResponse(status, status === 404 ? "not_found" : "busy"),
+    ),
+  );
+}
+
+/** The offers as the owner sees them, minus every checkout link (a member's view). */
+const MEMBER_OFFERS = {
+  ...offersFixture,
+  can_buy: false,
+  plans: offersFixture.plans.map((plan) => ({ ...plan, checkout_url: undefined })),
+  add_ons: offersFixture.add_ons.map((addOn) => ({ ...addOn, checkout_url: undefined })),
+  credits: { ...offersFixture.credits, buy_url: undefined },
+};
+
+async function limitsRow(label: RegExp) {
+  const limits = await screen.findByRole("region", { name: "Limits" });
+  return within(limits).getByRole("row", { name: label });
+}
 
 it("shows the month's units against the included units and the reset date", async () => {
   await renderApp("/acme/settings/plan");
@@ -78,6 +142,7 @@ it("says when there is no usage this month", async () => {
 });
 
 it("shows the plan, features, limits and upgrade link", async () => {
+  withoutOffers();
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByRole("heading", { name: "Plan", level: 1 })).toBeInTheDocument();
@@ -87,13 +152,13 @@ it("shows the plan, features, limits and upgrade link", async () => {
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
   expect(screen.queryByText("Instance defaults apply.")).toBeNull();
 
+  const limits = await screen.findByRole("region", { name: "Limits" });
   expect(screen.getByText("Project roles").closest("li")).toHaveTextContent("Included");
   expect(screen.getByText("Retention management").closest("li")).toHaveTextContent("Included");
   const sso = screen.getByText("SSO enforcement").closest("li");
   expect(sso).toHaveTextContent("Available with an enterprise licence");
   expect(sso).not.toHaveTextContent("Included");
 
-  const limits = screen.getByRole("region", { name: "Limits" });
   expect(
     within(limits).getByRole("row", { name: /Units per month \(included\)/ }),
   ).toHaveTextContent("200,000");
@@ -106,13 +171,14 @@ it("shows the plan, features, limits and upgrade link", async () => {
     "unlimited",
   );
 
-  expect(screen.getByRole("link", { name: "Manage plan" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Manage plan" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
 });
 
 it("says instance defaults apply and lists unlimited limits", async () => {
+  withoutOffers();
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () =>
       HttpResponse.json({
@@ -128,6 +194,7 @@ it("says instance defaults apply and lists unlimited limits", async () => {
 
   expect(await screen.findByRole("heading", { name: "Self-hosted" })).toBeInTheDocument();
   expect(screen.getByText("Instance defaults apply.")).toBeInTheDocument();
+  await screen.findByRole("region", { name: "Limits" });
   expect(screen.getAllByText("unlimited")).toHaveLength(11);
 });
 
@@ -156,6 +223,7 @@ it("warns about the grace period", async () => {
 });
 
 it("labels the upgrade button Upgrade on Free", async () => {
+  withoutOffers();
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () =>
       HttpResponse.json({
@@ -170,7 +238,7 @@ it("labels the upgrade button Upgrade on Free", async () => {
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByRole("heading", { name: "Free" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await screen.findByRole("link", { name: "Upgrade" })).toHaveAttribute(
     "href",
     entitlementsFixture.upgrade_url,
   );
@@ -178,6 +246,7 @@ it("labels the upgrade button Upgrade on Free", async () => {
 });
 
 it("has no upgrade link without an upgrade URL", async () => {
+  withoutOffers();
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () => {
       const { upgrade_url: _omitted, ...rest } = entitlementsFixture;
@@ -188,6 +257,7 @@ it("has no upgrade link without an upgrade URL", async () => {
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
+  await screen.findByRole("region", { name: "Limits" });
   expect(screen.queryByRole("link", { name: "Upgrade" })).toBeNull();
   expect(screen.queryByRole("link", { name: "Manage plan" })).toBeNull();
 });
@@ -203,38 +273,280 @@ it("shows the audit retention: the instance default, kept forever, or the days",
   retention({ ...entitlementsFixture.limits });
   const first = await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
-  expect(
-    within(screen.getByRole("region", { name: "Limits" })).getByRole("row", {
-      name: /Audit retention/,
-    }),
-  ).toHaveTextContent("Instance default");
+  expect(await limitsRow(/Audit retention/)).toHaveTextContent("Instance default");
   first.unmount();
 
   retention({ ...entitlementsFixture.limits, audit_retention_days: 0 });
   const forever = await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
-  expect(
-    within(screen.getByRole("region", { name: "Limits" })).getByRole("row", {
-      name: /Audit retention/,
-    }),
-  ).toHaveTextContent("Kept forever");
+  expect(await limitsRow(/Audit retention/)).toHaveTextContent("Kept forever");
   forever.unmount();
 
   retention({ ...entitlementsFixture.limits, audit_retention_days: 400 });
   await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
-  expect(
-    within(screen.getByRole("region", { name: "Limits" })).getByRole("row", {
-      name: /Audit retention/,
-    }),
-  ).toHaveTextContent("400 days");
+  expect(await limitsRow(/Audit retention/)).toHaveTextContent("400 days");
 });
 
 it("lists the audit log as a feature the plan does not include", async () => {
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
+  await screen.findByRole("region", { name: "Features" });
   const audit = screen.getByText("Audit log", { selector: "li > span" }).closest("li");
   expect(audit).toHaveTextContent("Available with Enterprise or an enterprise licence");
   expect(audit).not.toHaveTextContent("Included");
+});
+
+it("shows the cards with prices, points and the recommended badge", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const pro = await screen.findByRole("article", { name: "Pro" });
+  expect(within(pro).getByText("$150")).toBeInTheDocument();
+  expect(within(pro).getByText("Teams add-on")).toBeInTheDocument();
+  expect(within(pro).getByText("Recommended")).toBeInTheDocument();
+
+  const starter = screen.getByRole("article", { name: "Starter" });
+  expect(within(starter).getByText("$30")).toBeInTheDocument();
+  expect(
+    within(starter).getByText("200,000 units included, then pay as you go"),
+  ).toBeInTheDocument();
+  expect(within(starter).queryByText("Recommended")).toBeNull();
+
+  const free = screen.getByRole("article", { name: "Free" });
+  expect(within(free).getByText("Current plan")).toBeInTheDocument();
+});
+
+it("shows what each upgrade adds", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const pro = await screen.findByRole("article", { name: "Pro" });
+  expect(pro).toHaveTextContent(
+    "You gain: 4× the units, 5 years of data, 100× the ingest rate, unlimited seats, unlimited projects, unlimited alert rules, unlimited online evaluation rules, unlimited issue sources, unlimited annotation queues, Retention management.",
+  );
+});
+
+it("upgrade buttons go to the checkout link in the same tab", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const upgrade = await screen.findByRole("link", { name: "Upgrade to Pro" });
+  expect(upgrade).toHaveAttribute("href", PRO_CHECKOUT);
+  expect(upgrade).not.toHaveAttribute("target");
+});
+
+it("a member who is not an owner reads Ask an owner to upgrade", async () => {
+  asFree();
+  answerOffers(MEMBER_OFFERS);
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findAllByText("Ask an owner to upgrade.")).toHaveLength(2);
+  expect(screen.queryByRole("link", { name: /Upgrade to/ })).toBeNull();
+});
+
+it("the current plan's card says so and has no button", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const free = await screen.findByRole("article", { name: "Free" });
+  expect(within(free).getByText("Current plan")).toBeInTheDocument();
+  expect(within(free).queryByRole("link")).toBeNull();
+  expect(within(free).queryByRole("button")).toBeNull();
+});
+
+it("locked features link to the card that unlocks them", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("link", { name: "Available on Pro" })).toHaveAttribute(
+    "href",
+    "#plan-pro",
+  );
+  expect(screen.getByRole("link", { name: "Available with the Teams add-on" })).toHaveAttribute(
+    "href",
+    "#add-on-teams",
+  );
+});
+
+it("the Teams card offers the add-on on Pro", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "pro", name: "Pro", add_ons: [], source: "token" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("link", { name: "Add Teams" })).toHaveAttribute(
+    "href",
+    TEAMS_CHECKOUT,
+  );
+});
+
+it("the Teams card points to Pro on Starter", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "starter", name: "Starter", add_ons: [], source: "token" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  const teams = await screen.findByRole("article", { name: "Teams" });
+  expect(within(teams).getByRole("link", { name: "See Pro" })).toHaveAttribute("href", "#plan-pro");
+  expect(within(teams).queryByRole("link", { name: /Add Teams/ })).toBeNull();
+});
+
+it("credits show Q's tier rows, Buy credits and See your balance", async () => {
+  await renderApp("/acme/settings/plan");
+
+  const credits = await screen.findByRole("region", { name: "Usage credits" });
+  expect(within(credits).getByRole("cell", { name: "Up to 10M" })).toBeInTheDocument();
+  expect(within(credits).getByRole("cell", { name: "$0.04 per 1,000" })).toBeInTheDocument();
+  expect(within(credits).getByRole("link", { name: "Buy credits" })).toHaveAttribute(
+    "href",
+    CREDITS_BUY,
+  );
+  expect(within(credits).getByRole("link", { name: "See your balance" })).toHaveAttribute(
+    "href",
+    BILLING,
+  );
+});
+
+it("the comparison table lists cetra-control's rows", async () => {
+  await renderApp("/acme/settings/plan");
+
+  const table = await screen.findByRole("table", { name: "Compare plans" });
+  expect(within(table).getByRole("row", { name: /Units included/ })).toHaveTextContent("400,000");
+  expect(within(table).getByRole("row", { name: /Teams add-on/ })).toHaveTextContent("Add-on");
+});
+
+it("Manage card and invoices goes to the billing page", async () => {
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("link", { name: "Manage card and invoices" })).toHaveAttribute(
+    "href",
+    BILLING,
+  );
+});
+
+it("usage says it is counted live, and warns with a link to the plans", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        usage: { ...entitlementsFixture.usage, units: 170000, notice: "warning" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  const usage = within(await screen.findByRole("region", { name: "Usage this month" }));
+  expect(usage.getByText("Counted live on this server.")).toBeInTheDocument();
+  const alert = usage.getByRole("alert");
+  expect(alert).toHaveTextContent(
+    "You've used 85% of your Pro plan's 200,000 units this month. Additional units are billed as overage.",
+  );
+  expect(within(alert).getByRole("link", { name: "Manage plan" })).toHaveAttribute(
+    "href",
+    "#plans",
+  );
+});
+
+it("does not show the org banner on the Plan page", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        usage: { ...entitlementsFixture.usage, units: 170000, notice: "warning" },
+      }),
+    ),
+  );
+  await renderApp("/acme/settings/plan");
+
+  await screen.findByRole("region", { name: "Usage this month" });
+  expect(screen.queryByRole("status", { name: "Usage" })).toBeNull();
+  expect(screen.getAllByText(/You've used 85%/)).toHaveLength(1);
+});
+
+it("shows no outbound Upgrade button while the offers load", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/orgs/:org/offers", async () => {
+      await gate;
+      return HttpResponse.json(offersFixture);
+    }),
+  );
+  await renderApp("/acme/settings/plan");
+
+  expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Manage plan|Upgrade/ })).toBeNull();
+
+  release();
+  expect(await screen.findByRole("heading", { name: "Plans" })).toBeInTheDocument();
+});
+
+describe("without offers", () => {
+  it.each([404, 503] as const)(
+    "falls back to today's page when the offers answer %i",
+    async (status) => {
+      withoutOffers(status);
+      await renderApp("/acme/settings/plan");
+
+      expect(await screen.findByRole("region", { name: "Limits" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Plans" })).toBeNull();
+      expect(screen.queryByRole("table", { name: "Compare plans" })).toBeNull();
+      const manage = screen.getByRole("link", { name: "Manage plan" });
+      expect(manage).toHaveAttribute("href", entitlementsFixture.upgrade_url);
+      expect(manage).toHaveAttribute("target", "_blank");
+    },
+  );
+});
+
+describe("after Stripe Checkout", () => {
+  it("says the plan updates and shows the new plan", async () => {
+    let calls = 0;
+    server.use(
+      http.get("/api/v1/orgs/:org/entitlements", () => {
+        calls += 1;
+        return HttpResponse.json(
+          calls === 1
+            ? FREE_ENTITLEMENTS
+            : {
+                ...FREE_ENTITLEMENTS,
+                plan: {
+                  id: "starter",
+                  name: "Starter",
+                  add_ons: [],
+                  source: "token",
+                  status: "active",
+                },
+              },
+        );
+      }),
+    );
+    await renderApp("/acme/settings/plan?checkout=done");
+
+    expect(
+      await screen.findByText("Thanks. Your new plan applies as soon as the payment is confirmed."),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your plan is now Starter.", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+  }, 15_000);
+
+  it("says nothing changed after a cancelled checkout", async () => {
+    await renderApp("/acme/settings/plan?checkout=cancelled");
+
+    expect(await screen.findByText("Checkout was cancelled. Nothing changed.")).toBeInTheDocument();
+  });
 });
