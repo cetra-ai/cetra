@@ -15,6 +15,7 @@ use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSecti
 #[cfg(test)]
 use crate::payload::{FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL};
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
+use crate::simd::find_ascii_icase_pair;
 use crate::simd::trigram::{
     TrigramBloom, ascii_lowercase_append, ascii_lowercase_fold_ks_into, ascii_lowercase_into,
     contains_kelvin_or_long_s, extract_trigram_hashes,
@@ -532,8 +533,128 @@ fn matches_ascii_icase_byte(hay: u8, needle_lo: u8, is_alpha: bool) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PackedPairSpec {
+    idx0: usize,
+    dist: usize,
+    b0: u8,
+    b0_alpha: bool,
+    b1: u8,
+    b1_alpha: bool,
+    /// Upper bound on raw haystack bytes before `idx0` (including `K` +2 / `ſ` +1 expansion
+    /// when `has_ks` is true; `0` otherwise). Because `lowered[idx0..=idx0 + dist]` contains
+    /// no `'k'` or `'s'` under `has_ks`, the byte distance `dist` is strictly invariant.
+    max_prefix_bytes: usize,
+    /// Upper bound on raw haystack bytes after `idx0 + dist` (including `K` +2 / `ſ` +1
+    /// expansion when `has_ks` is true; `0` otherwise).
+    max_suffix_bytes: usize,
+}
+
+#[inline]
+fn ks_extra(b: u8) -> usize {
+    match b {
+        b'k' => 2,
+        b's' => 1,
+        _ => 0,
+    }
+}
+
+/// Selects the rarest two-byte pair `(idx0, idx1)` within a single contiguous run free of
+/// `'k'`/`'s'` (when `has_ks`) in strict `O(L)` time, preferring distinct-byte pairs over
+/// identical-byte pairs.
+fn select_packed_pair(lowered: &[u8], has_ks: bool) -> Option<PackedPairSpec> {
+    if lowered.len() < 2 {
+        return None;
+    }
+    let mut best_distinct: Option<(u16, usize, usize)> = None;
+    let mut best_any: Option<(u16, usize, usize)> = None;
+
+    let mut run_start = 0usize;
+    while run_start < lowered.len() {
+        if has_ks && (lowered[run_start] == b'k' || lowered[run_start] == b's') {
+            run_start += 1;
+            continue;
+        }
+        let mut run_end = run_start + 1;
+        while run_end < lowered.len()
+            && (!has_ks || (lowered[run_end] != b'k' && lowered[run_end] != b's'))
+        {
+            run_end += 1;
+        }
+        if run_end - run_start >= 2 {
+            // Pass 1: find `i1` minimizing `ASCII_BYTE_FREQ_RANK[lowered[i] as usize]`.
+            let mut i1 = run_start;
+            let mut rank1 = u16::from(ASCII_BYTE_FREQ_RANK[lowered[i1] as usize]);
+            for (idx, &b) in lowered.iter().enumerate().take(run_end).skip(run_start + 1) {
+                let r = u16::from(ASCII_BYTE_FREQ_RANK[b as usize]);
+                if r < rank1 {
+                    rank1 = r;
+                    i1 = idx;
+                }
+            }
+            // Pass 2: find `i2_diff` (byte != lowered[i1]) and `i2_any` (any `i != i1`).
+            let b_i1 = lowered[i1];
+            let mut i2_diff: Option<(u16, usize)> = None;
+            let mut i2_any: Option<(u16, usize)> = None;
+            for (idx, &b) in lowered.iter().enumerate().take(run_end).skip(run_start) {
+                if idx == i1 {
+                    continue;
+                }
+                let r = u16::from(ASCII_BYTE_FREQ_RANK[b as usize]);
+                if b != b_i1 && i2_diff.is_none_or(|(best_r, _)| r < best_r) {
+                    i2_diff = Some((r, idx));
+                }
+                if i2_any.is_none_or(|(best_r, _)| r < best_r) {
+                    i2_any = Some((r, idx));
+                }
+            }
+            if let Some((r2, j)) = i2_diff {
+                let cand = (rank1 + r2, i1.min(j), i1.max(j));
+                if best_distinct.is_none_or(|(best_r, _, _)| cand.0 < best_r) {
+                    best_distinct = Some(cand);
+                }
+            }
+            if let Some((r2, j)) = i2_any {
+                let cand = (rank1 + r2, i1.min(j), i1.max(j));
+                if best_any.is_none_or(|(best_r, _, _)| cand.0 < best_r) {
+                    best_any = Some(cand);
+                }
+            }
+        }
+        run_start = run_end;
+    }
+
+    let (_, idx0, idx1) = best_distinct.or(best_any)?;
+    let dist = idx1 - idx0;
+    let (max_prefix_bytes, max_suffix_bytes) = if has_ks {
+        let max_prefix_bytes = lowered[..idx0]
+            .iter()
+            .fold(idx0, |acc, &b| acc.saturating_add(ks_extra(b)));
+        let suffix_len = lowered.len() - 1 - idx1;
+        let max_suffix_bytes = lowered[idx1 + 1..]
+            .iter()
+            .fold(suffix_len, |acc, &b| acc.saturating_add(ks_extra(b)));
+        (max_prefix_bytes, max_suffix_bytes)
+    } else {
+        (0, 0)
+    };
+    let b0 = lowered[idx0];
+    let b1 = lowered[idx1];
+    Some(PackedPairSpec {
+        idx0,
+        dist,
+        b0,
+        b0_alpha: b0.is_ascii_lowercase(),
+        b1,
+        b1_alpha: b1.is_ascii_lowercase(),
+        max_prefix_bytes,
+        max_suffix_bytes,
+    })
+}
+
 pub(crate) struct AsciiIlikeFinder {
     lowered: Vec<u8>,
+    pair: Option<PackedPairSpec>,
     anchor_idx: usize,
     anchor_lo: u8,
     anchor_hi: Option<u8>,
@@ -552,6 +673,7 @@ impl AsciiIlikeFinder {
         if lowered.is_empty() {
             return Self {
                 lowered,
+                pair: None,
                 anchor_idx: 0,
                 anchor_lo: 0,
                 anchor_hi: None,
@@ -564,6 +686,8 @@ impl AsciiIlikeFinder {
                 max_suffix_bytes: 0,
             };
         }
+
+        let pair = select_packed_pair(&lowered, has_ks);
 
         let mut best_non_ks: Option<(usize, u8)> = None;
         if has_ks {
@@ -622,20 +746,13 @@ impl AsciiIlikeFinder {
         };
 
         let (max_prefix_bytes, max_suffix_bytes) = if anchor_guards_ks {
-            let extra = |b: u8| -> usize {
-                match b {
-                    b'k' => 2,
-                    b's' => 1,
-                    _ => 0,
-                }
-            };
             let max_prefix_bytes = lowered[..anchor_idx]
                 .iter()
-                .fold(anchor_idx, |acc, &b| acc.saturating_add(extra(b)));
+                .fold(anchor_idx, |acc, &b| acc.saturating_add(ks_extra(b)));
             let suffix_len = lowered.len() - 1 - anchor_idx;
             let max_suffix_bytes = lowered[anchor_idx + 1..]
                 .iter()
-                .fold(suffix_len, |acc, &b| acc.saturating_add(extra(b)));
+                .fold(suffix_len, |acc, &b| acc.saturating_add(ks_extra(b)));
             (max_prefix_bytes, max_suffix_bytes)
         } else {
             (0, 0)
@@ -643,6 +760,7 @@ impl AsciiIlikeFinder {
 
         Self {
             lowered,
+            pair,
             anchor_idx,
             anchor_lo,
             anchor_hi,
@@ -670,6 +788,31 @@ impl AsciiIlikeFinder {
         }
         let n = self.lowered.len();
         if haystack.len() < n {
+            return false;
+        }
+        if let Some(p) = self.pair {
+            let idx1 = p.idx0 + p.dist;
+            let suffix_len = n - 1 - idx1;
+            let slice_end = haystack.len() - suffix_len;
+            let mut pos = p.idx0;
+            while pos + p.dist < slice_end {
+                let Some(rel) = find_ascii_icase_pair(
+                    &haystack[pos..slice_end],
+                    p.b0,
+                    p.b0_alpha,
+                    p.dist,
+                    p.b1,
+                    p.b1_alpha,
+                ) else {
+                    break;
+                };
+                let p0 = pos + rel;
+                let start = p0 - p.idx0;
+                if haystack[start..start + n].eq_ignore_ascii_case(&self.lowered) {
+                    return true;
+                }
+                pos = p0 + 1;
+            }
             return false;
         }
         let suffix_len = n - 1 - self.anchor_idx;
@@ -708,6 +851,44 @@ impl AsciiIlikeFinder {
         }
         let n = self.lowered.len();
         if haystack.len() < n {
+            return false;
+        }
+        if let Some(p) = self.pair {
+            let idx1 = p.idx0 + p.dist;
+            let suffix_len = n - 1 - idx1;
+            let slice_end = haystack.len() - suffix_len;
+            let mut pos = p.idx0;
+            while pos + p.dist < slice_end {
+                let Some(rel) = find_ascii_icase_pair(
+                    &haystack[pos..slice_end],
+                    p.b0,
+                    p.b0_alpha,
+                    p.dist,
+                    p.b1,
+                    p.b1_alpha,
+                ) else {
+                    break;
+                };
+                let p0 = pos + rel;
+                let p1 = p0 + p.dist;
+                let start = p0 - p.idx0;
+                if haystack[start..start + n].eq_ignore_ascii_case(&self.lowered) {
+                    return true;
+                }
+                let win_start = p0.saturating_sub(p.max_prefix_bytes);
+                let win_end = p1
+                    .saturating_add(1)
+                    .saturating_add(p.max_suffix_bytes)
+                    .min(haystack.len());
+                let win = &haystack[win_start..win_end];
+                if contains_kelvin_or_long_s(win) {
+                    ascii_lowercase_fold_ks_into(win, scratch);
+                    if memmem::find(scratch, &self.lowered).is_some() {
+                        return true;
+                    }
+                }
+                pos = p0 + 1;
+            }
             return false;
         }
         if !self.anchor_guards_ks {
@@ -4579,6 +4760,100 @@ mod tests {
         assert!(!uni_anchored.matches(b"alienacion"));
     }
 
+    #[test]
+    fn ascii_ilike_packed_pair_selection_and_ks_bounds() {
+        // "photosynthesis" has 's' at 5, 11, 13 -> picks non-k/s pair inside "ynthe" (or "photo").
+        let photo = AsciiIlikeFinder::new(b"photosynthesis".to_vec(), true);
+        let Some(p) = photo.pair else {
+            panic!("expected pair for photosynthesis");
+        };
+        assert_ne!(p.b0, b'k');
+        assert_ne!(p.b0, b's');
+        assert_ne!(p.b1, b'k');
+        assert_ne!(p.b1, b's');
+        assert!(
+            (p.idx0..=p.idx0 + p.dist)
+                .all(|i| photo.lowered[i] != b'k' && photo.lowered[i] != b's')
+        );
+        let mut scratch = Vec::new();
+        assert!(photo.matches(
+            "prefix PHOTO\u{017F}YNTHE\u{017F}IS suffix".as_bytes(),
+            &mut scratch
+        ));
+        assert!(!photo.matches(
+            "prefix PHOTO\u{017F}YNTHE\u{017F}I! suffix".as_bytes(),
+            &mut scratch
+        ));
+
+        // "never_present_xyz987" picks pair inside "xyz987".
+        let np = AsciiIlikeFinder::new(b"never_present_xyz987".to_vec(), true);
+        let Some(p) = np.pair else {
+            panic!("expected pair for never_present_xyz987");
+        };
+        assert!(p.idx0 >= 14 && p.idx0 + p.dist < 20);
+        assert!(np.matches(b"aaa NEVER_PRESENT_XYZ987 bbb", &mut scratch));
+        assert!(!np.matches(b"aaa NEVER_PRESENT_XYZ986 bbb", &mut scratch));
+
+        // "zqxj_rare_needle" picks ('z', 'q').
+        let zqxj = AsciiIlikeFinder::new(b"zqxj_rare_needle".to_vec(), true);
+        let Some(p) = zqxj.pair else {
+            panic!("expected pair for zqxj_rare_needle");
+        };
+        assert_eq!((p.idx0, p.dist, p.b0, p.b1), (0, 1, b'z', b'q'));
+        assert!(zqxj.matches(
+            b"01234567890123456789012345678901ZqXj_Rare_Needle",
+            &mut scratch
+        ));
+        assert!(!zqxj.matches(
+            b"01234567890123456789012345678901ZqXj_Rare_Needl!",
+            &mut scratch
+        ));
+
+        // "z_kk_xy_kk" pins p.max_prefix_bytes / p.max_suffix_bytes distinct from anchor_idx = 0!
+        let zkk = AsciiIlikeFinder::new(b"z_kk_xy_kk".to_vec(), true);
+        assert_eq!(zkk.anchor_idx, 0);
+        let Some(p) = zkk.pair else {
+            panic!("expected pair for z_kk_xy_kk");
+        };
+        assert_ne!(p.idx0, 0);
+        assert_eq!((p.idx0, p.dist, p.b0, p.b1), (5, 1, b'x', b'y'));
+        // Prefix "z_kk_" -> 5 + 2*2 = 9; suffix "_kk" -> 3 + 2*2 = 7.
+        assert_eq!(p.max_prefix_bytes, 9);
+        assert_eq!(p.max_suffix_bytes, 7);
+        assert!(zkk.matches("z_\u{212A}\u{212A}_xy_kk".as_bytes(), &mut scratch));
+        assert!(
+            zkk.matches(
+                "01234567890123456789012345678901 z_\u{212A}\u{212A}_XY_\u{212A}\u{212A} tail"
+                    .as_bytes(),
+                &mut scratch
+            )
+        );
+        assert!(!zkk.matches(
+            "01234567890123456789012345678901 z_\u{212A}_XY_\u{212A}\u{212A} tail".as_bytes(),
+            &mut scratch
+        ));
+        assert!(!zkk.matches(
+            "01234567890123456789012345678901 z_\u{212A}\u{212A}_XY_\u{212A} tail".as_bytes(),
+            &mut scratch
+        ));
+
+        // "skaks" has no length-2 non-k/s run -> pair == None, falls back to 1-byte 'a' anchor.
+        let skaks = AsciiIlikeFinder::new(b"skaks".to_vec(), true);
+        assert!(skaks.pair.is_none());
+        assert_eq!(skaks.anchor_lo, b'a');
+        assert!(skaks.matches("\u{017F}\u{212A}A\u{212A}\u{017F}".as_bytes(), &mut scratch));
+        assert!(!skaks.matches("\u{017F}\u{212A}A\u{212A}".as_bytes(), &mut scratch));
+
+        // "aaa" picks identical-byte pair.
+        let aaa = AsciiIlikeFinder::new(b"aaa".to_vec(), true);
+        let Some(p) = aaa.pair else {
+            panic!("expected pair for aaa");
+        };
+        assert_eq!((p.b0, p.b1, p.dist), (b'a', b'a', 1));
+        assert!(aaa.matches(b"01234567890123456789012345678901aAa", &mut scratch));
+        assert!(!aaa.matches(b"01234567890123456789012345678901aa", &mut scratch));
+    }
+
     use proptest::prelude::Strategy as _;
 
     proptest::proptest! {
@@ -4625,15 +4900,46 @@ mod tests {
                 ],
                 0..=32,
             ),
+            subst_flags in proptest::collection::vec(0u8..=3u8, 24),
+            miss_idx in 0usize..=24,
         ) {
             let haystack: Vec<u8> = hay_tokens.into_iter().flatten().collect();
             let haystack2: Vec<u8> = hay_tokens_2.into_iter().flatten().collect();
+
+            let mut embedded_match = haystack.clone();
+            for (idx, &b) in needle.iter().enumerate() {
+                let flag = subst_flags[idx % subst_flags.len()];
+                if (b == b'k' || b == b'K') && flag == 3 {
+                    embedded_match.extend_from_slice("\u{212A}".as_bytes());
+                } else if (b == b's' || b == b'S') && flag == 3 {
+                    embedded_match.extend_from_slice("\u{017F}".as_bytes());
+                } else if flag & 1 != 0 {
+                    embedded_match.push(b.to_ascii_uppercase());
+                } else {
+                    embedded_match.push(b.to_ascii_lowercase());
+                }
+            }
+            embedded_match.extend_from_slice(&haystack2);
+
+            let mut near_miss = haystack.clone();
+            if !needle.is_empty() {
+                let pos = miss_idx % needle.len();
+                for (idx, &b) in needle.iter().enumerate() {
+                    if idx == pos {
+                        let lo = b.to_ascii_lowercase();
+                        near_miss.push(if lo == b'#' { b'~' } else { b'#' });
+                    } else {
+                        near_miss.push(b);
+                    }
+                }
+            }
+            near_miss.extend_from_slice(&haystack2);
 
             let mut ref_needle = Vec::new();
             ascii_lowercase_into(&needle, &mut ref_needle);
 
             let mut matcher = NeedleMatcher::new(&needle, true);
-            for hay in [&haystack, &haystack2] {
+            for hay in [&haystack, &haystack2, &embedded_match, &near_miss] {
                 let mut ref_hay = Vec::new();
                 ascii_lowercase_fold_ks_into(hay, &mut ref_hay);
                 let expected = memmem::find(&ref_hay, &ref_needle).is_some();
