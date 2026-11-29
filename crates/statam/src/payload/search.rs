@@ -3929,6 +3929,72 @@ fn max_haystack_match_bytes(needle: &[u8], case_insensitive: bool) -> usize {
     }
 }
 
+fn is_valid_unicode_split(nl_str: &str, k: usize) -> bool {
+    k >= 3
+        && k <= nl_str.len().saturating_sub(3)
+        && nl_str.is_char_boundary(k)
+        && !nl_str.as_bytes()[k..].starts_with(&[0xCC, 0x87])
+}
+
+fn snap_unicode_split(nl_str: &str, target: usize) -> Option<usize> {
+    let max_k = nl_str.len().checked_sub(3)?;
+    if 3 > max_k {
+        return None;
+    }
+    for delta in 0..=nl_str.len() {
+        if let Some(hi) = target.checked_add(delta)
+            && (3..=max_k).contains(&hi)
+            && is_valid_unicode_split(nl_str, hi)
+        {
+            return Some(hi);
+        }
+        if delta > 0
+            && let Some(lo) = target.checked_sub(delta)
+            && (3..=max_k).contains(&lo)
+            && is_valid_unicode_split(nl_str, lo)
+        {
+            return Some(lo);
+        }
+    }
+    None
+}
+
+fn pack_rejects_boundary_pigeonhole_byte_splits(
+    tail_bloom: &TrigramBloom,
+    head_bloom: &TrigramBloom,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> bool {
+    if needle.len() < 5 || max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN
+    {
+        return false;
+    }
+    let split_rejects = |prefix: &[u8], suffix: &[u8]| -> bool {
+        let p = extract_needle_trigram_probes(prefix, case_insensitive);
+        let s = extract_needle_trigram_probes(suffix, case_insensitive);
+        !p.is_empty() && !s.is_empty() && !p.may_match(tail_bloom) && !s.may_match(head_bloom)
+    };
+    let n = needle.len();
+    if n == 5 {
+        if case_insensitive && matches!(needle[2], b'k' | b'K' | b's' | b'S') {
+            return false;
+        }
+        return split_rejects(&needle[..3], &needle[2..]);
+    }
+    let (splits, len): ([usize; 3], usize) = match n {
+        6 => ([3, 0, 0], 1),
+        7 => ([3, 4, 0], 2),
+        8 => ([4, 3, 5], 3),
+        _ => ([n / 2, n / 3, (2 * n) / 3], 3),
+    };
+    for &k in &splits[..len] {
+        if split_rejects(&needle[..k], &needle[k..]) {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn pack_rejects_boundary_pigeonhole(
     edge_blooms: Option<&(TrigramBloom, TrigramBloom)>,
     needle: &[u8],
@@ -3938,54 +4004,64 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
         return false;
     };
     if !case_insensitive || needle.is_ascii() {
-        if needle.len() < 5
-            || max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN
-        {
-            return false;
-        }
-        let n = needle.len();
-        let (prefix, suffix) =
-            if case_insensitive && n % 2 == 1 && matches!(needle[n / 2], b'k' | b'K' | b's' | b'S')
-            {
-                // An odd-length ASCII ILIKE needle whose center byte is `k`/`K`/`s`/`S` can match
-                // multi-byte `K` (3 B) or `ſ` (2 B) split mid-codepoint by FastCDC. Excluding the
-                // center byte guarantees disjoint halves (requires `n >= 7` so each half has >= 3 B).
-                if n < 7 {
-                    return false;
-                }
-                let half = n / 2;
-                (&needle[..half], &needle[n - half..])
-            } else {
-                let half = n.div_ceil(2);
-                (&needle[..half], &needle[n - half..])
-            };
-        let prefix_probes = extract_needle_trigram_probes(prefix, case_insensitive);
-        let suffix_probes = extract_needle_trigram_probes(suffix, case_insensitive);
-        let tail_may = prefix_probes.may_match(tail_bloom);
-        let head_may = suffix_probes.may_match(head_bloom);
-        return !tail_may && !head_may;
+        return pack_rejects_boundary_pigeonhole_byte_splits(
+            tail_bloom,
+            head_bloom,
+            needle,
+            case_insensitive,
+        );
     }
 
     if needle.len() > MAX_EDGE_NEEDLE_LEN {
         return false;
     }
-    let mut uni_lower = String::new();
-    let nl: &[u8] = if let Ok(s) = std::str::from_utf8(needle) {
-        unicode_lowercase_context_free_into(s, &mut uni_lower);
-        uni_lower.as_bytes()
-    } else {
-        needle
+    let Ok(s) = std::str::from_utf8(needle) else {
+        return pack_rejects_boundary_pigeonhole_byte_splits(
+            tail_bloom,
+            head_bloom,
+            needle,
+            case_insensitive,
+        );
     };
+
+    let mut uni_lower = String::new();
+    unicode_lowercase_context_free_into(s, &mut uni_lower);
+    let nl = uni_lower.as_bytes();
+    let nl_str = uni_lower.as_str();
     if nl.len() < 5 || max_unicode_haystack_match_bytes(nl) > MAX_EDGE_NEEDLE_LEN {
         return false;
     }
-    let half = nl.len().div_ceil(2);
-    let prefix_probes = extract_unicode_ilike_trigram_probes_in_slice(nl, 0, half);
-    let suffix_probes =
-        extract_unicode_ilike_trigram_probes_in_slice(nl, nl.len() - half, nl.len());
-    let tail_may = prefix_probes.may_match(tail_bloom);
-    let head_may = suffix_probes.may_match(head_bloom);
-    !tail_may && !head_may
+    let unicode_split_rejects = |prefix_end: usize, suffix_start: usize| -> bool {
+        let p = extract_unicode_ilike_trigram_probes_in_slice(nl, 0, prefix_end);
+        let s = extract_unicode_ilike_trigram_probes_in_slice(nl, suffix_start, nl.len());
+        !p.is_empty() && !s.is_empty() && !p.may_match(tail_bloom) && !s.may_match(head_bloom)
+    };
+    if nl.len() == 5 {
+        return nl[2] < 0x80
+            && !matches!(nl[2], b'k' | b'K' | b's' | b'S' | b'i' | b'I')
+            && unicode_split_rejects(3, 2);
+    }
+    let (targets, t_len): ([usize; 3], usize) = if nl.len() >= 9 {
+        ([nl.len() / 2, nl.len() / 3, (2 * nl.len()) / 3], 3)
+    } else {
+        ([nl.len() / 2, 0, 0], 1)
+    };
+    let mut seen = [0usize; 3];
+    let mut seen_len = 0usize;
+    for &target in &targets[..t_len] {
+        let Some(k) = snap_unicode_split(nl_str, target) else {
+            continue;
+        };
+        if seen[..seen_len].contains(&k) {
+            continue;
+        }
+        seen[seen_len] = k;
+        seen_len += 1;
+        if unicode_split_rejects(k, k) {
+            return true;
+        }
+    }
+    false
 }
 
 #[inline]
@@ -8474,6 +8550,181 @@ mod tests {
                 got_cids, expected_cids,
                 "scan_frame_chunks() parity failed for needle={needle:?}"
             );
+        }
+    }
+
+    #[test]
+    fn multi_split_boundary_pigeonhole_rejects_midpoint_fp_and_preserves_all_cuts() {
+        let edge_bloom_for_cut = |left: &[u8], right: &[u8]| -> (TrigramBloom, TrigramBloom) {
+            let mut tail_bloom = TrigramBloom::new(8192);
+            let mut head_bloom = TrigramBloom::new(8192);
+            let tail_slice = &left[left.len().saturating_sub(MAX_EDGE_NEEDLE_LEN)..];
+            let head_slice = &right[..right.len().min(MAX_EDGE_NEEDLE_LEN)];
+            tail_bloom.insert_bytes_ilike_folded(tail_slice);
+            head_bloom.insert_bytes_ilike_folded(head_slice);
+            (tail_bloom, head_bloom)
+        };
+
+        // 1. Midpoint false-positive rejected via `(2*n)/3` split (and `n/3` symmetrically)
+        //    for both ASCII LIKE/ILIKE and non-ASCII Unicode ILIKE.
+        let ascii_needle = b"aaaa_bbbb_cccc_dddd_eeee"; // len = 24 -> splits [12, 8, 16]
+        {
+            let mut tail_fp = TrigramBloom::new(8192);
+            tail_fp.insert_bytes(&ascii_needle[..ascii_needle.len() / 2]);
+            let head_empty = TrigramBloom::new(8192);
+            assert!(
+                pack_rejects_boundary_pigeonhole(
+                    Some(&(tail_fp.clone(), head_empty.clone())),
+                    ascii_needle,
+                    false
+                ),
+                "LIKE midpoint FP on tail must still be rejected by (2*n)/3 split"
+            );
+            assert!(
+                pack_rejects_boundary_pigeonhole(Some(&(tail_fp, head_empty)), ascii_needle, true),
+                "ILIKE midpoint FP on tail must still be rejected by (2*n)/3 split"
+            );
+
+            let tail_empty = TrigramBloom::new(8192);
+            let mut head_fp = TrigramBloom::new(8192);
+            head_fp.insert_bytes(&ascii_needle[ascii_needle.len() / 2..]);
+            assert!(
+                pack_rejects_boundary_pigeonhole(Some(&(tail_empty, head_fp)), ascii_needle, false),
+                "LIKE midpoint FP on head must still be rejected by n/3 split"
+            );
+        }
+
+        // Non-ASCII Unicode ILIKE midpoint FP rejected via `(2*n)/3` and `n/3`.
+        let uni_needle = "programación_alpha_beta_gamma".as_bytes();
+        {
+            let mut uni_lower = String::new();
+            unicode_lowercase_context_free_into(
+                std::str::from_utf8(uni_needle).unwrap(),
+                &mut uni_lower,
+            );
+            let mid = snap_unicode_split(&uni_lower, uni_lower.len() / 2).unwrap();
+            let mut tail_fp = TrigramBloom::new(8192);
+            tail_fp.insert_bytes(&uni_lower.as_bytes()[..mid]);
+            let head_empty = TrigramBloom::new(8192);
+            assert!(
+                pack_rejects_boundary_pigeonhole(Some(&(tail_fp, head_empty)), uni_needle, true),
+                "Unicode ILIKE midpoint FP on tail must be rejected by (2*n)/3 split"
+            );
+
+            let tail_empty = TrigramBloom::new(8192);
+            let mut head_fp = TrigramBloom::new(8192);
+            head_fp.insert_bytes(&uni_lower.as_bytes()[mid..]);
+            assert!(
+                pack_rejects_boundary_pigeonhole(Some(&(tail_empty, head_fp)), uni_needle, true),
+                "Unicode ILIKE midpoint FP on head must be rejected by n/3 split"
+            );
+        }
+
+        // 2. Exhaustive 0-FN check across ALL cuts `1..haystack.len()` for ASCII `5..=64` (LIKE & ILIKE).
+        let master: Vec<u8> = (0..64)
+            .map(|i| match i % 4 {
+                0 => b'A' + (i as u8 % 20),
+                1 => b'0' + (i as u8 % 10),
+                2 => b'a' + (i as u8 % 20),
+                _ => b'_',
+            })
+            .collect();
+        #[cfg(miri)]
+        let lens: &[usize] = &[5, 6, 7, 8, 9, 15, 32, 64];
+        #[cfg(not(miri))]
+        let lens_vec: Vec<usize> = (5..=64).collect();
+        #[cfg(not(miri))]
+        let lens: &[usize] = &lens_vec;
+
+        for &len in lens {
+            let needle = &master[..len];
+            let lower_needle: Vec<u8> = needle.iter().map(u8::to_ascii_lowercase).collect();
+            let mut haystack = Vec::with_capacity(64 + len + 64);
+            haystack.extend_from_slice(&[b'x'; 64]);
+            let match_start = haystack.len();
+            haystack.extend_from_slice(needle);
+            let match_end = haystack.len();
+            haystack.extend_from_slice(&[b'y'; 64]);
+
+            for cut in (match_start + 1)..match_end {
+                let blooms = edge_bloom_for_cut(&haystack[..cut], &haystack[cut..]);
+                assert!(
+                    !pack_rejects_boundary_pigeonhole(Some(&blooms), needle, false),
+                    "false negative on ASCII LIKE len={len} cut={cut}"
+                );
+                assert!(
+                    !pack_rejects_boundary_pigeonhole(Some(&blooms), &lower_needle, true),
+                    "false negative on ASCII ILIKE len={len} cut={cut}"
+                );
+            }
+        }
+
+        // 3. Exhaustive 0-FN check across ALL cuts (including mid-codepoint cuts) for `K`/`ſ` expansion.
+        let ks_cases: &[(&[u8], &str)] = &[
+            (b"abkde", "ab\u{212A}de"),
+            (b"absde", "ab\u{017F}de"),
+            (b"abkdef", "ab\u{212A}def"),
+            (b"abksde", "ab\u{212A}\u{017F}de"),
+            (b"abskdef", "ab\u{017F}\u{212A}def"),
+            (b"abckdefg", "abc\u{212A}defg"),
+            (b"abcdskfgh", "abcd\u{017F}\u{212A}fgh"),
+            (
+                b"k_mid_s_tail_k_end",
+                "\u{212A}_mid_\u{017F}_tail_\u{212A}_end",
+            ),
+            (
+                b"s_k_s_k_12345",
+                "\u{017F}_\u{212A}_\u{017F}_\u{212A}_12345",
+            ),
+        ];
+        for &(needle, hay_match) in ks_cases {
+            let mut haystack = vec![b'p'; 64];
+            let match_start = haystack.len();
+            haystack.extend_from_slice(hay_match.as_bytes());
+            let match_end = haystack.len();
+            haystack.extend_from_slice(&[b'q'; 64]);
+
+            for cut in (match_start + 1)..match_end {
+                let blooms = edge_bloom_for_cut(&haystack[..cut], &haystack[cut..]);
+                assert!(
+                    !pack_rejects_boundary_pigeonhole(Some(&blooms), needle, true),
+                    "false negative on k/s mid-codepoint cut={cut} needle={:?}",
+                    String::from_utf8_lossy(needle)
+                );
+            }
+        }
+
+        // 4. Exhaustive 0-FN check across ALL cuts (including mid-codepoint cuts) for Unicode ILIKE.
+        assert_eq!(snap_unicode_split("при", 3), None);
+        let unicode_cases: &[(&str, &str)] = &[
+            ("abc\u{0130}def", "abc\u{0130}def"),
+            ("abc\u{0130}def", "ABCI\u{0307}DEF"),
+            ("\u{0130}abcdef", "\u{0130}ABCDEF"),
+            ("abci\u{0307}def", "abc\u{0130}def"),
+            ("éaé", "ÉaÉ"),
+            ("é\u{0130}é", "É\u{0130}É"),
+            ("programación", "PROGRAMACIÓN"),
+            ("PROGRAMACIÓN", "programación"),
+            ("привет", "ПРИВЕТ"),
+            ("ПРИВЕТ", "привет"),
+            ("при", "ПРИ"),
+            ("人工智能", "人工智能"),
+            ("abkdfédef", "ab\u{212A}df\u{00C9}dEf"),
+        ];
+        for &(needle, hay_match) in unicode_cases {
+            let mut haystack = vec![b'z'; 64];
+            let match_start = haystack.len();
+            haystack.extend_from_slice(hay_match.as_bytes());
+            let match_end = haystack.len();
+            haystack.extend_from_slice(&[b'w'; 64]);
+
+            for cut in (match_start + 1)..match_end {
+                let blooms = edge_bloom_for_cut(&haystack[..cut], &haystack[cut..]);
+                assert!(
+                    !pack_rejects_boundary_pigeonhole(Some(&blooms), needle.as_bytes(), true),
+                    "false negative on Unicode ILIKE cut={cut} needle={needle:?} hay={hay_match:?}"
+                );
+            }
         }
     }
 }
