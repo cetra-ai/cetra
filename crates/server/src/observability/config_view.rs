@@ -69,6 +69,7 @@ pub(crate) const SHOWN_KEYS: &[&str] = &[
     "entitlements.upgrade_url",
     "entitlements.control_plane_provider",
     "entitlements.control_plane",
+    "entitlements.control_plane_url",
     "entitlements.defaults.plan_name",
     "entitlements.defaults.features",
     "entitlements.defaults.units_included",
@@ -570,6 +571,10 @@ mod tests {
                 Value::String("https://shop.example/up?team=1#PLANTED".to_owned()),
             ),
             (
+                "entitlements.control_plane_url",
+                Value::String("https://cp.example/?k=PLANTED".to_owned()),
+            ),
+            (
                 "storage.s3.endpoint",
                 Value::String("https://minio.example:9000?accessKey=PLANTED#frag".to_owned()),
             ),
@@ -593,6 +598,10 @@ mod tests {
         assert_eq!(
             read(&out, "entitlements.upgrade_url"),
             &json!("https://shop.example/up")
+        );
+        assert_eq!(
+            read(&out, "entitlements.control_plane_url"),
+            &json!("https://cp.example/")
         );
         assert_eq!(
             read(&out, "storage.s3.endpoint"),

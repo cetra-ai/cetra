@@ -118,6 +118,7 @@ These settings decide what an organization gets without a licence key or a plan 
 | `entitlements.upgrade_url` | | URL | unset | Where Upgrade buttons lead. `{org}` is replaced by the organization's ID. Unset: no button. |
 | `entitlements.control_plane_provider` | | string | `"oidc:cloud"` | The identity provider whose subjects a control plane uses to name users. |
 | `entitlements.control_plane` | | boolean | `false` | Set on a cloud cell only. When `false`, the `/api/internal/v1/*` routes answer 404, stored organization tokens are ignored and only licence keys are trusted. |
+| `entitlements.control_plane_url` | | URL | unset | Set on a cloud cell only, with `entitlements.control_plane`: the control plane's base URL. The Plan page then shows its plans and checkout links. |
 | `entitlements.defaults.plan_name` | | string | `"Self-hosted"` | The plan name shown for an organization without a token. 1 to 64 characters. |
 | `entitlements.defaults.features` | | list | unset (every core feature) | The core features granted. A list grants only those. Enterprise features are refused here. |
 | `entitlements.defaults.units_included` | | integer | unset (unlimited) | Units (spans plus scores) per month included in the plan. |
