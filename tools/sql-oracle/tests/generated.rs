@@ -25,9 +25,9 @@ fn hash_line(index: usize) -> String {
     format!("{:016x}", fnv1a64(outcome.as_bytes()))
 }
 
-/// The hash lines of cases `0..count`, computed on as many threads as the machine has.
-fn hash_lines(count: usize) -> Vec<String> {
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+/// The hash lines of cases `0..count`, computed on `threads` threads (0 counts as 1).
+fn hash_lines(count: usize, threads: usize) -> Vec<String> {
+    let threads = threads.max(1);
     let chunk = count.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
         let handles: Vec<_> = (0..count)
@@ -48,6 +48,16 @@ fn hash_lines(count: usize) -> Vec<String> {
     })
 }
 
+/// The number of threads the machine has.
+fn available_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+#[test]
+fn the_hashes_do_not_depend_on_the_thread_count() {
+    assert_eq!(hash_lines(200, 1), hash_lines(200, 7));
+}
+
 #[test]
 fn the_generated_set_matches_its_hashes() {
     let count = requested_count();
@@ -59,7 +69,7 @@ fn the_generated_set_matches_its_hashes() {
             count == GENERATED_TOTAL,
             "bless the generated set with CETRA_SQL_ORACLE_GENERATED=20000"
         );
-        let mut text = hash_lines(count).join("\n");
+        let mut text = hash_lines(count, available_threads()).join("\n");
         text.push('\n');
         if let Err(error) = std::fs::write(&path, text) {
             panic!("cannot write {}: {error}", path.display());
@@ -78,7 +88,7 @@ fn the_generated_set_matches_its_hashes() {
         "{} must have {GENERATED_TOTAL} lines",
         path.display()
     );
-    let actual = hash_lines(count);
+    let actual = hash_lines(count, available_threads());
     let failures: Vec<usize> = (0..count)
         .filter(|&index| golden[index] != actual[index])
         .collect();

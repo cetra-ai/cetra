@@ -2,11 +2,12 @@
 
 use cetra_query::bind::CompiledFilter;
 use cetra_query::compile_filter;
-use cetra_query::error::{InvalidQuery, QueryError};
+use cetra_query::error::{InvalidQuery, Position, QueryError};
 use cetra_query::sql::{SqlCatalog, prepare_sql_plan};
 
 use crate::catalog::{FILTER_VIEWS, filter_schema, view_name};
-use crate::dump::{dump_expr, dump_plan, dump_schema};
+use crate::dump::{dump_expr, dump_field, dump_plan, dump_schema};
+use crate::fnv::fnv1a64;
 
 /// What one SQL text gives today: `OK` and the optimised plan, or `ERR` and the error.
 pub fn sql_outcome(
@@ -47,8 +48,19 @@ pub fn filter_outcome(text: &str) -> String {
                 out.push_str("expr ");
                 out.push_str(&dump_expr(&expr));
                 out.push('\n');
-                out.push_str("schema ");
-                out.push_str(&dump_schema(&planning_schema));
+                // The base schema is hashed, so a filter outcome stays short; only the score
+                // columns, which the filter adds, are written out.
+                out.push_str("schema #");
+                out.push_str(&format!(
+                    "{:016x}",
+                    fnv1a64(dump_schema(&schema).as_bytes())
+                ));
+                out.push('/');
+                out.push_str(&schema.len().to_string());
+                for field_def in planning_schema.fields().iter().skip(schema.len()) {
+                    out.push(' ');
+                    out.push_str(&dump_field(field_def));
+                }
                 out.push('\n');
                 out.push_str(&format!(
                     "references_environment {references_environment}\n"
@@ -77,11 +89,12 @@ pub fn on_worker_stack(f: impl FnOnce() -> String + Send + 'static) -> String {
 
 /// `ERR invalid <line>:<column> "<message>"\n`, with `-` for a missing position.
 pub fn invalid_line(error: &InvalidQuery) -> String {
-    let position = match error.position {
-        Some(position) => format!("{}:{}", position.line, position.column),
+    let InvalidQuery { message, position } = error;
+    let position = match position {
+        Some(Position { line, column }) => format!("{line}:{column}"),
         None => "-".to_owned(),
     };
-    format!("ERR invalid {position} {:?}\n", error.message)
+    format!("ERR invalid {position} {message:?}\n")
 }
 
 /// The `ERR …` line of any query error.
@@ -153,5 +166,32 @@ mod tests {
     #[test]
     fn a_panic_becomes_an_outcome() {
         assert_eq!(on_worker_stack(|| panic!("x")), "PANIC\n");
+    }
+
+    #[test]
+    fn a_filter_schema_line_is_short() {
+        let outcome = filter_outcome("name = 'a'");
+        let schema_lines: Vec<&str> = outcome
+            .lines()
+            .filter(|line| line.starts_with("schema "))
+            .collect();
+        assert!(!schema_lines.is_empty(), "{outcome}");
+        for line in schema_lines {
+            assert!(line.starts_with("schema #"), "{line}");
+            assert!(line.len() < 40, "{line}");
+        }
+
+        let scored = filter_outcome("score('a') > 0.5");
+        let mut in_traces = false;
+        let schema_line = scored
+            .lines()
+            .find(|line| {
+                if let Some(view) = line.strip_prefix("view ") {
+                    in_traces = view == "traces";
+                }
+                in_traces && line.starts_with("schema ")
+            })
+            .expect("the traces view has a schema line");
+        assert!(schema_line.contains("__score_0_num"), "{schema_line}");
     }
 }

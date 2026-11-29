@@ -40,7 +40,15 @@ pub fn shape_outcome(text: &str) -> String {
 
 /// The golden file's full text: one `== <id>` line and one outcome per case, in order.
 pub fn render_golden(cases: &[Case]) -> String {
-    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    render_golden_with(
+        cases,
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+    )
+}
+
+/// The golden file's full text, with the outcomes computed on `threads` threads (0 counts as 1).
+pub fn render_golden_with(cases: &[Case], threads: usize) -> String {
+    let threads = threads.max(1);
     let chunk = cases.len().div_ceil(threads).max(1);
     let outcomes: Vec<String> = std::thread::scope(|scope| {
         let handles: Vec<_> = cases
@@ -108,7 +116,7 @@ pub fn first_difference(expected: &str, actual: &str) -> Option<String> {
             (None, None) => {}
         }
     }
-    None
+    Some("the texts differ only in line endings or in the final newline".to_owned())
 }
 
 /// The message for two blocks of the same position that differ.
@@ -193,6 +201,15 @@ pub fn compare_dir(corpus: &Path, golden: &Path, bless: bool) -> Vec<String> {
         let rendered = render_golden(&cases);
         let golden_file = golden.join(format!("{stem}.golden"));
         if bless {
+            let panicked = panicking_ids(&rendered);
+            if !panicked.is_empty() {
+                for id in panicked {
+                    failures.push(format!(
+                        "{stem}: case {id} panicked; a panic in today's pipeline is a bug to report, not to record"
+                    ));
+                }
+                continue;
+            }
             let written = std::fs::create_dir_all(golden)
                 .and_then(|()| std::fs::write(&golden_file, &rendered));
             if let Err(error) = written {
@@ -246,6 +263,20 @@ fn list_files(dir: &Path, extension: &str) -> Result<Vec<std::path::PathBuf>, St
     }
     files.sort();
     Ok(files)
+}
+
+/// The ids of the cases whose outcome is `PANIC`, in the order of a golden text.
+fn panicking_ids(golden_text: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut current = String::new();
+    for line in golden_text.lines() {
+        if let Some(id) = line.strip_prefix("== ") {
+            current = id.to_owned();
+        } else if line == "PANIC" {
+            ids.push(current.clone());
+        }
+    }
+    ids
 }
 
 fn stem_of(path: &Path) -> String {
@@ -340,7 +371,50 @@ mod tests {
             .iter()
             .map(|case| format!("== {}\n{}", case.id, case_outcome(case)))
             .collect();
-        assert_eq!(render_golden(&cases), one_by_one);
+        assert_eq!(render_golden_with(&cases, 1), one_by_one);
+        assert_eq!(render_golden_with(&cases, 3), one_by_one);
+        assert_eq!(render_golden_with(&cases, 8), one_by_one);
+    }
+
+    #[test]
+    fn a_final_newline_difference_is_reported() {
+        let missing = first_difference("== a\nOK\n", "== a\nOK").expect("the texts differ");
+        assert!(missing.contains("line endings"), "{missing}");
+        let crlf = first_difference("== a\nOK\n", "== a\r\nOK\r\n").expect("the texts differ");
+        assert!(crlf.contains("line endings"), "{crlf}");
+    }
+
+    #[test]
+    fn bless_refuses_a_panic() {
+        assert_eq!(panicking_ids("== a\nOK\n== b\nPANIC\n"), ["b"]);
+    }
+
+    #[test]
+    fn a_long_line_is_cut_around_the_difference() {
+        let long = "a".repeat(1000);
+        let mut changed: Vec<char> = long.chars().collect();
+        changed[600] = 'b';
+        let changed: String = changed.into_iter().collect();
+        let expected = format!("== long\n{long}\n");
+        let actual = format!("== long\n{changed}\n");
+        let message = first_difference(&expected, &actual).expect("the texts differ");
+        assert!(
+            message.lines().any(|line| line == "--- expected"),
+            "{message}"
+        );
+        assert!(
+            message.lines().any(|line| line == "--- actual"),
+            "{message}"
+        );
+        assert!(
+            message.lines().all(|line| line.chars().count() <= 400),
+            "{message}"
+        );
+        let shown_actual = message
+            .split("--- actual\n")
+            .nth(1)
+            .expect("the actual side is shown");
+        assert!(shown_actual.contains('b'), "{message}");
     }
 
     #[test]

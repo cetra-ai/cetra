@@ -145,21 +145,19 @@ fn write_schema(out: &mut String, schema: &Schema) {
         if index > 0 {
             out.push_str(", ");
         }
-        write_field(out, field_def);
+        out.push_str(&dump_field(field_def));
     }
     out.push(']');
 }
 
-fn write_field(out: &mut String, field_def: &Field) {
+/// One field on one line, as `dump_schema` writes each field of a schema.
+pub fn dump_field(field: &Field) -> String {
     let Field {
         name,
         data_type,
         nullable,
-    } = field_def;
-    put!(
-        out,
-        "(Field name={name:?} type={data_type:?} nullable={nullable})"
-    );
+    } = field;
+    format!("(Field name={name:?} type={data_type:?} nullable={nullable})")
 }
 
 // ---------------------------------------------------------------------------
@@ -925,7 +923,7 @@ mod tests {
         let outcome =
             on_worker_stack(move || sql_outcome(&oracle_catalog(), &text, &serde_json::Map::new()));
         assert!(
-            outcome.starts_with("OK") || outcome.starts_with("ERR"),
+            outcome.starts_with("OK"),
             "{}",
             outcome.chars().take(200).collect::<String>()
         );

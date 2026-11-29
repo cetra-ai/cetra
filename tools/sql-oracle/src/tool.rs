@@ -27,6 +27,20 @@ fn io_error(path: &Path, error: &std::io::Error) -> ToolError {
     }
 }
 
+/// Refuses an id prefix that is empty or holds anything but `a-z`, `0-9` and `-`.
+fn check_id_prefix(id_prefix: &str) -> Result<(), ToolError> {
+    if id_prefix.is_empty()
+        || !id_prefix
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    {
+        return Err(ToolError::Input(format!(
+            "the id prefix {id_prefix:?} must match [a-z0-9-]+"
+        )));
+    }
+    Ok(())
+}
+
 /// Imports every regular file of `dir` as one case of `kind`, in file-name order. With
 /// `strip_first_byte`, the first byte of each file is dropped (the `filter_dsl` fuzz target's
 /// view selector), and a file that is then empty is skipped.
@@ -37,6 +51,7 @@ pub fn import_dir(
     id_prefix: &str,
     out: &Path,
 ) -> Result<(), ToolError> {
+    check_id_prefix(id_prefix)?;
     let entries = std::fs::read_dir(dir).map_err(|error| io_error(dir, &error))?;
     let mut files = Vec::new();
     for entry in entries {
@@ -74,6 +89,7 @@ pub fn import_dir(
 /// Imports `{"kind": "sql"|"filter", "text": …}` lines, keeping the first case of each
 /// `(kind, text)` pair in input order.
 pub fn import_lines(input: &Path, id_prefix: &str, out: &Path) -> Result<(), ToolError> {
+    check_id_prefix(id_prefix)?;
     let text = std::fs::read_to_string(input).map_err(|error| io_error(input, &error))?;
     let mut seen: HashSet<(Kind, String)> = HashSet::new();
     let mut cases = Vec::new();
@@ -193,6 +209,28 @@ pub(crate) mod tests {
         assert_eq!(
             texts,
             [("fz-1", "status = 'error'"), ("fz-2", "name = 'a'")]
+        );
+    }
+
+    #[test]
+    fn a_bad_id_prefix_is_refused() {
+        let scratch = Scratch::new("bad-prefix");
+        let dir = scratch.0.join("in");
+        std::fs::create_dir_all(&dir).expect("create the input directory");
+        std::fs::write(dir.join("a"), b"x").expect("write");
+        let input = scratch.0.join("in.jsonl");
+        std::fs::write(&input, "{\"kind\":\"sql\",\"text\":\"ok\"}\n").expect("write");
+        let out = scratch.0.join("out.jsonl");
+        let refused = |result: Result<(), ToolError>| match result {
+            Err(ToolError::Input(message)) => message,
+            other => panic!("expected an input error, got {other:?}"),
+        };
+        let from_dir = refused(import_dir(&dir, Kind::Filter, false, "Bad_Prefix", &out));
+        let from_lines = refused(import_lines(&input, "Bad_Prefix", &out));
+        assert_eq!(from_dir, from_lines);
+        assert!(
+            from_dir.contains("the id prefix \"Bad_Prefix\" must match [a-z0-9-]+"),
+            "{from_dir}"
         );
     }
 

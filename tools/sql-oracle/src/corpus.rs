@@ -80,6 +80,13 @@ fn io_error(path: &Path, error: &std::io::Error) -> CorpusError {
 /// Reads a corpus file. The first failing check of each line gives the error.
 pub fn read_corpus(path: &Path) -> Result<Vec<Case>, CorpusError> {
     let text = std::fs::read_to_string(path).map_err(|error| io_error(path, &error))?;
+    if text.starts_with('\u{feff}') {
+        return Err(CorpusError::Line {
+            path: path.to_owned(),
+            line: 1,
+            message: "the file starts with a byte order mark".to_owned(),
+        });
+    }
     let mut cases: Vec<Case> = Vec::new();
     let mut ids = HashSet::new();
     for (index, raw) in text.lines().enumerate() {
@@ -291,6 +298,24 @@ mod tests {
         ];
         for (line, message) in cases {
             assert_eq!(malformed(line), message, "for {line:?}");
+        }
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_named() {
+        let scratch = Scratch::new("bom");
+        let path = scratch.0.join("bom.jsonl");
+        std::fs::write(
+            &path,
+            "\u{feff}{\"id\":\"a\",\"kind\":\"filter\",\"text\":\"\"}\n",
+        )
+        .expect("write the corpus");
+        match read_corpus(&path) {
+            Err(CorpusError::Line { line, message, .. }) => {
+                assert_eq!(line, 1);
+                assert_eq!(message, "the file starts with a byte order mark");
+            }
+            other => panic!("expected a line error, got {other:?}"),
         }
     }
 
