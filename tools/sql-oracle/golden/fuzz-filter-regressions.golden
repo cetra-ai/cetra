@@ -1,0 +1,9 @@
+== fuzz-filter-reg-1
+view traces
+ERR invalid 1:87 "Expected: identifier, found: EOF"
+view spans
+ERR invalid 1:87 "Expected: identifier, found: EOF"
+view sessions
+ERR invalid 1:87 "Expected: identifier, found: EOF"
+view scores
+ERR invalid 1:87 "Expected: identifier, found: EOF"

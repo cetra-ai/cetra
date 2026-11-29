@@ -1,0 +1,8 @@
+{"id":"fuzz-filter-1","kind":"filter","text":"status = 'error'"}
+{"id":"fuzz-filter-2","kind":"filter","text":"cost_total > 0.001 AND tags @> ['beta']"}
+{"id":"fuzz-filter-3","kind":"filter","text":"start_time >= '2026-01-01T10:05:00Z'"}
+{"id":"fuzz-filter-4","kind":"filter","text":"start_time > now() - INTERVAL '3650 days'"}
+{"id":"fuzz-filter-5","kind":"filter","text":"trace_count >= 2"}
+{"id":"fuzz-filter-6","kind":"filter","text":"name = 'helpfulness' AND value_num > 0.5"}
+{"id":"fuzz-filter-7","kind":"filter","text":"environment = 'production' OR status = 'ok'"}
+{"id":"fuzz-filter-8","kind":"filter","text":"name = 'a' extra"}

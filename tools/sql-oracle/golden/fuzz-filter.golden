@@ -1,0 +1,132 @@
+== fuzz-filter-1
+view traces
+OK
+expr (Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="error")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `status`"
+view scores
+ERR invalid 1:1 "unknown column `status`"
+== fuzz-filter-2
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=26 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.001#3f50624dd2f1a9fc)) data_type=Bool) op=And right=(Binary left=(Column index=13 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=33 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.001#3f50624dd2f1a9fc)) data_type=Bool) op=And right=(Binary left=(Column index=16 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Binary left=(Column index=8 name="cost_total" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.001#3f50624dd2f1a9fc)) data_type=Bool) op=And right=(Binary left=(Column index=10 name="tags" data_type=List(Utf8)) op=ArrayContains right=(Literal 0=(List item_type=Utf8 values=[(Utf8 0="beta")])) data_type=Bool) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `cost_total`"
+== fuzz-filter-3
+view traces
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=GtEq right=(Cast expr=(Literal 0=(Utf8 0="2026-01-01T10:05:00Z")) target=TimestampNs { utc: true } mode=Strict) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=5 name="start_time" data_type=TimestampNs { utc: true }) op=GtEq right=(Cast expr=(Literal 0=(Utf8 0="2026-01-01T10:05:00Z")) target=TimestampNs { utc: true } mode=Strict) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=GtEq right=(Cast expr=(Literal 0=(Utf8 0="2026-01-01T10:05:00Z")) target=TimestampNs { utc: true } mode=Strict) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `start_time`"
+== fuzz-filter-4
+view traces
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=3650 nanos=0))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=5 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=3650 nanos=0))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=1 name="start_time" data_type=TimestampNs { utc: true }) op=Gt right=(Binary left=(Call func=Now args=[] data_type=TimestampNs { utc: true }) op=Sub right=(Literal 0=(Interval 0=(Interval months=0 days=3650 nanos=0))) data_type=TimestampNs { utc: true }) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `start_time`"
+== fuzz-filter-5
+view traces
+ERR invalid 1:1 "unknown column `trace_count`"
+view spans
+ERR invalid 1:1 "unknown column `trace_count`"
+view sessions
+OK
+expr (Binary left=(Column index=5 name="trace_count" data_type=I64) op=GtEq right=(Literal 0=(I64 0=2)) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+ERR invalid 1:1 "unknown column `trace_count`"
+== fuzz-filter-6
+view traces
+ERR invalid 1:26 "unknown column `value_num`"
+view spans
+ERR invalid 1:26 "unknown column `value_num`"
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+OK
+expr (Binary left=(Binary left=(Column index=6 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="helpfulness")) data_type=Bool) op=And right=(Binary left=(Column index=8 name="value_num" data_type=F64) op=Gt right=(Literal 0=(F64 0=0.5#3fe0000000000000)) data_type=Bool) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== fuzz-filter-7
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=11 name="environment" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="production")) data_type=Bool) op=Or right=(Binary left=(Column index=8 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="ok")) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment true
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=14 name="environment" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="production")) data_type=Bool) op=Or right=(Binary left=(Column index=9 name="status" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="ok")) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment true
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `environment`"
+view scores
+ERR invalid 1:1 "unknown column `environment`"
+== fuzz-filter-8
+view traces
+ERR invalid 1:12 "unexpected text after the expression"
+view spans
+ERR invalid 1:12 "unexpected text after the expression"
+view sessions
+ERR invalid 1:12 "unexpected text after the expression"
+view scores
+ERR invalid 1:12 "unexpected text after the expression"

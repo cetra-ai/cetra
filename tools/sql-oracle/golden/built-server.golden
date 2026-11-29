@@ -1,0 +1,394 @@
+== built-1
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"date_trunc('day', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="day")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="date_trunc('day', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="evaluator_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 13, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-2
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="evaluator_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 13, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-3
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"date_trunc('day', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="day")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="date_trunc('day', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="evaluator_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=1 name="evaluator_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 13, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-4
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="evaluator_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=2 name="evaluator_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 13, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-5
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"date_trunc('day', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="day")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="date_trunc('day', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="evaluator_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=1 name="evaluator_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 13, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-6
+OK
+columns [(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="evaluator_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="evaluator_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"evaluator_id", (Column index=1 name="evaluator_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="evaluator_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="evaluator_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="evaluator_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=2 name="evaluator_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 13, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="evaluator_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-7
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"date_trunc('hour', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="hour")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="date_trunc('hour', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="rule_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 14, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-8
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="rule_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 14, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-9
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"date_trunc('hour', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="hour")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="date_trunc('hour', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="rule_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=1 name="rule_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 14, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-10
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="rule_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=2 name="rule_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 14, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-11
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=TimestampNs { utc: true }), (Column index=2 name="__cetra_agg_0" data_type=I64), (Column index=3 name="__cetra_agg_1" data_type=I64), (Column index=4 name="__cetra_agg_2" data_type=F64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="bucket" type=TimestampNs { utc: true } nullable=true), (Field name="n" type=I64 nullable=false), (Field name="num_n" type=I64 nullable=false), (Field name="num_sum" type=F64 nullable=true)])
+  (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"date_trunc('hour', created_at)", (Call func=DateTrunc args=[(Literal 0=(Utf8 0="hour")), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] data_type=TimestampNs { utc: true })>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0"), (AggExpr func=(Count 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_1"), (AggExpr func=(Sum 0=(Column index=0 name="value_num" data_type=F64)) filter=none output_name="__agg_2")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="date_trunc('hour', created_at)" type=TimestampNs { utc: true } nullable=true), (Field name="__agg_0" type=I64 nullable=false), (Field name="__agg_1" type=I64 nullable=false), (Field name="__agg_2" type=F64 nullable=true)])
+    (Project exprs=[(Column index=0 name="value_num" data_type=F64), (Column index=1 name="rule_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=1 name="rule_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([9, 14, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="value_num" type=F64 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-12
+OK
+columns [(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="rule_id" data_type=Utf8), (Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="n" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+    (Filter predicate=(Binary left=(Column index=3 name="__cetra_win_0" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool))
+      (Window partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] specs=[(WindowSpec partition_by=[(Column index=0 name="rule_id" data_type=Utf8)] order_by=[(SortKey expr=(Column index=2 name="n" data_type=I64) descending=true nulls_first=true), (SortKey expr=(Column index=1 name="value_str" data_type=Utf8) descending=false nulls_first=false)] frame=none func=(RowNumber) output_name="__cetra_win_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false), (Field name="__cetra_win_0" type=I64 nullable=false)])
+        (Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=I64)] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="n" type=I64 nullable=false)])
+          (Aggregate group_by=[<"rule_id", (Column index=1 name="rule_id" data_type=Utf8)>, <"value_str", (Column index=0 name="value_str" data_type=Utf8)>] aggs=[(AggExpr func=(CountStar) filter=none output_name="__agg_0")] schema=[(Field name="rule_id" type=Utf8 nullable=true), (Field name="value_str" type=Utf8 nullable=true), (Field name="__agg_0" type=I64 nullable=false)])
+            (Project exprs=[(Column index=1 name="value_str" data_type=Utf8), (Column index=2 name="rule_id" data_type=Utf8)] schema=[(Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true)])
+              (Filter predicate=(Binary left=(Binary left=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=2 name="rule_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(Binary left=(Column index=0 name="data_type" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="categorical")) data_type=Bool) data_type=Bool) op=And right=(Unary op=IsNotNull expr=(Column index=1 name="value_str" data_type=Utf8) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=2 name="rule_id" data_type=Utf8) list=[(Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001")), (Literal 0=(Utf8 0="01900000-0000-7000-8000-000000000001"))] negated=false redacted=false) data_type=Bool))
+                (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([8, 10, 14, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="data_type" type=Utf8 nullable=false), (Field name="value_str" type=Utf8 nullable=true), (Field name="rule_id" type=Utf8 nullable=true), (Field name="deleted" type=Bool nullable=false)])
+== built-13
+OK
+columns [(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)])
+  (Aggregate group_by=[<"name", (Column index=0 name="name" data_type=Utf8)>, <"experiment_id", (Column index=1 name="experiment_id" data_type=Utf8)>] aggs=[(AggExpr func=(Max 0=(Column index=2 name="created_at" data_type=TimestampNs { utc: true })) filter=none output_name="__agg_0")] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="__agg_0" type=TimestampNs { utc: true } nullable=true)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8), (Column index=1 name="experiment_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="experiment_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([7, 15, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-14
+OK
+columns [(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)])
+  (Aggregate group_by=[<"name", (Column index=0 name="name" data_type=Utf8)>, <"experiment_id", (Column index=1 name="experiment_id" data_type=Utf8)>] aggs=[(AggExpr func=(Max 0=(Column index=2 name="created_at" data_type=TimestampNs { utc: true })) filter=none output_name="__agg_0")] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="__agg_0" type=TimestampNs { utc: true } nullable=true)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8), (Column index=1 name="experiment_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="experiment_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=0 name="name" data_type=Utf8) list=[(Literal 0=(Utf8 0="llm"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([7, 15, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-15
+OK
+columns [(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)]
+(Project exprs=[(Column index=0 name="__cetra_gb_0" data_type=Utf8), (Column index=1 name="__cetra_gb_1" data_type=Utf8), (Column index=2 name="__cetra_agg_0" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="last_at" type=TimestampNs { utc: true } nullable=true)])
+  (Aggregate group_by=[<"name", (Column index=0 name="name" data_type=Utf8)>, <"experiment_id", (Column index=1 name="experiment_id" data_type=Utf8)>] aggs=[(AggExpr func=(Max 0=(Column index=2 name="created_at" data_type=TimestampNs { utc: true })) filter=none output_name="__agg_0")] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="__agg_0" type=TimestampNs { utc: true } nullable=true)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8), (Column index=1 name="experiment_id" data_type=Utf8), (Column index=2 name="created_at" data_type=TimestampNs { utc: true })] schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false)])
+      (Filter predicate=(Binary left=(Binary left=(Unary op=IsNotNull expr=(Column index=1 name="experiment_id" data_type=Utf8) data_type=Bool) op=And right=(Binary left=(Column index=3 name="deleted" data_type=Bool) op=Eq right=(Literal 0=(Bool 0=false)) data_type=Bool) data_type=Bool) op=And right=(InList expr=(Column index=0 name="name" data_type=Utf8) list=[(Literal 0=(Utf8 0="llm")), (Literal 0=(Utf8 0="llm")), (Literal 0=(Utf8 0="llm"))] negated=false redacted=false) data_type=Bool))
+        (Scan table="scores" kind=Scores full_schema=#9755e8f66e5c1ace/24 projection=some([7, 15, 20, 22]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false), (Field name="experiment_id" type=Utf8 nullable=true), (Field name="created_at" type=TimestampNs { utc: true } nullable=false), (Field name="deleted" type=Bool nullable=false)])
+== built-16
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-17
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="it's")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="it's")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="it's")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="it's")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-18
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="100%")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="100%")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="100%")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="100%")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-19
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a_b")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a_b")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a_b")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a_b")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-20
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="back\\slash")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="back\\slash")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="back\\slash")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="back\\slash")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-21
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="é")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="é")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="é")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="é")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-22
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-23
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="line\nbreak")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="line\nbreak")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="line\nbreak")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="line\nbreak")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-24
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="'; DROP")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="'; DROP")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="'; DROP")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="'; DROP")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []
+== built-25
+view traces
+OK
+expr (Binary left=(Column index=9 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="''")) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Column index=12 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="''")) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+OK
+expr (Binary left=(Column index=0 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="''")) data_type=Bool)
+schema #5cceb9f48d15eaf5/11
+references_environment false
+scores []
+view scores
+OK
+expr (Binary left=(Column index=4 name="session_id" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="''")) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []

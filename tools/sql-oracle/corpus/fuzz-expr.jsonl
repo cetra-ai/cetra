@@ -1,0 +1,10 @@
+{"id":"fuzz-expr-1","kind":"filter","text":"status = 'ok' AND duration_ns BETWEEN 10 AND 200 AND (environment IS DISTINCT FROM 'staging') AND metadata['channel'] = 'email'"}
+{"id":"fuzz-expr-2","kind":"filter","text":"name ILIKE '%chat%' AND tags @> ['beta'] AND array_length(tags) >= 1 AND CAST(duration_ns AS DOUBLE) > 0 AND metadata['k1']::VARCHAR = 'v1'"}
+{"id":"fuzz-expr-3","kind":"filter","text":"score('quality') >= 0.5 AND score_label('tone') = 'good' AND has_score('quality') AND start_time >= now() - INTERVAL '7 days' AND date_trunc('hour', start_time) >= '2026-01-01T00:00:00Z'"}
+{"id":"fuzz-expr-4","kind":"filter","text":"CASE WHEN duration_ns != 0 THEN 100 / duration_ns ELSE 0 END + CAST(TRY_CAST(name AS BIGINT) IS NULL AS BIGINT)"}
+{"id":"fuzz-expr-5","kind":"filter","text":"concat_ws(':', lower(name), substr(status, 1, 2), encode(trace_id, 'hex')) || ':' || coalesce(json_extract_text(name, '$.k'), map_keys(metadata)[1], '')"}
+{"id":"fuzz-expr-6","kind":"filter","text":"date_bin(INTERVAL '5 minutes', start_time) + INTERVAL '1 hour 30 minutes' >= TIMESTAMP '2026-01-01T00:00:00Z' AND extract('year', date_col) >= 2025 AND abs(latency_ms) >= 0.0"}
+{"id":"fuzz-expr-7","kind":"filter","text":"2 years 3 days 4 hours 5 minutes 6.5 seconds"}
+{"id":"fuzz-expr-8","kind":"filter","text":"2026-01-15T12:34:56.789Z"}
+{"id":"fuzz-expr-9","kind":"filter","text":"2026-01-15"}
+{"id":"fuzz-expr-10","kind":"filter","text":"tags @> [lower('BETA')] AND cost_total * 2 > 0.5 AND (isnan(latency_ms) OR isfinite(latency_ms)) AND greatest(duration_ns, 0) != coalesce(nullif(duration_ns, -1), 0)"}

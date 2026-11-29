@@ -1,0 +1,10 @@
+{"id":"fuzz-sql-1","kind":"sql","text":"SELECT date_trunc('day', start_time) AS day, model, sum(cost_total) AS cost FROM spans WHERE span_kind = 'llm' AND model IS NOT NULL GROUP BY day, model ORDER BY day, cost DESC","params":{}}
+{"id":"fuzz-sql-2","kind":"sql","text":"SELECT model, approx_percentile_cont(duration_ms, 0.5) AS p50, count(*) AS calls FROM spans GROUP BY model ORDER BY calls DESC","params":{}}
+{"id":"fuzz-sql-3","kind":"sql","text":"SELECT t.release, s.name, avg(s.value_num) AS avg_score FROM scores s JOIN traces t ON s.trace_id = t.trace_id WHERE s.source = 'llm_judge' GROUP BY t.release, s.name ORDER BY t.release, s.name","params":{}}
+{"id":"fuzz-sql-4","kind":"sql","text":"SELECT session_id, trace_count, cost_total, tags FROM sessions WHERE trace_count >= {min:Int} ORDER BY cost_total DESC NULLS LAST LIMIT 10","params":{"min":1}}
+{"id":"fuzz-sql-5","kind":"sql","text":"WITH cte AS (SELECT trace_id, span_id, duration_ns, row_number() OVER (PARTITION BY trace_id ORDER BY start_time ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS rn FROM spans) SELECT trace_id, span_id FROM cte WHERE rn = 1","params":{}}
+{"id":"fuzz-sql-6","kind":"sql","text":"SELECT id, label FROM dataset_items WHERE id IN (SELECT 1) AND id NOT IN (SELECT 99) AND EXISTS (SELECT 1 FROM spans)","params":{}}
+{"id":"fuzz-sql-7","kind":"sql","text":"SELECT name, count(*) FILTER (WHERE status = 'error') AS errs, percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms DESC) AS p50 FROM spans GROUP BY name","params":{}}
+{"id":"fuzz-sql-8","kind":"sql","text":"SELECT unnest(tags) AS tag FROM traces UNION SELECT label FROM dataset_items EXCEPT VALUES ('x')","params":{}}
+{"id":"fuzz-sql-9","kind":"sql","text":"EXPLAIN SELECT trace_id, name FROM traces WHERE trace_id = '00010001000100010001000100010001' AND metadata['k1'] = 'v1'","params":{}}
+{"id":"fuzz-sql-10","kind":"sql","text":"SELECT coalesce(nullif(name, ''), 'anon') AS n, CAST(duration_ns AS DOUBLE) / 1000.0 AS us FROM spans WHERE start_time >= {since:Timestamp} AND name ILIKE '%chat%'","params":{"since":"2026-01-01T00:00:00Z"}}

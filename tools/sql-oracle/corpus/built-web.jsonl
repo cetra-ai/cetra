@@ -1,0 +1,1011 @@
+{"id":"web-1","kind":"filter","text":"span_kind = 'llm'"}
+{"id":"web-2","kind":"filter","text":"span_kind = 'llm' AND model IS NOT NULL"}
+{"id":"web-3","kind":"filter","text":"user_id IS NOT NULL"}
+{"id":"web-4","kind":"filter","text":"cost_total IS NOT NULL"}
+{"id":"web-5","kind":"filter","text":"span_kind = 'llm' AND ttft_ns IS NOT NULL"}
+{"id":"web-6","kind":"filter","text":"span_kind = 'llm' AND model IS NOT NULL AND ttft_ns IS NOT NULL"}
+{"id":"web-7","kind":"filter","text":"status = 'error'"}
+{"id":"web-8","kind":"filter","text":"value_num IS NOT NULL"}
+{"id":"web-9","kind":"filter","text":"metadata['coding_agent'] IS NOT NULL"}
+{"id":"web-10","kind":"filter","text":"span_kind = 'llm' AND model IS NOT NULL AND metadata['coding_agent'] IS NOT NULL"}
+{"id":"web-11","kind":"filter","text":"metadata['coding_agent'] IS NOT NULL AND user_id IS NOT NULL"}
+{"id":"web-12","kind":"filter","text":"metadata['coding_agent'] IS NOT NULL AND metadata['repository'] IS NOT NULL"}
+{"id":"web-13","kind":"filter","text":"metadata['coding_agent'] IS NOT NULL AND metadata['branch'] IS NOT NULL"}
+{"id":"web-14","kind":"filter","text":"metadata['coding_agent'] IS NOT NULL AND session_id IS NOT NULL"}
+{"id":"web-15","kind":"filter","text":"span_kind = 'tool' AND metadata['coding_agent'] IS NOT NULL"}
+{"id":"web-16","kind":"filter","text":"status <> 'error'"}
+{"id":"web-17","kind":"filter","text":"span_kind IN ('llm', 'embedding')"}
+{"id":"web-18","kind":"filter","text":"environment = 'cetra-eval'"}
+{"id":"web-19","kind":"filter","text":"status = 'a'"}
+{"id":"web-20","kind":"filter","text":"status IN ('a', 'b')"}
+{"id":"web-21","kind":"filter","text":"status IS NULL"}
+{"id":"web-22","kind":"filter","text":"status != 'a'"}
+{"id":"web-23","kind":"filter","text":"status NOT IN ('a', 'b')"}
+{"id":"web-24","kind":"filter","text":"status IS NOT NULL"}
+{"id":"web-25","kind":"filter","text":"status ILIKE '%a%'"}
+{"id":"web-26","kind":"filter","text":"status ILIKE 'a%'"}
+{"id":"web-27","kind":"filter","text":"status NOT ILIKE '%a%'"}
+{"id":"web-28","kind":"filter","text":"status = 'it''s'"}
+{"id":"web-29","kind":"filter","text":"status IN ('it''s', 'b')"}
+{"id":"web-30","kind":"filter","text":"status != 'it''s'"}
+{"id":"web-31","kind":"filter","text":"status NOT IN ('it''s', 'b')"}
+{"id":"web-32","kind":"filter","text":"status ILIKE '%it''s%'"}
+{"id":"web-33","kind":"filter","text":"status ILIKE 'it''s%'"}
+{"id":"web-34","kind":"filter","text":"status NOT ILIKE '%it''s%'"}
+{"id":"web-35","kind":"filter","text":"status = '100%'"}
+{"id":"web-36","kind":"filter","text":"status IN ('100%', 'b')"}
+{"id":"web-37","kind":"filter","text":"status != '100%'"}
+{"id":"web-38","kind":"filter","text":"status NOT IN ('100%', 'b')"}
+{"id":"web-39","kind":"filter","text":"status ILIKE '%100\\%%'"}
+{"id":"web-40","kind":"filter","text":"status ILIKE '100\\%%'"}
+{"id":"web-41","kind":"filter","text":"status NOT ILIKE '%100\\%%'"}
+{"id":"web-42","kind":"filter","text":"status = 'a_b'"}
+{"id":"web-43","kind":"filter","text":"status IN ('a_b', 'b')"}
+{"id":"web-44","kind":"filter","text":"status != 'a_b'"}
+{"id":"web-45","kind":"filter","text":"status NOT IN ('a_b', 'b')"}
+{"id":"web-46","kind":"filter","text":"status ILIKE '%a\\_b%'"}
+{"id":"web-47","kind":"filter","text":"status ILIKE 'a\\_b%'"}
+{"id":"web-48","kind":"filter","text":"status NOT ILIKE '%a\\_b%'"}
+{"id":"web-49","kind":"filter","text":"status = 'back\\slash'"}
+{"id":"web-50","kind":"filter","text":"status IN ('back\\slash', 'b')"}
+{"id":"web-51","kind":"filter","text":"status != 'back\\slash'"}
+{"id":"web-52","kind":"filter","text":"status NOT IN ('back\\slash', 'b')"}
+{"id":"web-53","kind":"filter","text":"status ILIKE '%back\\\\slash%'"}
+{"id":"web-54","kind":"filter","text":"status ILIKE 'back\\\\slash%'"}
+{"id":"web-55","kind":"filter","text":"status NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-56","kind":"filter","text":"status = 'é'"}
+{"id":"web-57","kind":"filter","text":"status IN ('é', 'b')"}
+{"id":"web-58","kind":"filter","text":"status != 'é'"}
+{"id":"web-59","kind":"filter","text":"status NOT IN ('é', 'b')"}
+{"id":"web-60","kind":"filter","text":"status ILIKE '%é%'"}
+{"id":"web-61","kind":"filter","text":"status ILIKE 'é%'"}
+{"id":"web-62","kind":"filter","text":"status NOT ILIKE '%é%'"}
+{"id":"web-63","kind":"filter","text":"status = ''"}
+{"id":"web-64","kind":"filter","text":"status IN ('', 'b')"}
+{"id":"web-65","kind":"filter","text":"status != ''"}
+{"id":"web-66","kind":"filter","text":"status NOT IN ('', 'b')"}
+{"id":"web-67","kind":"filter","text":"status = 'line\nbreak'"}
+{"id":"web-68","kind":"filter","text":"status IN ('line\nbreak', 'b')"}
+{"id":"web-69","kind":"filter","text":"status != 'line\nbreak'"}
+{"id":"web-70","kind":"filter","text":"status NOT IN ('line\nbreak', 'b')"}
+{"id":"web-71","kind":"filter","text":"status ILIKE '%line\nbreak%'"}
+{"id":"web-72","kind":"filter","text":"status ILIKE 'line\nbreak%'"}
+{"id":"web-73","kind":"filter","text":"status NOT ILIKE '%line\nbreak%'"}
+{"id":"web-74","kind":"filter","text":"status = '''; DROP'"}
+{"id":"web-75","kind":"filter","text":"status IN ('''; DROP', 'b')"}
+{"id":"web-76","kind":"filter","text":"status != '''; DROP'"}
+{"id":"web-77","kind":"filter","text":"status NOT IN ('''; DROP', 'b')"}
+{"id":"web-78","kind":"filter","text":"status ILIKE '%''; DROP%'"}
+{"id":"web-79","kind":"filter","text":"status ILIKE '''; DROP%'"}
+{"id":"web-80","kind":"filter","text":"status NOT ILIKE '%''; DROP%'"}
+{"id":"web-81","kind":"filter","text":"status = ''''''"}
+{"id":"web-82","kind":"filter","text":"status IN ('''''', 'b')"}
+{"id":"web-83","kind":"filter","text":"status != ''''''"}
+{"id":"web-84","kind":"filter","text":"status NOT IN ('''''', 'b')"}
+{"id":"web-85","kind":"filter","text":"status ILIKE '%''''%'"}
+{"id":"web-86","kind":"filter","text":"status ILIKE '''''%'"}
+{"id":"web-87","kind":"filter","text":"status NOT ILIKE '%''''%'"}
+{"id":"web-88","kind":"filter","text":"name = 'a'"}
+{"id":"web-89","kind":"filter","text":"status = 'ok' AND name IN ('a', 'b')"}
+{"id":"web-90","kind":"filter","text":"name IS NULL"}
+{"id":"web-91","kind":"filter","text":"name != 'a'"}
+{"id":"web-92","kind":"filter","text":"status = 'ok' AND name NOT IN ('a', 'b')"}
+{"id":"web-93","kind":"filter","text":"name IS NOT NULL"}
+{"id":"web-94","kind":"filter","text":"name ILIKE '%a%'"}
+{"id":"web-95","kind":"filter","text":"name ILIKE 'a%'"}
+{"id":"web-96","kind":"filter","text":"name NOT ILIKE '%a%'"}
+{"id":"web-97","kind":"filter","text":"name = 'it''s'"}
+{"id":"web-98","kind":"filter","text":"status = 'ok' AND name IN ('it''s', 'b')"}
+{"id":"web-99","kind":"filter","text":"name != 'it''s'"}
+{"id":"web-100","kind":"filter","text":"status = 'ok' AND name NOT IN ('it''s', 'b')"}
+{"id":"web-101","kind":"filter","text":"name ILIKE '%it''s%'"}
+{"id":"web-102","kind":"filter","text":"name ILIKE 'it''s%'"}
+{"id":"web-103","kind":"filter","text":"name NOT ILIKE '%it''s%'"}
+{"id":"web-104","kind":"filter","text":"name = '100%'"}
+{"id":"web-105","kind":"filter","text":"status = 'ok' AND name IN ('100%', 'b')"}
+{"id":"web-106","kind":"filter","text":"name != '100%'"}
+{"id":"web-107","kind":"filter","text":"status = 'ok' AND name NOT IN ('100%', 'b')"}
+{"id":"web-108","kind":"filter","text":"name ILIKE '%100\\%%'"}
+{"id":"web-109","kind":"filter","text":"name ILIKE '100\\%%'"}
+{"id":"web-110","kind":"filter","text":"name NOT ILIKE '%100\\%%'"}
+{"id":"web-111","kind":"filter","text":"name = 'a_b'"}
+{"id":"web-112","kind":"filter","text":"status = 'ok' AND name IN ('a_b', 'b')"}
+{"id":"web-113","kind":"filter","text":"name != 'a_b'"}
+{"id":"web-114","kind":"filter","text":"status = 'ok' AND name NOT IN ('a_b', 'b')"}
+{"id":"web-115","kind":"filter","text":"name ILIKE '%a\\_b%'"}
+{"id":"web-116","kind":"filter","text":"name ILIKE 'a\\_b%'"}
+{"id":"web-117","kind":"filter","text":"name NOT ILIKE '%a\\_b%'"}
+{"id":"web-118","kind":"filter","text":"name = 'back\\slash'"}
+{"id":"web-119","kind":"filter","text":"status = 'ok' AND name IN ('back\\slash', 'b')"}
+{"id":"web-120","kind":"filter","text":"name != 'back\\slash'"}
+{"id":"web-121","kind":"filter","text":"status = 'ok' AND name NOT IN ('back\\slash', 'b')"}
+{"id":"web-122","kind":"filter","text":"name ILIKE '%back\\\\slash%'"}
+{"id":"web-123","kind":"filter","text":"name ILIKE 'back\\\\slash%'"}
+{"id":"web-124","kind":"filter","text":"name NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-125","kind":"filter","text":"name = 'é'"}
+{"id":"web-126","kind":"filter","text":"status = 'ok' AND name IN ('é', 'b')"}
+{"id":"web-127","kind":"filter","text":"name != 'é'"}
+{"id":"web-128","kind":"filter","text":"status = 'ok' AND name NOT IN ('é', 'b')"}
+{"id":"web-129","kind":"filter","text":"name ILIKE '%é%'"}
+{"id":"web-130","kind":"filter","text":"name ILIKE 'é%'"}
+{"id":"web-131","kind":"filter","text":"name NOT ILIKE '%é%'"}
+{"id":"web-132","kind":"filter","text":"name = ''"}
+{"id":"web-133","kind":"filter","text":"status = 'ok' AND name IN ('', 'b')"}
+{"id":"web-134","kind":"filter","text":"name != ''"}
+{"id":"web-135","kind":"filter","text":"status = 'ok' AND name NOT IN ('', 'b')"}
+{"id":"web-136","kind":"filter","text":"name = 'line\nbreak'"}
+{"id":"web-137","kind":"filter","text":"status = 'ok' AND name IN ('line\nbreak', 'b')"}
+{"id":"web-138","kind":"filter","text":"name != 'line\nbreak'"}
+{"id":"web-139","kind":"filter","text":"status = 'ok' AND name NOT IN ('line\nbreak', 'b')"}
+{"id":"web-140","kind":"filter","text":"name ILIKE '%line\nbreak%'"}
+{"id":"web-141","kind":"filter","text":"name ILIKE 'line\nbreak%'"}
+{"id":"web-142","kind":"filter","text":"name NOT ILIKE '%line\nbreak%'"}
+{"id":"web-143","kind":"filter","text":"name = '''; DROP'"}
+{"id":"web-144","kind":"filter","text":"status = 'ok' AND name IN ('''; DROP', 'b')"}
+{"id":"web-145","kind":"filter","text":"name != '''; DROP'"}
+{"id":"web-146","kind":"filter","text":"status = 'ok' AND name NOT IN ('''; DROP', 'b')"}
+{"id":"web-147","kind":"filter","text":"name ILIKE '%''; DROP%'"}
+{"id":"web-148","kind":"filter","text":"name ILIKE '''; DROP%'"}
+{"id":"web-149","kind":"filter","text":"name NOT ILIKE '%''; DROP%'"}
+{"id":"web-150","kind":"filter","text":"name = ''''''"}
+{"id":"web-151","kind":"filter","text":"status = 'ok' AND name IN ('''''', 'b')"}
+{"id":"web-152","kind":"filter","text":"name != ''''''"}
+{"id":"web-153","kind":"filter","text":"status = 'ok' AND name NOT IN ('''''', 'b')"}
+{"id":"web-154","kind":"filter","text":"name ILIKE '%''''%'"}
+{"id":"web-155","kind":"filter","text":"name ILIKE '''''%'"}
+{"id":"web-156","kind":"filter","text":"name NOT ILIKE '%''''%'"}
+{"id":"web-157","kind":"filter","text":"environment = 'a'"}
+{"id":"web-158","kind":"filter","text":"status = 'ok' AND environment IN ('a', 'b')"}
+{"id":"web-159","kind":"filter","text":"environment IS NULL"}
+{"id":"web-160","kind":"filter","text":"environment != 'a'"}
+{"id":"web-161","kind":"filter","text":"status = 'ok' AND environment NOT IN ('a', 'b')"}
+{"id":"web-162","kind":"filter","text":"environment IS NOT NULL"}
+{"id":"web-163","kind":"filter","text":"environment ILIKE '%a%'"}
+{"id":"web-164","kind":"filter","text":"environment ILIKE 'a%'"}
+{"id":"web-165","kind":"filter","text":"environment NOT ILIKE '%a%'"}
+{"id":"web-166","kind":"filter","text":"environment = 'it''s'"}
+{"id":"web-167","kind":"filter","text":"status = 'ok' AND environment IN ('it''s', 'b')"}
+{"id":"web-168","kind":"filter","text":"environment != 'it''s'"}
+{"id":"web-169","kind":"filter","text":"status = 'ok' AND environment NOT IN ('it''s', 'b')"}
+{"id":"web-170","kind":"filter","text":"environment ILIKE '%it''s%'"}
+{"id":"web-171","kind":"filter","text":"environment ILIKE 'it''s%'"}
+{"id":"web-172","kind":"filter","text":"environment NOT ILIKE '%it''s%'"}
+{"id":"web-173","kind":"filter","text":"environment = '100%'"}
+{"id":"web-174","kind":"filter","text":"status = 'ok' AND environment IN ('100%', 'b')"}
+{"id":"web-175","kind":"filter","text":"environment != '100%'"}
+{"id":"web-176","kind":"filter","text":"status = 'ok' AND environment NOT IN ('100%', 'b')"}
+{"id":"web-177","kind":"filter","text":"environment ILIKE '%100\\%%'"}
+{"id":"web-178","kind":"filter","text":"environment ILIKE '100\\%%'"}
+{"id":"web-179","kind":"filter","text":"environment NOT ILIKE '%100\\%%'"}
+{"id":"web-180","kind":"filter","text":"environment = 'a_b'"}
+{"id":"web-181","kind":"filter","text":"status = 'ok' AND environment IN ('a_b', 'b')"}
+{"id":"web-182","kind":"filter","text":"environment != 'a_b'"}
+{"id":"web-183","kind":"filter","text":"status = 'ok' AND environment NOT IN ('a_b', 'b')"}
+{"id":"web-184","kind":"filter","text":"environment ILIKE '%a\\_b%'"}
+{"id":"web-185","kind":"filter","text":"environment ILIKE 'a\\_b%'"}
+{"id":"web-186","kind":"filter","text":"environment NOT ILIKE '%a\\_b%'"}
+{"id":"web-187","kind":"filter","text":"environment = 'back\\slash'"}
+{"id":"web-188","kind":"filter","text":"status = 'ok' AND environment IN ('back\\slash', 'b')"}
+{"id":"web-189","kind":"filter","text":"environment != 'back\\slash'"}
+{"id":"web-190","kind":"filter","text":"status = 'ok' AND environment NOT IN ('back\\slash', 'b')"}
+{"id":"web-191","kind":"filter","text":"environment ILIKE '%back\\\\slash%'"}
+{"id":"web-192","kind":"filter","text":"environment ILIKE 'back\\\\slash%'"}
+{"id":"web-193","kind":"filter","text":"environment NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-194","kind":"filter","text":"environment = 'é'"}
+{"id":"web-195","kind":"filter","text":"status = 'ok' AND environment IN ('é', 'b')"}
+{"id":"web-196","kind":"filter","text":"environment != 'é'"}
+{"id":"web-197","kind":"filter","text":"status = 'ok' AND environment NOT IN ('é', 'b')"}
+{"id":"web-198","kind":"filter","text":"environment ILIKE '%é%'"}
+{"id":"web-199","kind":"filter","text":"environment ILIKE 'é%'"}
+{"id":"web-200","kind":"filter","text":"environment NOT ILIKE '%é%'"}
+{"id":"web-201","kind":"filter","text":"environment = ''"}
+{"id":"web-202","kind":"filter","text":"status = 'ok' AND environment IN ('', 'b')"}
+{"id":"web-203","kind":"filter","text":"environment != ''"}
+{"id":"web-204","kind":"filter","text":"status = 'ok' AND environment NOT IN ('', 'b')"}
+{"id":"web-205","kind":"filter","text":"environment = 'line\nbreak'"}
+{"id":"web-206","kind":"filter","text":"status = 'ok' AND environment IN ('line\nbreak', 'b')"}
+{"id":"web-207","kind":"filter","text":"environment != 'line\nbreak'"}
+{"id":"web-208","kind":"filter","text":"status = 'ok' AND environment NOT IN ('line\nbreak', 'b')"}
+{"id":"web-209","kind":"filter","text":"environment ILIKE '%line\nbreak%'"}
+{"id":"web-210","kind":"filter","text":"environment ILIKE 'line\nbreak%'"}
+{"id":"web-211","kind":"filter","text":"environment NOT ILIKE '%line\nbreak%'"}
+{"id":"web-212","kind":"filter","text":"environment = '''; DROP'"}
+{"id":"web-213","kind":"filter","text":"status = 'ok' AND environment IN ('''; DROP', 'b')"}
+{"id":"web-214","kind":"filter","text":"environment != '''; DROP'"}
+{"id":"web-215","kind":"filter","text":"status = 'ok' AND environment NOT IN ('''; DROP', 'b')"}
+{"id":"web-216","kind":"filter","text":"environment ILIKE '%''; DROP%'"}
+{"id":"web-217","kind":"filter","text":"environment ILIKE '''; DROP%'"}
+{"id":"web-218","kind":"filter","text":"environment NOT ILIKE '%''; DROP%'"}
+{"id":"web-219","kind":"filter","text":"environment = ''''''"}
+{"id":"web-220","kind":"filter","text":"status = 'ok' AND environment IN ('''''', 'b')"}
+{"id":"web-221","kind":"filter","text":"environment != ''''''"}
+{"id":"web-222","kind":"filter","text":"status = 'ok' AND environment NOT IN ('''''', 'b')"}
+{"id":"web-223","kind":"filter","text":"environment ILIKE '%''''%'"}
+{"id":"web-224","kind":"filter","text":"environment ILIKE '''''%'"}
+{"id":"web-225","kind":"filter","text":"environment NOT ILIKE '%''''%'"}
+{"id":"web-226","kind":"filter","text":"models @> ['a']"}
+{"id":"web-227","kind":"filter","text":"status = 'ok' AND models @> ['a', 'b']"}
+{"id":"web-228","kind":"filter","text":"models @> ['it''s']"}
+{"id":"web-229","kind":"filter","text":"status = 'ok' AND models @> ['it''s', 'b']"}
+{"id":"web-230","kind":"filter","text":"models @> ['100%']"}
+{"id":"web-231","kind":"filter","text":"status = 'ok' AND models @> ['100%', 'b']"}
+{"id":"web-232","kind":"filter","text":"models @> ['a_b']"}
+{"id":"web-233","kind":"filter","text":"status = 'ok' AND models @> ['a_b', 'b']"}
+{"id":"web-234","kind":"filter","text":"models @> ['back\\slash']"}
+{"id":"web-235","kind":"filter","text":"status = 'ok' AND models @> ['back\\slash', 'b']"}
+{"id":"web-236","kind":"filter","text":"models @> ['é']"}
+{"id":"web-237","kind":"filter","text":"status = 'ok' AND models @> ['é', 'b']"}
+{"id":"web-238","kind":"filter","text":"models @> ['']"}
+{"id":"web-239","kind":"filter","text":"status = 'ok' AND models @> ['', 'b']"}
+{"id":"web-240","kind":"filter","text":"models @> ['line\nbreak']"}
+{"id":"web-241","kind":"filter","text":"status = 'ok' AND models @> ['line\nbreak', 'b']"}
+{"id":"web-242","kind":"filter","text":"models @> ['''; DROP']"}
+{"id":"web-243","kind":"filter","text":"status = 'ok' AND models @> ['''; DROP', 'b']"}
+{"id":"web-244","kind":"filter","text":"models @> ['''''']"}
+{"id":"web-245","kind":"filter","text":"status = 'ok' AND models @> ['''''', 'b']"}
+{"id":"web-246","kind":"filter","text":"prompts @> ['a']"}
+{"id":"web-247","kind":"filter","text":"status = 'ok' AND prompts @> ['a', 'b']"}
+{"id":"web-248","kind":"filter","text":"prompts @> ['it''s']"}
+{"id":"web-249","kind":"filter","text":"status = 'ok' AND prompts @> ['it''s', 'b']"}
+{"id":"web-250","kind":"filter","text":"prompts @> ['100%']"}
+{"id":"web-251","kind":"filter","text":"status = 'ok' AND prompts @> ['100%', 'b']"}
+{"id":"web-252","kind":"filter","text":"prompts @> ['a_b']"}
+{"id":"web-253","kind":"filter","text":"status = 'ok' AND prompts @> ['a_b', 'b']"}
+{"id":"web-254","kind":"filter","text":"prompts @> ['back\\slash']"}
+{"id":"web-255","kind":"filter","text":"status = 'ok' AND prompts @> ['back\\slash', 'b']"}
+{"id":"web-256","kind":"filter","text":"prompts @> ['é']"}
+{"id":"web-257","kind":"filter","text":"status = 'ok' AND prompts @> ['é', 'b']"}
+{"id":"web-258","kind":"filter","text":"prompts @> ['']"}
+{"id":"web-259","kind":"filter","text":"status = 'ok' AND prompts @> ['', 'b']"}
+{"id":"web-260","kind":"filter","text":"prompts @> ['line\nbreak']"}
+{"id":"web-261","kind":"filter","text":"status = 'ok' AND prompts @> ['line\nbreak', 'b']"}
+{"id":"web-262","kind":"filter","text":"prompts @> ['''; DROP']"}
+{"id":"web-263","kind":"filter","text":"status = 'ok' AND prompts @> ['''; DROP', 'b']"}
+{"id":"web-264","kind":"filter","text":"prompts @> ['''''']"}
+{"id":"web-265","kind":"filter","text":"status = 'ok' AND prompts @> ['''''', 'b']"}
+{"id":"web-266","kind":"filter","text":"tags @> ['a']"}
+{"id":"web-267","kind":"filter","text":"status = 'ok' AND tags @> ['a', 'b']"}
+{"id":"web-268","kind":"filter","text":"tags @> ['it''s']"}
+{"id":"web-269","kind":"filter","text":"status = 'ok' AND tags @> ['it''s', 'b']"}
+{"id":"web-270","kind":"filter","text":"tags @> ['100%']"}
+{"id":"web-271","kind":"filter","text":"status = 'ok' AND tags @> ['100%', 'b']"}
+{"id":"web-272","kind":"filter","text":"tags @> ['a_b']"}
+{"id":"web-273","kind":"filter","text":"status = 'ok' AND tags @> ['a_b', 'b']"}
+{"id":"web-274","kind":"filter","text":"tags @> ['back\\slash']"}
+{"id":"web-275","kind":"filter","text":"status = 'ok' AND tags @> ['back\\slash', 'b']"}
+{"id":"web-276","kind":"filter","text":"tags @> ['é']"}
+{"id":"web-277","kind":"filter","text":"status = 'ok' AND tags @> ['é', 'b']"}
+{"id":"web-278","kind":"filter","text":"tags @> ['']"}
+{"id":"web-279","kind":"filter","text":"status = 'ok' AND tags @> ['', 'b']"}
+{"id":"web-280","kind":"filter","text":"tags @> ['line\nbreak']"}
+{"id":"web-281","kind":"filter","text":"status = 'ok' AND tags @> ['line\nbreak', 'b']"}
+{"id":"web-282","kind":"filter","text":"tags @> ['''; DROP']"}
+{"id":"web-283","kind":"filter","text":"status = 'ok' AND tags @> ['''; DROP', 'b']"}
+{"id":"web-284","kind":"filter","text":"tags @> ['''''']"}
+{"id":"web-285","kind":"filter","text":"status = 'ok' AND tags @> ['''''', 'b']"}
+{"id":"web-286","kind":"filter","text":"release = 'a'"}
+{"id":"web-287","kind":"filter","text":"status = 'ok' AND release IN ('a', 'b')"}
+{"id":"web-288","kind":"filter","text":"release IS NULL"}
+{"id":"web-289","kind":"filter","text":"release != 'a'"}
+{"id":"web-290","kind":"filter","text":"status = 'ok' AND release NOT IN ('a', 'b')"}
+{"id":"web-291","kind":"filter","text":"release IS NOT NULL"}
+{"id":"web-292","kind":"filter","text":"release ILIKE '%a%'"}
+{"id":"web-293","kind":"filter","text":"release ILIKE 'a%'"}
+{"id":"web-294","kind":"filter","text":"release NOT ILIKE '%a%'"}
+{"id":"web-295","kind":"filter","text":"release = 'it''s'"}
+{"id":"web-296","kind":"filter","text":"status = 'ok' AND release IN ('it''s', 'b')"}
+{"id":"web-297","kind":"filter","text":"release != 'it''s'"}
+{"id":"web-298","kind":"filter","text":"status = 'ok' AND release NOT IN ('it''s', 'b')"}
+{"id":"web-299","kind":"filter","text":"release ILIKE '%it''s%'"}
+{"id":"web-300","kind":"filter","text":"release ILIKE 'it''s%'"}
+{"id":"web-301","kind":"filter","text":"release NOT ILIKE '%it''s%'"}
+{"id":"web-302","kind":"filter","text":"release = '100%'"}
+{"id":"web-303","kind":"filter","text":"status = 'ok' AND release IN ('100%', 'b')"}
+{"id":"web-304","kind":"filter","text":"release != '100%'"}
+{"id":"web-305","kind":"filter","text":"status = 'ok' AND release NOT IN ('100%', 'b')"}
+{"id":"web-306","kind":"filter","text":"release ILIKE '%100\\%%'"}
+{"id":"web-307","kind":"filter","text":"release ILIKE '100\\%%'"}
+{"id":"web-308","kind":"filter","text":"release NOT ILIKE '%100\\%%'"}
+{"id":"web-309","kind":"filter","text":"release = 'a_b'"}
+{"id":"web-310","kind":"filter","text":"status = 'ok' AND release IN ('a_b', 'b')"}
+{"id":"web-311","kind":"filter","text":"release != 'a_b'"}
+{"id":"web-312","kind":"filter","text":"status = 'ok' AND release NOT IN ('a_b', 'b')"}
+{"id":"web-313","kind":"filter","text":"release ILIKE '%a\\_b%'"}
+{"id":"web-314","kind":"filter","text":"release ILIKE 'a\\_b%'"}
+{"id":"web-315","kind":"filter","text":"release NOT ILIKE '%a\\_b%'"}
+{"id":"web-316","kind":"filter","text":"release = 'back\\slash'"}
+{"id":"web-317","kind":"filter","text":"status = 'ok' AND release IN ('back\\slash', 'b')"}
+{"id":"web-318","kind":"filter","text":"release != 'back\\slash'"}
+{"id":"web-319","kind":"filter","text":"status = 'ok' AND release NOT IN ('back\\slash', 'b')"}
+{"id":"web-320","kind":"filter","text":"release ILIKE '%back\\\\slash%'"}
+{"id":"web-321","kind":"filter","text":"release ILIKE 'back\\\\slash%'"}
+{"id":"web-322","kind":"filter","text":"release NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-323","kind":"filter","text":"release = 'é'"}
+{"id":"web-324","kind":"filter","text":"status = 'ok' AND release IN ('é', 'b')"}
+{"id":"web-325","kind":"filter","text":"release != 'é'"}
+{"id":"web-326","kind":"filter","text":"status = 'ok' AND release NOT IN ('é', 'b')"}
+{"id":"web-327","kind":"filter","text":"release ILIKE '%é%'"}
+{"id":"web-328","kind":"filter","text":"release ILIKE 'é%'"}
+{"id":"web-329","kind":"filter","text":"release NOT ILIKE '%é%'"}
+{"id":"web-330","kind":"filter","text":"release = ''"}
+{"id":"web-331","kind":"filter","text":"status = 'ok' AND release IN ('', 'b')"}
+{"id":"web-332","kind":"filter","text":"release != ''"}
+{"id":"web-333","kind":"filter","text":"status = 'ok' AND release NOT IN ('', 'b')"}
+{"id":"web-334","kind":"filter","text":"release = 'line\nbreak'"}
+{"id":"web-335","kind":"filter","text":"status = 'ok' AND release IN ('line\nbreak', 'b')"}
+{"id":"web-336","kind":"filter","text":"release != 'line\nbreak'"}
+{"id":"web-337","kind":"filter","text":"status = 'ok' AND release NOT IN ('line\nbreak', 'b')"}
+{"id":"web-338","kind":"filter","text":"release ILIKE '%line\nbreak%'"}
+{"id":"web-339","kind":"filter","text":"release ILIKE 'line\nbreak%'"}
+{"id":"web-340","kind":"filter","text":"release NOT ILIKE '%line\nbreak%'"}
+{"id":"web-341","kind":"filter","text":"release = '''; DROP'"}
+{"id":"web-342","kind":"filter","text":"status = 'ok' AND release IN ('''; DROP', 'b')"}
+{"id":"web-343","kind":"filter","text":"release != '''; DROP'"}
+{"id":"web-344","kind":"filter","text":"status = 'ok' AND release NOT IN ('''; DROP', 'b')"}
+{"id":"web-345","kind":"filter","text":"release ILIKE '%''; DROP%'"}
+{"id":"web-346","kind":"filter","text":"release ILIKE '''; DROP%'"}
+{"id":"web-347","kind":"filter","text":"release NOT ILIKE '%''; DROP%'"}
+{"id":"web-348","kind":"filter","text":"release = ''''''"}
+{"id":"web-349","kind":"filter","text":"status = 'ok' AND release IN ('''''', 'b')"}
+{"id":"web-350","kind":"filter","text":"release != ''''''"}
+{"id":"web-351","kind":"filter","text":"status = 'ok' AND release NOT IN ('''''', 'b')"}
+{"id":"web-352","kind":"filter","text":"release ILIKE '%''''%'"}
+{"id":"web-353","kind":"filter","text":"release ILIKE '''''%'"}
+{"id":"web-354","kind":"filter","text":"release NOT ILIKE '%''''%'"}
+{"id":"web-355","kind":"filter","text":"user_id = 'a'"}
+{"id":"web-356","kind":"filter","text":"status = 'ok' AND user_id IN ('a', 'b')"}
+{"id":"web-357","kind":"filter","text":"user_id IS NULL"}
+{"id":"web-358","kind":"filter","text":"user_id != 'a'"}
+{"id":"web-359","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('a', 'b')"}
+{"id":"web-360","kind":"filter","text":"user_id ILIKE '%a%'"}
+{"id":"web-361","kind":"filter","text":"user_id ILIKE 'a%'"}
+{"id":"web-362","kind":"filter","text":"user_id NOT ILIKE '%a%'"}
+{"id":"web-363","kind":"filter","text":"user_id = 'it''s'"}
+{"id":"web-364","kind":"filter","text":"status = 'ok' AND user_id IN ('it''s', 'b')"}
+{"id":"web-365","kind":"filter","text":"user_id != 'it''s'"}
+{"id":"web-366","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('it''s', 'b')"}
+{"id":"web-367","kind":"filter","text":"user_id ILIKE '%it''s%'"}
+{"id":"web-368","kind":"filter","text":"user_id ILIKE 'it''s%'"}
+{"id":"web-369","kind":"filter","text":"user_id NOT ILIKE '%it''s%'"}
+{"id":"web-370","kind":"filter","text":"user_id = '100%'"}
+{"id":"web-371","kind":"filter","text":"status = 'ok' AND user_id IN ('100%', 'b')"}
+{"id":"web-372","kind":"filter","text":"user_id != '100%'"}
+{"id":"web-373","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('100%', 'b')"}
+{"id":"web-374","kind":"filter","text":"user_id ILIKE '%100\\%%'"}
+{"id":"web-375","kind":"filter","text":"user_id ILIKE '100\\%%'"}
+{"id":"web-376","kind":"filter","text":"user_id NOT ILIKE '%100\\%%'"}
+{"id":"web-377","kind":"filter","text":"user_id = 'a_b'"}
+{"id":"web-378","kind":"filter","text":"status = 'ok' AND user_id IN ('a_b', 'b')"}
+{"id":"web-379","kind":"filter","text":"user_id != 'a_b'"}
+{"id":"web-380","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('a_b', 'b')"}
+{"id":"web-381","kind":"filter","text":"user_id ILIKE '%a\\_b%'"}
+{"id":"web-382","kind":"filter","text":"user_id ILIKE 'a\\_b%'"}
+{"id":"web-383","kind":"filter","text":"user_id NOT ILIKE '%a\\_b%'"}
+{"id":"web-384","kind":"filter","text":"user_id = 'back\\slash'"}
+{"id":"web-385","kind":"filter","text":"status = 'ok' AND user_id IN ('back\\slash', 'b')"}
+{"id":"web-386","kind":"filter","text":"user_id != 'back\\slash'"}
+{"id":"web-387","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('back\\slash', 'b')"}
+{"id":"web-388","kind":"filter","text":"user_id ILIKE '%back\\\\slash%'"}
+{"id":"web-389","kind":"filter","text":"user_id ILIKE 'back\\\\slash%'"}
+{"id":"web-390","kind":"filter","text":"user_id NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-391","kind":"filter","text":"user_id = 'é'"}
+{"id":"web-392","kind":"filter","text":"status = 'ok' AND user_id IN ('é', 'b')"}
+{"id":"web-393","kind":"filter","text":"user_id != 'é'"}
+{"id":"web-394","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('é', 'b')"}
+{"id":"web-395","kind":"filter","text":"user_id ILIKE '%é%'"}
+{"id":"web-396","kind":"filter","text":"user_id ILIKE 'é%'"}
+{"id":"web-397","kind":"filter","text":"user_id NOT ILIKE '%é%'"}
+{"id":"web-398","kind":"filter","text":"user_id = ''"}
+{"id":"web-399","kind":"filter","text":"status = 'ok' AND user_id IN ('', 'b')"}
+{"id":"web-400","kind":"filter","text":"user_id != ''"}
+{"id":"web-401","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('', 'b')"}
+{"id":"web-402","kind":"filter","text":"user_id = 'line\nbreak'"}
+{"id":"web-403","kind":"filter","text":"status = 'ok' AND user_id IN ('line\nbreak', 'b')"}
+{"id":"web-404","kind":"filter","text":"user_id != 'line\nbreak'"}
+{"id":"web-405","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('line\nbreak', 'b')"}
+{"id":"web-406","kind":"filter","text":"user_id ILIKE '%line\nbreak%'"}
+{"id":"web-407","kind":"filter","text":"user_id ILIKE 'line\nbreak%'"}
+{"id":"web-408","kind":"filter","text":"user_id NOT ILIKE '%line\nbreak%'"}
+{"id":"web-409","kind":"filter","text":"user_id = '''; DROP'"}
+{"id":"web-410","kind":"filter","text":"status = 'ok' AND user_id IN ('''; DROP', 'b')"}
+{"id":"web-411","kind":"filter","text":"user_id != '''; DROP'"}
+{"id":"web-412","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('''; DROP', 'b')"}
+{"id":"web-413","kind":"filter","text":"user_id ILIKE '%''; DROP%'"}
+{"id":"web-414","kind":"filter","text":"user_id ILIKE '''; DROP%'"}
+{"id":"web-415","kind":"filter","text":"user_id NOT ILIKE '%''; DROP%'"}
+{"id":"web-416","kind":"filter","text":"user_id = ''''''"}
+{"id":"web-417","kind":"filter","text":"status = 'ok' AND user_id IN ('''''', 'b')"}
+{"id":"web-418","kind":"filter","text":"user_id != ''''''"}
+{"id":"web-419","kind":"filter","text":"status = 'ok' AND user_id NOT IN ('''''', 'b')"}
+{"id":"web-420","kind":"filter","text":"user_id ILIKE '%''''%'"}
+{"id":"web-421","kind":"filter","text":"user_id ILIKE '''''%'"}
+{"id":"web-422","kind":"filter","text":"user_id NOT ILIKE '%''''%'"}
+{"id":"web-423","kind":"filter","text":"session_id = 'a'"}
+{"id":"web-424","kind":"filter","text":"status = 'ok' AND session_id IN ('a', 'b')"}
+{"id":"web-425","kind":"filter","text":"session_id IS NULL"}
+{"id":"web-426","kind":"filter","text":"session_id != 'a'"}
+{"id":"web-427","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('a', 'b')"}
+{"id":"web-428","kind":"filter","text":"session_id IS NOT NULL"}
+{"id":"web-429","kind":"filter","text":"session_id ILIKE '%a%'"}
+{"id":"web-430","kind":"filter","text":"session_id ILIKE 'a%'"}
+{"id":"web-431","kind":"filter","text":"session_id NOT ILIKE '%a%'"}
+{"id":"web-432","kind":"filter","text":"session_id = 'it''s'"}
+{"id":"web-433","kind":"filter","text":"status = 'ok' AND session_id IN ('it''s', 'b')"}
+{"id":"web-434","kind":"filter","text":"session_id != 'it''s'"}
+{"id":"web-435","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('it''s', 'b')"}
+{"id":"web-436","kind":"filter","text":"session_id ILIKE '%it''s%'"}
+{"id":"web-437","kind":"filter","text":"session_id ILIKE 'it''s%'"}
+{"id":"web-438","kind":"filter","text":"session_id NOT ILIKE '%it''s%'"}
+{"id":"web-439","kind":"filter","text":"session_id = '100%'"}
+{"id":"web-440","kind":"filter","text":"status = 'ok' AND session_id IN ('100%', 'b')"}
+{"id":"web-441","kind":"filter","text":"session_id != '100%'"}
+{"id":"web-442","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('100%', 'b')"}
+{"id":"web-443","kind":"filter","text":"session_id ILIKE '%100\\%%'"}
+{"id":"web-444","kind":"filter","text":"session_id ILIKE '100\\%%'"}
+{"id":"web-445","kind":"filter","text":"session_id NOT ILIKE '%100\\%%'"}
+{"id":"web-446","kind":"filter","text":"session_id = 'a_b'"}
+{"id":"web-447","kind":"filter","text":"status = 'ok' AND session_id IN ('a_b', 'b')"}
+{"id":"web-448","kind":"filter","text":"session_id != 'a_b'"}
+{"id":"web-449","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('a_b', 'b')"}
+{"id":"web-450","kind":"filter","text":"session_id ILIKE '%a\\_b%'"}
+{"id":"web-451","kind":"filter","text":"session_id ILIKE 'a\\_b%'"}
+{"id":"web-452","kind":"filter","text":"session_id NOT ILIKE '%a\\_b%'"}
+{"id":"web-453","kind":"filter","text":"session_id = 'back\\slash'"}
+{"id":"web-454","kind":"filter","text":"status = 'ok' AND session_id IN ('back\\slash', 'b')"}
+{"id":"web-455","kind":"filter","text":"session_id != 'back\\slash'"}
+{"id":"web-456","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('back\\slash', 'b')"}
+{"id":"web-457","kind":"filter","text":"session_id ILIKE '%back\\\\slash%'"}
+{"id":"web-458","kind":"filter","text":"session_id ILIKE 'back\\\\slash%'"}
+{"id":"web-459","kind":"filter","text":"session_id NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-460","kind":"filter","text":"session_id = 'é'"}
+{"id":"web-461","kind":"filter","text":"status = 'ok' AND session_id IN ('é', 'b')"}
+{"id":"web-462","kind":"filter","text":"session_id != 'é'"}
+{"id":"web-463","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('é', 'b')"}
+{"id":"web-464","kind":"filter","text":"session_id ILIKE '%é%'"}
+{"id":"web-465","kind":"filter","text":"session_id ILIKE 'é%'"}
+{"id":"web-466","kind":"filter","text":"session_id NOT ILIKE '%é%'"}
+{"id":"web-467","kind":"filter","text":"session_id = ''"}
+{"id":"web-468","kind":"filter","text":"status = 'ok' AND session_id IN ('', 'b')"}
+{"id":"web-469","kind":"filter","text":"session_id != ''"}
+{"id":"web-470","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('', 'b')"}
+{"id":"web-471","kind":"filter","text":"session_id = 'line\nbreak'"}
+{"id":"web-472","kind":"filter","text":"status = 'ok' AND session_id IN ('line\nbreak', 'b')"}
+{"id":"web-473","kind":"filter","text":"session_id != 'line\nbreak'"}
+{"id":"web-474","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('line\nbreak', 'b')"}
+{"id":"web-475","kind":"filter","text":"session_id ILIKE '%line\nbreak%'"}
+{"id":"web-476","kind":"filter","text":"session_id ILIKE 'line\nbreak%'"}
+{"id":"web-477","kind":"filter","text":"session_id NOT ILIKE '%line\nbreak%'"}
+{"id":"web-478","kind":"filter","text":"session_id = '''; DROP'"}
+{"id":"web-479","kind":"filter","text":"status = 'ok' AND session_id IN ('''; DROP', 'b')"}
+{"id":"web-480","kind":"filter","text":"session_id != '''; DROP'"}
+{"id":"web-481","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('''; DROP', 'b')"}
+{"id":"web-482","kind":"filter","text":"session_id ILIKE '%''; DROP%'"}
+{"id":"web-483","kind":"filter","text":"session_id ILIKE '''; DROP%'"}
+{"id":"web-484","kind":"filter","text":"session_id NOT ILIKE '%''; DROP%'"}
+{"id":"web-485","kind":"filter","text":"session_id = ''''''"}
+{"id":"web-486","kind":"filter","text":"status = 'ok' AND session_id IN ('''''', 'b')"}
+{"id":"web-487","kind":"filter","text":"session_id != ''''''"}
+{"id":"web-488","kind":"filter","text":"status = 'ok' AND session_id NOT IN ('''''', 'b')"}
+{"id":"web-489","kind":"filter","text":"session_id ILIKE '%''''%'"}
+{"id":"web-490","kind":"filter","text":"session_id ILIKE '''''%'"}
+{"id":"web-491","kind":"filter","text":"session_id NOT ILIKE '%''''%'"}
+{"id":"web-492","kind":"filter","text":"trace_id ILIKE '%a%'"}
+{"id":"web-493","kind":"filter","text":"trace_id ILIKE 'a%'"}
+{"id":"web-494","kind":"filter","text":"trace_id NOT ILIKE '%a%'"}
+{"id":"web-495","kind":"filter","text":"trace_id = 'a'"}
+{"id":"web-496","kind":"filter","text":"trace_id ILIKE '%it''s%'"}
+{"id":"web-497","kind":"filter","text":"trace_id ILIKE 'it''s%'"}
+{"id":"web-498","kind":"filter","text":"trace_id NOT ILIKE '%it''s%'"}
+{"id":"web-499","kind":"filter","text":"trace_id = 'it''s'"}
+{"id":"web-500","kind":"filter","text":"trace_id ILIKE '%100\\%%'"}
+{"id":"web-501","kind":"filter","text":"trace_id ILIKE '100\\%%'"}
+{"id":"web-502","kind":"filter","text":"trace_id NOT ILIKE '%100\\%%'"}
+{"id":"web-503","kind":"filter","text":"trace_id = '100%'"}
+{"id":"web-504","kind":"filter","text":"trace_id ILIKE '%a\\_b%'"}
+{"id":"web-505","kind":"filter","text":"trace_id ILIKE 'a\\_b%'"}
+{"id":"web-506","kind":"filter","text":"trace_id NOT ILIKE '%a\\_b%'"}
+{"id":"web-507","kind":"filter","text":"trace_id = 'a_b'"}
+{"id":"web-508","kind":"filter","text":"trace_id ILIKE '%back\\\\slash%'"}
+{"id":"web-509","kind":"filter","text":"trace_id ILIKE 'back\\\\slash%'"}
+{"id":"web-510","kind":"filter","text":"trace_id NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-511","kind":"filter","text":"trace_id = 'back\\slash'"}
+{"id":"web-512","kind":"filter","text":"trace_id ILIKE '%é%'"}
+{"id":"web-513","kind":"filter","text":"trace_id ILIKE 'é%'"}
+{"id":"web-514","kind":"filter","text":"trace_id NOT ILIKE '%é%'"}
+{"id":"web-515","kind":"filter","text":"trace_id = 'é'"}
+{"id":"web-516","kind":"filter","text":"trace_id ILIKE '%line\nbreak%'"}
+{"id":"web-517","kind":"filter","text":"trace_id ILIKE 'line\nbreak%'"}
+{"id":"web-518","kind":"filter","text":"trace_id NOT ILIKE '%line\nbreak%'"}
+{"id":"web-519","kind":"filter","text":"trace_id = 'line\nbreak'"}
+{"id":"web-520","kind":"filter","text":"trace_id ILIKE '%''; DROP%'"}
+{"id":"web-521","kind":"filter","text":"trace_id ILIKE '''; DROP%'"}
+{"id":"web-522","kind":"filter","text":"trace_id NOT ILIKE '%''; DROP%'"}
+{"id":"web-523","kind":"filter","text":"trace_id = '''; DROP'"}
+{"id":"web-524","kind":"filter","text":"trace_id ILIKE '%''''%'"}
+{"id":"web-525","kind":"filter","text":"trace_id ILIKE '''''%'"}
+{"id":"web-526","kind":"filter","text":"trace_id NOT ILIKE '%''''%'"}
+{"id":"web-527","kind":"filter","text":"trace_id = ''''''"}
+{"id":"web-528","kind":"filter","text":"has_root = FALSE"}
+{"id":"web-529","kind":"filter","text":"status = 'ok' AND has_root IN (FALSE, FALSE)"}
+{"id":"web-530","kind":"filter","text":"has_root IS NULL"}
+{"id":"web-531","kind":"filter","text":"has_root != FALSE"}
+{"id":"web-532","kind":"filter","text":"status = 'ok' AND has_root NOT IN (FALSE, FALSE)"}
+{"id":"web-533","kind":"filter","text":"has_root IS NOT NULL"}
+{"id":"web-534","kind":"filter","text":"duration_ms >= 0.5 AND duration_ms < 1234570"}
+{"id":"web-535","kind":"filter","text":"(a = 1 OR b = 2) AND duration_ms >= 10"}
+{"id":"web-536","kind":"filter","text":"cost_total >= 0.5 AND cost_total < 1234570"}
+{"id":"web-537","kind":"filter","text":"(a = 1 OR b = 2) AND cost_total >= 10"}
+{"id":"web-538","kind":"filter","text":"total_tokens >= 0.5 AND total_tokens < 1234570"}
+{"id":"web-539","kind":"filter","text":"(a = 1 OR b = 2) AND total_tokens >= 10"}
+{"id":"web-540","kind":"filter","text":"span_count >= 0.5 AND span_count < 1234570"}
+{"id":"web-541","kind":"filter","text":"(a = 1 OR b = 2) AND span_count >= 10"}
+{"id":"web-542","kind":"filter","text":"error_count >= 0.5 AND error_count < 1234570"}
+{"id":"web-543","kind":"filter","text":"(a = 1 OR b = 2) AND error_count >= 10"}
+{"id":"web-544","kind":"filter","text":"llm_count >= 0.5 AND llm_count < 1234570"}
+{"id":"web-545","kind":"filter","text":"(a = 1 OR b = 2) AND llm_count >= 10"}
+{"id":"web-546","kind":"filter","text":"(name = 'x' OR name = 'y') AND status = 'error'"}
+{"id":"web-547","kind":"filter","text":"duration_ms >= 1230"}
+{"id":"web-548","kind":"filter","text":"(name = 'x' OR name = 'y') AND duration_ms >= 1230"}
+{"id":"web-549","kind":"filter","text":"cost_total >= 1230"}
+{"id":"web-550","kind":"filter","text":"(name = 'x' OR name = 'y') AND cost_total >= 1230"}
+{"id":"web-551","kind":"filter","text":"span_kind = 'a'"}
+{"id":"web-552","kind":"filter","text":"status = 'ok' AND span_kind IN ('a', 'b')"}
+{"id":"web-553","kind":"filter","text":"span_kind IS NULL"}
+{"id":"web-554","kind":"filter","text":"span_kind != 'a'"}
+{"id":"web-555","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('a', 'b')"}
+{"id":"web-556","kind":"filter","text":"span_kind IS NOT NULL"}
+{"id":"web-557","kind":"filter","text":"span_kind ILIKE '%a%'"}
+{"id":"web-558","kind":"filter","text":"span_kind ILIKE 'a%'"}
+{"id":"web-559","kind":"filter","text":"span_kind NOT ILIKE '%a%'"}
+{"id":"web-560","kind":"filter","text":"span_kind = 'it''s'"}
+{"id":"web-561","kind":"filter","text":"status = 'ok' AND span_kind IN ('it''s', 'b')"}
+{"id":"web-562","kind":"filter","text":"span_kind != 'it''s'"}
+{"id":"web-563","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('it''s', 'b')"}
+{"id":"web-564","kind":"filter","text":"span_kind ILIKE '%it''s%'"}
+{"id":"web-565","kind":"filter","text":"span_kind ILIKE 'it''s%'"}
+{"id":"web-566","kind":"filter","text":"span_kind NOT ILIKE '%it''s%'"}
+{"id":"web-567","kind":"filter","text":"span_kind = '100%'"}
+{"id":"web-568","kind":"filter","text":"status = 'ok' AND span_kind IN ('100%', 'b')"}
+{"id":"web-569","kind":"filter","text":"span_kind != '100%'"}
+{"id":"web-570","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('100%', 'b')"}
+{"id":"web-571","kind":"filter","text":"span_kind ILIKE '%100\\%%'"}
+{"id":"web-572","kind":"filter","text":"span_kind ILIKE '100\\%%'"}
+{"id":"web-573","kind":"filter","text":"span_kind NOT ILIKE '%100\\%%'"}
+{"id":"web-574","kind":"filter","text":"span_kind = 'a_b'"}
+{"id":"web-575","kind":"filter","text":"status = 'ok' AND span_kind IN ('a_b', 'b')"}
+{"id":"web-576","kind":"filter","text":"span_kind != 'a_b'"}
+{"id":"web-577","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('a_b', 'b')"}
+{"id":"web-578","kind":"filter","text":"span_kind ILIKE '%a\\_b%'"}
+{"id":"web-579","kind":"filter","text":"span_kind ILIKE 'a\\_b%'"}
+{"id":"web-580","kind":"filter","text":"span_kind NOT ILIKE '%a\\_b%'"}
+{"id":"web-581","kind":"filter","text":"span_kind = 'back\\slash'"}
+{"id":"web-582","kind":"filter","text":"status = 'ok' AND span_kind IN ('back\\slash', 'b')"}
+{"id":"web-583","kind":"filter","text":"span_kind != 'back\\slash'"}
+{"id":"web-584","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('back\\slash', 'b')"}
+{"id":"web-585","kind":"filter","text":"span_kind ILIKE '%back\\\\slash%'"}
+{"id":"web-586","kind":"filter","text":"span_kind ILIKE 'back\\\\slash%'"}
+{"id":"web-587","kind":"filter","text":"span_kind NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-588","kind":"filter","text":"span_kind = 'é'"}
+{"id":"web-589","kind":"filter","text":"status = 'ok' AND span_kind IN ('é', 'b')"}
+{"id":"web-590","kind":"filter","text":"span_kind != 'é'"}
+{"id":"web-591","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('é', 'b')"}
+{"id":"web-592","kind":"filter","text":"span_kind ILIKE '%é%'"}
+{"id":"web-593","kind":"filter","text":"span_kind ILIKE 'é%'"}
+{"id":"web-594","kind":"filter","text":"span_kind NOT ILIKE '%é%'"}
+{"id":"web-595","kind":"filter","text":"span_kind = ''"}
+{"id":"web-596","kind":"filter","text":"status = 'ok' AND span_kind IN ('', 'b')"}
+{"id":"web-597","kind":"filter","text":"span_kind != ''"}
+{"id":"web-598","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('', 'b')"}
+{"id":"web-599","kind":"filter","text":"span_kind = 'line\nbreak'"}
+{"id":"web-600","kind":"filter","text":"status = 'ok' AND span_kind IN ('line\nbreak', 'b')"}
+{"id":"web-601","kind":"filter","text":"span_kind != 'line\nbreak'"}
+{"id":"web-602","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('line\nbreak', 'b')"}
+{"id":"web-603","kind":"filter","text":"span_kind ILIKE '%line\nbreak%'"}
+{"id":"web-604","kind":"filter","text":"span_kind ILIKE 'line\nbreak%'"}
+{"id":"web-605","kind":"filter","text":"span_kind NOT ILIKE '%line\nbreak%'"}
+{"id":"web-606","kind":"filter","text":"span_kind = '''; DROP'"}
+{"id":"web-607","kind":"filter","text":"status = 'ok' AND span_kind IN ('''; DROP', 'b')"}
+{"id":"web-608","kind":"filter","text":"span_kind != '''; DROP'"}
+{"id":"web-609","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('''; DROP', 'b')"}
+{"id":"web-610","kind":"filter","text":"span_kind ILIKE '%''; DROP%'"}
+{"id":"web-611","kind":"filter","text":"span_kind ILIKE '''; DROP%'"}
+{"id":"web-612","kind":"filter","text":"span_kind NOT ILIKE '%''; DROP%'"}
+{"id":"web-613","kind":"filter","text":"span_kind = ''''''"}
+{"id":"web-614","kind":"filter","text":"status = 'ok' AND span_kind IN ('''''', 'b')"}
+{"id":"web-615","kind":"filter","text":"span_kind != ''''''"}
+{"id":"web-616","kind":"filter","text":"status = 'ok' AND span_kind NOT IN ('''''', 'b')"}
+{"id":"web-617","kind":"filter","text":"span_kind ILIKE '%''''%'"}
+{"id":"web-618","kind":"filter","text":"span_kind ILIKE '''''%'"}
+{"id":"web-619","kind":"filter","text":"span_kind NOT ILIKE '%''''%'"}
+{"id":"web-620","kind":"filter","text":"model = 'a'"}
+{"id":"web-621","kind":"filter","text":"status = 'ok' AND model IN ('a', 'b')"}
+{"id":"web-622","kind":"filter","text":"model IS NULL"}
+{"id":"web-623","kind":"filter","text":"model != 'a'"}
+{"id":"web-624","kind":"filter","text":"status = 'ok' AND model NOT IN ('a', 'b')"}
+{"id":"web-625","kind":"filter","text":"model IS NOT NULL"}
+{"id":"web-626","kind":"filter","text":"model ILIKE '%a%'"}
+{"id":"web-627","kind":"filter","text":"model ILIKE 'a%'"}
+{"id":"web-628","kind":"filter","text":"model NOT ILIKE '%a%'"}
+{"id":"web-629","kind":"filter","text":"model = 'it''s'"}
+{"id":"web-630","kind":"filter","text":"status = 'ok' AND model IN ('it''s', 'b')"}
+{"id":"web-631","kind":"filter","text":"model != 'it''s'"}
+{"id":"web-632","kind":"filter","text":"status = 'ok' AND model NOT IN ('it''s', 'b')"}
+{"id":"web-633","kind":"filter","text":"model ILIKE '%it''s%'"}
+{"id":"web-634","kind":"filter","text":"model ILIKE 'it''s%'"}
+{"id":"web-635","kind":"filter","text":"model NOT ILIKE '%it''s%'"}
+{"id":"web-636","kind":"filter","text":"model = '100%'"}
+{"id":"web-637","kind":"filter","text":"status = 'ok' AND model IN ('100%', 'b')"}
+{"id":"web-638","kind":"filter","text":"model != '100%'"}
+{"id":"web-639","kind":"filter","text":"status = 'ok' AND model NOT IN ('100%', 'b')"}
+{"id":"web-640","kind":"filter","text":"model ILIKE '%100\\%%'"}
+{"id":"web-641","kind":"filter","text":"model ILIKE '100\\%%'"}
+{"id":"web-642","kind":"filter","text":"model NOT ILIKE '%100\\%%'"}
+{"id":"web-643","kind":"filter","text":"model = 'a_b'"}
+{"id":"web-644","kind":"filter","text":"status = 'ok' AND model IN ('a_b', 'b')"}
+{"id":"web-645","kind":"filter","text":"model != 'a_b'"}
+{"id":"web-646","kind":"filter","text":"status = 'ok' AND model NOT IN ('a_b', 'b')"}
+{"id":"web-647","kind":"filter","text":"model ILIKE '%a\\_b%'"}
+{"id":"web-648","kind":"filter","text":"model ILIKE 'a\\_b%'"}
+{"id":"web-649","kind":"filter","text":"model NOT ILIKE '%a\\_b%'"}
+{"id":"web-650","kind":"filter","text":"model = 'back\\slash'"}
+{"id":"web-651","kind":"filter","text":"status = 'ok' AND model IN ('back\\slash', 'b')"}
+{"id":"web-652","kind":"filter","text":"model != 'back\\slash'"}
+{"id":"web-653","kind":"filter","text":"status = 'ok' AND model NOT IN ('back\\slash', 'b')"}
+{"id":"web-654","kind":"filter","text":"model ILIKE '%back\\\\slash%'"}
+{"id":"web-655","kind":"filter","text":"model ILIKE 'back\\\\slash%'"}
+{"id":"web-656","kind":"filter","text":"model NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-657","kind":"filter","text":"model = 'é'"}
+{"id":"web-658","kind":"filter","text":"status = 'ok' AND model IN ('é', 'b')"}
+{"id":"web-659","kind":"filter","text":"model != 'é'"}
+{"id":"web-660","kind":"filter","text":"status = 'ok' AND model NOT IN ('é', 'b')"}
+{"id":"web-661","kind":"filter","text":"model ILIKE '%é%'"}
+{"id":"web-662","kind":"filter","text":"model ILIKE 'é%'"}
+{"id":"web-663","kind":"filter","text":"model NOT ILIKE '%é%'"}
+{"id":"web-664","kind":"filter","text":"model = ''"}
+{"id":"web-665","kind":"filter","text":"status = 'ok' AND model IN ('', 'b')"}
+{"id":"web-666","kind":"filter","text":"model != ''"}
+{"id":"web-667","kind":"filter","text":"status = 'ok' AND model NOT IN ('', 'b')"}
+{"id":"web-668","kind":"filter","text":"model = 'line\nbreak'"}
+{"id":"web-669","kind":"filter","text":"status = 'ok' AND model IN ('line\nbreak', 'b')"}
+{"id":"web-670","kind":"filter","text":"model != 'line\nbreak'"}
+{"id":"web-671","kind":"filter","text":"status = 'ok' AND model NOT IN ('line\nbreak', 'b')"}
+{"id":"web-672","kind":"filter","text":"model ILIKE '%line\nbreak%'"}
+{"id":"web-673","kind":"filter","text":"model ILIKE 'line\nbreak%'"}
+{"id":"web-674","kind":"filter","text":"model NOT ILIKE '%line\nbreak%'"}
+{"id":"web-675","kind":"filter","text":"model = '''; DROP'"}
+{"id":"web-676","kind":"filter","text":"status = 'ok' AND model IN ('''; DROP', 'b')"}
+{"id":"web-677","kind":"filter","text":"model != '''; DROP'"}
+{"id":"web-678","kind":"filter","text":"status = 'ok' AND model NOT IN ('''; DROP', 'b')"}
+{"id":"web-679","kind":"filter","text":"model ILIKE '%''; DROP%'"}
+{"id":"web-680","kind":"filter","text":"model ILIKE '''; DROP%'"}
+{"id":"web-681","kind":"filter","text":"model NOT ILIKE '%''; DROP%'"}
+{"id":"web-682","kind":"filter","text":"model = ''''''"}
+{"id":"web-683","kind":"filter","text":"status = 'ok' AND model IN ('''''', 'b')"}
+{"id":"web-684","kind":"filter","text":"model != ''''''"}
+{"id":"web-685","kind":"filter","text":"status = 'ok' AND model NOT IN ('''''', 'b')"}
+{"id":"web-686","kind":"filter","text":"model ILIKE '%''''%'"}
+{"id":"web-687","kind":"filter","text":"model ILIKE '''''%'"}
+{"id":"web-688","kind":"filter","text":"model NOT ILIKE '%''''%'"}
+{"id":"web-689","kind":"filter","text":"prompt_name = 'a'"}
+{"id":"web-690","kind":"filter","text":"status = 'ok' AND prompt_name IN ('a', 'b')"}
+{"id":"web-691","kind":"filter","text":"prompt_name IS NULL"}
+{"id":"web-692","kind":"filter","text":"prompt_name != 'a'"}
+{"id":"web-693","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('a', 'b')"}
+{"id":"web-694","kind":"filter","text":"prompt_name IS NOT NULL"}
+{"id":"web-695","kind":"filter","text":"prompt_name ILIKE '%a%'"}
+{"id":"web-696","kind":"filter","text":"prompt_name ILIKE 'a%'"}
+{"id":"web-697","kind":"filter","text":"prompt_name NOT ILIKE '%a%'"}
+{"id":"web-698","kind":"filter","text":"prompt_name = 'it''s'"}
+{"id":"web-699","kind":"filter","text":"status = 'ok' AND prompt_name IN ('it''s', 'b')"}
+{"id":"web-700","kind":"filter","text":"prompt_name != 'it''s'"}
+{"id":"web-701","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('it''s', 'b')"}
+{"id":"web-702","kind":"filter","text":"prompt_name ILIKE '%it''s%'"}
+{"id":"web-703","kind":"filter","text":"prompt_name ILIKE 'it''s%'"}
+{"id":"web-704","kind":"filter","text":"prompt_name NOT ILIKE '%it''s%'"}
+{"id":"web-705","kind":"filter","text":"prompt_name = '100%'"}
+{"id":"web-706","kind":"filter","text":"status = 'ok' AND prompt_name IN ('100%', 'b')"}
+{"id":"web-707","kind":"filter","text":"prompt_name != '100%'"}
+{"id":"web-708","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('100%', 'b')"}
+{"id":"web-709","kind":"filter","text":"prompt_name ILIKE '%100\\%%'"}
+{"id":"web-710","kind":"filter","text":"prompt_name ILIKE '100\\%%'"}
+{"id":"web-711","kind":"filter","text":"prompt_name NOT ILIKE '%100\\%%'"}
+{"id":"web-712","kind":"filter","text":"prompt_name = 'a_b'"}
+{"id":"web-713","kind":"filter","text":"status = 'ok' AND prompt_name IN ('a_b', 'b')"}
+{"id":"web-714","kind":"filter","text":"prompt_name != 'a_b'"}
+{"id":"web-715","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('a_b', 'b')"}
+{"id":"web-716","kind":"filter","text":"prompt_name ILIKE '%a\\_b%'"}
+{"id":"web-717","kind":"filter","text":"prompt_name ILIKE 'a\\_b%'"}
+{"id":"web-718","kind":"filter","text":"prompt_name NOT ILIKE '%a\\_b%'"}
+{"id":"web-719","kind":"filter","text":"prompt_name = 'back\\slash'"}
+{"id":"web-720","kind":"filter","text":"status = 'ok' AND prompt_name IN ('back\\slash', 'b')"}
+{"id":"web-721","kind":"filter","text":"prompt_name != 'back\\slash'"}
+{"id":"web-722","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('back\\slash', 'b')"}
+{"id":"web-723","kind":"filter","text":"prompt_name ILIKE '%back\\\\slash%'"}
+{"id":"web-724","kind":"filter","text":"prompt_name ILIKE 'back\\\\slash%'"}
+{"id":"web-725","kind":"filter","text":"prompt_name NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-726","kind":"filter","text":"prompt_name = 'é'"}
+{"id":"web-727","kind":"filter","text":"status = 'ok' AND prompt_name IN ('é', 'b')"}
+{"id":"web-728","kind":"filter","text":"prompt_name != 'é'"}
+{"id":"web-729","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('é', 'b')"}
+{"id":"web-730","kind":"filter","text":"prompt_name ILIKE '%é%'"}
+{"id":"web-731","kind":"filter","text":"prompt_name ILIKE 'é%'"}
+{"id":"web-732","kind":"filter","text":"prompt_name NOT ILIKE '%é%'"}
+{"id":"web-733","kind":"filter","text":"prompt_name = ''"}
+{"id":"web-734","kind":"filter","text":"status = 'ok' AND prompt_name IN ('', 'b')"}
+{"id":"web-735","kind":"filter","text":"prompt_name != ''"}
+{"id":"web-736","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('', 'b')"}
+{"id":"web-737","kind":"filter","text":"prompt_name = 'line\nbreak'"}
+{"id":"web-738","kind":"filter","text":"status = 'ok' AND prompt_name IN ('line\nbreak', 'b')"}
+{"id":"web-739","kind":"filter","text":"prompt_name != 'line\nbreak'"}
+{"id":"web-740","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('line\nbreak', 'b')"}
+{"id":"web-741","kind":"filter","text":"prompt_name ILIKE '%line\nbreak%'"}
+{"id":"web-742","kind":"filter","text":"prompt_name ILIKE 'line\nbreak%'"}
+{"id":"web-743","kind":"filter","text":"prompt_name NOT ILIKE '%line\nbreak%'"}
+{"id":"web-744","kind":"filter","text":"prompt_name = '''; DROP'"}
+{"id":"web-745","kind":"filter","text":"status = 'ok' AND prompt_name IN ('''; DROP', 'b')"}
+{"id":"web-746","kind":"filter","text":"prompt_name != '''; DROP'"}
+{"id":"web-747","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('''; DROP', 'b')"}
+{"id":"web-748","kind":"filter","text":"prompt_name ILIKE '%''; DROP%'"}
+{"id":"web-749","kind":"filter","text":"prompt_name ILIKE '''; DROP%'"}
+{"id":"web-750","kind":"filter","text":"prompt_name NOT ILIKE '%''; DROP%'"}
+{"id":"web-751","kind":"filter","text":"prompt_name = ''''''"}
+{"id":"web-752","kind":"filter","text":"status = 'ok' AND prompt_name IN ('''''', 'b')"}
+{"id":"web-753","kind":"filter","text":"prompt_name != ''''''"}
+{"id":"web-754","kind":"filter","text":"status = 'ok' AND prompt_name NOT IN ('''''', 'b')"}
+{"id":"web-755","kind":"filter","text":"prompt_name ILIKE '%''''%'"}
+{"id":"web-756","kind":"filter","text":"prompt_name ILIKE '''''%'"}
+{"id":"web-757","kind":"filter","text":"prompt_name NOT ILIKE '%''''%'"}
+{"id":"web-758","kind":"filter","text":"provider = 'a'"}
+{"id":"web-759","kind":"filter","text":"status = 'ok' AND provider IN ('a', 'b')"}
+{"id":"web-760","kind":"filter","text":"provider IS NULL"}
+{"id":"web-761","kind":"filter","text":"provider != 'a'"}
+{"id":"web-762","kind":"filter","text":"status = 'ok' AND provider NOT IN ('a', 'b')"}
+{"id":"web-763","kind":"filter","text":"provider IS NOT NULL"}
+{"id":"web-764","kind":"filter","text":"provider ILIKE '%a%'"}
+{"id":"web-765","kind":"filter","text":"provider ILIKE 'a%'"}
+{"id":"web-766","kind":"filter","text":"provider NOT ILIKE '%a%'"}
+{"id":"web-767","kind":"filter","text":"provider = 'it''s'"}
+{"id":"web-768","kind":"filter","text":"status = 'ok' AND provider IN ('it''s', 'b')"}
+{"id":"web-769","kind":"filter","text":"provider != 'it''s'"}
+{"id":"web-770","kind":"filter","text":"status = 'ok' AND provider NOT IN ('it''s', 'b')"}
+{"id":"web-771","kind":"filter","text":"provider ILIKE '%it''s%'"}
+{"id":"web-772","kind":"filter","text":"provider ILIKE 'it''s%'"}
+{"id":"web-773","kind":"filter","text":"provider NOT ILIKE '%it''s%'"}
+{"id":"web-774","kind":"filter","text":"provider = '100%'"}
+{"id":"web-775","kind":"filter","text":"status = 'ok' AND provider IN ('100%', 'b')"}
+{"id":"web-776","kind":"filter","text":"provider != '100%'"}
+{"id":"web-777","kind":"filter","text":"status = 'ok' AND provider NOT IN ('100%', 'b')"}
+{"id":"web-778","kind":"filter","text":"provider ILIKE '%100\\%%'"}
+{"id":"web-779","kind":"filter","text":"provider ILIKE '100\\%%'"}
+{"id":"web-780","kind":"filter","text":"provider NOT ILIKE '%100\\%%'"}
+{"id":"web-781","kind":"filter","text":"provider = 'a_b'"}
+{"id":"web-782","kind":"filter","text":"status = 'ok' AND provider IN ('a_b', 'b')"}
+{"id":"web-783","kind":"filter","text":"provider != 'a_b'"}
+{"id":"web-784","kind":"filter","text":"status = 'ok' AND provider NOT IN ('a_b', 'b')"}
+{"id":"web-785","kind":"filter","text":"provider ILIKE '%a\\_b%'"}
+{"id":"web-786","kind":"filter","text":"provider ILIKE 'a\\_b%'"}
+{"id":"web-787","kind":"filter","text":"provider NOT ILIKE '%a\\_b%'"}
+{"id":"web-788","kind":"filter","text":"provider = 'back\\slash'"}
+{"id":"web-789","kind":"filter","text":"status = 'ok' AND provider IN ('back\\slash', 'b')"}
+{"id":"web-790","kind":"filter","text":"provider != 'back\\slash'"}
+{"id":"web-791","kind":"filter","text":"status = 'ok' AND provider NOT IN ('back\\slash', 'b')"}
+{"id":"web-792","kind":"filter","text":"provider ILIKE '%back\\\\slash%'"}
+{"id":"web-793","kind":"filter","text":"provider ILIKE 'back\\\\slash%'"}
+{"id":"web-794","kind":"filter","text":"provider NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-795","kind":"filter","text":"provider = 'é'"}
+{"id":"web-796","kind":"filter","text":"status = 'ok' AND provider IN ('é', 'b')"}
+{"id":"web-797","kind":"filter","text":"provider != 'é'"}
+{"id":"web-798","kind":"filter","text":"status = 'ok' AND provider NOT IN ('é', 'b')"}
+{"id":"web-799","kind":"filter","text":"provider ILIKE '%é%'"}
+{"id":"web-800","kind":"filter","text":"provider ILIKE 'é%'"}
+{"id":"web-801","kind":"filter","text":"provider NOT ILIKE '%é%'"}
+{"id":"web-802","kind":"filter","text":"provider = ''"}
+{"id":"web-803","kind":"filter","text":"status = 'ok' AND provider IN ('', 'b')"}
+{"id":"web-804","kind":"filter","text":"provider != ''"}
+{"id":"web-805","kind":"filter","text":"status = 'ok' AND provider NOT IN ('', 'b')"}
+{"id":"web-806","kind":"filter","text":"provider = 'line\nbreak'"}
+{"id":"web-807","kind":"filter","text":"status = 'ok' AND provider IN ('line\nbreak', 'b')"}
+{"id":"web-808","kind":"filter","text":"provider != 'line\nbreak'"}
+{"id":"web-809","kind":"filter","text":"status = 'ok' AND provider NOT IN ('line\nbreak', 'b')"}
+{"id":"web-810","kind":"filter","text":"provider ILIKE '%line\nbreak%'"}
+{"id":"web-811","kind":"filter","text":"provider ILIKE 'line\nbreak%'"}
+{"id":"web-812","kind":"filter","text":"provider NOT ILIKE '%line\nbreak%'"}
+{"id":"web-813","kind":"filter","text":"provider = '''; DROP'"}
+{"id":"web-814","kind":"filter","text":"status = 'ok' AND provider IN ('''; DROP', 'b')"}
+{"id":"web-815","kind":"filter","text":"provider != '''; DROP'"}
+{"id":"web-816","kind":"filter","text":"status = 'ok' AND provider NOT IN ('''; DROP', 'b')"}
+{"id":"web-817","kind":"filter","text":"provider ILIKE '%''; DROP%'"}
+{"id":"web-818","kind":"filter","text":"provider ILIKE '''; DROP%'"}
+{"id":"web-819","kind":"filter","text":"provider NOT ILIKE '%''; DROP%'"}
+{"id":"web-820","kind":"filter","text":"provider = ''''''"}
+{"id":"web-821","kind":"filter","text":"status = 'ok' AND provider IN ('''''', 'b')"}
+{"id":"web-822","kind":"filter","text":"provider != ''''''"}
+{"id":"web-823","kind":"filter","text":"status = 'ok' AND provider NOT IN ('''''', 'b')"}
+{"id":"web-824","kind":"filter","text":"provider ILIKE '%''''%'"}
+{"id":"web-825","kind":"filter","text":"provider ILIKE '''''%'"}
+{"id":"web-826","kind":"filter","text":"provider NOT ILIKE '%''''%'"}
+{"id":"web-827","kind":"filter","text":"service_name = 'a'"}
+{"id":"web-828","kind":"filter","text":"status = 'ok' AND service_name IN ('a', 'b')"}
+{"id":"web-829","kind":"filter","text":"service_name IS NULL"}
+{"id":"web-830","kind":"filter","text":"service_name != 'a'"}
+{"id":"web-831","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('a', 'b')"}
+{"id":"web-832","kind":"filter","text":"service_name IS NOT NULL"}
+{"id":"web-833","kind":"filter","text":"service_name ILIKE '%a%'"}
+{"id":"web-834","kind":"filter","text":"service_name ILIKE 'a%'"}
+{"id":"web-835","kind":"filter","text":"service_name NOT ILIKE '%a%'"}
+{"id":"web-836","kind":"filter","text":"service_name = 'it''s'"}
+{"id":"web-837","kind":"filter","text":"status = 'ok' AND service_name IN ('it''s', 'b')"}
+{"id":"web-838","kind":"filter","text":"service_name != 'it''s'"}
+{"id":"web-839","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('it''s', 'b')"}
+{"id":"web-840","kind":"filter","text":"service_name ILIKE '%it''s%'"}
+{"id":"web-841","kind":"filter","text":"service_name ILIKE 'it''s%'"}
+{"id":"web-842","kind":"filter","text":"service_name NOT ILIKE '%it''s%'"}
+{"id":"web-843","kind":"filter","text":"service_name = '100%'"}
+{"id":"web-844","kind":"filter","text":"status = 'ok' AND service_name IN ('100%', 'b')"}
+{"id":"web-845","kind":"filter","text":"service_name != '100%'"}
+{"id":"web-846","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('100%', 'b')"}
+{"id":"web-847","kind":"filter","text":"service_name ILIKE '%100\\%%'"}
+{"id":"web-848","kind":"filter","text":"service_name ILIKE '100\\%%'"}
+{"id":"web-849","kind":"filter","text":"service_name NOT ILIKE '%100\\%%'"}
+{"id":"web-850","kind":"filter","text":"service_name = 'a_b'"}
+{"id":"web-851","kind":"filter","text":"status = 'ok' AND service_name IN ('a_b', 'b')"}
+{"id":"web-852","kind":"filter","text":"service_name != 'a_b'"}
+{"id":"web-853","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('a_b', 'b')"}
+{"id":"web-854","kind":"filter","text":"service_name ILIKE '%a\\_b%'"}
+{"id":"web-855","kind":"filter","text":"service_name ILIKE 'a\\_b%'"}
+{"id":"web-856","kind":"filter","text":"service_name NOT ILIKE '%a\\_b%'"}
+{"id":"web-857","kind":"filter","text":"service_name = 'back\\slash'"}
+{"id":"web-858","kind":"filter","text":"status = 'ok' AND service_name IN ('back\\slash', 'b')"}
+{"id":"web-859","kind":"filter","text":"service_name != 'back\\slash'"}
+{"id":"web-860","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('back\\slash', 'b')"}
+{"id":"web-861","kind":"filter","text":"service_name ILIKE '%back\\\\slash%'"}
+{"id":"web-862","kind":"filter","text":"service_name ILIKE 'back\\\\slash%'"}
+{"id":"web-863","kind":"filter","text":"service_name NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-864","kind":"filter","text":"service_name = 'é'"}
+{"id":"web-865","kind":"filter","text":"status = 'ok' AND service_name IN ('é', 'b')"}
+{"id":"web-866","kind":"filter","text":"service_name != 'é'"}
+{"id":"web-867","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('é', 'b')"}
+{"id":"web-868","kind":"filter","text":"service_name ILIKE '%é%'"}
+{"id":"web-869","kind":"filter","text":"service_name ILIKE 'é%'"}
+{"id":"web-870","kind":"filter","text":"service_name NOT ILIKE '%é%'"}
+{"id":"web-871","kind":"filter","text":"service_name = ''"}
+{"id":"web-872","kind":"filter","text":"status = 'ok' AND service_name IN ('', 'b')"}
+{"id":"web-873","kind":"filter","text":"service_name != ''"}
+{"id":"web-874","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('', 'b')"}
+{"id":"web-875","kind":"filter","text":"service_name = 'line\nbreak'"}
+{"id":"web-876","kind":"filter","text":"status = 'ok' AND service_name IN ('line\nbreak', 'b')"}
+{"id":"web-877","kind":"filter","text":"service_name != 'line\nbreak'"}
+{"id":"web-878","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('line\nbreak', 'b')"}
+{"id":"web-879","kind":"filter","text":"service_name ILIKE '%line\nbreak%'"}
+{"id":"web-880","kind":"filter","text":"service_name ILIKE 'line\nbreak%'"}
+{"id":"web-881","kind":"filter","text":"service_name NOT ILIKE '%line\nbreak%'"}
+{"id":"web-882","kind":"filter","text":"service_name = '''; DROP'"}
+{"id":"web-883","kind":"filter","text":"status = 'ok' AND service_name IN ('''; DROP', 'b')"}
+{"id":"web-884","kind":"filter","text":"service_name != '''; DROP'"}
+{"id":"web-885","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('''; DROP', 'b')"}
+{"id":"web-886","kind":"filter","text":"service_name ILIKE '%''; DROP%'"}
+{"id":"web-887","kind":"filter","text":"service_name ILIKE '''; DROP%'"}
+{"id":"web-888","kind":"filter","text":"service_name NOT ILIKE '%''; DROP%'"}
+{"id":"web-889","kind":"filter","text":"service_name = ''''''"}
+{"id":"web-890","kind":"filter","text":"status = 'ok' AND service_name IN ('''''', 'b')"}
+{"id":"web-891","kind":"filter","text":"service_name != ''''''"}
+{"id":"web-892","kind":"filter","text":"status = 'ok' AND service_name NOT IN ('''''', 'b')"}
+{"id":"web-893","kind":"filter","text":"service_name ILIKE '%''''%'"}
+{"id":"web-894","kind":"filter","text":"service_name ILIKE '''''%'"}
+{"id":"web-895","kind":"filter","text":"service_name NOT ILIKE '%''''%'"}
+{"id":"web-896","kind":"filter","text":"operation = 'a'"}
+{"id":"web-897","kind":"filter","text":"status = 'ok' AND operation IN ('a', 'b')"}
+{"id":"web-898","kind":"filter","text":"operation IS NULL"}
+{"id":"web-899","kind":"filter","text":"operation != 'a'"}
+{"id":"web-900","kind":"filter","text":"status = 'ok' AND operation NOT IN ('a', 'b')"}
+{"id":"web-901","kind":"filter","text":"operation IS NOT NULL"}
+{"id":"web-902","kind":"filter","text":"operation ILIKE '%a%'"}
+{"id":"web-903","kind":"filter","text":"operation ILIKE 'a%'"}
+{"id":"web-904","kind":"filter","text":"operation NOT ILIKE '%a%'"}
+{"id":"web-905","kind":"filter","text":"operation = 'it''s'"}
+{"id":"web-906","kind":"filter","text":"status = 'ok' AND operation IN ('it''s', 'b')"}
+{"id":"web-907","kind":"filter","text":"operation != 'it''s'"}
+{"id":"web-908","kind":"filter","text":"status = 'ok' AND operation NOT IN ('it''s', 'b')"}
+{"id":"web-909","kind":"filter","text":"operation ILIKE '%it''s%'"}
+{"id":"web-910","kind":"filter","text":"operation ILIKE 'it''s%'"}
+{"id":"web-911","kind":"filter","text":"operation NOT ILIKE '%it''s%'"}
+{"id":"web-912","kind":"filter","text":"operation = '100%'"}
+{"id":"web-913","kind":"filter","text":"status = 'ok' AND operation IN ('100%', 'b')"}
+{"id":"web-914","kind":"filter","text":"operation != '100%'"}
+{"id":"web-915","kind":"filter","text":"status = 'ok' AND operation NOT IN ('100%', 'b')"}
+{"id":"web-916","kind":"filter","text":"operation ILIKE '%100\\%%'"}
+{"id":"web-917","kind":"filter","text":"operation ILIKE '100\\%%'"}
+{"id":"web-918","kind":"filter","text":"operation NOT ILIKE '%100\\%%'"}
+{"id":"web-919","kind":"filter","text":"operation = 'a_b'"}
+{"id":"web-920","kind":"filter","text":"status = 'ok' AND operation IN ('a_b', 'b')"}
+{"id":"web-921","kind":"filter","text":"operation != 'a_b'"}
+{"id":"web-922","kind":"filter","text":"status = 'ok' AND operation NOT IN ('a_b', 'b')"}
+{"id":"web-923","kind":"filter","text":"operation ILIKE '%a\\_b%'"}
+{"id":"web-924","kind":"filter","text":"operation ILIKE 'a\\_b%'"}
+{"id":"web-925","kind":"filter","text":"operation NOT ILIKE '%a\\_b%'"}
+{"id":"web-926","kind":"filter","text":"operation = 'back\\slash'"}
+{"id":"web-927","kind":"filter","text":"status = 'ok' AND operation IN ('back\\slash', 'b')"}
+{"id":"web-928","kind":"filter","text":"operation != 'back\\slash'"}
+{"id":"web-929","kind":"filter","text":"status = 'ok' AND operation NOT IN ('back\\slash', 'b')"}
+{"id":"web-930","kind":"filter","text":"operation ILIKE '%back\\\\slash%'"}
+{"id":"web-931","kind":"filter","text":"operation ILIKE 'back\\\\slash%'"}
+{"id":"web-932","kind":"filter","text":"operation NOT ILIKE '%back\\\\slash%'"}
+{"id":"web-933","kind":"filter","text":"operation = 'é'"}
+{"id":"web-934","kind":"filter","text":"status = 'ok' AND operation IN ('é', 'b')"}
+{"id":"web-935","kind":"filter","text":"operation != 'é'"}
+{"id":"web-936","kind":"filter","text":"status = 'ok' AND operation NOT IN ('é', 'b')"}
+{"id":"web-937","kind":"filter","text":"operation ILIKE '%é%'"}
+{"id":"web-938","kind":"filter","text":"operation ILIKE 'é%'"}
+{"id":"web-939","kind":"filter","text":"operation NOT ILIKE '%é%'"}
+{"id":"web-940","kind":"filter","text":"operation = ''"}
+{"id":"web-941","kind":"filter","text":"status = 'ok' AND operation IN ('', 'b')"}
+{"id":"web-942","kind":"filter","text":"operation != ''"}
+{"id":"web-943","kind":"filter","text":"status = 'ok' AND operation NOT IN ('', 'b')"}
+{"id":"web-944","kind":"filter","text":"operation = 'line\nbreak'"}
+{"id":"web-945","kind":"filter","text":"status = 'ok' AND operation IN ('line\nbreak', 'b')"}
+{"id":"web-946","kind":"filter","text":"operation != 'line\nbreak'"}
+{"id":"web-947","kind":"filter","text":"status = 'ok' AND operation NOT IN ('line\nbreak', 'b')"}
+{"id":"web-948","kind":"filter","text":"operation ILIKE '%line\nbreak%'"}
+{"id":"web-949","kind":"filter","text":"operation ILIKE 'line\nbreak%'"}
+{"id":"web-950","kind":"filter","text":"operation NOT ILIKE '%line\nbreak%'"}
+{"id":"web-951","kind":"filter","text":"operation = '''; DROP'"}
+{"id":"web-952","kind":"filter","text":"status = 'ok' AND operation IN ('''; DROP', 'b')"}
+{"id":"web-953","kind":"filter","text":"operation != '''; DROP'"}
+{"id":"web-954","kind":"filter","text":"status = 'ok' AND operation NOT IN ('''; DROP', 'b')"}
+{"id":"web-955","kind":"filter","text":"operation ILIKE '%''; DROP%'"}
+{"id":"web-956","kind":"filter","text":"operation ILIKE '''; DROP%'"}
+{"id":"web-957","kind":"filter","text":"operation NOT ILIKE '%''; DROP%'"}
+{"id":"web-958","kind":"filter","text":"operation = ''''''"}
+{"id":"web-959","kind":"filter","text":"status = 'ok' AND operation IN ('''''', 'b')"}
+{"id":"web-960","kind":"filter","text":"operation != ''''''"}
+{"id":"web-961","kind":"filter","text":"status = 'ok' AND operation NOT IN ('''''', 'b')"}
+{"id":"web-962","kind":"filter","text":"operation ILIKE '%''''%'"}
+{"id":"web-963","kind":"filter","text":"operation ILIKE '''''%'"}
+{"id":"web-964","kind":"filter","text":"operation NOT ILIKE '%''''%'"}
+{"id":"web-965","kind":"filter","text":"(name = 'x' OR name = 'y') AND span_kind = 'llm'"}
+{"id":"web-966","kind":"filter","text":"trace_count >= 0.5 AND trace_count < 1234570"}
+{"id":"web-967","kind":"filter","text":"(a = 1 OR b = 2) AND trace_count >= 10"}
+{"id":"web-968","kind":"filter","text":"error_count > 0"}
+{"id":"web-969","kind":"filter","text":"(name = 'x' OR name = 'y') AND error_count > 0"}
+{"id":"web-970","kind":"filter","text":"trace_id IN ('a', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-971","kind":"filter","text":"metadata['a'] = 'a'"}
+{"id":"web-972","kind":"filter","text":"score('a') >= 0.5"}
+{"id":"web-973","kind":"filter","text":"NOT has_score('a')"}
+{"id":"web-974","kind":"filter","text":"(a = 1 OR b = 2) AND model IS NULL"}
+{"id":"web-975","kind":"filter","text":"(a = 1 OR b = 2) AND c = 3"}
+{"id":"web-976","kind":"filter","text":"trace_id IN ('it''s', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-977","kind":"filter","text":"metadata['it''s'] = 'it''s'"}
+{"id":"web-978","kind":"filter","text":"score('it''s') >= 0.5"}
+{"id":"web-979","kind":"filter","text":"NOT has_score('it''s')"}
+{"id":"web-980","kind":"filter","text":"trace_id IN ('100%', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-981","kind":"filter","text":"metadata['100%'] = '100%'"}
+{"id":"web-982","kind":"filter","text":"score('100%') >= 0.5"}
+{"id":"web-983","kind":"filter","text":"NOT has_score('100%')"}
+{"id":"web-984","kind":"filter","text":"trace_id IN ('a_b', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-985","kind":"filter","text":"metadata['a_b'] = 'a_b'"}
+{"id":"web-986","kind":"filter","text":"score('a_b') >= 0.5"}
+{"id":"web-987","kind":"filter","text":"NOT has_score('a_b')"}
+{"id":"web-988","kind":"filter","text":"trace_id IN ('back\\slash', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-989","kind":"filter","text":"metadata['back\\slash'] = 'back\\slash'"}
+{"id":"web-990","kind":"filter","text":"score('back\\slash') >= 0.5"}
+{"id":"web-991","kind":"filter","text":"NOT has_score('back\\slash')"}
+{"id":"web-992","kind":"filter","text":"trace_id IN ('é', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-993","kind":"filter","text":"metadata['é'] = 'é'"}
+{"id":"web-994","kind":"filter","text":"score('é') >= 0.5"}
+{"id":"web-995","kind":"filter","text":"NOT has_score('é')"}
+{"id":"web-996","kind":"filter","text":"trace_id IN ('', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-997","kind":"filter","text":"metadata[''] = ''"}
+{"id":"web-998","kind":"filter","text":"score('') >= 0.5"}
+{"id":"web-999","kind":"filter","text":"NOT has_score('')"}
+{"id":"web-1000","kind":"filter","text":"trace_id IN ('line\nbreak', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-1001","kind":"filter","text":"metadata['line\nbreak'] = 'line\nbreak'"}
+{"id":"web-1002","kind":"filter","text":"score('line\nbreak') >= 0.5"}
+{"id":"web-1003","kind":"filter","text":"NOT has_score('line\nbreak')"}
+{"id":"web-1004","kind":"filter","text":"trace_id IN ('''; DROP', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-1005","kind":"filter","text":"metadata['''; DROP'] = '''; DROP'"}
+{"id":"web-1006","kind":"filter","text":"score('''; DROP') >= 0.5"}
+{"id":"web-1007","kind":"filter","text":"NOT has_score('''; DROP')"}
+{"id":"web-1008","kind":"filter","text":"trace_id IN ('''''', '0123456789abcdef0123456789abcdef') AND span_kind IN ('llm', 'tool', 'retriever', 'guardrail')"}
+{"id":"web-1009","kind":"filter","text":"metadata[''''''] = ''''''"}
+{"id":"web-1010","kind":"filter","text":"score('''''') >= 0.5"}
+{"id":"web-1011","kind":"filter","text":"NOT has_score('''''')"}
