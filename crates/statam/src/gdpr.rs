@@ -659,6 +659,80 @@ where
     ))
 }
 
+/// Extracts one Row Group's non-payload columns as a [`Batch`] alongside raw decoded
+/// [`PayloadRefRow`] vectors for each `ExternalPayload` column (used by offline repack tools).
+#[doc(hidden)]
+pub fn extract_rg_non_payload_and_refs(
+    reader: &StatamReader,
+    rg_idx: usize,
+) -> Result<(Batch, HashMap<usize, Vec<PayloadRefRow>>), StatamError> {
+    let meta = reader.meta();
+    let batch = reader.read_non_payload_rg_batch(rg_idx)?;
+    let payload_cols: Vec<usize> = (0..meta.schema().fields().len())
+        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
+        .collect();
+    let mut refs_by_col: HashMap<usize, Vec<PayloadRefRow>> =
+        HashMap::with_capacity(payload_cols.len());
+    for cidx in payload_cols {
+        let blks = meta.rg_blocks(cidx, rg_idx);
+        let mut out_rows = Vec::with_capacity(batch.raw_len());
+        for blk in blks {
+            let mb_rows = blk.row_count as usize;
+            if blk.encoding == Encoding::ConstNull {
+                out_rows.resize(out_rows.len() + mb_rows, PayloadRefRow::Null);
+            } else {
+                let raw = reader.read_block_body(blk)?;
+                let decoded = decode_payload_refs(&raw, mb_rows, MAX_BATCH_DECODED_BYTES)?;
+                out_rows.extend(decoded);
+            }
+        }
+        refs_by_col.insert(cidx, out_rows);
+    }
+    Ok((batch, refs_by_col))
+}
+
+/// Repacks an `L1Compact` `.statam` file in-place-compatible format while preserving its
+/// external `.stpk` `pack_ids` and chunk references verbatim (generating `CR01` indexes).
+#[doc(hidden)]
+pub fn repack_l1_statam_preserving_packs<W: Write + Seek>(
+    reader: Arc<dyn RangeReader>,
+    out: W,
+    threads: usize,
+) -> Result<WriteStats, StatamError> {
+    let statam = StatamReader::open(reader, None)?;
+    let meta = statam.meta();
+    if meta.rg_dir.iter().any(|rg| rg.l0_payload_len != 0) {
+        return Err(StatamError::Corrupt {
+            reason: "repack_l1_statam_preserving_packs requires L1 file without L0 payload",
+        });
+    }
+
+    let mut write_opts = derive_write_options_from_meta(meta);
+    write_opts.write_threads = threads.max(1);
+    let mut writer = StatamWriter::new_with_owned_pack(
+        out,
+        Arc::clone(meta.schema()),
+        write_opts,
+        None::<ChunkPackBuilder>,
+    )?;
+    writer.set_pack_ids(meta.schema_meta.pack_ids.clone());
+
+    let has_payload_cols = (0..meta.schema().fields().len())
+        .any(|i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload);
+
+    for rg_idx in 0..meta.num_row_groups() {
+        let (batch, refs_by_col) = extract_rg_non_payload_and_refs(&statam, rg_idx)?;
+        if !has_payload_cols || refs_by_col.is_empty() {
+            writer.write_batch(&batch)?;
+        } else {
+            writer.write_batch_with_prechunked_refs(&batch, &refs_by_col, None)?;
+        }
+    }
+
+    let (_, stats, _) = writer.finish_into_inner()?;
+    Ok(stats)
+}
+
 type PackRemapTable = HashMap<[u8; 16], ([u8; 16], Vec<Option<u32>>)>;
 
 struct ScannedFilePlan {

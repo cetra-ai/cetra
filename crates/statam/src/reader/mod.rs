@@ -722,6 +722,43 @@ impl StatamReader {
         Ok(false)
     }
 
+    /// Returns `true` when Wave 1 can safely defer fetching `pidx`'s `PayloadRefs` blocks
+    /// because `eval_phase1_mbs_batched_payload` can resolve `pidx` lazily via `CR01`.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::reader) fn can_defer_payload_p1_via_cr01(
+        &self,
+        rg_idx: usize,
+        surviving_mbs: &[usize],
+        pidx: usize,
+        proj_indices: &[usize],
+        limit_remaining: Option<usize>,
+        has_payload_sub: bool,
+        lookups: &[(usize, &IdLookup)],
+        preds: &[(usize, &Predicate)],
+        filter_exprs: &[ResolvedFilterExpr],
+    ) -> bool {
+        fn filter_expr_refs_col(expr: &ResolvedFilterExpr, pidx: usize) -> bool {
+            match expr {
+                ResolvedFilterExpr::Pred { cidx, .. } => *cidx == pidx,
+                ResolvedFilterExpr::And(cs) | ResolvedFilterExpr::Or(cs) => {
+                    cs.iter().any(|c| filter_expr_refs_col(c, pidx))
+                }
+                ResolvedFilterExpr::Not(inner) => filter_expr_refs_col(inner, pidx),
+            }
+        }
+        has_payload_sub
+            && self.meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
+            && surviving_mbs.len() >= 2
+            && limit_remaining.is_none()
+            && self.meta.rg_dir[rg_idx].l0_payload_len == 0
+            && self.meta.schema_meta.pack_ids.len() == 1
+            && !proj_indices.contains(&pidx)
+            && self.meta.has_chunk_row_index(pidx)
+            && !lookups.iter().any(|&(c, _)| c == pidx)
+            && !preds.iter().any(|&(c, _)| c == pidx)
+            && !filter_exprs.iter().any(|e| filter_expr_refs_col(e, pidx))
+    }
+
     /// Speculatively opens uncached `.stpk` packs (`ChunkPackReader::open` ONLY — never
     /// loading Zstd dicts or trigram sections, preserving single-wave dict+frames coalescing).
     /// Errors are ignored so 0-match queries never fail on missing packs.
@@ -2651,8 +2688,28 @@ impl StatamReader {
             let mut p1_ranges = Vec::new();
             let mut p1_bytes = 0u64;
             let mut p1_raw_bytes = 0u64;
+            let defer_cols: Vec<bool> = plan
+                .phase1_phys_cols
+                .iter()
+                .map(|&pidx| {
+                    self.can_defer_payload_p1_via_cr01(
+                        rg_idx,
+                        &surviving_mbs,
+                        pidx,
+                        proj_indices,
+                        None,
+                        has_payload_sub,
+                        lookups,
+                        preds,
+                        filter_exprs,
+                    )
+                })
+                .collect();
             for &mb_idx in &surviving_mbs {
-                for &pidx in &plan.phase1_phys_cols {
+                for (&pidx, &defer) in plan.phase1_phys_cols.iter().zip(defer_cols.iter()) {
+                    if defer {
+                        continue;
+                    }
                     let blk = &self.meta.rg_blocks(pidx, rg_idx)[mb_idx];
                     p1_raw_bytes = p1_raw_bytes.saturating_add(u64::from(blk.raw_len));
                     if blk.stored_len > 0 {

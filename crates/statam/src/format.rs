@@ -236,6 +236,10 @@ pub const MAX_POSTING_BUCKET_RAW_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_POSTING_BUCKETS: u16 = 1024;
 /// Maximum on-disk byte length of a single `PB02` bucket (`header(12) + raw(16 MiB) + crc(4)`).
 pub const MAX_POSTING_BUCKET_STORED_BYTES: usize = 12 + MAX_POSTING_BUCKET_RAW_BYTES + 4;
+/// Maximum total byte size of a `.statam` `CR01` inverted chunk->row index section (`64 MiB`).
+pub const MAX_CHUNK_ROW_INDEX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum uncompressed body length of a single `CR01` bucket (`16 MiB`).
+pub const MAX_CR01_BUCKET_RAW_BYTES: usize = 16 * 1024 * 1024;
 
 /// Table kind stored in a `.statam` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -390,6 +394,8 @@ pub enum LazyIndexKind {
     Dict = 2,
     /// Per-block trigram filter for a narrow `Utf8` column.
     NarrowTrigram = 3,
+    /// `CR01` bucketed `chunk_id -> file-global row_ids` inverted index.
+    ChunkRowIndex = 4,
 }
 
 impl LazyIndexKind {
@@ -399,6 +405,7 @@ impl LazyIndexKind {
             1 => Ok(Self::Bloom),
             2 => Ok(Self::Dict),
             3 => Ok(Self::NarrowTrigram),
+            4 => Ok(Self::ChunkRowIndex),
             _ => Err(StatamError::Corrupt {
                 reason: "unknown lazy index kind",
             }),
@@ -1741,6 +1748,7 @@ impl LazyIndexEntry {
             LazyIndexKind::Bloom => MAX_BLOOM_BYTES,
             LazyIndexKind::Dict => MAX_DICT_BYTES,
             LazyIndexKind::NarrowTrigram => MAX_BLOCK_RAW_BYTES,
+            LazyIndexKind::ChunkRowIndex => MAX_CHUNK_ROW_INDEX_BYTES,
         };
         if (len as usize) > max_len {
             return Err(StatamError::BoundsExceeded {

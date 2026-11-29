@@ -1,5 +1,6 @@
 //! Wide payload chunking, `.stpk` chunk packs, tail-sharing `PayloadRefs`, and exact substring search.
 
+pub(crate) mod chunk_row_index;
 pub mod chunker;
 pub mod pack;
 pub(crate) mod posting;

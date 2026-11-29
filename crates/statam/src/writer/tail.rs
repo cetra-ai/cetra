@@ -48,6 +48,7 @@ pub(super) fn assemble_hot_tail_and_lazy(
     dict_items: &[(usize, Vec<u8>, bool)],
     sec_blooms: &[(usize, Vec<u8>, bool)],
     trigram_items: &[(usize, Vec<u8>)],
+    cr01_items: &[(usize, Vec<u8>)],
 ) -> Result<AssembledHotTail, StatamError> {
     let mut col_dirs = base_col_dirs.to_vec();
     let mut hot_bloom_buf = Vec::new();
@@ -55,6 +56,20 @@ pub(super) fn assemble_hot_tail_and_lazy(
     let mut lazy_data_buf = Vec::new();
     let mut lazy_entries = Vec::new();
     let mut cur_file_off = data_end_offset;
+
+    // Emit CR01 sections FIRST (furthest from `hot_tail_start`) so multi-MiB CR01 indexes
+    // never push Bloom/Dict/NarrowTrigram out of the `DEFAULT_TAIL_HINT` prefetch window.
+    for (cidx, cr01_bytes) in cr01_items {
+        append_lazy_entry(
+            LazyIndexKind::ChunkRowIndex,
+            *cidx as u32,
+            cr01_bytes,
+            &mut cur_file_off,
+            &mut lazy_data_buf,
+            &mut lazy_entries,
+            &mut col_dirs[*cidx],
+        )?;
+    }
 
     if let Some((hot_idx, bloom_bytes, in_hot)) = primary_bloom {
         if *in_hot {
@@ -402,6 +417,7 @@ fn append_lazy_entry(
         LazyIndexKind::NarrowTrigram => {
             col_dir.trigram_offset = off;
         }
+        LazyIndexKind::ChunkRowIndex => {}
     }
     Ok(())
 }

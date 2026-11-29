@@ -28,6 +28,7 @@ use crate::format::{
     MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN,
     ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, TableKind, encode_schema,
 };
+use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, choose_cr01_num_buckets};
 use crate::payload::chunker::{DedupBypassDetector, INLINE_PAYLOAD_THRESHOLD};
 use crate::payload::pack::ChunkPackBuilder;
 use crate::payload::{
@@ -417,6 +418,8 @@ pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<
     bypass_detectors: HashMap<usize, DedupBypassDetector>,
     // Per-column trigram blooms for narrow_trigram_cols (keyed by logical column index).
     narrow_trigrams: HashMap<usize, Vec<Option<Vec<u8>>>>,
+    // Per-column CR01 `(pack_idx, cid, global_row_id)` entries for `L1Compact` ExternalPayload.
+    cr01_entries: HashMap<usize, Vec<(u16, u32, u32)>>,
     // Highest chunk_id observed per logical payload col for dedup hit tracking.
     max_chunk_id_seen: HashMap<usize, u32>,
     // Precomputed RG0 FileDict codes + column null bitmaps from `init_rg0` to avoid double-hashing.
@@ -681,6 +684,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             bloom_has_values,
             bypass_detectors: HashMap::new(),
             narrow_trigrams,
+            cr01_entries: HashMap::new(),
             max_chunk_id_seen: HashMap::new(),
             rg0_dict_codes: HashMap::new(),
         })
@@ -1557,6 +1561,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let fill = (mb_size - partial.len()).min(take);
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let rows = self.build_payload_ref_rows(cidx, &fc, offset, fill, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &rows);
+            }
             partial.extend(rows);
             pos += fill;
             if partial.len() == mb_size {
@@ -1607,6 +1616,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, mb_size, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &refs);
+            }
             let null_count_usize = refs
                 .iter()
                 .filter(|r| matches!(r, PayloadRefRow::Null))
@@ -1652,6 +1666,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, take - pos, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &refs);
+            }
             let mut partial = self.pending_l0_partial.remove(&cidx).unwrap_or_default();
             partial.extend(refs);
             self.pending_l0_partial.insert(cidx, partial);
@@ -1881,6 +1900,30 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         }
         let has_any_trigram = !trigram_items.is_empty();
 
+        let mut cr01_items: Vec<(usize, Vec<u8>)> = Vec::new();
+        if self.options.profile == WriteProfile::L1Compact && !self.cr01_entries.is_empty() {
+            let mut cr01_indices: Vec<usize> = self.cr01_entries.keys().copied().collect();
+            cr01_indices.sort_unstable();
+            let total_rows_u32 =
+                u32::try_from(self.total_rows).map_err(|_| StatamError::BoundsExceeded {
+                    reason: "cr01 total_rows overflows u32",
+                })?;
+            for cidx in cr01_indices {
+                if let Some(entries) = self.cr01_entries.remove(&cidx)
+                    && !entries.is_empty()
+                {
+                    let num_buckets = choose_cr01_num_buckets(entries.len());
+                    let sec_bytes = ChunkRowIndexBuilder::build(
+                        entries,
+                        total_rows_u32,
+                        num_buckets,
+                        self.options.write_threads,
+                    )?;
+                    cr01_items.push((cidx, sec_bytes));
+                }
+            }
+        }
+
         let mut dict_items: Vec<(usize, Vec<u8>, bool)> = Vec::new();
         for (pidx, state) in self.phys_col_meta.iter().enumerate() {
             if !state.used_dict_encoding {
@@ -1907,8 +1950,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         // Keep smaller secondary blooms hot first; largest blooms spill first under tail budget.
         sec_blooms.sort_unstable_by_key(|(cidx, bytes, _)| (bytes.len(), *cidx));
 
-        let max_lazy_overhead = (trigram_items.len() + dict_items.len() + sec_blooms.len() + 1)
-            .saturating_mul(LAZY_INDEX_ENTRY_LEN);
+        let max_lazy_overhead =
+            (trigram_items.len() + cr01_items.len() + dict_items.len() + sec_blooms.len() + 1)
+                .saturating_mul(LAZY_INDEX_ENTRY_LEN);
         let fixed_overhead = POSTSCRIPT_LEN
             .saturating_add(base_compressed_len)
             .saturating_add(max_lazy_overhead)
@@ -1928,7 +1972,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         decide_hot_tail_placement(
             base_compressed_len,
             base_dirs_len,
-            trigram_items.len(),
+            trigram_items.len() + cr01_items.len(),
             &mut primary_bloom,
             &mut dict_items,
             &mut sec_blooms,
@@ -1945,6 +1989,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             &dict_items,
             &sec_blooms,
             &trigram_items,
+            &cr01_items,
         )?;
 
         // Spill secondary blooms, then small hot dicts if compressed Hot Tail exceeds 128 KiB
@@ -1973,6 +2018,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 &dict_items,
                 &sec_blooms,
                 &trigram_items,
+                &cr01_items,
             )?;
         }
 

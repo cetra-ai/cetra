@@ -1002,10 +1002,44 @@ impl StatamScanIter {
         check_cancel(cancel)?;
         let rg = &self.reader.meta.rg_dir[rg_idx];
 
+        let has_payload_sub = self.resolved_subs.iter().any(|cl| {
+            cl.iter().any(|(cidx, _)| {
+                self.reader.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            })
+        });
+        let lookup_refs: Vec<(usize, &IdLookup)> = self
+            .resolved_lookups
+            .iter()
+            .map(|(c, lk)| (*c, lk))
+            .collect();
+        let pred_refs: Vec<(usize, &Predicate)> =
+            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
+
+        let defer_cols: Vec<bool> = plan
+            .phase1_phys_cols
+            .iter()
+            .map(|&pidx| {
+                self.reader.can_defer_payload_p1_via_cr01(
+                    rg_idx,
+                    surviving_mbs,
+                    pidx,
+                    &self.proj_indices,
+                    self.remaining_limit,
+                    has_payload_sub,
+                    &lookup_refs,
+                    &pred_refs,
+                    &self.resolved_filter_exprs,
+                )
+            })
+            .collect();
+
         let mut p1_ranges = Vec::new();
         let mut p1_bytes = 0u64;
         for &mb_idx in surviving_mbs {
-            for &pidx in &plan.phase1_phys_cols {
+            for (&pidx, &defer) in plan.phase1_phys_cols.iter().zip(defer_cols.iter()) {
+                if defer {
+                    continue;
+                }
                 let blk = &self.reader.meta.rg_blocks(pidx, rg_idx)[mb_idx];
                 if blk.stored_len > 0 {
                     let total = (BLOCK_FRAME_HEADER_LEN as u64)
@@ -1024,12 +1058,6 @@ impl StatamScanIter {
                 }
             }
         }
-
-        let has_payload_sub = self.resolved_subs.iter().any(|cl| {
-            cl.iter().any(|(cidx, _)| {
-                self.reader.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
-            })
-        });
 
         let p1_l0_needed = rg.l0_payload_len > 0 && has_payload_sub;
         let p1_l0_end = rg
@@ -1123,16 +1151,6 @@ impl StatamScanIter {
             overflow_reason: "Phase 1 block key overflow",
         };
 
-        let lookup_refs: Vec<(usize, &IdLookup)> = self
-            .resolved_lookups
-            .iter()
-            .map(|(c, lk)| (*c, lk))
-            .collect();
-        let pred_refs: Vec<(usize, &Predicate)> =
-            self.resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
-
-        // Hoist `.stpk` frame dedup to RG level when there is NO `LIMIT`; preserve MB-by-MB
-        // early exit when `remaining_limit` is set.
         let retained = RetainedPackChunks::default();
         let active_mbs: VecDeque<ActiveMiniBlock> =
             if self.remaining_limit.is_none() && has_payload_sub && surviving_mbs.len() >= 2 {

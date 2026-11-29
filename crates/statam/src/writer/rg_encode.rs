@@ -72,6 +72,32 @@ pub(super) fn payload_ref_rows_all_external_or_null(rows: &[PayloadRefRow]) -> b
     })
 }
 
+/// Appends `(pack_idx, cid, base_global_row + local_r)` for every external `.stpk` chunk ref
+/// (`pack_idx != L0_LOCAL_PACK_IDX`) into `cr01_entries[cidx]`.
+pub(super) fn record_cr01_rows(
+    cr01_entries: &mut HashMap<usize, Vec<(u16, u32, u32)>>,
+    cidx: usize,
+    base_global_row: u32,
+    rows: &[PayloadRefRow],
+) {
+    let mut dst: Option<&mut Vec<(u16, u32, u32)>> = None;
+    for (local_r, row) in rows.iter().enumerate() {
+        if let PayloadRefRow::Chunks(refs) = row {
+            let global_row = base_global_row + local_r as u32;
+            for &(pack_idx, cid) in refs {
+                if pack_idx != L0_LOCAL_PACK_IDX {
+                    if dst.is_none() {
+                        dst = Some(cr01_entries.entry(cidx).or_default());
+                    }
+                    if let Some(vec) = dst.as_deref_mut() {
+                        vec.push((pack_idx, cid, global_row));
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Returns the deterministic write ordering for `Core` columns and shredded map sub-columns.
 ///
 /// - For `TableKind::Generic`: preserves natural schema order for all `LocalityGroup::Core`
@@ -1512,6 +1538,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 })?;
                 self.build_payload_ref_rows(cidx, fc, base_row_off + row_off, mb_len, l0_local)?
             };
+            if self.options.profile == WriteProfile::L1Compact {
+                record_cr01_rows(&mut self.cr01_entries, cidx, mb_first_row, &ref_rows);
+            }
 
             let null_count_usize = ref_rows
                 .iter()

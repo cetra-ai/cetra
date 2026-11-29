@@ -30,7 +30,7 @@ use crate::simd::trigram::{
 
 /// Maximum needle byte length guaranteed to span at most two adjacent `>= 256 B` chunks
 /// and lie completely inside `tail_63(left) || head_63(right)` when crossing a boundary.
-const MAX_EDGE_NEEDLE_LEN: usize = 64;
+pub(crate) const MAX_EDGE_NEEDLE_LEN: usize = 64;
 /// Maximum total `.stpk` chunk bytes retained from Phase-1 substring scans for Phase-2 reuse (`64 MiB`).
 pub(crate) const PHASE1_RETAINED_CHUNKS_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum posting probes issued per query on local packs (R2).
@@ -1926,7 +1926,7 @@ fn match_edge_pair(
     Ok(matcher.matches(combined))
 }
 
-fn match_edge_pairs_for_window(
+pub(crate) fn match_edge_pairs_for_window(
     pack: &ChunkPackReader,
     distinct_pairs: Vec<(u32, u32)>,
     window: &[u8],
@@ -2167,7 +2167,7 @@ fn fetch_chunks_for_long_needle(
     }
 }
 
-fn match_long_needle_chunk_iter(
+pub(crate) fn match_long_needle_chunk_iter(
     chunks: impl Iterator<Item = (u16, u32)>,
     pack_idx: u16,
     fetched: &HashMap<u32, Bytes>,
@@ -5203,7 +5203,7 @@ pub(crate) fn pack_toc_short_circuits_all_if_cached(
 }
 
 #[derive(Default)]
-struct FastPairHasher(u64);
+pub(crate) struct FastPairHasher(u64);
 
 impl std::hash::Hasher for FastPairHasher {
     #[inline]
@@ -5387,7 +5387,7 @@ fn load_and_intersect_probes(
     intersect_from_bucket_slice(pack, meta, &bids, &buckets, exact, disjunctive)
 }
 
-enum BoundarySideFilter {
+pub(crate) enum BoundarySideFilter {
     All,
     Empty,
     UnitIds(Vec<u32>),
@@ -5474,7 +5474,7 @@ impl BoundarySideFilter {
     }
 }
 
-enum BoundaryPairFilter {
+pub(crate) enum BoundaryPairFilter {
     RejectAll,
     Sides {
         granularity: PackPostingGranularity,
@@ -5485,7 +5485,12 @@ enum BoundaryPairFilter {
 
 impl BoundaryPairFilter {
     #[inline]
-    fn pair_may_match(&self, left_cid: u32, right_cid: u32, toc_chunks: &[ChunkLoc]) -> bool {
+    pub(crate) fn pair_may_match(
+        &self,
+        left_cid: u32,
+        right_cid: u32,
+        toc_chunks: &[ChunkLoc],
+    ) -> bool {
         match self {
             Self::RejectAll => false,
             Self::Sides {
@@ -5755,6 +5760,531 @@ fn build_boundary_pair_filter(
         splits,
         unindexed_frames: ts.unindexed_frames.clone(),
     }))
+}
+
+fn push_frame_ids_capped(fids: &[u32], toc: &PackToc, cap: usize, out: &mut Vec<u32>) -> bool {
+    let chunk_count = toc.chunks.len();
+    if toc.frames_contiguous() {
+        for &fid in fids {
+            if let Some(frame) = toc.frames.get(fid as usize)
+                && frame.chunk_count > 0
+            {
+                let start = frame.first_chunk_id as usize;
+                let end = start
+                    .saturating_add(frame.chunk_count as usize)
+                    .min(chunk_count);
+                if out.len().saturating_add(end.saturating_sub(start)) > cap {
+                    return false;
+                }
+                for cid in start..end {
+                    out.push(cid as u32);
+                }
+            }
+        }
+        true
+    } else {
+        for (cid, loc) in toc.chunks.iter().enumerate() {
+            if fids.binary_search(&loc.frame_id).is_ok() {
+                if out.len() >= cap {
+                    return false;
+                }
+                out.push(cid as u32);
+            }
+        }
+        true
+    }
+}
+
+fn push_frame_bitset_capped(fbits: &[u8], toc: &PackToc, cap: usize, out: &mut Vec<u32>) -> bool {
+    let chunk_count = toc.chunks.len();
+    if toc.frames_contiguous() {
+        let mut ok = true;
+        let _ = for_each_bitset_byte_id(fbits, |fid| {
+            if !ok {
+                return Ok(());
+            }
+            if let Some(frame) = toc.frames.get(fid as usize)
+                && frame.chunk_count > 0
+            {
+                let start = frame.first_chunk_id as usize;
+                let end = start
+                    .saturating_add(frame.chunk_count as usize)
+                    .min(chunk_count);
+                if out.len().saturating_add(end.saturating_sub(start)) > cap {
+                    ok = false;
+                    return Ok(());
+                }
+                for cid in start..end {
+                    out.push(cid as u32);
+                }
+            }
+            Ok(())
+        });
+        ok
+    } else {
+        for (cid, loc) in toc.chunks.iter().enumerate() {
+            if bitset_bytes_get(fbits, loc.frame_id as usize) {
+                if out.len() >= cap {
+                    return false;
+                }
+                out.push(cid as u32);
+            }
+        }
+        true
+    }
+}
+
+fn push_unit_ids_capped(
+    ids: &[u32],
+    gran: PackPostingGranularity,
+    toc: &PackToc,
+    cap: usize,
+    out: &mut Vec<u32>,
+) -> bool {
+    let chunk_count = toc.chunks.len();
+    match gran {
+        PackPostingGranularity::Frame => push_frame_ids_capped(ids, toc, cap, out),
+        PackPostingGranularity::Block16 => {
+            for &bid in ids {
+                let start = (bid as usize) << BLOCK16_SHIFT;
+                if start >= chunk_count {
+                    continue;
+                }
+                let end = ((bid as usize + 1) << BLOCK16_SHIFT).min(chunk_count);
+                if out.len().saturating_add(end - start) > cap {
+                    return false;
+                }
+                for cid in start..end {
+                    out.push(cid as u32);
+                }
+            }
+            true
+        }
+        PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => {
+            for &cid in ids {
+                if (cid as usize) < chunk_count {
+                    if out.len() >= cap {
+                        return false;
+                    }
+                    out.push(cid);
+                }
+            }
+            true
+        }
+    }
+}
+
+fn push_unit_bitset_capped(
+    bits: &[u8],
+    gran: PackPostingGranularity,
+    toc: &PackToc,
+    cap: usize,
+    out: &mut Vec<u32>,
+) -> bool {
+    let chunk_count = toc.chunks.len();
+    match gran {
+        PackPostingGranularity::Frame => push_frame_bitset_capped(bits, toc, cap, out),
+        PackPostingGranularity::Block16 => {
+            let mut ok = true;
+            let _ = for_each_bitset_byte_id(bits, |bid| {
+                if !ok {
+                    return Ok(());
+                }
+                let start = (bid as usize) << BLOCK16_SHIFT;
+                if start >= chunk_count {
+                    return Ok(());
+                }
+                let end = ((bid as usize + 1) << BLOCK16_SHIFT).min(chunk_count);
+                if out.len().saturating_add(end - start) > cap {
+                    ok = false;
+                    return Ok(());
+                }
+                for cid in start..end {
+                    out.push(cid as u32);
+                }
+                Ok(())
+            });
+            ok
+        }
+        PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => {
+            let mut ok = true;
+            let _ = for_each_bitset_byte_id(bits, |cid| {
+                if !ok {
+                    return Ok(());
+                }
+                if (cid as usize) < chunk_count {
+                    if out.len() >= cap {
+                        ok = false;
+                        return Ok(());
+                    }
+                    out.push(cid);
+                }
+                Ok(())
+            });
+            ok
+        }
+    }
+}
+
+fn expand_posting_intersection_cids(
+    inter: &PostingIntersection,
+    gran: PackPostingGranularity,
+    toc: &PackToc,
+    max_cids: usize,
+) -> Option<Vec<u32>> {
+    let chunk_count = toc.chunks.len();
+    let mut out = Vec::new();
+    let ok = match inter {
+        PostingIntersection::All => {
+            if chunk_count > max_cids {
+                return None;
+            }
+            out.extend(0..chunk_count as u32);
+            true
+        }
+        PostingIntersection::Empty => true,
+        PostingIntersection::UnitIds(ids) => {
+            push_unit_ids_capped(ids, gran, toc, max_cids, &mut out)
+        }
+        PostingIntersection::UnitBitset(bits) => {
+            push_unit_bitset_capped(bits, gran, toc, max_cids, &mut out)
+        }
+        PostingIntersection::FrameIds(fids) => push_frame_ids_capped(fids, toc, max_cids, &mut out),
+        PostingIntersection::FrameBitset(fbits) => {
+            push_frame_bitset_capped(fbits, toc, max_cids, &mut out)
+        }
+    };
+    if ok { Some(out) } else { None }
+}
+
+fn estimate_boundary_side_cids(
+    side: &BoundarySideFilter,
+    gran: PackPostingGranularity,
+    toc: &PackToc,
+) -> usize {
+    let avg_frame_chunks = toc.chunks.len().div_ceil(toc.frames.len().max(1)).max(1);
+    match side {
+        BoundarySideFilter::Empty => 0,
+        BoundarySideFilter::All => usize::MAX,
+        BoundarySideFilter::UnitIds(ids) => match gran {
+            PackPostingGranularity::Frame => {
+                if toc.frames_contiguous() {
+                    ids.iter()
+                        .filter_map(|&fid| toc.frames.get(fid as usize))
+                        .map(|f| f.chunk_count as usize)
+                        .fold(0usize, usize::saturating_add)
+                } else {
+                    ids.len().saturating_mul(avg_frame_chunks)
+                }
+            }
+            PackPostingGranularity::Block16 => ids.len().saturating_mul(1 << BLOCK16_SHIFT),
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => ids.len(),
+        },
+        BoundarySideFilter::UnitBitset(bits) => {
+            let pop = bitset_popcount_bytes(bits);
+            match gran {
+                PackPostingGranularity::Frame => pop.saturating_mul(avg_frame_chunks),
+                PackPostingGranularity::Block16 => pop.saturating_mul(1 << BLOCK16_SHIFT),
+                PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => pop,
+            }
+        }
+        BoundarySideFilter::FrameIds(fids) => {
+            if toc.frames_contiguous() {
+                fids.iter()
+                    .filter_map(|&fid| toc.frames.get(fid as usize))
+                    .map(|f| f.chunk_count as usize)
+                    .fold(0usize, usize::saturating_add)
+            } else {
+                fids.len().saturating_mul(avg_frame_chunks)
+            }
+        }
+        BoundarySideFilter::FrameBitset(fbits) => {
+            bitset_popcount_bytes(fbits).saturating_mul(avg_frame_chunks)
+        }
+    }
+}
+
+fn expand_boundary_side_capped(
+    side: &BoundarySideFilter,
+    gran: PackPostingGranularity,
+    toc: &PackToc,
+    cap: usize,
+    out: &mut Vec<u32>,
+) -> bool {
+    match side {
+        BoundarySideFilter::All => false,
+        BoundarySideFilter::Empty => true,
+        BoundarySideFilter::UnitIds(ids) => push_unit_ids_capped(ids, gran, toc, cap, out),
+        BoundarySideFilter::UnitBitset(bits) => push_unit_bitset_capped(bits, gran, toc, cap, out),
+        BoundarySideFilter::FrameIds(fids) => push_frame_ids_capped(fids, toc, cap, out),
+        BoundarySideFilter::FrameBitset(fbits) => push_frame_bitset_capped(fbits, toc, cap, out),
+    }
+}
+
+/// Expands the split of `bf` with the smallest combined candidate count across `left` and `right`
+/// into distinct chunk IDs, returning `None` immediately if unexpandable or count exceeds `max_cids`.
+pub(crate) fn expand_boundary_filter_cids(
+    bf: &BoundaryPairFilter,
+    toc: &PackToc,
+    max_cids: usize,
+) -> Option<Vec<u32>> {
+    match bf {
+        BoundaryPairFilter::RejectAll => Some(Vec::new()),
+        BoundaryPairFilter::Sides {
+            granularity,
+            splits,
+            unindexed_frames,
+        } => {
+            if !unindexed_frames.is_empty() || splits.is_empty() {
+                return None;
+            }
+            let (best_left, best_right) = splits.iter().min_by_key(|(left, right)| {
+                estimate_boundary_side_cids(left, *granularity, toc)
+                    .saturating_add(estimate_boundary_side_cids(right, *granularity, toc))
+            })?;
+            let mut out = Vec::new();
+            if !expand_boundary_side_capped(best_left, *granularity, toc, max_cids, &mut out) {
+                return None;
+            }
+            if !expand_boundary_side_capped(
+                best_right,
+                *granularity,
+                toc,
+                max_cids.saturating_mul(2),
+                &mut out,
+            ) {
+                return None;
+            }
+            out.sort_unstable();
+            out.dedup();
+            if out.len() > max_cids {
+                None
+            } else {
+                Some(out)
+            }
+        }
+    }
+}
+
+const CR01_MAX_PB02_SURVIVING_CIDS: usize = 4_096;
+const CR01_MAX_CANDIDATE_CIDS: usize = 2_048;
+
+/// Boundary-pair plan for `CR01` short-needle evaluation.
+pub(crate) enum Cr01BoundaryPlan {
+    Skip,
+    Candidates {
+        filter: BoundaryPairFilter,
+        cand_cids: Vec<u32>,
+    },
+}
+
+/// Hoisted `.stpk` search plan evaluated ONCE per `PayloadOrGroup` for `CR01`-equipped columns.
+pub(crate) enum Cr01PackPlan {
+    Short {
+        matched_cids: Vec<u32>,
+        boundary: Cr01BoundaryPlan,
+    },
+    Long {
+        cand_cids: Vec<u32>,
+    },
+}
+
+/// Computes the `.stpk` `CR01` candidate chunk plan once per `PayloadOrGroup`, returning `Ok(None)`
+/// when the query/pack must fall back to `FlatPayloadRefs`.
+pub(crate) fn prepare_cr01_pack_plan(
+    pack: &ChunkPackReader,
+    needle: &[u8],
+    case_insensitive: bool,
+    read_threads: usize,
+    cancel: Option<&CancelToken>,
+) -> Result<Option<Cr01PackPlan>, StatamError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(StatamError::Cancelled);
+    }
+    if needle.is_empty() || pack.toc().postscript.trigram_len == 0 {
+        return Ok(None);
+    }
+    let ts = pack.trigram_section_cached()?;
+    let Some(ref meta) = ts.posting_meta else {
+        return Ok(None);
+    };
+    if !ts.unindexed_frames.is_empty() {
+        return Ok(None);
+    }
+
+    let pack_chunk_count = pack.toc().chunks.len();
+    let ps = pack.postscript();
+    let no_edges = ps.edge_table_len == 0;
+    let max_probes = if pack.supports_parallel_local_reads() {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let max_match = max_haystack_match_bytes(needle, case_insensitive);
+
+    if max_match <= MAX_EDGE_NEEDLE_LEN {
+        let probes = extract_needle_trigram_probes(needle, case_insensitive);
+        if probes.is_empty() {
+            return Ok(None);
+        }
+
+        let surviving_cids: Vec<u32> = if pack_bloom_rejects_probes(ts, &probes) {
+            Vec::new()
+        } else {
+            let (exact, disj) = select_probe_subset(&probes, max_probes);
+            let intersection = load_and_intersect_probes(pack, meta, &exact, &disj)?;
+            let Some(cids) = expand_posting_intersection_cids(
+                &intersection,
+                meta.granularity,
+                pack.toc(),
+                CR01_MAX_PB02_SURVIVING_CIDS,
+            ) else {
+                return Ok(None);
+            };
+            cids
+        };
+
+        let skip_boundary = no_edges
+            || (needle.len() >= 5
+                && pack_rejects_boundary_pigeonhole(
+                    ts.edge_blooms.as_ref(),
+                    needle,
+                    case_insensitive,
+                ));
+        let boundary = if skip_boundary {
+            Cr01BoundaryPlan::Skip
+        } else {
+            match build_boundary_pair_filter(pack, needle, case_insensitive)? {
+                Some(BoundaryPairFilter::RejectAll) => Cr01BoundaryPlan::Skip,
+                Some(filter) => {
+                    let Some(cand_cids) =
+                        expand_boundary_filter_cids(&filter, pack.toc(), CR01_MAX_CANDIDATE_CIDS)
+                    else {
+                        return Ok(None);
+                    };
+                    if cand_cids.is_empty() {
+                        Cr01BoundaryPlan::Skip
+                    } else {
+                        Cr01BoundaryPlan::Candidates { filter, cand_cids }
+                    }
+                }
+                None => return Ok(None),
+            }
+        };
+
+        let matched_cids = if surviving_cids.is_empty() {
+            Vec::new()
+        } else {
+            let bitset_words = pack_chunk_count.div_ceil(64);
+            let (matched_bits, any_matched) = scan_short_needle_step_a(
+                pack,
+                &surviving_cids,
+                bitset_words,
+                needle,
+                case_insensitive,
+                read_threads,
+                None,
+                cancel,
+                |_| SameFrameSiblings::empty(),
+            )?;
+            if any_matched {
+                collect_set_bits(&matched_bits)
+            } else {
+                Vec::new()
+            }
+        };
+
+        Ok(Some(Cr01PackPlan::Short {
+            matched_cids,
+            boundary,
+        }))
+    } else {
+        let Some(window) = select_best_short_window(pack, needle, case_insensitive)? else {
+            return Ok(None);
+        };
+        let w_probes = extract_needle_trigram_probes(window, case_insensitive);
+        if w_probes.is_empty() {
+            return Ok(None);
+        }
+        let w_max_match = max_haystack_match_bytes(window, case_insensitive);
+
+        let w_surviving_cids: Vec<u32> = if pack_bloom_rejects_probes(ts, &w_probes) {
+            Vec::new()
+        } else {
+            let (exact, disj) = select_probe_subset(&w_probes, max_probes);
+            let intersection = load_and_intersect_probes(pack, meta, &exact, &disj)?;
+            let Some(cids) = expand_posting_intersection_cids(
+                &intersection,
+                meta.granularity,
+                pack.toc(),
+                CR01_MAX_PB02_SURVIVING_CIDS,
+            ) else {
+                return Ok(None);
+            };
+            cids
+        };
+
+        let tiny_middle_sound = no_edges
+            || (pack.toc().min_chunk_raw_len as usize) >= w_max_match
+            || (pack.read_edge_table_flat()?.min_middle_chunk_raw_len() as usize) >= w_max_match;
+        if !tiny_middle_sound {
+            return Ok(None);
+        }
+
+        let w_boundary_cids: Vec<u32> = if no_edges
+            || pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), window, case_insensitive)
+            || boundary_pair_rejects_all(pack, ts, meta, window, case_insensitive)?
+        {
+            Vec::new()
+        } else {
+            let Some(bf) = build_boundary_pair_filter(pack, window, case_insensitive)? else {
+                return Ok(None);
+            };
+            if matches!(bf, BoundaryPairFilter::RejectAll) {
+                Vec::new()
+            } else {
+                let Some(cids) =
+                    expand_boundary_filter_cids(&bf, pack.toc(), CR01_MAX_CANDIDATE_CIDS)
+                else {
+                    return Ok(None);
+                };
+                cids
+            }
+        };
+
+        let w_matched_cids = if w_surviving_cids.is_empty() {
+            Vec::new()
+        } else {
+            let bitset_words = pack_chunk_count.div_ceil(64);
+            let (w_matched_bits, w_any_matched) = scan_short_needle_step_a(
+                pack,
+                &w_surviving_cids,
+                bitset_words,
+                window,
+                case_insensitive,
+                read_threads,
+                None,
+                cancel,
+                |_| SameFrameSiblings::empty(),
+            )?;
+            if w_any_matched {
+                collect_set_bits(&w_matched_bits)
+            } else {
+                Vec::new()
+            }
+        };
+        if w_matched_cids.len() > CR01_MAX_CANDIDATE_CIDS {
+            return Ok(None);
+        }
+
+        let mut cand_cids = w_matched_cids;
+        if !w_boundary_cids.is_empty() {
+            cand_cids.extend_from_slice(&w_boundary_cids);
+            cand_cids.sort_unstable();
+            cand_cids.dedup();
+        }
+        Ok(Some(Cr01PackPlan::Long { cand_cids }))
+    }
 }
 
 #[inline]
