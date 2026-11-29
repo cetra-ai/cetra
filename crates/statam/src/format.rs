@@ -1177,9 +1177,9 @@ impl PackPostscript {
                 reason: "pack HAS_POSTING flag mismatch with posting_len",
             });
         }
-        if posting_len > 0 && trigram_len == 0 {
+        if (posting_len > 0) != (trigram_len > 0) {
             return Err(StatamError::Corrupt {
-                reason: "non-zero posting_len with zero trigram_len",
+                reason: "pack trigram_len and posting_len must both be zero or both non-zero",
             });
         }
 
@@ -3661,7 +3661,7 @@ mod tests {
             toc_stored_len: 200,
             toc_raw_len: 2 * FRAME_ENTRY_LEN as u32 + 5 * CHUNK_LOC_LEN as u32,
             format_version: FORMAT_VERSION,
-            flags: PACK_FLAG_TOC_LZ4,
+            flags: PACK_FLAG_TOC_LZ4 | PACK_FLAG_HAS_TRIGRAM | PACK_FLAG_HAS_POSTING,
             required_features: 0,
             pack_id: [9u8; 16],
             frame_count: 2,
@@ -3675,7 +3675,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            posting_len: 0,
+            posting_len: 128,
             toc_crc32c: 0x1234_5678,
         };
         let pps_bytes = pps.encode();

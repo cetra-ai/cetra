@@ -1,8 +1,6 @@
 //! `PB02` bucketed trigram posting index codec, lock-free 1024-shard builder,
 //! lazy per-key reader/lookup, and direct 64-bit word intersection/union.
 
-#![allow(dead_code)]
-
 use std::cmp::Ordering;
 use std::fmt;
 use std::sync::Arc;

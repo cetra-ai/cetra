@@ -146,6 +146,8 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
         zstd_level: 3,
         target_frame_raw_bytes: 16 * 1024,
         enable_trigram_skip: true,
+        posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+        max_frame_raw_bytes_cap: None,
         compress_toc_lz4: true,
         write_threads: 1,
         emit_hash_table: true,
@@ -166,10 +168,13 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
 
     let pack_reader =
         Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap());
-    let blooms = pack_reader.read_trigram_section().unwrap();
     assert!(
-        blooms.iter().any(Option::is_none),
-        "W4 bypass must omit trigram blooms"
+        pack_reader.read_pack_trigram_bloom().unwrap().is_none(),
+        "mixed W4 bypass pack must omit pack_bloom when unindexed_frames is non-empty"
+    );
+    assert!(
+        !pack_reader.unindexed_frame_ids().unwrap().is_empty(),
+        "W4 bypass frames must be recorded in TS03 unindexed_frames"
     );
 
     // Also verify append_raw_bypass falls back to Codec::None on truly incompressible bytes.
@@ -189,7 +194,10 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
         ChunkPackReader::open(Arc::new(SliceReader::new(raw_pack_bytes))).unwrap();
     assert_eq!(raw_pack_reader.toc().frames[0].codec, Codec::None);
     assert_eq!(raw_pack_reader.toc().frames[0].filter_len, 0);
-    assert!(raw_pack_reader.read_trigram_section().unwrap()[0].is_none());
+    assert_eq!(raw_pack_reader.postscript().posting_len, 0);
+    assert_eq!(raw_pack_reader.postscript().trigram_len, 0);
+    assert!(raw_pack_reader.read_pack_trigram_bloom().unwrap().is_none());
+    assert!(raw_pack_reader.read_posting_meta().unwrap().is_none());
 
     let mut resolver = InMemoryPackResolver::new();
     resolver.insert(pack_id, pack_reader);
@@ -362,6 +370,8 @@ fn write_batch_with_empty_prechunked_after_partial_rg_preserves_external_payload
             zstd_level: 3,
             target_frame_raw_bytes: 16 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: true,

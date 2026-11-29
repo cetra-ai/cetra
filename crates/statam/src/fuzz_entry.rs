@@ -288,7 +288,13 @@ fn exercise_standalone_pack(data: &[u8]) {
     };
     let _ = pack.read_edge_table();
     let _ = pack.read_edge_table_flat();
-    let _ = pack.read_trigram_section();
+    let _ = pack.read_pack_trigram_bloom();
+    if let Ok(Some(meta)) = pack.read_posting_meta()
+        && meta.num_buckets > 0
+    {
+        let _ = pack.load_posting_buckets(&[0]);
+    }
+    let _ = crate::payload::posting::PostingBucket::decode(data);
     let _ = pack.read_hash_table();
 
     let n_frames = pack.toc().frames.len().min(MAX_FUZZ_PACK_FRAMES_TO_READ);

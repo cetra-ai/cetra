@@ -2224,7 +2224,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     // - row 1: Inline non-matching
     // - row 2: NULL
     // - rows 3..44: Chunked JSON arrays (emitting both TAG_KEYFRAME and TAG_DELTA)
-    //   with enough unique bytes (>= 1024 B compressed) so TS02 + frame bloom are emitted.
+    //   with enough unique bytes (>= 1024 B compressed) so TS03 + PB02 are emitted.
     let mut ids = Vec::new();
     let mut inputs: Vec<Option<String>> = Vec::new();
     ids.push(0i64);
@@ -2297,7 +2297,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     let pack_reader = Arc::new(ChunkPackReader::open(pack_s3.clone()).unwrap());
     assert!(
         pack_reader.postscript().trigram_len > 0,
-        "pack must emit TS02 trigram section for short-circuit test"
+        "pack must emit TS03 trigram section for short-circuit test"
     );
     let mut resolver = InMemoryPackResolver::new();
     resolver.insert(pack_id, Arc::clone(&pack_reader));
@@ -2343,7 +2343,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     assert_eq!(matched_ids, vec![0]);
     assert!(
         pack_s3.counters().bytes_requested <= pack_reader.postscript().trigram_len as u64,
-        "short-circuit fast path must read only TS02 trigram section (got {} bytes > {})",
+        "short-circuit fast path must read only TS03 trigram section (got {} bytes > {})",
         pack_s3.counters().bytes_requested,
         pack_reader.postscript().trigram_len
     );
@@ -8193,6 +8193,8 @@ fn pass18_remote_stpk_open_only_prefetch_and_all_guards() {
             zstd_level: 1,
             target_frame_raw_bytes: 128 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8598,6 +8600,8 @@ fn pass19_remote_payload_substring_absent_skips_phase2_folding() {
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8803,6 +8807,8 @@ fn pass19_remote_cross_mb_batched_stpk_substring_dedup_seam_and_retention() {
             zstd_level: 1,
             target_frame_raw_bytes: 16 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8966,12 +8972,28 @@ fn pass19_remote_cross_mb_batched_stpk_substring_dedup_seam_and_retention() {
         // Exclude one-time trailer metadata reads (trigram section + edge table when not inline)
         // under the tiny 256 B test tail hint, leaving ONLY data-frame waves.
         let ps = *remote_reader.resolve_pack(pack_id).unwrap().postscript();
+        let posting_off = ps.trigram_off - u64::from(ps.posting_len);
+        let is_posting_wave = |ranges: &[Range<u64>]| {
+            !ranges.is_empty()
+                && ranges
+                    .iter()
+                    .all(|r| r.start >= posting_off && r.end <= ps.trigram_off)
+        };
+        let posting_waves = rare_calls
+            .iter()
+            .filter(|ranges| is_posting_wave(ranges))
+            .count();
+        assert!(
+            posting_waves <= 1,
+            "expected at most 1 PB02 posting bucket wave (threads={read_threads}); got {posting_waves}"
+        );
         let frame_waves: Vec<&Vec<Range<u64>>> = rare_calls
             .iter()
             .filter(|ranges| {
-                !(ranges.len() == 1
-                    && (ranges[0].start == ps.trigram_off
-                        || (ps.edge_table_len > 0 && ranges[0].start == ps.edge_table_off)))
+                !is_posting_wave(ranges)
+                    && !(ranges.len() == 1
+                        && (ranges[0].start == ps.trigram_off
+                            || (ps.edge_table_len > 0 && ranges[0].start == ps.edge_table_off)))
             })
             .collect();
         assert_eq!(
@@ -10961,6 +10983,8 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: false,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: false,
             write_threads: 1,
             emit_hash_table: false,
@@ -13178,6 +13202,8 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -13372,6 +13398,8 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,

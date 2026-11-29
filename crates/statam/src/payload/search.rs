@@ -13,12 +13,14 @@ use memchr::memmem;
 use crate::StatamError;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackPostscript};
 use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSectionData};
+use crate::payload::posting::{
+    BLOCK16_SHIFT, PackPostingGranularity, PostingBucket, PostingEntryRef, PostingIndexMeta,
+    PostingIntersection, entry_contains_any_id, intersect_posting_probes, posting_bucket_for_key,
+};
 #[cfg(test)]
 use crate::payload::{FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL};
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
 use crate::simd::find_masked_pair;
-#[cfg(test)]
-use crate::simd::trigram::extract_trigram_hashes;
 use crate::simd::trigram::{
     TrigramBloom, ascii_lowercase_append, ascii_lowercase_fold_ks_into, ascii_lowercase_into,
     contains_kelvin_or_long_s, trigram_hash_key, trigram_key_u24,
@@ -29,6 +31,14 @@ use crate::simd::trigram::{
 const MAX_EDGE_NEEDLE_LEN: usize = 64;
 /// Maximum total `.stpk` chunk bytes retained from Phase-1 substring scans for Phase-2 reuse (`64 MiB`).
 pub(crate) const PHASE1_RETAINED_CHUNKS_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum posting probes issued per query on local packs (R2).
+const MAX_LOCAL_POSTING_PROBES: usize = 64;
+/// Maximum posting probes issued per query on remote/S3 packs (R2: bounded to 1 coalesced wave).
+const MAX_REMOTE_POSTING_PROBES: usize = 12;
+/// Maximum disjoint pigeonhole probes issued for long needles on local packs.
+const MAX_DISJOINT_LOCAL_PROBES: usize = 32;
+/// Maximum disjoint pigeonhole probes issued for long needles on remote/S3 packs.
+const MAX_DISJOINT_REMOTE_PROBES: usize = 16;
 
 /// Thread-safe, strictly bounded cache of `.stpk` chunk bytes retained during Phase-1 substring
 /// evaluation so Phase-2 materialization can skip re-reading matched chunks from `.stpk`.
@@ -2625,38 +2635,40 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
         }
     }
 
-    // Step L2: Metadata-only bloom pruning (zero frame I/O).
-    let surviving_single_cids = if any_single {
-        filter_needed_bits_by_trigram(
-            pack,
-            &single_needed_bits,
-            pack_chunk_count,
-            needle,
-            case_insensitive,
-        )?
-    } else {
-        Vec::new()
-    };
+    // Step L2: Metadata-only PB02 posting pruning (at most 1 coalesced bucket wave).
+    let (surviving_single_cids, disjoint_probe) = prepare_long_needle_posting_pruning(
+        pack,
+        any_single,
+        &single_needed_bits,
+        !multi_rows.is_empty(),
+        pack_chunk_count,
+        needle,
+        case_insensitive,
+    )?;
 
-    if !multi_rows.is_empty() && pack.toc().postscript.trigram_len > 0 {
-        let disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
-        if !disjoint.is_empty() {
-            let ts = pack.trigram_section_cached()?;
-            let toc_chunks = &pack.toc().chunks;
-            multi_rows.retain(|&(m, r)| {
-                let (ps, cs) = mb_refs[m].chunk_refs(r);
-                if ps.iter().all(|&p| p == pack_idx) {
-                    multi_chunk_row_survives_disjoint_blooms(
-                        ts,
-                        toc_chunks,
-                        cs.iter().copied(),
-                        &disjoint,
-                    )
-                } else {
-                    true
-                }
-            });
+    if let Some(ref disjoint_probe) = disjoint_probe {
+        let ts = pack.trigram_section_cached()?;
+        let toc_chunks = &pack.toc().chunks;
+        let frame_count = pack.postscript().frame_count;
+        let mut kept = Vec::with_capacity(multi_rows.len());
+        for &(m, r) in &multi_rows {
+            let (ps, cs) = mb_refs[m].chunk_refs(r);
+            let survive = if ps.iter().all(|&p| p == pack_idx) {
+                multi_chunk_row_survives_disjoint_postings(
+                    ts,
+                    disjoint_probe,
+                    toc_chunks,
+                    frame_count,
+                    cs.iter().copied(),
+                )?
+            } else {
+                true
+            };
+            if survive {
+                kept.push((m, r));
+            }
         }
+        multi_rows = kept;
     }
 
     multi_rows = prefilter_long_multi_rows_with_short_window(
@@ -3398,60 +3410,245 @@ fn extract_disjoint_trigram_probes(needle: &[u8], case_insensitive: bool) -> Vec
     out
 }
 
-#[inline]
-fn group_and_bloom_for_chunk<'a>(
-    ts: &'a TrigramSectionData,
-    toc_chunks: &[ChunkLoc],
-    cid: u32,
-) -> Option<(u32, &'a TrigramBloom)> {
-    let fid = toc_chunks.get(cid as usize)?.frame_id as usize;
-    let group_idx = *ts.frame_to_group.get(fid)?;
-    let bloom = ts.group_blooms.get(group_idx as usize)?.as_ref()?;
-    Some((group_idx, bloom))
+struct DisjointPostingProbe {
+    meta: PostingIndexMeta,
+    bucket_ids: Vec<u16>,
+    buckets: Vec<Arc<PostingBucket>>,
+    probes: Vec<TrigramAlt>,
 }
 
-fn multi_chunk_row_survives_disjoint_blooms(
+impl DisjointPostingProbe {
+    #[inline]
+    fn lookup_key(&self, key: u32) -> Result<Option<PostingEntryRef<'_>>, StatamError> {
+        let bid = posting_bucket_for_key(key, self.meta.num_buckets);
+        let idx = self
+            .bucket_ids
+            .binary_search(&bid)
+            .map_err(|_| StatamError::Corrupt {
+                reason: "disjoint posting bucket missing from prefetch batch",
+            })?;
+        self.buckets[idx].lookup(key, self.meta.granularity)
+    }
+}
+
+fn prepare_long_needle_posting_pruning(
+    pack: &ChunkPackReader,
+    any_single: bool,
+    single_needed_bits: &[u64],
+    has_multi_rows: bool,
+    pack_chunk_count: usize,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> Result<(Vec<u32>, Option<DisjointPostingProbe>), StatamError> {
+    if pack.toc().postscript.trigram_len == 0 {
+        let single_cids = if any_single {
+            collect_set_bits(single_needed_bits)
+        } else {
+            Vec::new()
+        };
+        return Ok((single_cids, None));
+    }
+
+    let ts = pack.trigram_section_cached()?;
+    let Some(ref meta) = ts.posting_meta else {
+        let single_cids = if any_single {
+            collect_set_bits(single_needed_bits)
+        } else {
+            Vec::new()
+        };
+        return Ok((single_cids, None));
+    };
+
+    let is_local = pack.supports_parallel_local_reads();
+    let max_single = if is_local {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let max_disjoint = if is_local {
+        MAX_DISJOINT_LOCAL_PROBES
+    } else {
+        MAX_DISJOINT_REMOTE_PROBES
+    };
+
+    let mut prefetch_bids: Vec<u16> = Vec::new();
+    enum SinglePlan {
+        None,
+        SkipAll,
+        KeepAll,
+        Intersect(Vec<u32>, Vec<TrigramAlt>),
+    }
+
+    let single_plan = if !any_single || pack_chunk_count == 0 {
+        SinglePlan::None
+    } else {
+        let probes = extract_needle_trigram_probes(needle, case_insensitive);
+        if probes.is_empty() {
+            SinglePlan::KeepAll
+        } else if pack_bloom_rejects_probes(ts, &probes) {
+            SinglePlan::SkipAll
+        } else {
+            let (exact, disj) = select_probe_subset(&probes, max_single);
+            for &k in &exact {
+                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+            }
+            for alt in &disj {
+                for &k in alt.as_slice() {
+                    prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+                }
+            }
+            SinglePlan::Intersect(exact, disj)
+        }
+    };
+
+    let disjoint_probes = if has_multi_rows {
+        let mut disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
+        if disjoint.len() > max_disjoint {
+            let total = disjoint.len();
+            let mut sampled = Vec::with_capacity(max_disjoint);
+            for i in 0..max_disjoint {
+                sampled.push(disjoint[(i * total) / max_disjoint]);
+            }
+            disjoint = sampled;
+        }
+        for alt in &disjoint {
+            for &k in alt.as_slice() {
+                prefetch_bids.push(posting_bucket_for_key(k, meta.num_buckets));
+            }
+        }
+        disjoint
+    } else {
+        Vec::new()
+    };
+
+    prefetch_bids.sort_unstable();
+    prefetch_bids.dedup();
+    let prefetched_buckets = if prefetch_bids.is_empty() {
+        Vec::new()
+    } else {
+        pack.load_posting_buckets(&prefetch_bids)?
+    };
+
+    let surviving_single_cids = match single_plan {
+        SinglePlan::None | SinglePlan::SkipAll => Vec::new(),
+        SinglePlan::KeepAll => collect_set_bits(single_needed_bits),
+        SinglePlan::Intersect(exact, disj) => {
+            let intersection = intersect_from_bucket_slice(
+                pack,
+                meta,
+                &prefetch_bids,
+                &prefetched_buckets,
+                &exact,
+                &disj,
+            )?;
+            filter_needed_bits_with_intersection(
+                pack,
+                ts,
+                meta,
+                single_needed_bits,
+                pack_chunk_count,
+                intersection,
+            )?
+        }
+    };
+
+    let disjoint_probe = if disjoint_probes.is_empty() {
+        None
+    } else {
+        Some(DisjointPostingProbe {
+            meta: meta.clone(),
+            bucket_ids: prefetch_bids,
+            buckets: prefetched_buckets,
+            probes: disjoint_probes,
+        })
+    };
+
+    Ok((surviving_single_cids, disjoint_probe))
+}
+
+fn multi_chunk_row_survives_disjoint_postings(
     ts: &TrigramSectionData,
+    probe: &DisjointPostingProbe,
     toc_chunks: &[ChunkLoc],
+    frame_count: u32,
     cids: impl ExactSizeIterator<Item = u32>,
-    disjoint_probes: &[TrigramAlt],
-) -> bool {
-    let p = disjoint_probes.len();
+) -> Result<bool, StatamError> {
     // `k` must count total chunk refs (including duplicate `cid`s from chunk dedup), not
     // unique chunks or frame groups, because duplicate `cid`s still have chunk boundaries
     // between them in the reconstructed row payload.
     let k = cids.len();
-    if p == 0 || k == 0 || k > p {
-        return true;
+    if k == 0 {
+        return Ok(false);
+    }
+    let p = probe.probes.len();
+    if p == 0 || k > p {
+        return Ok(true);
     }
 
-    let mut row_blooms: Vec<(u32, &TrigramBloom)> = Vec::new();
+    let granularity = probe.meta.granularity;
+    let mut row_unit_ids: Vec<u32> = Vec::with_capacity(k);
+    let mut row_frame_ids: Vec<u32> = if granularity == PackPostingGranularity::Hybrid {
+        Vec::with_capacity(k)
+    } else {
+        Vec::new()
+    };
+
     for cid in cids {
-        let Some((group_idx, bloom)) = group_and_bloom_for_chunk(ts, toc_chunks, cid) else {
-            return true;
-        };
-        if !row_blooms.iter().any(|&(g, _)| g == group_idx) {
-            row_blooms.push((group_idx, bloom));
+        let loc = toc_chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "chunk_id out of bounds during disjoint posting check",
+        })?;
+        if !ts.unindexed_frames.is_empty()
+            && ts.unindexed_frames.binary_search(&loc.frame_id).is_ok()
+        {
+            return Ok(true);
         }
+        let uid = match granularity {
+            PackPostingGranularity::Frame => loc.frame_id,
+            PackPostingGranularity::Block16 => cid >> BLOCK16_SHIFT,
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => cid,
+        };
+        row_unit_ids.push(uid);
+        if granularity == PackPostingGranularity::Hybrid {
+            row_frame_ids.push(loc.frame_id);
+        }
+    }
+    row_unit_ids.sort_unstable();
+    row_unit_ids.dedup();
+    if granularity == PackPostingGranularity::Hybrid {
+        row_frame_ids.sort_unstable();
+        row_frame_ids.dedup();
     }
 
     let max_misses = k - 1;
     let mut misses = 0usize;
-    for alt in disjoint_probes {
-        if !row_blooms.iter().any(|(_, b)| {
-            let slice = alt.as_slice();
-            slice.is_empty()
-                || slice
-                    .iter()
-                    .any(|&k| b.may_contain_hash(trigram_hash_key(k)))
-        }) {
+    for alt in &probe.probes {
+        let slice = alt.as_slice();
+        let mut hit = slice.is_empty();
+        if !hit {
+            for &key in slice {
+                if let Some(entry) = probe.lookup_key(key)?
+                    && entry_contains_any_id(
+                        entry,
+                        &row_unit_ids,
+                        &row_frame_ids,
+                        probe.meta.unit_count,
+                        frame_count,
+                        granularity,
+                    )?
+                {
+                    hit = true;
+                    break;
+                }
+            }
+        }
+        if !hit {
             misses += 1;
             if misses > max_misses {
-                return false;
+                return Ok(false);
             }
         }
     }
-    true
+    Ok(true)
 }
 
 struct UnifiedLongNeedleWave {
@@ -3693,40 +3890,42 @@ fn search_long_needle_rows(
         }
     }
 
-    // Step L2: Metadata-only bloom pruning (zero frame I/O).
-    let surviving_single_cids = if any_single {
-        filter_needed_bits_by_trigram(
-            pack,
-            &single_needed_bits,
-            pack_chunk_count,
-            needle,
-            case_insensitive,
-        )?
-    } else {
-        Vec::new()
-    };
+    // Step L2: Metadata-only PB02 posting pruning (at most 1 coalesced bucket wave).
+    let (surviving_single_cids, disjoint_probe) = prepare_long_needle_posting_pruning(
+        pack,
+        any_single,
+        &single_needed_bits,
+        !multi_rows.is_empty(),
+        pack_chunk_count,
+        needle,
+        case_insensitive,
+    )?;
 
-    if !multi_rows.is_empty() && pack.toc().postscript.trigram_len > 0 {
-        let disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
-        if !disjoint.is_empty() {
-            let ts = pack.trigram_section_cached()?;
-            let toc_chunks = &pack.toc().chunks;
-            multi_rows.retain(|&row_idx| {
-                let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] else {
-                    return false;
-                };
-                if refs.iter().all(|&(p, _)| p == pack_idx) {
-                    multi_chunk_row_survives_disjoint_blooms(
-                        ts,
-                        toc_chunks,
-                        refs.iter().map(|&(_, cid)| cid),
-                        &disjoint,
-                    )
-                } else {
-                    true
-                }
-            });
+    if let Some(ref disjoint_probe) = disjoint_probe {
+        let ts = pack.trigram_section_cached()?;
+        let toc_chunks = &pack.toc().chunks;
+        let frame_count = pack.postscript().frame_count;
+        let mut kept = Vec::with_capacity(multi_rows.len());
+        for &row_idx in &multi_rows {
+            let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] else {
+                continue;
+            };
+            let survive = if refs.iter().all(|&(p, _)| p == pack_idx) {
+                multi_chunk_row_survives_disjoint_postings(
+                    ts,
+                    disjoint_probe,
+                    toc_chunks,
+                    frame_count,
+                    refs.iter().map(|&(_, cid)| cid),
+                )?
+            } else {
+                true
+            };
+            if survive {
+                kept.push(row_idx);
+            }
         }
+        multi_rows = kept;
     }
 
     multi_rows = prefilter_long_multi_rows_with_short_window(
@@ -4344,26 +4543,27 @@ fn select_best_short_window<'a>(
     if pack.toc().postscript.trigram_len > 0 {
         let ts = pack.trigram_section_cached()?;
         let edge_blooms = ts.edge_blooms.as_ref();
-        Ok(candidates.into_iter().min_by_key(|&w| {
+        let mut best = None;
+        for &w in &candidates {
             let probes = extract_needle_trigram_probes(w, case_insensitive);
-            let surviving_groups = if probes.is_empty() {
-                ts.group_blooms.len()
-            } else {
-                ts.group_blooms
-                    .iter()
-                    .filter(|opt| opt.as_ref().is_none_or(|b| probes.may_match(b)))
-                    .count()
-            };
+            let bloom_rejected = pack_bloom_rejects_probes(ts, &probes);
             let boundary_rejected =
                 pack_rejects_boundary_pigeonhole(edge_blooms, w, case_insensitive);
-            (
-                probes.is_empty(),
-                surviving_groups,
+            if bloom_rejected && boundary_rejected {
+                return Ok(Some(w));
+            }
+            let key = (
+                !bloom_rejected,
                 !boundary_rejected,
+                probes.is_empty(),
                 window_pair_rank_sum(w),
                 usize::MAX - w.len(),
-            )
-        }))
+            );
+            if best.is_none_or(|(best_key, _)| key < best_key) {
+                best = Some((key, w));
+            }
+        }
+        Ok(best.map(|(_, w)| w))
     } else {
         Ok(candidates
             .into_iter()
@@ -4414,6 +4614,9 @@ where
     R: Copy,
     I: Iterator<Item = (u16, u32)>,
 {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(StatamError::Cancelled);
+    }
     if !pack.supports_parallel_local_reads()
         || multi_rows.is_empty()
         || pack.postscript().edge_table_len == 0
@@ -4564,12 +4767,26 @@ fn postscript_can_short_circuit_needle(
     true
 }
 
+#[inline]
+fn pack_bloom_rejects_probes(ts: &TrigramSectionData, probes: &NeedleTrigramProbes) -> bool {
+    if !ts.unindexed_frames.is_empty() || probes.is_empty() {
+        return false;
+    }
+    let Some(ref bloom) = ts.pack_bloom else {
+        return false;
+    };
+    !probes.may_match(bloom)
+}
+
 fn trigram_section_short_circuits_all_short(
     ps: &PackPostscript,
     ts: &TrigramSectionData,
     needle: &[u8],
     case_insensitive: bool,
 ) -> bool {
+    if !ts.unindexed_frames.is_empty() {
+        return false;
+    }
     if ps.edge_table_len > 0
         && !pack_rejects_boundary_pigeonhole(ts.edge_blooms.as_ref(), needle, case_insensitive)
     {
@@ -4577,15 +4794,7 @@ fn trigram_section_short_circuits_all_short(
     }
 
     let probes = extract_needle_trigram_probes(needle, case_insensitive);
-    if probes.is_empty() {
-        return false;
-    }
-
-    let any_group_may = ts
-        .group_blooms
-        .iter()
-        .any(|opt| opt.as_ref().is_none_or(|b| probes.may_match(b)));
-    !any_group_may
+    pack_bloom_rejects_probes(ts, &probes)
 }
 
 fn trigram_section_short_circuits_all(
@@ -4694,6 +4903,437 @@ fn collect_set_bits(bits: &[u64]) -> Vec<u32> {
     out
 }
 
+#[inline]
+fn key_rank_sum(k: u32) -> u16 {
+    let score = |b: u8| -> u16 {
+        if b >= 0x80 {
+            0u16
+        } else {
+            u16::from(ASCII_BYTE_FREQ_RANK[b as usize])
+        }
+    };
+    score((k & 0xFF) as u8)
+        .saturating_add(score(((k >> 8) & 0xFF) as u8))
+        .saturating_add(score(((k >> 16) & 0xFF) as u8))
+}
+
+fn select_probe_subset(
+    probes: &NeedleTrigramProbes,
+    max_probes: usize,
+) -> (Vec<u32>, Vec<TrigramAlt>) {
+    if probes.exact.len() + probes.disjunctive.len() <= max_probes {
+        return (probes.exact.clone(), probes.disjunctive.clone());
+    }
+    enum ProbeItem {
+        Exact(u32),
+        Disj(TrigramAlt),
+    }
+    let mut ranked: Vec<(u16, usize, ProbeItem)> =
+        Vec::with_capacity(probes.exact.len() + probes.disjunctive.len());
+    for (idx, &k) in probes.exact.iter().enumerate() {
+        ranked.push((key_rank_sum(k), idx, ProbeItem::Exact(k)));
+    }
+    let base = probes.exact.len();
+    for (idx, &alt) in probes.disjunctive.iter().enumerate() {
+        let max_r = alt
+            .as_slice()
+            .iter()
+            .map(|&k| key_rank_sum(k))
+            .max()
+            .unwrap_or(u16::MAX);
+        let penalty = u16::from(alt.as_slice().len().saturating_sub(1) as u8).saturating_mul(10);
+        ranked.push((
+            max_r.saturating_add(penalty),
+            base + idx,
+            ProbeItem::Disj(alt),
+        ));
+    }
+    ranked.sort_unstable_by_key(|&(rank, idx, _)| (rank, idx));
+    let mut exact = Vec::new();
+    let mut disj = Vec::new();
+    for (_, _, item) in ranked.into_iter().take(max_probes) {
+        match item {
+            ProbeItem::Exact(k) => exact.push(k),
+            ProbeItem::Disj(alt) => disj.push(alt),
+        }
+    }
+    (exact, disj)
+}
+
+fn intersect_from_bucket_slice(
+    pack: &ChunkPackReader,
+    meta: &PostingIndexMeta,
+    bucket_ids: &[u16],
+    buckets: &[Arc<PostingBucket>],
+    exact: &[u32],
+    disjunctive: &[TrigramAlt],
+) -> Result<PostingIntersection, StatamError> {
+    let bucket_for = |key: u32| -> Result<&PostingBucket, StatamError> {
+        let bid = posting_bucket_for_key(key, meta.num_buckets);
+        let idx = bucket_ids
+            .binary_search(&bid)
+            .map_err(|_| StatamError::Corrupt {
+                reason: "posting bucket id missing from loaded batch",
+            })?;
+        Ok(&buckets[idx])
+    };
+    let mut exact_entries = Vec::with_capacity(exact.len());
+    for &k in exact {
+        let Some(entry) = bucket_for(k)?.lookup(k, meta.granularity)? else {
+            return Ok(PostingIntersection::Empty);
+        };
+        exact_entries.push(entry);
+    }
+    let mut disj_entries = Vec::with_capacity(disjunctive.len());
+    for alt in disjunctive {
+        let slice = alt.as_slice();
+        if slice.is_empty() {
+            return Ok(PostingIntersection::Empty);
+        }
+        let mut group = Vec::with_capacity(slice.len());
+        for &k in slice {
+            if let Some(entry) = bucket_for(k)?.lookup(k, meta.granularity)? {
+                group.push(entry);
+            }
+        }
+        if group.is_empty() {
+            return Ok(PostingIntersection::Empty);
+        }
+        if !group.iter().any(|e| matches!(e, PostingEntryRef::All)) {
+            disj_entries.push(group);
+        }
+    }
+    intersect_posting_probes(
+        &exact_entries,
+        &disj_entries,
+        meta.unit_count,
+        pack.postscript().frame_count,
+        meta.granularity,
+        |cid| pack.toc().chunks.get(cid as usize).map(|c| c.frame_id),
+    )
+}
+
+fn load_and_intersect_probes(
+    pack: &ChunkPackReader,
+    meta: &PostingIndexMeta,
+    exact: &[u32],
+    disjunctive: &[TrigramAlt],
+) -> Result<PostingIntersection, StatamError> {
+    let mut bids: Vec<u16> = Vec::with_capacity(exact.len() + disjunctive.len() * 2);
+    for &k in exact {
+        bids.push(posting_bucket_for_key(k, meta.num_buckets));
+    }
+    for alt in disjunctive {
+        for &k in alt.as_slice() {
+            bids.push(posting_bucket_for_key(k, meta.num_buckets));
+        }
+    }
+    bids.sort_unstable();
+    bids.dedup();
+    if bids.is_empty() {
+        return Ok(PostingIntersection::All);
+    }
+    let buckets = pack.load_posting_buckets(&bids)?;
+    intersect_from_bucket_slice(pack, meta, &bids, &buckets, exact, disjunctive)
+}
+
+#[inline]
+fn bitset_bytes_get(bits: &[u8], idx: usize) -> bool {
+    bits.get(idx >> 3)
+        .is_some_and(|&b| (b & (1u8 << (idx & 7))) != 0)
+}
+
+#[inline]
+fn bitset_bytes_word_u64(bits: &[u8], word_idx: usize) -> u64 {
+    let byte_off = word_idx << 3;
+    if byte_off >= bits.len() {
+        return 0;
+    }
+    let avail = bits.len() - byte_off;
+    if avail >= 8 {
+        u64::from_le_bytes([
+            bits[byte_off],
+            bits[byte_off + 1],
+            bits[byte_off + 2],
+            bits[byte_off + 3],
+            bits[byte_off + 4],
+            bits[byte_off + 5],
+            bits[byte_off + 6],
+            bits[byte_off + 7],
+        ])
+    } else {
+        let mut buf = [0u8; 8];
+        buf[..avail].copy_from_slice(&bits[byte_off..]);
+        u64::from_le_bytes(buf)
+    }
+}
+
+fn for_each_bitset_byte_id(
+    bits: &[u8],
+    mut f: impl FnMut(u32) -> Result<(), StatamError>,
+) -> Result<(), StatamError> {
+    let mut byte_idx = 0usize;
+    while byte_idx + 8 <= bits.len() {
+        let mut word = u64::from_le_bytes([
+            bits[byte_idx],
+            bits[byte_idx + 1],
+            bits[byte_idx + 2],
+            bits[byte_idx + 3],
+            bits[byte_idx + 4],
+            bits[byte_idx + 5],
+            bits[byte_idx + 6],
+            bits[byte_idx + 7],
+        ]);
+        let base = (byte_idx as u32) * 8;
+        while word != 0 {
+            let bit = word.trailing_zeros();
+            word &= word - 1;
+            f(base + bit)?;
+        }
+        byte_idx += 8;
+    }
+    while byte_idx < bits.len() {
+        let mut byte = bits[byte_idx];
+        let base = (byte_idx as u32) * 8;
+        while byte != 0 {
+            let bit = byte.trailing_zeros();
+            byte &= byte - 1;
+            f(base + bit)?;
+        }
+        byte_idx += 1;
+    }
+    Ok(())
+}
+
+#[inline]
+fn collect_needed_bits_range(needed_bits: &[u64], start: usize, end: usize, out: &mut Vec<u32>) {
+    if start >= end || needed_bits.is_empty() {
+        return;
+    }
+    let max_bits = needed_bits.len() << 6;
+    let end = end.min(max_bits);
+    if start >= end {
+        return;
+    }
+    let first_word = start >> 6;
+    let last_word = (end - 1) >> 6;
+    for (w_idx, &word) in needed_bits
+        .iter()
+        .enumerate()
+        .take(last_word + 1)
+        .skip(first_word)
+    {
+        let mut w = word;
+        if w_idx == first_word {
+            w &= !0u64 << (start & 63);
+        }
+        if w_idx == last_word {
+            let rem = end & 63;
+            if rem != 0 {
+                w &= (1u64 << rem) - 1;
+            }
+        }
+        let base = (w_idx << 6) as u32;
+        while w != 0 {
+            let tz = w.trailing_zeros();
+            out.push(base + tz);
+            w &= w - 1;
+        }
+    }
+}
+
+fn append_unindexed_needed_bits(
+    pack: &ChunkPackReader,
+    needed_bits: &[u64],
+    unindexed_frames: &[u32],
+    surviving: &mut Vec<u32>,
+) -> Result<(), StatamError> {
+    if unindexed_frames.is_empty() {
+        return Ok(());
+    }
+    if pack.toc().frames_contiguous {
+        let frames = &pack.toc().frames;
+        for &fid in unindexed_frames {
+            let Some(frame) = frames.get(fid as usize) else {
+                continue;
+            };
+            if frame.chunk_count == 0 {
+                continue;
+            }
+            let start = frame.first_chunk_id as usize;
+            let end = start + frame.chunk_count as usize;
+            collect_needed_bits_range(needed_bits, start, end, surviving);
+        }
+    } else {
+        for (w_idx, &word) in needed_bits.iter().enumerate() {
+            let mut w = word;
+            let base = (w_idx << 6) as u32;
+            while w != 0 {
+                let tz = w.trailing_zeros();
+                let cid = base + tz;
+                let loc = pack
+                    .toc()
+                    .chunks
+                    .get(cid as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "chunk_id out of bounds during unindexed frame filter",
+                    })?;
+                if unindexed_frames.binary_search(&loc.frame_id).is_ok() {
+                    surviving.push(cid);
+                }
+                w &= w - 1;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn filter_needed_bits_with_intersection(
+    pack: &ChunkPackReader,
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    needed_bits: &[u64],
+    pack_chunk_count: usize,
+    intersection: PostingIntersection,
+) -> Result<Vec<u32>, StatamError> {
+    if matches!(intersection, PostingIntersection::All) {
+        return Ok(collect_set_bits(needed_bits));
+    }
+    if matches!(intersection, PostingIntersection::Empty) && ts.unindexed_frames.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let frames = &pack.toc().frames;
+    let mut surviving = Vec::new();
+    match (meta.granularity, intersection) {
+        (_, PostingIntersection::All) => unreachable!(),
+        (_, PostingIntersection::Empty) => {}
+        (PackPostingGranularity::Frame, PostingIntersection::UnitIds(fids))
+        | (PackPostingGranularity::Hybrid, PostingIntersection::FrameIds(fids)) => {
+            if pack.toc().frames_contiguous {
+                for fid in fids {
+                    if let Some(frame) = frames.get(fid as usize)
+                        && frame.chunk_count > 0
+                    {
+                        let start = frame.first_chunk_id as usize;
+                        let end = start + frame.chunk_count as usize;
+                        collect_needed_bits_range(needed_bits, start, end, &mut surviving);
+                    }
+                }
+            } else {
+                for (w_idx, &word) in needed_bits.iter().enumerate() {
+                    let mut w = word;
+                    let base = (w_idx << 6) as u32;
+                    while w != 0 {
+                        let tz = w.trailing_zeros();
+                        let cid = base + tz;
+                        let loc =
+                            pack.toc()
+                                .chunks
+                                .get(cid as usize)
+                                .ok_or(StatamError::Corrupt {
+                                    reason: "chunk_id out of bounds during trigram filter",
+                                })?;
+                        if fids.binary_search(&loc.frame_id).is_ok() {
+                            surviving.push(cid);
+                        }
+                        w &= w - 1;
+                    }
+                }
+            }
+        }
+        (PackPostingGranularity::Frame, PostingIntersection::UnitBitset(fbits))
+        | (PackPostingGranularity::Hybrid, PostingIntersection::FrameBitset(fbits)) => {
+            if pack.toc().frames_contiguous {
+                for_each_bitset_byte_id(&fbits, |fid| {
+                    if let Some(frame) = frames.get(fid as usize)
+                        && frame.chunk_count > 0
+                    {
+                        let start = frame.first_chunk_id as usize;
+                        let end = start + frame.chunk_count as usize;
+                        collect_needed_bits_range(needed_bits, start, end, &mut surviving);
+                    }
+                    Ok(())
+                })?;
+            } else {
+                for (w_idx, &word) in needed_bits.iter().enumerate() {
+                    let mut w = word;
+                    let base = (w_idx << 6) as u32;
+                    while w != 0 {
+                        let tz = w.trailing_zeros();
+                        let cid = base + tz;
+                        let loc =
+                            pack.toc()
+                                .chunks
+                                .get(cid as usize)
+                                .ok_or(StatamError::Corrupt {
+                                    reason: "chunk_id out of bounds during trigram filter",
+                                })?;
+                        if bitset_bytes_get(&fbits, loc.frame_id as usize) {
+                            surviving.push(cid);
+                        }
+                        w &= w - 1;
+                    }
+                }
+            }
+        }
+        (PackPostingGranularity::Block16, PostingIntersection::UnitIds(bids)) => {
+            for b in bids {
+                let start = (b as usize) << BLOCK16_SHIFT;
+                let end = ((b as usize + 1) << BLOCK16_SHIFT).min(pack_chunk_count);
+                collect_needed_bits_range(needed_bits, start, end, &mut surviving);
+            }
+        }
+        (PackPostingGranularity::Block16, PostingIntersection::UnitBitset(bbits)) => {
+            for_each_bitset_byte_id(&bbits, |b| {
+                let start = (b as usize) << BLOCK16_SHIFT;
+                let end = ((b as usize + 1) << BLOCK16_SHIFT).min(pack_chunk_count);
+                collect_needed_bits_range(needed_bits, start, end, &mut surviving);
+                Ok(())
+            })?;
+        }
+        (
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid,
+            PostingIntersection::UnitIds(cids),
+        ) => {
+            for cid in cids {
+                if (cid as usize) < pack_chunk_count && bitset_get(needed_bits, cid as usize) {
+                    surviving.push(cid);
+                }
+            }
+        }
+        (
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid,
+            PostingIntersection::UnitBitset(cbits),
+        ) => {
+            for (w_idx, &n_word) in needed_bits.iter().enumerate() {
+                let mut w = n_word & bitset_bytes_word_u64(&cbits, w_idx);
+                let base = (w_idx << 6) as u32;
+                while w != 0 {
+                    let tz = w.trailing_zeros();
+                    let cid = base + tz;
+                    if (cid as usize) < pack_chunk_count {
+                        surviving.push(cid);
+                    }
+                    w &= w - 1;
+                }
+            }
+        }
+        _ => {
+            return Err(StatamError::Corrupt {
+                reason: "unexpected posting intersection variant for granularity",
+            });
+        }
+    }
+
+    if !ts.unindexed_frames.is_empty() {
+        append_unindexed_needed_bits(pack, needed_bits, &ts.unindexed_frames, &mut surviving)?;
+        surviving.sort_unstable();
+        surviving.dedup();
+    }
+    Ok(surviving)
+}
+
 fn filter_needed_bits_by_trigram(
     pack: &ChunkPackReader,
     needed_bits: &[u64],
@@ -4714,80 +5354,27 @@ fn filter_needed_bits_by_trigram(
     }
 
     let ts = pack.trigram_section_cached()?;
-    let group_matches: Vec<bool> = ts
-        .group_blooms
-        .iter()
-        .map(|opt| match opt {
-            None => true,
-            Some(bloom) => probes.may_match(bloom),
-        })
-        .collect();
-    let frame_matches = |fid: usize| -> bool {
-        ts.frame_to_group
-            .get(fid)
-            .and_then(|&g| group_matches.get(g as usize))
-            .copied()
-            .unwrap_or(true)
-    };
-
-    let frames = &pack.toc().frames;
-    let mut surviving = Vec::new();
-    if pack.toc().frames_contiguous {
-        for (fid, frame) in frames.iter().enumerate() {
-            if !frame_matches(fid) || frame.chunk_count == 0 {
-                continue;
-            }
-            let start = frame.first_chunk_id as usize;
-            let end = start + frame.chunk_count as usize;
-            let first_word = start >> 6;
-            let last_word = (end - 1) >> 6;
-            for (w_idx, &word) in needed_bits
-                .iter()
-                .enumerate()
-                .take(last_word + 1)
-                .skip(first_word)
-            {
-                let mut w = word;
-                if w_idx == first_word {
-                    w &= !0u64 << (start & 63);
-                }
-                if w_idx == last_word {
-                    let rem = end & 63;
-                    if rem != 0 {
-                        w &= (1u64 << rem) - 1;
-                    }
-                }
-                let base = (w_idx << 6) as u32;
-                while w != 0 {
-                    let tz = w.trailing_zeros();
-                    surviving.push(base + tz);
-                    w &= w - 1;
-                }
-            }
-        }
-    } else {
-        for (w_idx, &word) in needed_bits.iter().enumerate() {
-            let mut w = word;
-            let base = (w_idx << 6) as u32;
-            while w != 0 {
-                let tz = w.trailing_zeros();
-                let cid = base + tz;
-                let loc = pack
-                    .toc()
-                    .chunks
-                    .get(cid as usize)
-                    .ok_or(StatamError::Corrupt {
-                        reason: "chunk_id out of bounds during trigram filter",
-                    })?;
-                if frame_matches(loc.frame_id as usize) {
-                    surviving.push(cid);
-                }
-                w &= w - 1;
-            }
-        }
+    if pack_bloom_rejects_probes(ts, &probes) {
+        return Ok(Vec::new());
     }
-
-    Ok(surviving)
+    let Some(ref meta) = ts.posting_meta else {
+        return Ok(collect_set_bits(needed_bits));
+    };
+    let max_probes = if pack.supports_parallel_local_reads() {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let (exact, disj) = select_probe_subset(&probes, max_probes);
+    let intersection = load_and_intersect_probes(pack, meta, &exact, &disj)?;
+    filter_needed_bits_with_intersection(
+        pack,
+        ts,
+        meta,
+        needed_bits,
+        pack_chunk_count,
+        intersection,
+    )
 }
 
 fn filter_candidates_by_trigram(
@@ -4809,14 +5396,25 @@ fn filter_candidates_by_trigram(
     }
 
     let ts = pack.trigram_section_cached()?;
-    let group_matches: Vec<bool> = ts
-        .group_blooms
-        .iter()
-        .map(|opt| match opt {
-            None => true,
-            Some(bloom) => probes.may_match(bloom),
-        })
-        .collect();
+    if pack_bloom_rejects_probes(ts, &probes) {
+        return Ok(Vec::new());
+    }
+    let Some(ref meta) = ts.posting_meta else {
+        return Ok(chunk_ids.to_vec());
+    };
+    let max_probes = if pack.supports_parallel_local_reads() {
+        MAX_LOCAL_POSTING_PROBES
+    } else {
+        MAX_REMOTE_POSTING_PROBES
+    };
+    let (exact, disj) = select_probe_subset(&probes, max_probes);
+    let intersection = load_and_intersect_probes(pack, meta, &exact, &disj)?;
+    if matches!(intersection, PostingIntersection::All) {
+        return Ok(chunk_ids.to_vec());
+    }
+    if matches!(intersection, PostingIntersection::Empty) && ts.unindexed_frames.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let mut surviving = Vec::with_capacity(chunk_ids.len());
     for &cid in chunk_ids {
@@ -4827,12 +5425,43 @@ fn filter_candidates_by_trigram(
             .ok_or(StatamError::Corrupt {
                 reason: "chunk_id out of bounds during trigram filter",
             })?;
-        let matched = ts
-            .frame_to_group
-            .get(loc.frame_id as usize)
-            .and_then(|&g| group_matches.get(g as usize))
-            .copied()
-            .unwrap_or(true);
+        if !ts.unindexed_frames.is_empty()
+            && ts.unindexed_frames.binary_search(&loc.frame_id).is_ok()
+        {
+            surviving.push(cid);
+            continue;
+        }
+        let matched = match (meta.granularity, &intersection) {
+            (_, PostingIntersection::All) => true,
+            (_, PostingIntersection::Empty) => false,
+            (PackPostingGranularity::Frame, PostingIntersection::UnitIds(fids))
+            | (PackPostingGranularity::Hybrid, PostingIntersection::FrameIds(fids)) => {
+                fids.binary_search(&loc.frame_id).is_ok()
+            }
+            (PackPostingGranularity::Frame, PostingIntersection::UnitBitset(fbits))
+            | (PackPostingGranularity::Hybrid, PostingIntersection::FrameBitset(fbits)) => {
+                bitset_bytes_get(fbits, loc.frame_id as usize)
+            }
+            (PackPostingGranularity::Block16, PostingIntersection::UnitIds(bids)) => {
+                bids.binary_search(&(cid >> BLOCK16_SHIFT)).is_ok()
+            }
+            (PackPostingGranularity::Block16, PostingIntersection::UnitBitset(bbits)) => {
+                bitset_bytes_get(bbits, (cid >> BLOCK16_SHIFT) as usize)
+            }
+            (
+                PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid,
+                PostingIntersection::UnitIds(cids),
+            ) => cids.binary_search(&cid).is_ok(),
+            (
+                PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid,
+                PostingIntersection::UnitBitset(cbits),
+            ) => bitset_bytes_get(cbits, cid as usize),
+            _ => {
+                return Err(StatamError::Corrupt {
+                    reason: "unexpected posting intersection variant for granularity",
+                });
+            }
+        };
         if matched {
             surviving.push(cid);
         }
@@ -5119,13 +5748,8 @@ mod tests {
         ));
         let pack = ChunkPackReader::open(s3).unwrap();
         assert_eq!(pack.toc().frames.len(), 2);
-        let blooms = pack.read_trigram_section().unwrap();
-        assert!(blooms[0].is_some() && blooms[1].is_some());
-
-        let mut needle_tris = Vec::new();
-        extract_trigram_hashes(b"SPLIT_HERE!", false, &mut needle_tris);
-        assert!(!blooms[0].as_ref().unwrap().may_contain_hashes(&needle_tris));
-        assert!(!blooms[1].as_ref().unwrap().may_contain_hashes(&needle_tris));
+        let pack_bloom = pack.read_pack_trigram_bloom().unwrap().unwrap();
+        assert!(!pack_bloom.may_contain_hash(trigram_hash_key(trigram_key_u24(b't', b'_', b'h'))));
 
         // Even though BOTH frames are pruned by Step A, Step B's EdgeTable finds the exact match!
         let rows = vec![PayloadRefRow::Chunks(vec![(0, cid_l), (0, cid_r)])];
@@ -5189,8 +5813,10 @@ mod tests {
         let mut pack_bytes = Vec::new();
         builder.finish(&mut pack_bytes).unwrap();
         let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
-        let blooms = pack.read_trigram_section().unwrap();
-        assert!(blooms[0].is_some(), "frame 0 must emit trigram bloom");
+        assert!(
+            pack.read_pack_trigram_bloom().unwrap().is_some(),
+            "frame 0 must emit TS03 pack bloom"
+        );
 
         let rows = vec![
             PayloadRefRow::Chunks(vec![(0, cid0)]),
@@ -5214,7 +5840,7 @@ mod tests {
 
     #[test]
     fn pigeonhole_boundary_bloom_zero_false_negatives_for_all_splits_5_to_64() {
-        // Construct a pack with TS02 header (`edge_tail_bloom` + `edge_head_bloom`) and
+        // Construct a pack with TS03 header (`edge_tail_bloom` + `edge_head_bloom`) and
         // test EVERY boundary split `1..needle.len()` for needles of length `5..=64`,
         // both case-sensitive (`LIKE`) and ASCII case-insensitive (`ILIKE`), ensuring
         // Pigeonhole boundary bloom NEVER causes a false negative AND skips EdgeTable when absent.
@@ -5229,7 +5855,7 @@ mod tests {
         };
         let mut builder = ChunkPackBuilder::new([0x42u8; 16], opts);
 
-        // Emit one low-density frame >= 1024 B compressed so TS02 header is always written.
+        // Emit one low-density frame >= 1024 B compressed so TS03 header is always written.
         let mut state: u64 = 0x55aa_1122_3344_5566;
         let mut filler = Vec::with_capacity(12 * 1024);
         for _ in 0..(12 * 1024) {
@@ -5309,7 +5935,7 @@ mod tests {
         ));
         let pack = ChunkPackReader::open(s3.clone()).unwrap();
         let edge_blooms = pack.read_edge_trigram_blooms().unwrap();
-        assert!(edge_blooms.is_some(), "TS02 edge blooms must be present");
+        assert!(edge_blooms.is_some(), "TS03 edge blooms must be present");
 
         // Verify every single (len in 5..=64, split in 1..len) is NOT rejected by Pigeonhole
         // and matches via `search_pack_rows` for both LIKE and ASCII-lowercased ILIKE!
@@ -5362,7 +5988,7 @@ mod tests {
         ])];
         let bm_abs = search_pack_rows(&fresh_pack, &rows, 0, absent, false).unwrap();
         assert_eq!(bm_abs.count_ones(), 0);
-        // Only the TS02 trigram section was read (never EdgeTable or data frames)!
+        // Only the TS03 trigram section was read (never EdgeTable or data frames)!
         let counters_after = s3.counters();
         assert!(counters_after.bytes_requested <= fresh_pack.postscript().trigram_len as u64);
     }
@@ -5472,8 +6098,10 @@ mod tests {
             ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
         assert!(orig_pack.toc().frames_contiguous);
         assert_eq!(orig_pack.toc().frames.len(), 2);
-        let ts = orig_pack.read_trigram_section().unwrap();
-        assert!(ts[0].is_some(), "expected trigram bloom on frame 0");
+        assert!(
+            orig_pack.read_pack_trigram_bloom().unwrap().is_some(),
+            "expected TS03 pack bloom"
+        );
 
         // Craft a pack with the exact same frames/data/blooms, except swap ChunkLoc[0] and ChunkLoc[1]
         // while keeping frames[0] = 0..1 and frames[1] = 1..1 (`chunks[0].frame_id == 1`).
@@ -7660,16 +8288,32 @@ mod tests {
         let h_ci = extract_disjoint_trigram_probes(ci_ascii, true);
         assert_eq!(h_ci.len(), 4);
 
-        // Pigeonhole boundary check with duplicate `cid`s and missing (`None`) group blooms.
-        let mut b0 = TrigramBloom::new(256);
-        b0.insert_bytes(b"abcdefghi");
-        let mut b1 = TrigramBloom::new(256);
-        b1.insert_bytes(b"zzz");
+        // Pigeonhole boundary check with duplicate `cid`s and unindexed frames.
+        let mut pb = crate::payload::posting::PostingBuilder::new(PackPostingGranularity::Frame);
+        pb.push_frame(
+            0,
+            0,
+            crate::payload::posting::extract_frame_trigram_keys(
+                b"abcdefghi",
+                &[(0, 9)],
+                PackPostingGranularity::Frame,
+            ),
+        );
+        pb.push_frame(
+            1,
+            1,
+            crate::payload::posting::extract_frame_trigram_keys(
+                b"zzz",
+                &[(0, 3)],
+                PackPostingGranularity::Frame,
+            ),
+        );
+        let (p_bytes, meta, _) = pb.finish(3, 3, &[], 0, 1).unwrap();
         let ts = TrigramSectionData {
             edge_blooms: None,
-            group_blooms: vec![Some(b0), Some(b1), None],
-            frame_to_group: vec![0, 1, 2],
-            group_frame_spans: vec![1, 1, 1],
+            pack_bloom: None,
+            posting_meta: Some(meta.clone()),
+            unindexed_frames: vec![2],
         };
         let toc_chunks = vec![
             ChunkLoc {
@@ -7688,39 +8332,80 @@ mod tests {
                 raw_len: 100,
             },
         ];
+        let decode_probe = |probes: Vec<TrigramAlt>| -> DisjointPostingProbe {
+            let mut bids: Vec<u16> = probes
+                .iter()
+                .flat_map(|a| a.as_slice().iter().copied())
+                .map(|k| posting_bucket_for_key(k, meta.num_buckets))
+                .collect();
+            bids.sort_unstable();
+            bids.dedup();
+            let buckets = bids
+                .iter()
+                .map(|&b| {
+                    let s = meta.bucket_offsets[usize::from(b)] as usize;
+                    let e = meta.bucket_offsets[usize::from(b) + 1] as usize;
+                    Arc::new(PostingBucket::decode(&p_bytes[s..e]).unwrap())
+                })
+                .collect();
+            DisjointPostingProbe {
+                meta: meta.clone(),
+                bucket_ids: bids,
+                buckets,
+                probes,
+            }
+        };
 
-        // Needle has 3 disjoint trigrams ("abc", "def", "mno"): "abc"+"def" in b0, "mno" misses (1 miss).
+        // Needle has 3 disjoint trigrams ("abc", "def", "mno"): "abc"+"def" in frame 0, "mno" misses (1 miss).
         // With duplicate cid `[0, 0]` (`k = 2`, `max_misses = 1`), it survives (boundary between 0 and 0).
         let disjoint = extract_disjoint_trigram_probes(b"abcdefmno", false);
         assert_eq!(disjoint.len(), 3);
-        assert!(multi_chunk_row_survives_disjoint_blooms(
-            &ts,
-            &toc_chunks,
-            [0u32, 0u32].into_iter(),
-            &disjoint,
-        ));
-        // With 2 misses ("abc" in b0, "mno" + "pqr" absent) and `k = 2`, `misses = 2 > 1` -> pruned!
+        let probe_1miss = decode_probe(disjoint);
+        assert!(
+            multi_chunk_row_survives_disjoint_postings(
+                &ts,
+                &probe_1miss,
+                &toc_chunks,
+                3,
+                [0u32, 0u32].into_iter(),
+            )
+            .unwrap()
+        );
+        // With 2 misses ("abc" in frame 0, "mno" + "pqr" absent) and `k = 2`, `misses = 2 > 1` -> pruned!
         let disjoint_miss2 = extract_disjoint_trigram_probes(b"abcmnopqr", false);
-        assert!(!multi_chunk_row_survives_disjoint_blooms(
-            &ts,
-            &toc_chunks,
-            [0u32, 1u32].into_iter(),
-            &disjoint_miss2,
-        ));
+        let probe_2miss = decode_probe(disjoint_miss2);
+        assert!(
+            !multi_chunk_row_survives_disjoint_postings(
+                &ts,
+                &probe_2miss,
+                &toc_chunks,
+                3,
+                [0u32, 1u32].into_iter(),
+            )
+            .unwrap()
+        );
         // With `k = 3` (`max_misses = 2`) and 2 misses -> survives (`2 <= 2`).
-        assert!(multi_chunk_row_survives_disjoint_blooms(
-            &ts,
-            &toc_chunks,
-            [0u32, 1u32, 1u32].into_iter(),
-            &disjoint_miss2,
-        ));
-        // With a `None` group bloom (cid 2 -> frame 2 -> group 2), conservatively survives.
-        assert!(multi_chunk_row_survives_disjoint_blooms(
-            &ts,
-            &toc_chunks,
-            [1u32, 2u32].into_iter(),
-            &disjoint_miss2,
-        ));
+        assert!(
+            multi_chunk_row_survives_disjoint_postings(
+                &ts,
+                &probe_2miss,
+                &toc_chunks,
+                3,
+                [0u32, 1u32, 1u32].into_iter(),
+            )
+            .unwrap()
+        );
+        // With an unindexed frame (cid 2 -> frame 2 in `unindexed_frames`), conservatively survives.
+        assert!(
+            multi_chunk_row_survives_disjoint_postings(
+                &ts,
+                &probe_2miss,
+                &toc_chunks,
+                3,
+                [1u32, 2u32].into_iter(),
+            )
+            .unwrap()
+        );
     }
 
     #[test]
@@ -9450,5 +10135,334 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn all_five_modes_exact_search_parity() {
+        let mut payloads: Vec<Vec<u8>> = Vec::new();
+        for i in 0..48usize {
+            payloads.push(
+                format!("indexed_filler_row_{i:03}_alpha_beta_gamma_0123456789").into_bytes(),
+            );
+        }
+        let idx_ascii = payloads.len();
+        payloads.push(b"prefix ascii_MixedCase_Needle_XYZ suffix".to_vec());
+        let idx_cjk = payloads.len();
+        payloads.push("前导 人工智能大模型评测 后缀".as_bytes().to_vec());
+        let idx_es = payloads.len();
+        payloads.push("texto de PROGRAMACIÓN en español".as_bytes().to_vec());
+        let idx_ru = payloads.len();
+        payloads.push("фраза ПРИВЕТ мир и тесты".as_bytes().to_vec());
+        let idx_el = payloads.len();
+        payloads.push(
+            "ελληνικά Σοφία και σοφία και ςοφία τέλος"
+                .as_bytes()
+                .to_vec(),
+        );
+        let long_needle_hit =
+            b"LONG_NEEDLE_68_BYTES_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghij";
+        let idx_long = payloads.len();
+        let mut long_chunk = b"head_marker_".to_vec();
+        long_chunk.extend_from_slice(long_needle_hit);
+        long_chunk.extend_from_slice(b"_tail_marker");
+        payloads.push(long_chunk);
+        // Multi-chunk boundary split for duplicate cid (`row = [dup, dup]`):
+        let idx_dup = payloads.len();
+        payloads.push(b"RIGHT_OK!_unique_middle_payload_chunk_padding_BND_LEFT_".to_vec());
+        // Cross-boundary Greek sigma:
+        let idx_el_l = payloads.len();
+        payloads.push("boundary_greek_Σ".as_bytes().to_vec());
+        let idx_el_r = payloads.len();
+        payloads.push("οφία_boundary_end".as_bytes().to_vec());
+        // Unindexed bypass chunk:
+        let bypass_payload =
+            b"BYPASS_ONLY_TOKEN_777 and bypass ascii_MixedCase_Needle_XYZ marker".to_vec();
+
+        let long_needle_lower = long_needle_hit.to_ascii_lowercase();
+        let queries: Vec<(&[u8], bool)> = vec![
+            (b"ascii_MixedCase_Needle_XYZ", false),
+            (b"ascii_mixedcase_needle_xyz", true),
+            ("人工智能".as_bytes(), false),
+            ("人工智能".as_bytes(), true),
+            ("programación".as_bytes(), true),
+            ("PROGRAMACIÓN".as_bytes(), false),
+            ("привет".as_bytes(), true),
+            ("Σοφία".as_bytes(), true),
+            ("σοφία".as_bytes(), true),
+            ("ςοφία".as_bytes(), true),
+            (long_needle_hit, false),
+            (&long_needle_lower, true),
+            (b"BND_LEFT_RIGHT_OK!", false),
+            (b"BYPASS_ONLY_TOKEN_777", false),
+            (b"TOTALLY_ABSENT_SHORT_99", false),
+            ("不存在的词组".as_bytes(), true),
+            (
+                b"TOTALLY_ABSENT_LONG_NEEDLE_OVER_64_BYTES_0123456789_ABCDEFGHIJKLMNOPQR",
+                true,
+            ),
+        ];
+
+        for (label, granularity, cap) in [
+            ("frame", PackPostingGranularity::Frame, None),
+            ("frame64", PackPostingGranularity::Frame, Some(64 * 1024)),
+            ("block16", PackPostingGranularity::Block16, None),
+            ("hybrid", PackPostingGranularity::Hybrid, None),
+            ("chunk", PackPostingGranularity::Chunk, None),
+        ] {
+            let mut pb = ChunkPackBuilder::new(
+                [0xC1u8; 16],
+                PackWriteOptions {
+                    codec: test_codec(),
+                    zstd_level: 1,
+                    target_frame_raw_bytes: 96,
+                    enable_trigram_skip: true,
+                    posting_granularity: granularity,
+                    max_frame_raw_bytes_cap: cap,
+                    write_threads: 1,
+                    ..PackWriteOptions::default()
+                },
+            );
+            let mut cids = Vec::with_capacity(payloads.len());
+            for p in &payloads {
+                cids.push(pb.intern_chunk(p).unwrap());
+            }
+            let bypass_cid = pb.append_raw_bypass(&bypass_payload).unwrap();
+
+            let mut rows_meta: Vec<(Vec<u32>, Vec<u8>)> = Vec::new();
+            for (i, p) in payloads.iter().enumerate() {
+                rows_meta.push((vec![cids[i]], p.clone()));
+            }
+            rows_meta.push((vec![bypass_cid], bypass_payload.clone()));
+            // Duplicate-cid multi-chunk row (tests B2 `k = cids.len() == 2`):
+            let mut dup_buf = payloads[idx_dup].clone();
+            dup_buf.extend_from_slice(&payloads[idx_dup]);
+            rows_meta.push((vec![cids[idx_dup], cids[idx_dup]], dup_buf));
+            // Boundary Greek cross-chunk row:
+            let mut el_buf = payloads[idx_el_l].clone();
+            el_buf.extend_from_slice(&payloads[idx_el_r]);
+            rows_meta.push((vec![cids[idx_el_l], cids[idx_el_r]], el_buf));
+            let _ = (idx_ascii, idx_cjk, idx_es, idx_ru, idx_el, idx_long);
+
+            let rows: Vec<PayloadRefRow> = rows_meta
+                .iter()
+                .map(|(rc, _)| PayloadRefRow::Chunks(rc.iter().map(|&cid| (0u16, cid)).collect()))
+                .collect();
+
+            let mut pack_bytes = Vec::new();
+            pb.finish(&mut pack_bytes).unwrap();
+
+            let local_pack =
+                ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+            let s3 = Arc::new(
+                SimulatedS3Reader::from_bytes(pack_bytes, SimulatedS3Config::default())
+                    .with_remote_hint(true),
+            );
+            let remote_pack = ChunkPackReader::open(s3).unwrap();
+
+            assert_eq!(
+                local_pack.read_posting_meta().unwrap().unwrap().granularity,
+                granularity,
+                "{label}: granularity mismatch"
+            );
+
+            for &(needle, ilike) in &queries {
+                let mut matcher = NeedleMatcher::new(needle, ilike);
+                let mut expected = Vec::new();
+                for (ri, (_, full)) in rows_meta.iter().enumerate() {
+                    if matcher.matches(full) {
+                        expected.push(ri);
+                    }
+                }
+                for (io_kind, pack) in [("local", &local_pack), ("remote", &remote_pack)] {
+                    let got = search_pack_rows(pack, &rows, 0, needle, ilike)
+                        .unwrap()
+                        .iter_ones()
+                        .collect::<Vec<_>>();
+                    assert_eq!(
+                        got,
+                        expected,
+                        "{label}/{io_kind}: mismatch for needle={:?} ilike={ilike}",
+                        String::from_utf8_lossy(needle)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn s3_cold_miss_zero_extra_gets_and_long_needle_max_two_waves() {
+        let long_needle = b"UNIQUE_S3_WAVE_CHECK_LONG_NEEDLE_72_BYTES_0123456789_ALPHA_BETA_GAMMA";
+        let mut pb = ChunkPackBuilder::new(
+            [0x53u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                zstd_level: 0,
+                target_frame_raw_bytes: 16 * 1024,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Chunk,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut cids = Vec::new();
+        for i in 0..64u32 {
+            let mut doc = format!("doc_{i:04}_prefix_alpha_beta_gamma_").into_bytes();
+            while doc.len() < 8_192 {
+                doc.extend_from_slice(
+                    format!("w{:04}_{:04}_", i.wrapping_mul(17) % 1000, doc.len() % 97).as_bytes(),
+                );
+            }
+            if i == 29 {
+                doc.extend_from_slice(long_needle);
+            }
+            cids.push(pb.intern_chunk(&doc).unwrap());
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let ref_pack =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        let ps = *ref_pack.postscript();
+        // Tight tail hint covers TOC + EdgeTable + TS03 + Postscript, leaving PB02 & frames cold.
+        let tight_tail_hint = ps.toc_stored_len + ps.edge_table_len + ps.trigram_len + 128;
+
+        let rows: Vec<PayloadRefRow> = cids
+            .iter()
+            .map(|&cid| PayloadRefRow::Chunks(vec![(0u16, cid)]))
+            .collect();
+
+        let direct_cfg = SimulatedS3Config::default().with_direct_mode(0);
+        let s3 =
+            Arc::new(SimulatedS3Reader::from_bytes(pack_bytes, direct_cfg).with_remote_hint(true));
+        let pack = ChunkPackReader::open_with_tail_hint(s3.clone(), Some(tight_tail_hint)).unwrap();
+
+        // 1. Cold miss on absent short & absent long needles: pack_bloom rejects -> 0 bucket GETs, 0 frame GETs.
+        s3.reset_counters();
+        let miss_short =
+            search_pack_rows(&pack, &rows, 0, b"ZXQ_COLD_MISS_SENTINEL_991", false).unwrap();
+        assert_eq!(miss_short.count_ones(), 0);
+        let miss_long = search_pack_rows(
+            &pack,
+            &rows,
+            0,
+            b"ZXQ_COLD_MISS_LONG_NEEDLE_72_BYTES_0123456789_NEVER_PRESENT_IN_ANY_CHUNK",
+            true,
+        )
+        .unwrap();
+        assert_eq!(miss_long.count_ones(), 0);
+        let miss_counters = s3.counters();
+        assert_eq!(
+            miss_counters.gets, 0,
+            "cold miss rejected by pack_bloom must issue 0 S3 GETs (saw {miss_counters:?})"
+        );
+        assert_eq!(miss_counters.waves, 0);
+
+        // 2. Long needle (> 64 B) single-chunk hit on fresh reader: <= 2 S3 waves.
+        let pack_hit =
+            ChunkPackReader::open_with_tail_hint(s3.clone(), Some(tight_tail_hint)).unwrap();
+        s3.reset_counters();
+        let hit = search_pack_rows(&pack_hit, &rows, 0, long_needle, false).unwrap();
+        assert_eq!(hit.iter_ones().collect::<Vec<_>>(), vec![29]);
+        let hit_counters = s3.counters();
+        assert!(
+            hit_counters.waves <= 2 && hit_counters.gets >= 1,
+            "long needle hit must finish in 1..=2 S3 waves, got {} ({hit_counters:?})",
+            hit_counters.waves
+        );
+    }
+
+    #[test]
+    fn block16_mixed_indexed_and_unindexed_no_duplicate_cids_and_empty_intersection_soundness() {
+        let mut pb = ChunkPackBuilder::new(
+            [0xB6u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                zstd_level: 1,
+                target_frame_raw_bytes: 128,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Block16,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+
+        let mut cids = Vec::new();
+        for i in 0..12u32 {
+            cids.push(
+                pb.intern_chunk(
+                    format!("blk0_idx_{i:02}_common_probe_alpha_beta_gamma_tail").as_bytes(),
+                )
+                .unwrap(),
+            );
+        }
+        for i in 0..4u32 {
+            cids.push(
+                pb.append_raw_bypass(
+                    format!("blk0_bypass_{i:02}_common_probe_alpha_BYPASS_ONLY_B16").as_bytes(),
+                )
+                .unwrap(),
+            );
+        }
+        for i in 0..3u32 {
+            cids.push(
+                pb.intern_chunk(
+                    format!("blk1_idx_{i:02}_common_probe_alpha_beta_gamma_tail").as_bytes(),
+                )
+                .unwrap(),
+            );
+        }
+        cids.push(
+            pb.append_raw_bypass(b"blk1_bypass_final_BYPASS_ONLY_B16_marker")
+                .unwrap(),
+        );
+
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        assert_eq!(
+            pack.read_posting_meta().unwrap().unwrap().granularity,
+            PackPostingGranularity::Block16
+        );
+        assert!(!pack.unindexed_frame_ids().unwrap().is_empty());
+
+        let mut all_cids_sorted = cids.clone();
+        all_cids_sorted.sort_unstable();
+        let cand_common =
+            filter_candidates_by_trigram(&pack, &all_cids_sorted, b"common_probe_alpha", false)
+                .unwrap();
+        for w in cand_common.windows(2) {
+            assert!(
+                w[0] < w[1],
+                "filter_candidates_by_trigram produced unsorted or duplicate cid: {cand_common:?}"
+            );
+        }
+        for cid in 12..16u32 {
+            assert_eq!(cand_common.iter().filter(|&&c| c == cid).count(), 1);
+        }
+
+        // Absent in all indexed chunks -> PostingIntersection::Empty, yet unindexed cids 12..16, 19 survive.
+        let cand_bypass =
+            filter_candidates_by_trigram(&pack, &all_cids_sorted, b"BYPASS_ONLY_B16", false)
+                .unwrap();
+        for w in cand_bypass.windows(2) {
+            assert!(w[0] < w[1]);
+        }
+        for cid in [12u32, 13, 14, 15, 19] {
+            assert!(
+                cand_bypass.contains(&cid),
+                "Empty intersection must still preserve unindexed cid {cid}"
+            );
+        }
+
+        let rows: Vec<PayloadRefRow> = cids
+            .iter()
+            .map(|&cid| PayloadRefRow::Chunks(vec![(0u16, cid)]))
+            .collect();
+        let hit_bypass = search_pack_rows(&pack, &rows, 0, b"BYPASS_ONLY_B16", false)
+            .unwrap()
+            .iter_ones()
+            .collect::<Vec<_>>();
+        assert_eq!(hit_bypass, vec![12, 13, 14, 15, 19]);
     }
 }

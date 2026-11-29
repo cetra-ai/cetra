@@ -3852,6 +3852,8 @@ mod p2_tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 64 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,

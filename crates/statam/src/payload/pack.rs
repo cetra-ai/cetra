@@ -16,19 +16,25 @@ use crate::format::{
     ChunkLoc, Codec, FORMAT_VERSION, FRAME_ENTRY_LEN, FrameEntry, FramedWriteInfo,
     MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_FRAME_RAW_BYTES,
     MAX_HOT_TAIL_BYTES, MAX_PACK_CHUNKS, MAX_PACK_DICT_BYTES, MAX_PACK_FRAMES,
-    MAX_ROW_PAYLOAD_BYTES, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
-    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC,
-    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PackDecoderDict, PackDictCompressor, PackEncoderDict,
-    PackFrameDecompressor, PackHeader, PackPostscript, compress_guarded, decompress_checked,
-    decompress_verified_pack_frame_with_decompressor, pack_frame_crc, read_framed_pack_frame,
-    verify_pack_frame_matches_entry, write_framed_pack_frame,
-    write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
+    MAX_POSTING_BUCKET_STORED_BYTES, MAX_POSTING_BUCKETS, MAX_POSTING_INDEX_BYTES,
+    MAX_ROW_PAYLOAD_BYTES, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM,
+    PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN,
+    PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PACK_TRIGRAM_V3_MAGIC, PackDecoderDict,
+    PackDictCompressor, PackEncoderDict, PackFrameDecompressor, PackHeader, PackPostscript,
+    compress_guarded, decompress_checked, decompress_verified_pack_frame_with_decompressor,
+    pack_frame_crc, read_framed_pack_frame, verify_pack_frame_matches_entry,
+    write_framed_pack_frame, write_framed_pack_frame_with_compressor_min_savings,
+    write_framed_pack_frame_with_limit,
 };
 #[cfg(test)]
 use crate::format::{read_framed_pack_frame_with_decompressor, read_framed_pack_frame_with_dict};
 use crate::io::{RangeReader, S3_CACHE_BLOCK_BYTES};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_ctx, parallel_map_in_order_with_init,
+};
+use crate::payload::posting::{
+    FramePostingInput, HIGH_DENSITY_FRAME_TRIGRAMS, PackPostingGranularity, PostingBucket,
+    PostingBuilder, PostingIndexMeta, extract_frame_trigram_keys,
 };
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
@@ -87,26 +93,13 @@ impl FlatEdgeTable {
     }
 }
 
-/// Magic bytes at offset 0 of a `TS02` TrigramSkipSection header.
-pub const TRIGRAM_SECTION_MAGIC: [u8; 4] = *b"TS02";
-/// Fixed 20-byte header size preceding the stored body in `TS02`:
-/// `magic(4) + flags(u16) + reserved(u16) + group_count(u32) + edge_bloom_len(u32) + uncompressed_body_len(u32)`.
-const TS02_HEADER_LEN: usize = 20;
-/// `TS02` flag bit: body is Zstd-compressed.
-const TS02_FLAG_ZSTD: u16 = 0x0001;
-/// Number of consecutive `16 KiB` adaptive-prose frames merged into one `2 KiB` `TS02`
-/// trigram group (`2 × 16 KiB = 32 KiB` per bloom, keeping `TS02` bloom size and
-/// `FW_substr_absent` S3 bytes identical while halving random-access Zstd frame size).
-const ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES: u16 = 2;
-
-/// Minimum compressed frame length required to emit a trigram bloom (`< 1` omitted).
+/// Fixed 28-byte header size preceding the stored body in `TS03`:
+/// `magic(4) + flags(u16) + granularity(u8) + reserved(u8) + edge_bytes(u32) + pack_bloom_bytes(u32) + unit_count(u32) + num_buckets(u16) + reserved2(u16) + uncompressed_body_len(u32)`.
+const TS03_HEADER_LEN: usize = 28;
+/// `TS03` flag bit: body is Zstd-compressed.
+const TS03_FLAG_ZSTD: u16 = 0x0001;
+/// Minimum compressed frame length required to count a frame toward adaptive prose density (`>= 1`).
 const MIN_FRAME_FOR_TRIGRAM: usize = 1;
-/// Maximum trigram bloom bit density (`> 72%` saturated blooms are omitted).
-const MAX_TRIGRAM_DENSITY: f64 = 0.72;
-/// Trigram density threshold for non-max blooms indicating high-entropy prose frames.
-const HIGH_TRIGRAM_DENSITY_THRESHOLD: f64 = 0.55;
-/// Trigram density threshold for `>= 8 KiB` (`k = 2`) blooms indicating high-entropy prose frames.
-const HIGH_TRIGRAM_MAX_BLOOM_DENSITY: f64 = 0.12;
 /// Adapted target raw bytes per `.stpk` frame for unique high-entropy prose streams (16 KiB).
 const ADAPTIVE_PROSE_FRAME_RAW_BYTES: usize = 16 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
@@ -152,8 +145,12 @@ pub struct PackWriteOptions {
     pub zstd_level: i32,
     /// Target uncompressed frame size in bytes (default: `256 KiB`).
     pub target_frame_raw_bytes: usize,
-    /// Whether to emit adaptive per-frame trigram skip filters (default: `true`).
+    /// Whether to emit `TS03` + `PB02` trigram posting index and pack bloom (default: `true`).
     pub enable_trigram_skip: bool,
+    /// Posting-list unit granularity (`Frame`, `Chunk`, `Block16`, or `Hybrid`).
+    pub posting_granularity: PackPostingGranularity,
+    /// Optional cap applied to adaptive `effective_target_frame_raw_bytes` (e.g. `64 KiB` for `frame64`).
+    pub max_frame_raw_bytes_cap: Option<usize>,
     /// Whether to compress the Pack TOC body (`Zstd` delta-coded or `Lz4`) when smaller (default: `true`).
     pub compress_toc_lz4: bool,
     /// Number of worker threads for parallel frame compression and trigram building (default: `1`).
@@ -164,11 +161,15 @@ pub struct PackWriteOptions {
 
 impl Default for PackWriteOptions {
     fn default() -> Self {
+        let (posting_granularity, max_frame_raw_bytes_cap) =
+            PackPostingGranularity::mode_from_env();
         Self {
             codec: default_pack_codec(),
             zstd_level: 3,
             target_frame_raw_bytes: DEFAULT_TARGET_FRAME_RAW_BYTES,
             enable_trigram_skip: true,
+            posting_granularity,
+            max_frame_raw_bytes_cap,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -312,11 +313,8 @@ pub struct ChunkPackBuilder<W: Write + Seek = Cursor<Vec<u8>>> {
     chunk_locs: Vec<ChunkLoc>,
     hashes: Vec<[u8; 16]>,
     edges: Vec<(InlineEdge, InlineEdge)>,
-    trigram_groups: Vec<(u16, Option<Vec<u8>>)>,
-    trigram_body_est_bytes: usize,
-    trigram_accum_bloom: Option<TrigramBloom>,
-    trigram_accum_span: u16,
-    trigram_accum_saturated: bool,
+    posting_builder: Option<PostingBuilder>,
+    unindexed_frames: Vec<u32>,
     cur_raw: Vec<u8>,
     cur_chunks: Vec<PendingChunk>,
     cur_is_bypass: bool,
@@ -356,8 +354,8 @@ impl<W: Write + Seek> fmt::Debug for ChunkPackBuilder<W> {
             .field("written_len", &self.written_len)
             .field("frame_count", &self.frames.len())
             .field("chunk_count", &self.chunk_locs.len())
-            .field("trigram_group_count", &self.trigram_groups.len())
-            .field("trigram_body_est_bytes", &self.trigram_body_est_bytes)
+            .field("has_posting_builder", &self.posting_builder.is_some())
+            .field("unindexed_frames", &self.unindexed_frames.len())
             .field("adaptive_prose_active", &self.adaptive_prose_active)
             .field("cur_raw_len", &self.cur_raw.len())
             .field("cur_chunk_count", &self.cur_chunks.len())
@@ -427,6 +425,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
     ) -> Self {
         options.target_frame_raw_bytes =
             options.target_frame_raw_bytes.clamp(1, MAX_FRAME_RAW_BYTES);
+        let initial_effective = match options.max_frame_raw_bytes_cap {
+            Some(cap) => options.target_frame_raw_bytes.min(cap.max(1)),
+            None => options.target_frame_raw_bytes,
+        };
+        let posting_builder = options
+            .enable_trigram_skip
+            .then(|| PostingBuilder::new(options.posting_granularity));
         Self {
             pack_id,
             options,
@@ -438,16 +443,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             chunk_locs: Vec::new(),
             hashes: Vec::new(),
             edges: Vec::new(),
-            trigram_groups: Vec::new(),
-            trigram_body_est_bytes: 0,
-            trigram_accum_bloom: None,
-            trigram_accum_span: 0,
-            trigram_accum_saturated: false,
+            posting_builder,
+            unindexed_frames: Vec::new(),
             cur_raw: Vec::new(),
             cur_chunks: Vec::new(),
             cur_is_bypass: false,
             cur_min_savings_pct: 0,
-            effective_target_frame_raw_bytes: options.target_frame_raw_bytes,
+            effective_target_frame_raw_bytes: initial_effective,
             adaptive_prose_active: false,
             frame_size_decided: false,
             observed_non_bypass_raw: 0,
@@ -522,7 +524,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
     }
 
     /// Unconditionally marks a single `chunk_id` as belonging to a multi-chunk row.
-    pub(crate) fn mark_boundary_chunk(&mut self, chunk_id: u32) {
+    pub fn mark_boundary_chunk(&mut self, chunk_id: u32) {
         self.has_any_boundary = true;
         let idx = chunk_id as usize;
         if idx >= MAX_PACK_CHUNKS {
@@ -658,6 +660,75 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         Ok(chunk_id)
     }
 
+    /// Appends a normal indexed chunk without BLAKE3 content-addressed deduplication,
+    /// guaranteeing sequential `chunk_id` assignment (`0..chunk_count`). Used by offline repackers.
+    pub fn append_indexed_chunk_no_dedup(&mut self, bytes: &[u8]) -> Result<u32, StatamError> {
+        if bytes.len() > MAX_FRAME_RAW_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "chunk length exceeds MAX_FRAME_RAW_BYTES",
+            });
+        }
+        if (self.cur_is_bypass || self.cur_min_savings_pct != 0) && !self.cur_chunks.is_empty() {
+            self.flush_current_frame()?;
+        }
+        self.cur_is_bypass = false;
+        self.cur_min_savings_pct = 0;
+
+        let hash16 = if self.options.emit_hash_table {
+            let hash = blake3::hash(bytes);
+            let mut h = [0u8; 16];
+            h.copy_from_slice(&hash.as_bytes()[..16]);
+            h
+        } else {
+            [0u8; 16]
+        };
+
+        let total_chunks = self.chunk_locs.len()
+            + self.pre_dict_chunk_count
+            + self.pending_frame_chunks
+            + self.cur_chunks.len();
+        if total_chunks >= MAX_PACK_CHUNKS {
+            return Err(StatamError::BoundsExceeded {
+                reason: "pack chunk count exceeds MAX_PACK_CHUNKS",
+            });
+        }
+        let chunk_id = u32::try_from(total_chunks).map_err(|_| StatamError::BoundsExceeded {
+            reason: "chunk_id overflows u32",
+        })?;
+
+        let target = self.effective_target_frame_raw_bytes.max(1);
+        if !self.cur_raw.is_empty() && self.cur_raw.len().saturating_add(bytes.len()) > target {
+            self.flush_current_frame()?;
+        }
+
+        let offset_in_frame =
+            u32::try_from(self.cur_raw.len()).map_err(|_| StatamError::BoundsExceeded {
+                reason: "chunk offset_in_frame overflows u32",
+            })?;
+        let raw_len = u32::try_from(bytes.len()).map_err(|_| StatamError::BoundsExceeded {
+            reason: "chunk raw_len overflows u32",
+        })?;
+
+        self.cur_raw.extend_from_slice(bytes);
+        let head = InlineEdge::from_slice(&bytes[..bytes.len().min(EDGE_LEN)]);
+        let tail = InlineEdge::from_slice(&bytes[bytes.len().saturating_sub(EDGE_LEN)..]);
+
+        self.cur_chunks.push(PendingChunk {
+            hash16,
+            offset_in_frame,
+            raw_len,
+            head,
+            tail,
+        });
+        self.raw_chunk_bytes = self.raw_chunk_bytes.saturating_add(bytes.len() as u64);
+
+        if self.cur_raw.len() >= target {
+            self.flush_current_frame()?;
+        }
+
+        Ok(chunk_id)
+    }
+
     /// Appends a raw chunk directly in `W4` bypass mode: skips CDC chunking,
     /// deduplication map lookup, and trigram bloom extraction, while compressing
     /// frames with `Codec::Zstd` (automatically falling back to `Codec::None` if incompressible).
@@ -665,7 +736,8 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         self.append_raw_bypass_with_edge(bytes, true)
     }
 
-    pub(crate) fn append_raw_bypass_with_edge(
+    /// Appends a raw chunk in `W4` bypass mode, optionally recording `EdgeTable` head/tail slices.
+    pub fn append_raw_bypass_with_edge(
         &mut self,
         bytes: &[u8],
         record_edge: bool,
@@ -882,7 +954,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         entry: FrameEntry,
         chunks: &[(u32, u32)],
         hashes: Option<&[[u8; 16]]>,
-        filter_bytes: &[u8],
+        _filter_bytes: &[u8],
         edges: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<Vec<u32>, StatamError> {
         if !self.cur_chunks.is_empty() {
@@ -897,7 +969,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         if !self.pending_frames.is_empty() {
             self.flush_pending_frames()?;
         }
-        self.flush_trigram_accumulator();
         self.cur_is_bypass = false;
         self.cur_min_savings_pct = 0;
         if chunks.len() != entry.chunk_count as usize || edges.len() != chunks.len() {
@@ -1006,13 +1077,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             }
         }
 
-        let validated_filter = if !filter_bytes.is_empty() && self.options.enable_trigram_skip {
-            let bloom = TrigramBloom::from_bytes(filter_bytes.to_vec())?;
-            Some(bloom.as_bytes().to_vec())
-        } else {
-            None
-        };
-
         self.apply_1mib_boundary_guard(raw_frame_bytes.len())?;
         let frame_offset = self.written_len;
         self.out.write_all(raw_frame_bytes)?;
@@ -1023,12 +1087,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             .stored_frame_bytes
             .saturating_add(raw_frame_bytes.len() as u64);
 
-        self.push_trigram_group(1, validated_filter);
-
         let frame_id =
             u32::try_from(self.frames.len()).map_err(|_| StatamError::BoundsExceeded {
                 reason: "frame_id overflows u32",
             })?;
+        if self.options.enable_trigram_skip {
+            self.unindexed_frames.push(frame_id);
+        }
         let first_chunk_id =
             u32::try_from(self.chunk_locs.len()).map_err(|_| StatamError::BoundsExceeded {
                 reason: "first_chunk_id overflows u32",
@@ -1094,7 +1159,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         if !self.pending_frames.is_empty() {
             self.flush_pending_frames()?;
         }
-        self.flush_trigram_accumulator();
         self.cur_is_bypass = false;
         self.cur_min_savings_pct = 0;
 
@@ -1126,103 +1190,154 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 (0u64, Vec::new())
             };
 
-        // 2. TrigramSkipSection (`TS02`: 20 B header + optional Zstd-compressed body + 4 B CRC32C)
+        // 2. PostingIndex (`PB02` buckets) + TrigramSkipSection (`TS03`: 28 B header + optional Zstd body + 4 B CRC32C)
+        let unit_count = match self.options.posting_granularity {
+            PackPostingGranularity::Frame => frame_count,
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => chunk_count,
+            PackPostingGranularity::Block16 => chunk_count.div_ceil(16),
+        };
+        let mut posting_bytes = Vec::new();
         let mut trigram_section = Vec::new();
-        let has_any_trigram_bloom = self.trigram_groups.iter().any(|(_, b)| b.is_some());
-        let (trigram_off, trigram_len) = if has_any_trigram_bloom {
-            let edge_bloom_bytes: usize = if self.track_boundary_chunks && !self.has_any_boundary {
-                0
-            } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
-                8_192
-            } else {
-                4_096
-            };
-            let raw_body_cap = (2 * edge_bloom_bytes).saturating_add(self.trigram_body_est_bytes);
-            let mut raw_body = Vec::with_capacity(raw_body_cap);
-            if edge_bloom_bytes > 0 {
-                let mut edge_tail_bloom = TrigramBloom::new(edge_bloom_bytes);
-                let mut edge_head_bloom = TrigramBloom::new(edge_bloom_bytes);
-                for (cid, (head, tail)) in self.edges.iter().enumerate() {
-                    if self.track_boundary_chunks
-                        && !self.boundary_chunks.get(cid).copied().unwrap_or(false)
-                    {
-                        continue;
-                    }
-                    edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
-                    edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
-                }
-                raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
-                raw_body.extend_from_slice(edge_head_bloom.as_bytes());
-            }
-            for (span, opt_bloom) in &self.trigram_groups {
-                raw_body.extend_from_slice(&span.to_le_bytes());
-                if let Some(bytes) = opt_bloom {
-                    let blen =
-                        u32::try_from(bytes.len()).map_err(|_| StatamError::BoundsExceeded {
-                            reason: "trigram group bloom length overflows u32",
-                        })?;
-                    raw_body.extend_from_slice(&blen.to_le_bytes());
-                    raw_body.extend_from_slice(bytes);
+        let (trigram_off, trigram_len, posting_len) = if let Some(builder) =
+            self.posting_builder.take()
+        {
+            let chunk_to_frame: Vec<u32> =
+                if self.options.posting_granularity == PackPostingGranularity::Hybrid {
+                    self.chunk_locs.iter().map(|c| c.frame_id).collect()
                 } else {
-                    raw_body.extend_from_slice(&0u32.to_le_bytes());
+                    Vec::new()
+                };
+            let pack_bloom_bytes = if self.unindexed_frames.is_empty() {
+                if self.stored_frame_bytes >= 2 * 1024 * 1024 {
+                    32_768
+                } else {
+                    16_384
                 }
-            }
-            if raw_body.len() > MAX_BLOOM_BYTES {
-                (0u64, 0u32)
             } else {
-                let uncompressed_body_len =
-                    u32::try_from(raw_body.len()).map_err(|_| StatamError::BoundsExceeded {
-                        reason: "TS02 uncompressed body length overflows u32",
-                    })?;
-                let group_count_u32 = u32::try_from(self.trigram_groups.len()).map_err(|_| {
+                0
+            };
+            let (p_bytes, posting_meta, pack_bloom) = builder.finish(
+                unit_count,
+                frame_count,
+                &chunk_to_frame,
+                pack_bloom_bytes,
+                self.options.write_threads,
+            )?;
+            if p_bytes.is_empty() || p_bytes.len() > MAX_POSTING_INDEX_BYTES {
+                (0u64, 0u32, 0u32)
+            } else {
+                let edge_bytes: usize = if self.track_boundary_chunks && !self.has_any_boundary {
+                    0
+                } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
+                    8_192
+                } else {
+                    4_096
+                };
+                let actual_pack_bloom_bytes = pack_bloom.as_ref().map_or(0, |b| b.as_bytes().len());
+                let offsets_bytes = posting_meta.bucket_offsets.len().saturating_mul(4);
+                let unindexed_bytes =
+                    4usize.saturating_add(self.unindexed_frames.len().saturating_mul(4));
+                let raw_body_cap = edge_bytes
+                    .saturating_mul(2)
+                    .saturating_add(actual_pack_bloom_bytes)
+                    .saturating_add(offsets_bytes)
+                    .saturating_add(unindexed_bytes);
+                let mut raw_body = Vec::with_capacity(raw_body_cap);
+                if edge_bytes > 0 {
+                    let mut edge_tail_bloom = TrigramBloom::new(edge_bytes);
+                    let mut edge_head_bloom = TrigramBloom::new(edge_bytes);
+                    for (cid, (head, tail)) in self.edges.iter().enumerate() {
+                        if self.track_boundary_chunks
+                            && !self.boundary_chunks.get(cid).copied().unwrap_or(false)
+                        {
+                            continue;
+                        }
+                        edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
+                        edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
+                    }
+                    raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
+                    raw_body.extend_from_slice(edge_head_bloom.as_bytes());
+                }
+                if let Some(ref bloom) = pack_bloom {
+                    raw_body.extend_from_slice(bloom.as_bytes());
+                }
+                for &off in &posting_meta.bucket_offsets {
+                    raw_body.extend_from_slice(&off.to_le_bytes());
+                }
+                let unindexed_count = u32::try_from(self.unindexed_frames.len()).map_err(|_| {
                     StatamError::BoundsExceeded {
-                        reason: "TS02 group_count overflows u32",
+                        reason: "TS03 unindexed_count overflows u32",
                     }
                 })?;
+                raw_body.extend_from_slice(&unindexed_count.to_le_bytes());
+                for &fid in &self.unindexed_frames {
+                    raw_body.extend_from_slice(&fid.to_le_bytes());
+                }
 
-                #[cfg(not(miri))]
-                let (ts_flags, stored_body) = {
-                    let (c, s) = compress_guarded(&raw_body, Codec::Zstd, self.options.zstd_level)?;
-                    if c == Codec::Zstd {
-                        (TS02_FLAG_ZSTD, s)
-                    } else {
-                        (0u16, raw_body)
-                    }
-                };
-                #[cfg(miri)]
-                let (ts_flags, stored_body) = (0u16, raw_body);
-
-                let total_len = TS02_HEADER_LEN
-                    .checked_add(stored_body.len())
-                    .and_then(|n| n.checked_add(4))
-                    .ok_or(StatamError::BoundsExceeded {
-                        reason: "trigram section size overflow",
-                    })?;
-                if total_len > MAX_BLOOM_BYTES {
-                    (0u64, 0u32)
+                if raw_body.len() > MAX_BLOOM_BYTES {
+                    (0u64, 0u32, 0u32)
                 } else {
-                    let len =
-                        u32::try_from(total_len).map_err(|_| StatamError::BoundsExceeded {
-                            reason: "trigram section exceeds u32",
+                    let uncompressed_body_len =
+                        u32::try_from(raw_body.len()).map_err(|_| StatamError::BoundsExceeded {
+                            reason: "TS03 uncompressed body length overflows u32",
                         })?;
-                    trigram_section.reserve(total_len);
-                    trigram_section.extend_from_slice(&TRIGRAM_SECTION_MAGIC);
-                    trigram_section.extend_from_slice(&ts_flags.to_le_bytes());
-                    trigram_section.extend_from_slice(&0u16.to_le_bytes()); // reserved
-                    trigram_section.extend_from_slice(&group_count_u32.to_le_bytes());
-                    trigram_section.extend_from_slice(&(edge_bloom_bytes as u32).to_le_bytes());
-                    trigram_section.extend_from_slice(&uncompressed_body_len.to_le_bytes());
-                    trigram_section.extend_from_slice(&stored_body);
-                    let ts_crc = crc32c::crc32c(&trigram_section);
-                    trigram_section.extend_from_slice(&ts_crc.to_le_bytes());
+                    #[cfg(not(miri))]
+                    let (ts_flags, stored_body) = {
+                        let (c, s) =
+                            compress_guarded(&raw_body, Codec::Zstd, self.options.zstd_level)?;
+                        if c == Codec::Zstd {
+                            (TS03_FLAG_ZSTD, s)
+                        } else {
+                            (0u16, raw_body)
+                        }
+                    };
+                    #[cfg(miri)]
+                    let (ts_flags, stored_body) = (0u16, raw_body);
 
-                    let off = cur_off;
-                    cur_off = cur_off.saturating_add(u64::from(len));
-                    (off, len)
+                    let total_len = TS03_HEADER_LEN
+                        .checked_add(stored_body.len())
+                        .and_then(|n| n.checked_add(4))
+                        .ok_or(StatamError::BoundsExceeded {
+                            reason: "TS03 trigram section size overflow",
+                        })?;
+                    if total_len > MAX_BLOOM_BYTES {
+                        (0u64, 0u32, 0u32)
+                    } else {
+                        let tri_len =
+                            u32::try_from(total_len).map_err(|_| StatamError::BoundsExceeded {
+                                reason: "TS03 trigram section exceeds u32",
+                            })?;
+                        let post_len = u32::try_from(p_bytes.len()).map_err(|_| {
+                            StatamError::BoundsExceeded {
+                                reason: "PB02 posting index exceeds u32",
+                            }
+                        })?;
+                        trigram_section.reserve(total_len);
+                        trigram_section.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
+                        trigram_section.extend_from_slice(&ts_flags.to_le_bytes());
+                        trigram_section.push(posting_meta.granularity as u8);
+                        trigram_section.push(0u8); // reserved
+                        trigram_section.extend_from_slice(&(edge_bytes as u32).to_le_bytes());
+                        trigram_section
+                            .extend_from_slice(&(actual_pack_bloom_bytes as u32).to_le_bytes());
+                        trigram_section.extend_from_slice(&posting_meta.unit_count.to_le_bytes());
+                        trigram_section.extend_from_slice(&posting_meta.num_buckets.to_le_bytes());
+                        trigram_section.extend_from_slice(&0u16.to_le_bytes()); // reserved2
+                        trigram_section.extend_from_slice(&uncompressed_body_len.to_le_bytes());
+                        trigram_section.extend_from_slice(&stored_body);
+                        let ts_crc = crc32c::crc32c(&trigram_section);
+                        trigram_section.extend_from_slice(&ts_crc.to_le_bytes());
+
+                        posting_bytes = p_bytes;
+                        cur_off = cur_off.saturating_add(u64::from(post_len));
+                        let tri_off = cur_off;
+                        cur_off = cur_off.saturating_add(u64::from(tri_len));
+                        (tri_off, tri_len, post_len)
+                    }
                 }
             }
         } else {
-            (0u64, 0u32)
+            (0u64, 0u32, 0u32)
         };
 
         // 3. EdgeTable (Zstd-3 compressed `PF`-framed payload)
@@ -1380,6 +1495,9 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         if trigram_len > 0 {
             flags |= PACK_FLAG_HAS_TRIGRAM;
         }
+        if posting_len > 0 {
+            flags |= PACK_FLAG_HAS_POSTING;
+        }
         if dict_len > 0 {
             flags |= PACK_FLAG_HAS_DICT;
         }
@@ -1412,13 +1530,16 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             dict_len,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            posting_len: 0,
+            posting_len,
             toc_crc32c,
         };
         let ps_bytes = postscript.encode();
 
         if !hash_table_bytes.is_empty() {
             self.out.write_all(&hash_table_bytes)?;
+        }
+        if !posting_bytes.is_empty() {
+            self.out.write_all(&posting_bytes)?;
         }
         if !trigram_section.is_empty() {
             self.out.write_all(&trigram_section)?;
@@ -1601,6 +1722,10 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         } else if low_dedup {
             self.effective_target_frame_raw_bytes = 128 * 1024;
         }
+        if let Some(cap) = self.options.max_frame_raw_bytes_cap {
+            self.effective_target_frame_raw_bytes =
+                self.effective_target_frame_raw_bytes.min(cap.max(1));
+        }
         Ok(())
     }
 
@@ -1704,13 +1829,12 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         }
 
         let options = self.options;
-        let adaptive_prose = self.adaptive_prose_active;
         let encoder_dict = self.encoder_dict.clone();
         let encoded = parallel_map_in_order_static_with_ctx(
-            (options, adaptive_prose, encoder_dict),
+            (options, encoder_dict),
             batch,
             options.write_threads,
-            |(options, adaptive_prose, encoder_dict), worker| {
+            |(options, encoder_dict), worker| {
                 worker.run_with_init(
                     || Ok(None::<PackDictCompressor>),
                     |worker_comp, (raw, chunks, is_bypass, min_savings_pct)| {
@@ -1744,29 +1868,18 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                             &mut framed,
                         )?;
                         let frame_flags = framed.get(3).copied().unwrap_or(0);
-                        let is_adaptive_prose =
-                            !is_bypass && options.enable_trigram_skip && *adaptive_prose;
                         let trigram_evaluated = !is_bypass
                             && chunks.len() > 1
                             && options.enable_trigram_skip
                             && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM;
-                        let (filter_bloom, high_density) = if is_adaptive_prose {
-                            build_adaptive_prose_frame_bloom(&raw, &chunks)
-                        } else if !is_bypass
-                            && options.enable_trigram_skip
-                            && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM
-                        {
-                            build_frame_trigram_bloom(&raw, info.stored_len as usize, &chunks)
-                        } else {
-                            (None, false)
-                        };
+                        let (posting_input, high_density) =
+                            extract_posting_for_frame(&raw, &chunks, *options, is_bypass);
                         drop(raw);
                         Ok(Some((
                             framed,
                             info,
                             frame_flags,
-                            filter_bloom,
-                            is_adaptive_prose,
+                            posting_input,
                             trigram_evaluated,
                             high_density,
                             chunks,
@@ -1781,8 +1894,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 framed,
                 info,
                 frame_flags,
-                filter_bloom,
-                is_adaptive_prose,
+                posting_input,
                 trigram_evaluated,
                 high_density,
                 chunks,
@@ -1794,8 +1906,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 &framed,
                 info,
                 frame_flags,
-                filter_bloom,
-                is_adaptive_prose,
+                posting_input,
                 trigram_evaluated,
                 high_density,
                 chunks,
@@ -1841,92 +1952,21 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             &mut framed,
         )?;
         let frame_flags = framed.get(3).copied().unwrap_or(0);
-        let is_adaptive_prose =
-            !is_bypass && self.options.enable_trigram_skip && self.adaptive_prose_active;
         let trigram_evaluated = !is_bypass
             && chunks.len() > 1
             && self.options.enable_trigram_skip
             && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM;
-        let (filter_bloom, high_density) = if is_adaptive_prose {
-            build_adaptive_prose_frame_bloom(raw, &chunks)
-        } else if !is_bypass
-            && self.options.enable_trigram_skip
-            && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM
-        {
-            build_frame_trigram_bloom(raw, info.stored_len as usize, &chunks)
-        } else {
-            (None, false)
-        };
+        let (posting_input, high_density) =
+            extract_posting_for_frame(raw, &chunks, self.options, is_bypass);
         self.commit_encoded_frame(
             &framed,
             info,
             frame_flags,
-            filter_bloom,
-            is_adaptive_prose,
+            posting_input,
             trigram_evaluated,
             high_density,
             chunks,
         )
-    }
-
-    fn flush_trigram_accumulator(&mut self) {
-        if self.trigram_accum_span == 0 {
-            return;
-        }
-        let span = self.trigram_accum_span;
-        self.trigram_accum_span = 0;
-        let saturated = self.trigram_accum_saturated;
-        self.trigram_accum_saturated = false;
-        let accum = self.trigram_accum_bloom.take();
-
-        let finalized = if !saturated && let Some(mut bloom) = accum {
-            let mut density = bloom.bit_density();
-            if density == 0.0 {
-                None
-            } else {
-                while bloom.as_bytes().len() > MIN_TRIGRAM_BLOOM_BYTES && density < 0.12 {
-                    bloom = bloom.fold_half();
-                    density = bloom.bit_density();
-                }
-                if density > MAX_TRIGRAM_DENSITY {
-                    None
-                } else {
-                    Some(bloom.as_bytes().to_vec())
-                }
-            }
-        } else {
-            None
-        };
-        self.push_trigram_group(span, finalized);
-    }
-
-    fn push_trigram_group(&mut self, frame_span: u16, bloom_bytes: Option<Vec<u8>>) {
-        // Reserve worst-case coalesced `None`-group tail bytes across `MAX_PACK_FRAMES` so a
-        // valid large pack can never exceed `MAX_BLOOM_BYTES` once the bloom budget fills up.
-        const MAX_NONE_TAIL_BYTES: usize = MAX_PACK_FRAMES.div_ceil(u16::MAX as usize) * 6;
-        if let Some(bytes) = bloom_bytes {
-            let entry_bytes = 6usize.saturating_add(bytes.len());
-            let projected_total = TS02_HEADER_LEN
-                .saturating_add(4)
-                .saturating_add(2 * 8_192)
-                .saturating_add(MAX_NONE_TAIL_BYTES)
-                .saturating_add(self.trigram_body_est_bytes)
-                .saturating_add(entry_bytes);
-            if projected_total <= MAX_BLOOM_BYTES {
-                self.trigram_body_est_bytes =
-                    self.trigram_body_est_bytes.saturating_add(entry_bytes);
-                self.trigram_groups.push((frame_span, Some(bytes)));
-                return;
-            }
-        }
-        if let Some((prev_span, None)) = self.trigram_groups.last_mut()
-            && let Some(merged) = prev_span.checked_add(frame_span)
-        {
-            *prev_span = merged;
-            return;
-        }
-        self.trigram_body_est_bytes = self.trigram_body_est_bytes.saturating_add(6);
-        self.trigram_groups.push((frame_span, None));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1935,8 +1975,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         framed: &[u8],
         info: FramedWriteInfo,
         frame_flags: u8,
-        filter_bloom: Option<TrigramBloom>,
-        is_adaptive_prose: bool,
+        posting_input: Option<FramePostingInput>,
         trigram_evaluated: bool,
         high_density: bool,
         chunks: Vec<PendingChunk>,
@@ -1963,30 +2002,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         self.written_len = self.written_len.saturating_add(framed.len() as u64);
         self.stored_frame_bytes = self.stored_frame_bytes.saturating_add(framed.len() as u64);
 
-        if is_adaptive_prose {
-            if high_density {
-                self.trigram_accum_saturated = true;
-            } else if let Some(frame_b) = filter_bloom
-                && !self.trigram_accum_saturated
-            {
-                if let Some(accum) = self.trigram_accum_bloom.as_mut() {
-                    if !accum.merge_same_size(&frame_b) || accum.bit_density() > MAX_TRIGRAM_DENSITY
-                    {
-                        self.trigram_accum_saturated = true;
-                    }
-                } else {
-                    self.trigram_accum_bloom = Some(frame_b);
-                }
-            }
-            self.trigram_accum_span = self.trigram_accum_span.saturating_add(1);
-            if self.trigram_accum_span >= ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES {
-                self.flush_trigram_accumulator();
-            }
-        } else {
-            self.flush_trigram_accumulator();
-            self.push_trigram_group(1, filter_bloom.map(|b| b.as_bytes().to_vec()));
-        }
-
         let frame_id =
             u32::try_from(self.frames.len()).map_err(|_| StatamError::BoundsExceeded {
                 reason: "frame_id overflows u32",
@@ -1998,6 +2013,14 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         let chunk_count = u32::try_from(chunks.len()).map_err(|_| StatamError::BoundsExceeded {
             reason: "frame chunk_count overflows u32",
         })?;
+
+        if let Some(input) = posting_input {
+            if let Some(builder) = self.posting_builder.as_mut() {
+                builder.push_frame(frame_id, first_chunk_id, input);
+            }
+        } else if self.options.enable_trigram_skip {
+            self.unindexed_frames.push(frame_id);
+        }
 
         self.frames.push(FrameEntry {
             offset: frame_offset,
@@ -2028,76 +2051,29 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
     }
 }
 
-fn build_adaptive_prose_frame_bloom(
+fn extract_posting_for_frame(
     raw: &[u8],
     chunks: &[PendingChunk],
-) -> (Option<TrigramBloom>, bool) {
-    let mut bloom = TrigramBloom::new(2048);
-    let mut scanned_bytes = 0usize;
-    let mut next_check_bytes = 64 * 1024;
-    for c in chunks {
-        let start = c.offset_in_frame as usize;
-        let end = start + c.raw_len as usize;
-        bloom.insert_bytes_ilike_folded(&raw[start..end]);
-        scanned_bytes += end - start;
-        if scanned_bytes >= next_check_bytes {
-            if bloom.bit_density() > MAX_TRIGRAM_DENSITY {
-                return (None, true);
-            }
-            next_check_bytes = scanned_bytes + 64 * 1024;
-        }
-    }
-    let density = bloom.bit_density();
-    if density == 0.0 {
+    options: PackWriteOptions,
+    is_bypass: bool,
+) -> (Option<FramePostingInput>, bool) {
+    if is_bypass || !options.enable_trigram_skip {
         return (None, false);
     }
-    if density > MAX_TRIGRAM_DENSITY {
-        return (None, true);
-    }
-    (Some(bloom), false)
-}
-
-fn build_frame_trigram_bloom(
-    raw: &[u8],
-    stored_len: usize,
-    chunks: &[PendingChunk],
-) -> (Option<TrigramBloom>, bool) {
-    let max_bytes = ((stored_len / 2).min(raw.len() / 8))
-        .clamp(MIN_TRIGRAM_BLOOM_BYTES, MAX_TRIGRAM_BLOOM_BYTES);
-    let cap_pow2 = 1usize << (usize::BITS as usize - 1 - max_bytes.leading_zeros() as usize);
-    let mut bloom = TrigramBloom::new(cap_pow2);
-    let mut scanned_bytes = 0usize;
-    let mut next_check_bytes = 64 * 1024;
-    for c in chunks {
-        let start = c.offset_in_frame as usize;
-        let end = start + c.raw_len as usize;
-        bloom.insert_bytes_ilike_folded(&raw[start..end]);
-        scanned_bytes += end - start;
-        if scanned_bytes >= next_check_bytes {
-            if bloom.bit_density() > MAX_TRIGRAM_DENSITY {
-                return (None, true);
-            }
-            next_check_bytes = scanned_bytes + 64 * 1024;
+    let spans: Vec<(u32, u32)> = chunks
+        .iter()
+        .map(|c| (c.offset_in_frame, c.raw_len))
+        .collect();
+    let input = extract_frame_trigram_keys(raw, &spans, options.posting_granularity);
+    let distinct_keys = input.frame_distinct_keys();
+    let eff_density_thresh = match options.max_frame_raw_bytes_cap {
+        Some(cap) if cap < DEFAULT_TARGET_FRAME_RAW_BYTES => {
+            ((HIGH_DENSITY_FRAME_TRIGRAMS * cap) / DEFAULT_TARGET_FRAME_RAW_BYTES).max(1_500)
         }
-    }
-
-    let mut density = bloom.bit_density();
-    if density == 0.0 {
-        return (None, false);
-    }
-    while bloom.as_bytes().len() > MIN_TRIGRAM_BLOOM_BYTES && density < 0.12 {
-        bloom = bloom.fold_half();
-        density = bloom.bit_density();
-    }
-    if density > MAX_TRIGRAM_DENSITY {
-        return (None, true);
-    }
-
-    // Scale `HIGH_TRIGRAM_MAX_BLOOM_DENSITY` by bloom size so any bloom carrying ~7,864+ set bits
-    // (~4,200+ distinct trigrams) triggers high-density prose adaptation consistently.
-    let high_density = density > HIGH_TRIGRAM_DENSITY_THRESHOLD
-        || (bloom.as_bytes().len() as f64) * density >= 8_192.0 * HIGH_TRIGRAM_MAX_BLOOM_DENSITY;
-    (Some(bloom), high_density)
+        _ => HIGH_DENSITY_FRAME_TRIGRAMS,
+    };
+    let high_density = distinct_keys >= eff_density_thresh;
+    (Some(input), high_density)
 }
 
 #[cfg(not(miri))]
@@ -2154,16 +2130,24 @@ pub struct PackToc {
     /// Shared lazily-loaded trigram section across all `ChunkPackReader`s built from this `Arc<PackToc>`.
     pub(crate) trigram_cache: OnceLock<TrigramSectionData>,
     pub(crate) trigram_init: Mutex<()>,
+    /// Shared lazily-loaded `PB02` posting buckets across readers sharing this `Arc<PackToc>`.
+    pub(crate) posting_buckets: Mutex<HashMap<u16, Arc<PostingBucket>>>,
 }
 
 impl fmt::Debug for PackToc {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_posting_buckets = self
+            .posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
         f.debug_struct("PackToc")
             .field("postscript", &self.postscript)
             .field("frame_count", &self.frames.len())
             .field("chunk_count", &self.chunks.len())
             .field("frames_contiguous", &self.frames_contiguous)
             .field("trigrams_loaded", &self.trigram_cache.get().is_some())
+            .field("cached_posting_buckets", &cached_posting_buckets)
             .finish()
     }
 }
@@ -2181,6 +2165,7 @@ impl Clone for PackToc {
             frames_contiguous: self.frames_contiguous,
             trigram_cache,
             trigram_init: Mutex::new(()),
+            posting_buckets: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -2197,6 +2182,11 @@ impl PartialEq for PackToc {
 impl Eq for PackToc {}
 
 impl PackToc {
+    /// Returns `true` iff `frames` partition `0..chunks.len()` contiguously.
+    pub fn frames_contiguous(&self) -> bool {
+        self.frames_contiguous
+    }
+
     /// Returns the already-loaded trigram section without performing any I/O.
     pub(crate) fn cached_trigram_section(&self) -> Option<&TrigramSectionData> {
         self.trigram_cache.get()
@@ -2242,9 +2232,22 @@ impl PackToc {
 
     /// Returns a deterministic non-zero heap memory estimate in bytes for external metadata caches.
     pub fn memory_bytes(&self) -> usize {
-        size_of::<Self>()
+        let mut bytes = size_of::<Self>()
             .saturating_add(self.frames.len().saturating_mul(size_of::<FrameEntry>()))
-            .saturating_add(self.chunks.len().saturating_mul(size_of::<ChunkLoc>()))
+            .saturating_add(self.chunks.len().saturating_mul(size_of::<ChunkLoc>()));
+        if let Some(ts) = self.trigram_cache.get() {
+            bytes = bytes.saturating_add(ts.memory_bytes());
+        }
+        let buckets = self
+            .posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for bucket in buckets.values() {
+            bytes = bytes
+                .saturating_add(size_of::<Arc<PostingBucket>>())
+                .saturating_add(bucket.memory_bytes());
+        }
+        bytes
     }
 }
 
@@ -2445,39 +2448,34 @@ fn read_toc_and_tail(
         frames_contiguous,
         trigram_cache: OnceLock::new(),
         trigram_init: Mutex::new(()),
+        posting_buckets: Mutex::new(HashMap::new()),
     });
     Ok((toc, tail_start, tail, data_end))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct TrigramSectionData {
     pub(crate) edge_blooms: Option<(TrigramBloom, TrigramBloom)>,
-    pub(crate) group_blooms: Vec<Option<TrigramBloom>>,
-    pub(crate) frame_to_group: Vec<u32>,
-    pub(crate) group_frame_spans: Vec<u16>,
+    pub(crate) pack_bloom: Option<TrigramBloom>,
+    pub(crate) posting_meta: Option<PostingIndexMeta>,
+    pub(crate) unindexed_frames: Vec<u32>,
 }
 
 impl TrigramSectionData {
-    #[inline]
-    pub(crate) fn frame_bloom(&self, fid: usize) -> Option<&TrigramBloom> {
-        let &gidx = self.frame_to_group.get(fid)?;
-        self.group_blooms.get(gidx as usize)?.as_ref()
-    }
-
-    #[inline]
-    pub(crate) fn group_frame_span(&self, fid: usize) -> u16 {
-        self.frame_to_group
-            .get(fid)
-            .and_then(|&g| self.group_frame_spans.get(g as usize))
-            .copied()
-            .unwrap_or(1)
-    }
-
-    pub(crate) fn expand_frame_blooms(&self) -> Vec<Option<TrigramBloom>> {
-        self.frame_to_group
-            .iter()
-            .map(|&g| self.group_blooms.get(g as usize).and_then(Option::clone))
-            .collect()
+    fn memory_bytes(&self) -> usize {
+        let edge_bytes = self
+            .edge_blooms
+            .as_ref()
+            .map_or(0, |(t, h)| t.as_bytes().len() + h.as_bytes().len());
+        let pack_bytes = self.pack_bloom.as_ref().map_or(0, |b| b.as_bytes().len());
+        let meta_bytes = self
+            .posting_meta
+            .as_ref()
+            .map_or(0, |m| m.bucket_offsets.capacity() * size_of::<u32>());
+        edge_bytes
+            .saturating_add(pack_bytes)
+            .saturating_add(meta_bytes)
+            .saturating_add(self.unindexed_frames.capacity() * size_of::<u32>())
     }
 }
 
@@ -2501,6 +2499,7 @@ pub struct ChunkPackReader {
     data_end: u64,
     retained_tail_start: Option<u64>,
     inline_dict_framed: Option<Bytes>,
+    inline_posting: Option<Bytes>,
     inline_trigram: Option<Bytes>,
     inline_edge_table: Option<Bytes>,
     dict_cache: OnceLock<Option<Arc<PackDecoderDict>>>,
@@ -2565,6 +2564,10 @@ impl ChunkPackReader {
         } else {
             None
         };
+        let inline_posting = ps
+            .trigram_off
+            .checked_sub(u64::from(ps.posting_len))
+            .and_then(|off| slice_inline(off, ps.posting_len));
         let inline_trigram = slice_inline(ps.trigram_off, ps.trigram_len);
         let inline_edge_table = slice_inline(ps.edge_table_off, ps.edge_table_len);
 
@@ -2581,6 +2584,7 @@ impl ChunkPackReader {
             data_end,
             retained_tail_start,
             inline_dict_framed,
+            inline_posting,
             inline_trigram,
             inline_edge_table,
             dict_cache: OnceLock::new(),
@@ -2618,6 +2622,7 @@ impl ChunkPackReader {
             data_end,
             retained_tail_start: None,
             inline_dict_framed: None,
+            inline_posting: None,
             inline_trigram: None,
             inline_edge_table: None,
             dict_cache: OnceLock::new(),
@@ -3915,17 +3920,157 @@ impl ChunkPackReader {
         Ok(per_frame.into_iter().flatten().collect())
     }
 
-    /// Reads and validates the per-frame trigram bloom filters (`None` where omitted), cached per reader.
-    pub fn read_trigram_section(&self) -> Result<Vec<Option<TrigramBloom>>, StatamError> {
-        Ok(self.trigram_section_cached()?.expand_frame_blooms())
+    /// Reads and validates the `TS03` pack-level trigram bloom, cached per reader.
+    pub fn read_pack_trigram_bloom(&self) -> Result<Option<TrigramBloom>, StatamError> {
+        Ok(self.trigram_section_cached()?.pack_bloom.clone())
     }
 
-    /// Reads and validates the `TS02` boundary edge trigram blooms `(edge_tail_bloom, edge_head_bloom)`,
+    /// Reads and validates the `TS03` unindexed frame IDs (e.g. `W4` bypass frames), cached per reader.
+    pub fn unindexed_frame_ids(&self) -> Result<Vec<u32>, StatamError> {
+        Ok(self.trigram_section_cached()?.unindexed_frames.clone())
+    }
+
+    /// Reads and validates the `TS03` `PB02` posting index metadata, cached per reader.
+    pub(crate) fn read_posting_meta(&self) -> Result<Option<PostingIndexMeta>, StatamError> {
+        Ok(self.trigram_section_cached()?.posting_meta.clone())
+    }
+
+    /// Reads and validates the `TS03` boundary edge trigram blooms `(edge_tail_bloom, edge_head_bloom)`,
     /// returning `None` if absent.
     pub fn read_edge_trigram_blooms(
         &self,
     ) -> Result<Option<(TrigramBloom, TrigramBloom)>, StatamError> {
         Ok(self.trigram_section_cached()?.edge_blooms.clone())
+    }
+
+    /// Loads and caches the requested `PB02` posting buckets in a single coalesced remote wave.
+    pub(crate) fn load_posting_buckets(
+        &self,
+        bucket_ids: &[u16],
+    ) -> Result<Vec<Arc<PostingBucket>>, StatamError> {
+        if bucket_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ts = self.trigram_section_cached()?;
+        let Some(ref meta) = ts.posting_meta else {
+            return Err(StatamError::Corrupt {
+                reason: "posting index missing from pack",
+            });
+        };
+        for &bid in bucket_ids {
+            if usize::from(bid) >= usize::from(meta.num_buckets) {
+                return Err(StatamError::Corrupt {
+                    reason: "posting bucket id out of range",
+                });
+            }
+        }
+        let ps = &self.toc.postscript;
+        let posting_off = ps
+            .trigram_off
+            .checked_sub(u64::from(ps.posting_len))
+            .ok_or(StatamError::Corrupt {
+                reason: "pack posting_off underflows trigram_off",
+            })?;
+
+        let mut out: Vec<Option<Arc<PostingBucket>>> = vec![None; bucket_ids.len()];
+        let mut missing: Vec<(u16, Range<u64>, u32, u32)> = Vec::new();
+        let mut seen_missing: Vec<u16> = Vec::new();
+        {
+            let mut cache = self
+                .toc
+                .posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for (i, &bid) in bucket_ids.iter().enumerate() {
+                if let Some(cached) = cache.get(&bid) {
+                    out[i] = Some(Arc::clone(cached));
+                    continue;
+                }
+                let b_start = meta.bucket_offsets[usize::from(bid)];
+                let b_end = meta.bucket_offsets[usize::from(bid) + 1];
+                if b_start == b_end {
+                    let empty = Arc::new(PostingBucket::empty());
+                    cache.insert(bid, Arc::clone(&empty));
+                    out[i] = Some(empty);
+                    continue;
+                }
+                if !seen_missing.contains(&bid) {
+                    seen_missing.push(bid);
+                    let start = posting_off.checked_add(u64::from(b_start)).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "posting bucket offset overflow",
+                        },
+                    )?;
+                    let end = posting_off.checked_add(u64::from(b_end)).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "posting bucket end overflow",
+                        },
+                    )?;
+                    missing.push((bid, start..end, b_start, b_end));
+                }
+            }
+        }
+
+        if missing.is_empty() {
+            return Ok(out.into_iter().flatten().collect());
+        }
+
+        let mut decoded_missing: Vec<(u16, Arc<PostingBucket>)> = Vec::with_capacity(missing.len());
+        if let Some(ref inline) = self.inline_posting {
+            for (bid, _, b_start, b_end) in missing {
+                let slice =
+                    inline
+                        .get(b_start as usize..b_end as usize)
+                        .ok_or(StatamError::Corrupt {
+                            reason: "inline posting bucket out of bounds",
+                        })?;
+                decoded_missing.push((bid, Arc::new(PostingBucket::decode(slice)?)));
+            }
+        } else if self.reader.is_remote() && missing.len() > 1 {
+            let ranges: Vec<Range<u64>> = missing.iter().map(|(_, r, _, _)| r.clone()).collect();
+            let raw_slices = self.read_ranges_remote_coalesced(&ranges)?;
+            for ((bid, range, _, _), raw) in missing.into_iter().zip(raw_slices) {
+                let expected = (range.end - range.start) as usize;
+                if raw.len() != expected {
+                    return Err(StatamError::Corrupt {
+                        reason: "short read on pb02 posting bucket",
+                    });
+                }
+                decoded_missing.push((bid, Arc::new(PostingBucket::decode(&raw)?)));
+            }
+        } else {
+            for (bid, range, _, _) in missing {
+                let expected = (range.end - range.start) as usize;
+                let raw = self.reader.read_range(range)?;
+                if raw.len() != expected {
+                    return Err(StatamError::Corrupt {
+                        reason: "short read on pb02 posting bucket",
+                    });
+                }
+                decoded_missing.push((bid, Arc::new(PostingBucket::decode(&raw)?)));
+            }
+        }
+
+        {
+            let mut cache = self
+                .toc
+                .posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for (bid, bucket) in decoded_missing {
+                cache.entry(bid).or_insert(bucket);
+            }
+            for (i, slot) in out.iter_mut().enumerate() {
+                if slot.is_none() {
+                    let cached = cache.get(&bucket_ids[i]).ok_or(StatamError::Corrupt {
+                        reason: "posting bucket cache missing after decode",
+                    })?;
+                    *slot = Some(Arc::clone(cached));
+                }
+            }
+        }
+
+        Ok(out.into_iter().flatten().collect())
     }
 
     pub(crate) fn trigram_section_cached(&self) -> Result<&TrigramSectionData, StatamError> {
@@ -3956,9 +4101,9 @@ impl ChunkPackReader {
         if ps.trigram_len == 0 {
             return Ok(TrigramSectionData {
                 edge_blooms: None,
-                group_blooms: vec![None; frame_count],
-                frame_to_group: (0..frame_count as u32).collect(),
-                group_frame_spans: vec![1u16; frame_count],
+                pack_bloom: None,
+                posting_meta: None,
+                unindexed_frames: Vec::new(),
             });
         }
         if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
@@ -3991,9 +4136,9 @@ impl ChunkPackReader {
             });
         }
 
-        if section.len() < TS02_HEADER_LEN + 4 || section[0..4] != TRIGRAM_SECTION_MAGIC {
+        if section.len() < TS03_HEADER_LEN + 4 || section[0..4] != PACK_TRIGRAM_V3_MAGIC {
             return Err(StatamError::Corrupt {
-                reason: "invalid trigram section magic or truncated TS02 header",
+                reason: "invalid trigram section magic or truncated TS03 header",
             });
         }
         let crc_off = section.len() - 4;
@@ -4006,29 +4151,35 @@ impl ChunkPackReader {
         }
 
         let flags = read_u16_le(&section, 4);
-        if (flags & !TS02_FLAG_ZSTD) != 0 {
+        if (flags & !TS03_FLAG_ZSTD) != 0 {
             return Err(StatamError::Corrupt {
-                reason: "unknown TS02 trigram section flags",
+                reason: "unknown TS03 trigram section flags",
             });
         }
-        let reserved = read_u16_le(&section, 6);
-        if reserved != 0 {
+        let granularity =
+            PackPostingGranularity::from_u8(section[6]).ok_or(StatamError::Corrupt {
+                reason: "unknown TS03 posting granularity",
+            })?;
+        if section[7] != 0 {
             return Err(StatamError::Corrupt {
-                reason: "non-zero reserved field in TS02 header",
+                reason: "non-zero reserved field in TS03 header",
             });
         }
-        let group_count = read_u32_le(&section, 8) as usize;
-        let edge_bytes = read_u32_le(&section, 12) as usize;
-        let uncompressed_body_len = read_u32_le(&section, 16) as usize;
+        let edge_bytes = read_u32_le(&section, 8) as usize;
+        let pack_bloom_bytes = read_u32_le(&section, 12) as usize;
+        let unit_count = read_u32_le(&section, 16);
+        let num_buckets = read_u16_le(&section, 20);
+        let reserved2 = read_u16_le(&section, 22);
+        let uncompressed_body_len = read_u32_le(&section, 24) as usize;
 
+        if reserved2 != 0 {
+            return Err(StatamError::Corrupt {
+                reason: "non-zero reserved2 field in TS03 header",
+            });
+        }
         if uncompressed_body_len > MAX_BLOOM_BYTES {
             return Err(StatamError::BoundsExceeded {
-                reason: "TS02 uncompressed_body_len exceeds MAX_BLOOM_BYTES",
-            });
-        }
-        if group_count > frame_count {
-            return Err(StatamError::Corrupt {
-                reason: "TS02 group_count exceeds pack frame_count",
+                reason: "TS03 uncompressed_body_len exceeds MAX_BLOOM_BYTES",
             });
         }
         if edge_bytes != 0
@@ -4036,12 +4187,35 @@ impl ChunkPackReader {
                 || !edge_bytes.is_power_of_two())
         {
             return Err(StatamError::Corrupt {
-                reason: "invalid TS02 edge bloom length",
+                reason: "invalid TS03 edge bloom length",
+            });
+        }
+        if pack_bloom_bytes != 0
+            && (!(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&pack_bloom_bytes)
+                || !pack_bloom_bytes.is_power_of_two())
+        {
+            return Err(StatamError::Corrupt {
+                reason: "invalid TS03 pack bloom length",
+            });
+        }
+        let expected_unit_count = match granularity {
+            PackPostingGranularity::Frame => ps.frame_count,
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => ps.chunk_count,
+            PackPostingGranularity::Block16 => ps.chunk_count.div_ceil(16),
+        };
+        if unit_count != expected_unit_count {
+            return Err(StatamError::Corrupt {
+                reason: "TS03 unit_count does not match pack frame/chunk count",
+            });
+        }
+        if !(1..=MAX_POSTING_BUCKETS).contains(&num_buckets) || !num_buckets.is_power_of_two() {
+            return Err(StatamError::Corrupt {
+                reason: "invalid TS03 num_buckets",
             });
         }
 
-        let stored_body = &section[TS02_HEADER_LEN..crc_off];
-        let body_codec = if (flags & TS02_FLAG_ZSTD) != 0 {
+        let stored_body = &section[TS03_HEADER_LEN..crc_off];
+        let body_codec = if (flags & TS03_FLAG_ZSTD) != 0 {
             Codec::Zstd
         } else {
             Codec::None
@@ -4056,98 +4230,117 @@ impl ChunkPackReader {
         let edge_total = edge_bytes
             .checked_mul(2)
             .ok_or(StatamError::BoundsExceeded {
-                reason: "TS02 edge bloom total overflow",
+                reason: "TS03 edge bloom total overflow",
             })?;
-        let min_group_bytes = group_count
-            .checked_mul(6)
+        let offsets_count = usize::from(num_buckets) + 1;
+        let offsets_bytes = offsets_count * 4;
+        let fixed_len = edge_total
+            .checked_add(pack_bloom_bytes)
+            .and_then(|n| n.checked_add(offsets_bytes))
+            .and_then(|n| n.checked_add(4))
             .ok_or(StatamError::BoundsExceeded {
-                reason: "TS02 group table minimum size overflow",
+                reason: "TS03 fixed body length overflow",
             })?;
-        let min_body_len =
-            edge_total
-                .checked_add(min_group_bytes)
-                .ok_or(StatamError::BoundsExceeded {
-                    reason: "TS02 minimum body length overflow",
-                })?;
-        if body.len() < min_body_len {
+        if body.len() < fixed_len {
             return Err(StatamError::Corrupt {
-                reason: "truncated TS02 body",
+                reason: "truncated TS03 body",
             });
         }
 
+        let mut pos = 0usize;
         let edge_blooms = if edge_bytes > 0 {
             let tail_bloom = TrigramBloom::from_bytes(body[0..edge_bytes].to_vec())?;
             let head_bloom = TrigramBloom::from_bytes(body[edge_bytes..edge_total].to_vec())?;
+            pos = edge_total;
             Some((tail_bloom, head_bloom))
         } else {
             None
         };
 
-        let mut pos = edge_total;
-        let mut group_blooms = Vec::with_capacity(group_count);
-        let mut group_frame_spans = Vec::with_capacity(group_count);
-        let mut frame_to_group = Vec::with_capacity(frame_count);
-        let mut covered_frames = 0usize;
+        let pack_bloom = if pack_bloom_bytes > 0 {
+            let pb = TrigramBloom::from_bytes(body[pos..pos + pack_bloom_bytes].to_vec())?;
+            pos += pack_bloom_bytes;
+            Some(pb)
+        } else {
+            None
+        };
 
-        for gidx in 0..group_count {
-            if body.len().saturating_sub(pos) < 6 {
-                return Err(StatamError::Corrupt {
-                    reason: "truncated TS02 group entry header",
-                });
-            }
-            let frame_span = read_u16_le(&body, pos);
-            let bloom_len = read_u32_le(&body, pos + 2) as usize;
-            pos += 6;
-            if frame_span == 0 {
-                return Err(StatamError::Corrupt {
-                    reason: "TS02 group frame_span must be >= 1",
-                });
-            }
-            covered_frames = covered_frames.checked_add(usize::from(frame_span)).ok_or(
-                StatamError::BoundsExceeded {
-                    reason: "TS02 covered_frames overflow",
-                },
-            )?;
-            if covered_frames > frame_count {
-                return Err(StatamError::Corrupt {
-                    reason: "TS02 group frame_span sum exceeds pack frame_count",
-                });
-            }
-            let bloom = if bloom_len == 0 {
-                None
-            } else {
-                let b_end = pos
-                    .checked_add(bloom_len)
-                    .ok_or(StatamError::BoundsExceeded {
-                        reason: "TS02 group bloom offset overflow",
-                    })?;
-                let slice = body.get(pos..b_end).ok_or(StatamError::Corrupt {
-                    reason: "truncated TS02 group bloom payload",
-                })?;
-                pos = b_end;
-                Some(TrigramBloom::from_bytes(slice.to_vec())?)
-            };
-            group_blooms.push(bloom);
-            group_frame_spans.push(frame_span);
-            frame_to_group.resize(covered_frames, gidx as u32);
+        let mut bucket_offsets = Vec::with_capacity(offsets_count);
+        for _ in 0..offsets_count {
+            bucket_offsets.push(read_u32_le(&body, pos));
+            pos += 4;
         }
-
-        if covered_frames != frame_count {
+        if bucket_offsets[0] != 0 {
             return Err(StatamError::Corrupt {
-                reason: "TS02 group frame_span sum does not equal pack frame_count",
+                reason: "TS03 initial bucket_offset must be zero",
             });
         }
-        if pos != body.len() {
+        for w in bucket_offsets.windows(2) {
+            if w[1] < w[0] {
+                return Err(StatamError::Corrupt {
+                    reason: "TS03 bucket_offsets are not monotonic",
+                });
+            }
+            if ((w[1] - w[0]) as usize) > MAX_POSTING_BUCKET_STORED_BYTES {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "TS03 posting bucket exceeds MAX_POSTING_BUCKET_STORED_BYTES",
+                });
+            }
+        }
+        if *bucket_offsets.last().unwrap_or(&0) != ps.posting_len {
             return Err(StatamError::Corrupt {
-                reason: "trailing bytes in TS02 body",
+                reason: "TS03 final bucket_offset does not match posting_len",
             });
+        }
+
+        let unindexed_count = read_u32_le(&body, pos) as usize;
+        pos += 4;
+        if unindexed_count > frame_count {
+            return Err(StatamError::Corrupt {
+                reason: "TS03 unindexed_count exceeds pack frame_count",
+            });
+        }
+        let expected_total = unindexed_count
+            .checked_mul(4)
+            .and_then(|n| fixed_len.checked_add(n))
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "TS03 body length overflow",
+            })?;
+        if body.len() != expected_total {
+            return Err(StatamError::Corrupt {
+                reason: "TS03 body length mismatch",
+            });
+        }
+
+        let mut unindexed_frames = Vec::with_capacity(unindexed_count);
+        let mut prev_fid = 0u32;
+        for i in 0..unindexed_count {
+            let fid = read_u32_le(&body, pos);
+            pos += 4;
+            if fid >= ps.frame_count {
+                return Err(StatamError::Corrupt {
+                    reason: "TS03 unindexed frame id out of bounds",
+                });
+            }
+            if i > 0 && fid <= prev_fid {
+                return Err(StatamError::Corrupt {
+                    reason: "TS03 unindexed_frames are not strictly ascending",
+                });
+            }
+            prev_fid = fid;
+            unindexed_frames.push(fid);
         }
 
         Ok(TrigramSectionData {
             edge_blooms,
-            group_blooms,
-            frame_to_group,
-            group_frame_spans,
+            pack_bloom,
+            posting_meta: Some(PostingIndexMeta {
+                granularity,
+                unit_count,
+                num_buckets,
+                bucket_offsets,
+            }),
+            unindexed_frames,
         })
     }
 
@@ -4398,7 +4591,40 @@ impl ChunkPackReader {
             }
         }
         if ps.trigram_len > 0 {
-            let _ = self.read_trigram_section_uncached(true)?;
+            let ts = self.read_trigram_section_uncached(true)?;
+            if let Some(ref meta) = ts.posting_meta {
+                let posting_off = ps
+                    .trigram_off
+                    .checked_sub(u64::from(ps.posting_len))
+                    .ok_or(StatamError::Corrupt {
+                        reason: "pack posting_off underflows trigram_off during verify_full",
+                    })?;
+                for b in 0..usize::from(meta.num_buckets) {
+                    let b_start = meta.bucket_offsets[b];
+                    let b_end = meta.bucket_offsets[b + 1];
+                    if b_start == b_end {
+                        continue;
+                    }
+                    let start = posting_off.checked_add(u64::from(b_start)).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "posting bucket start overflow during verify_full",
+                        },
+                    )?;
+                    let end = posting_off.checked_add(u64::from(b_end)).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "posting bucket end overflow during verify_full",
+                        },
+                    )?;
+                    let raw = self.reader.read_range(start..end)?;
+                    if raw.len() != (b_end - b_start) as usize {
+                        return Err(StatamError::Corrupt {
+                            reason: "short read on pb02 posting bucket during verify_full",
+                        });
+                    }
+                    let bucket = PostingBucket::decode(&raw)?;
+                    bucket.verify_all_entries(meta.unit_count, ps.frame_count, meta.granularity)?;
+                }
+            }
         }
         if ps.edge_table_len > 0 {
             let _ = self.read_edge_table_flat_uncached(true)?;
@@ -4489,12 +4715,31 @@ fn validate_trailer_sections(
         let end = check_pack_range(ps.hash_table_off, hash_bytes, min_off, data_end)?;
         sections.push((ps.hash_table_off, end));
     }
+    if (ps.posting_len > 0) != (ps.trigram_len > 0) {
+        return Err(StatamError::Corrupt {
+            reason: "pack trigram_len and posting_len must both be zero or both non-zero",
+        });
+    }
     if ps.trigram_len > 0 {
         if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
             return Err(StatamError::BoundsExceeded {
                 reason: "pack trigram_len exceeds MAX_BLOOM_BYTES",
             });
         }
+        if (ps.posting_len as usize) > MAX_POSTING_INDEX_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "pack posting_len exceeds MAX_POSTING_INDEX_BYTES",
+            });
+        }
+        let posting_off = ps
+            .trigram_off
+            .checked_sub(u64::from(ps.posting_len))
+            .ok_or(StatamError::Corrupt {
+                reason: "pack posting_off underflows trigram_off",
+            })?;
+        let posting_end =
+            check_pack_range(posting_off, u64::from(ps.posting_len), min_off, data_end)?;
+        sections.push((posting_off, posting_end));
         let end = check_pack_range(ps.trigram_off, u64::from(ps.trigram_len), min_off, data_end)?;
         sections.push((ps.trigram_off, end));
     }
@@ -4617,7 +4862,7 @@ fn validate_frame_entry(
 
     if entry.filter_off != 0 || entry.filter_len != 0 {
         return Err(StatamError::Corrupt {
-            reason: "FrameEntry filter_off and filter_len must be zero in TS02",
+            reason: "FrameEntry filter_off and filter_len must be zero in TS03",
         });
     }
     Ok(())
@@ -4819,6 +5064,8 @@ pub(crate) mod tests {
             zstd_level: 3,
             target_frame_raw_bytes: 16 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: true,
@@ -4935,7 +5182,6 @@ pub(crate) mod tests {
         b1.finish(&mut pack1_bytes).unwrap();
         let r1 = ChunkPackReader::open(Arc::new(SliceReader::new(pack1_bytes))).unwrap();
         let hashes1 = r1.read_hash_table().unwrap();
-        let trigram1 = r1.read_trigram_section().unwrap();
         let edges1 = r1.read_edge_table().unwrap();
 
         // Copy frame 1 verbatim into pack 2 after writing a fresh chunk first.
@@ -4954,7 +5200,6 @@ pub(crate) mod tests {
                 (loc.offset_in_frame, loc.raw_len)
             })
             .collect();
-        let filter_slice = trigram1[1].as_ref().map(|b| b.as_bytes()).unwrap_or(&[]);
         let edge_slice = &edges1[first_cid..first_cid + cnt];
 
         let remapped = b2
@@ -4963,7 +5208,7 @@ pub(crate) mod tests {
                 f_entry,
                 &chunk_meta,
                 Some(&hashes1[first_cid..first_cid + cnt]),
-                filter_slice,
+                &[],
                 edge_slice,
             )
             .unwrap();
@@ -4972,6 +5217,7 @@ pub(crate) mod tests {
         let mut pack2_bytes = Vec::new();
         b2.finish(&mut pack2_bytes).unwrap();
         let r2 = ChunkPackReader::open(Arc::new(SliceReader::new(pack2_bytes))).unwrap();
+        assert_eq!(r2.unindexed_frame_ids().unwrap(), vec![1]);
         let raw_f1_in_p2 = r2.read_frame_raw(1).unwrap();
         assert_eq!(raw_f1_in_p2, raw_f1);
 
@@ -5017,24 +5263,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pack_omits_saturated_or_small_trigrams_and_handles_small_tail_hint() {
+    fn pack_emits_ts03_pack_bloom_and_pb02_handles_small_tail_hint() {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 3,
             target_frame_raw_bytes: 128 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: false,
             write_threads: 1,
             emit_hash_table: true,
         };
         let mut b = ChunkPackBuilder::new([4u8; 16], opts);
 
-        // Frame 0: tiny non-empty chunk (>= 1 B stored) gets a minimal 256 B bloom so trailing
-        // partial frames still support trigram short-circuiting.
         let tiny = b"tiny frame payload".repeat(20);
         b.intern_chunk(&tiny).unwrap();
 
-        // Force flush into Frame 1 by adding a 130 KiB random chunk (saturates max 16 KiB bloom > 72%).
+        // Force flush into Frame 1 by adding a 130 KiB random chunk (dense trigrams degrade to PB02_TAG_ALL).
         let mut state: u64 = 0xdead_c0de_cafe_1234;
         let mut saturated = vec![0u8; 130 * 1024];
         for byte in &mut saturated {
@@ -5054,16 +5300,16 @@ pub(crate) mod tests {
         assert_eq!(r.toc().frames.len(), 2);
         assert_eq!(r.toc().frames[0].filter_len, 0);
         assert_eq!(r.toc().frames[1].filter_len, 0);
-        let blooms = r.read_trigram_section().unwrap();
-        assert_eq!(blooms.len(), 2);
-        let tiny_bloom = blooms[0]
-            .as_ref()
-            .expect("tiny non-empty non-bypass frame must emit minimal trigram bloom");
-        assert_eq!(tiny_bloom.as_bytes().len(), MIN_TRIGRAM_BLOOM_BYTES);
+        let pack_bloom = r
+            .read_pack_trigram_bloom()
+            .unwrap()
+            .expect("non-bypass pack must emit TS03 pack bloom");
         let mut needle_hashes = Vec::new();
         crate::simd::trigram::extract_trigram_hashes(b"tiny", false, &mut needle_hashes);
-        assert!(tiny_bloom.may_contain_hashes(&needle_hashes));
-        assert!(blooms[1].is_none());
+        assert!(pack_bloom.may_contain_hashes(&needle_hashes));
+        let meta = r.read_posting_meta().unwrap().expect("PB02 meta");
+        assert_eq!(meta.unit_count, 2);
+        assert_eq!(meta.granularity, PackPostingGranularity::Frame);
     }
 
     #[test]
@@ -5103,16 +5349,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn ts02_trigram_section_uses_8kib_edge_blooms_and_reads_4kib_edge_blooms_dynamically() {
+    fn ts03_trigram_section_uses_8kib_edge_blooms_and_reads_4kib_edge_blooms_dynamically() {
         let mut b = ChunkPackBuilder::new([12u8; 16], PackWriteOptions::default());
         assert_eq!(
             b.options.target_frame_raw_bytes,
             DEFAULT_TARGET_FRAME_RAW_BYTES
         );
 
-        // Emit enough distinct chunks so compressed frame >= 1024 B (`MIN_FRAME_FOR_TRIGRAM`)
-        // while keeping total raw < 128 KiB (1 frame), trigram density < 72%, and
-        // stored_frame_bytes < 2 MiB so TS02 uses 4 KiB edge blooms.
         for c in 0..120u32 {
             let mut chunk =
                 format!("hdr_{c:04}_{:08x}_", c.wrapping_mul(2_654_435_761)).into_bytes();
@@ -5126,7 +5369,7 @@ pub(crate) mod tests {
         let mut pack_bytes = Vec::new();
         b.finish(&mut pack_bytes).unwrap();
 
-        let r = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        let r = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
         assert_eq!(r.toc().frames.len(), 1);
         assert_eq!(r.toc().frames[0].filter_off, 0);
         assert_eq!(r.toc().frames[0].filter_len, 0);
@@ -5134,25 +5377,32 @@ pub(crate) mod tests {
         assert_eq!(tail_b.as_bytes().len(), 4_096);
         assert_eq!(head_b.as_bytes().len(), 4_096);
 
-        // Verify TS02 decoder also handles 8 KiB edge blooms dynamically (as emitted for >= 2 MiB packs).
+        // Verify TS03 decoder also handles 8 KiB edge blooms dynamically (as emitted for >= 2 MiB packs).
         let mut toc_body = Vec::new();
         let fe = r.toc().frames[0];
-        let old_filter = r.read_trigram_section().unwrap()[0].clone().unwrap();
+        let old_pack_bloom = r.read_pack_trigram_bloom().unwrap().unwrap();
+        let meta = r.read_posting_meta().unwrap().unwrap();
         let mut ts_body = Vec::new();
         ts_body.extend_from_slice(tail_b.as_bytes());
         ts_body.extend_from_slice(&[0u8; 4096]);
         ts_body.extend_from_slice(head_b.as_bytes());
         ts_body.extend_from_slice(&[0u8; 4096]);
-        ts_body.extend_from_slice(&1u16.to_le_bytes()); // frame_span = 1
-        ts_body.extend_from_slice(&(old_filter.as_bytes().len() as u32).to_le_bytes());
-        ts_body.extend_from_slice(old_filter.as_bytes());
+        ts_body.extend_from_slice(old_pack_bloom.as_bytes());
+        for off in &meta.bucket_offsets {
+            ts_body.extend_from_slice(&off.to_le_bytes());
+        }
+        ts_body.extend_from_slice(&0u32.to_le_bytes()); // unindexed_count = 0
 
         let mut ts_8k = Vec::new();
-        ts_8k.extend_from_slice(&TRIGRAM_SECTION_MAGIC);
+        ts_8k.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
         ts_8k.extend_from_slice(&0u16.to_le_bytes()); // flags = uncompressed
-        ts_8k.extend_from_slice(&0u16.to_le_bytes()); // reserved
-        ts_8k.extend_from_slice(&1u32.to_le_bytes()); // group_count = 1
-        ts_8k.extend_from_slice(&8192u32.to_le_bytes()); // edge_bloom_len = 8 KiB
+        ts_8k.push(meta.granularity as u8);
+        ts_8k.push(0u8); // reserved
+        ts_8k.extend_from_slice(&8192u32.to_le_bytes()); // edge_bytes = 8 KiB
+        ts_8k.extend_from_slice(&(old_pack_bloom.as_bytes().len() as u32).to_le_bytes());
+        ts_8k.extend_from_slice(&meta.unit_count.to_le_bytes());
+        ts_8k.extend_from_slice(&meta.num_buckets.to_le_bytes());
+        ts_8k.extend_from_slice(&0u16.to_le_bytes()); // reserved2
         ts_8k.extend_from_slice(&(ts_body.len() as u32).to_le_bytes());
         ts_8k.extend_from_slice(&ts_body);
         let ts_crc = crc32c::crc32c(&ts_8k);
@@ -5165,7 +5415,11 @@ pub(crate) mod tests {
         let mut ps = r.toc().postscript;
         let frame_total = PACK_FRAME_HEADER_LEN + fe.stored_len as usize;
         let frame_off = fe.offset as usize;
-        let ts_off = frame_off + frame_total;
+        let old_post_off = (ps.trigram_off - u64::from(ps.posting_len)) as usize;
+        let old_post_end = ps.trigram_off as usize;
+        let posting_slice = &pack_bytes[old_post_off..old_post_end];
+        let post_off = frame_off + frame_total;
+        let ts_off = post_off + posting_slice.len();
         let mut crafted = vec![0u8; ts_off + ts_8k.len()];
         let mut hdr = PackHeader {
             format_version: FORMAT_VERSION,
@@ -5176,10 +5430,9 @@ pub(crate) mod tests {
             enc_envelope_len: 0,
             reserved: 0,
         };
-        crafted[..PACK_HEADER_LEN].copy_from_slice(&hdr.encode());
-        // Copy frame 0 bytes cleanly into crafted.
         let frame_raw = r.read_frame_raw(0).unwrap();
         crafted[frame_off..frame_off + frame_total].copy_from_slice(&frame_raw);
+        crafted[post_off..ts_off].copy_from_slice(posting_slice);
         crafted[ts_off..ts_off + ts_8k.len()].copy_from_slice(&ts_8k);
 
         ps.flags = hdr.flags;
@@ -5609,6 +5862,8 @@ pub(crate) mod tests {
                 zstd_level: 3,
                 target_frame_raw_bytes: mixed_target,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: threads,
                 emit_hash_table: true,
@@ -5665,7 +5920,6 @@ pub(crate) mod tests {
 
         // 1b. Interleaving append_raw_frame while pending_frames is non-empty.
         let hashes_src = reader.read_hash_table().unwrap();
-        let trigram_src = reader.read_trigram_section().unwrap();
         let edges_src = reader.read_edge_table().unwrap();
         let f0_entry = reader.toc().frames[0];
         let raw_f0 = reader.read_frame_raw(0).unwrap();
@@ -5677,7 +5931,6 @@ pub(crate) mod tests {
                 (loc.offset_in_frame, loc.raw_len)
             })
             .collect();
-        let f0_filter = trigram_src[0].as_ref().map(|b| b.as_bytes()).unwrap_or(&[]);
         let f0_edges = &edges_src[f0_first..f0_first + f0_cnt];
 
         let build_interleaved = |threads: usize| -> (Vec<u8>, PackWriteStats) {
@@ -5686,6 +5939,8 @@ pub(crate) mod tests {
                 zstd_level: 3,
                 target_frame_raw_bytes: 16 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: threads,
                 emit_hash_table: true,
@@ -5703,7 +5958,7 @@ pub(crate) mod tests {
                 f0_entry,
                 &f0_meta,
                 Some(&hashes_src[f0_first..f0_first + f0_cnt]),
-                f0_filter,
+                &[],
                 f0_edges,
             )
             .unwrap();
@@ -5739,6 +5994,8 @@ pub(crate) mod tests {
                     zstd_level: 3,
                     target_frame_raw_bytes: 128 * 1024,
                     enable_trigram_skip: true,
+                    posting_granularity: PackPostingGranularity::Frame,
+                    max_frame_raw_bytes_cap: None,
                     compress_toc_lz4: true,
                     write_threads: threads,
                     emit_hash_table: true,
@@ -6328,7 +6585,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn m2_ts02_and_hash_table_crcs_and_empty_pack_hash_table_off_zero() {
+    fn m2_ts03_and_hash_table_crcs_and_empty_pack_hash_table_off_zero() {
         // 1. Empty pack with emit_hash_table=true must emit hash_table_off == 0.
         let empty_pb = ChunkPackBuilder::new(
             [0x71u8; 16],
@@ -6345,7 +6602,7 @@ pub(crate) mod tests {
         assert_eq!(empty_r.postscript().hash_table_off, 0);
         assert!(empty_r.read_hash_table().unwrap().is_empty());
 
-        // 2. Non-empty pack with TS02 + ChunkHashTable: single-bit flips trigger ChecksumMismatch.
+        // 2. Non-empty pack with TS03 + ChunkHashTable: single-bit flips trigger ChecksumMismatch.
         let mut pb = ChunkPackBuilder::new(
             [0x72u8; 16],
             PackWriteOptions {
@@ -6377,12 +6634,12 @@ pub(crate) mod tests {
         );
         assert!(ok_r.read_edge_trigram_blooms().unwrap().is_some());
 
-        // Flip 1 bit in TS02 body -> ChecksumMismatch.
+        // Flip 1 bit in TS03 body -> ChecksumMismatch.
         let mut bad_ts = pack_bytes.clone();
-        bad_ts[ps.trigram_off as usize + TS02_HEADER_LEN + 10] ^= 0x01;
+        bad_ts[ps.trigram_off as usize + TS03_HEADER_LEN + 10] ^= 0x01;
         let r_bad_ts = ChunkPackReader::open(Arc::new(SliceReader::new(bad_ts))).unwrap();
         assert!(matches!(
-            r_bad_ts.read_trigram_section(),
+            r_bad_ts.read_pack_trigram_bloom(),
             Err(StatamError::ChecksumMismatch {
                 context: "pack trigram section"
             })
@@ -6471,6 +6728,8 @@ pub(crate) mod tests {
             let opts = PackWriteOptions {
                 codec: test_codec(),
                 zstd_level: 1,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 write_threads: threads,
                 ..PackWriteOptions::default()
             };
@@ -6519,38 +6778,20 @@ pub(crate) mod tests {
             "adaptive prose pack > 4 MiB must automatically train a Zstd dictionary"
         );
 
-        let ts = reader.trigram_section_cached().unwrap();
-        assert!(
-            ts.group_frame_spans
-                .contains(&ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES),
-            "adapted prose frames must emit 2-frame (frame_span=2) 2 KiB trigram blooms"
-        );
-        let trigrams = reader.read_trigram_section().unwrap();
+        let pack_bloom = reader
+            .read_pack_trigram_bloom()
+            .unwrap()
+            .expect("adaptive prose pack must emit TS03 pack bloom");
+        let meta = reader.read_posting_meta().unwrap().expect("PB02 meta");
+        assert_eq!(meta.granularity, PackPostingGranularity::Frame);
+        assert_eq!(meta.unit_count, toc.frames.len() as u32);
         let needle = b"quantum_flux_calibration_sentinel";
-        let mut needle_hashes = Vec::new();
-        crate::simd::trigram::extract_trigram_hashes(needle, false, &mut needle_hashes);
-        let mut pruned = 0usize;
-        for (fid, f) in toc.frames.iter().enumerate() {
-            assert_eq!(f.filter_len, 0);
-            if let Some(bloom) = &trigrams[fid] {
-                assert!(bloom.bit_density() <= MAX_TRIGRAM_DENSITY);
-                if fid >= 20 {
-                    assert!(
-                        bloom.as_bytes().len() <= 2048,
-                        "adapted prose 2-frame bloom {} exceeded 2 KiB",
-                        bloom.as_bytes().len()
-                    );
-                }
-                if !bloom.may_contain_hashes(&needle_hashes) {
-                    pruned += 1;
-                }
-            }
-        }
-        assert!(
-            pruned * 100 >= toc.frames.len() * 80,
-            "expected >= 80% trigram frame pruning on rare needle, pruned {pruned}/{}",
-            toc.frames.len()
-        );
+        let absent = b"absent_quartz_zenith_xeno";
+        let mut absent_hashes = Vec::new();
+        crate::simd::trigram::extract_trigram_hashes(absent, false, &mut absent_hashes);
+        assert!(!pack_bloom.may_contain_hashes(&absent_hashes));
+        assert!(crate::payload::search::pack_short_circuits_all(&reader, absent, false).unwrap());
+        assert!(!crate::payload::search::pack_short_circuits_all(&reader, needle, false).unwrap());
 
         let hits = crate::payload::search::search_pack_chunks(&reader, needle, false).unwrap();
         assert_eq!(hits, vec![700, 1_050]);
@@ -6621,18 +6862,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn upgrade2_max_bloom_bytes_writer_guard_prevents_oversized_ts02() {
+    fn upgrade2_max_bloom_bytes_writer_guard_prevents_oversized_ts03() {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
             target_frame_raw_bytes: 8 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             ..PackWriteOptions::default()
         };
         let mut pb = ChunkPackBuilder::new([0xA4u8; 16], opts);
-        // Simulate a pack whose TS02 uncompressed body estimate is already within 256 bytes of MAX_BLOOM_BYTES.
-        let near_cap = MAX_BLOOM_BYTES - TS02_HEADER_LEN - 4 - 2 * 8_192 - 128;
-        pb.trigram_body_est_bytes = near_cap;
 
         for i in 0..8u32 {
             let chunk = format!("overflow_guard_chunk_{i:02}_").repeat(120);
@@ -6642,28 +6882,26 @@ pub(crate) mod tests {
         let stats = pb.finish(&mut out).unwrap();
         assert!(
             (stats.trigram_section_bytes as usize) <= MAX_BLOOM_BYTES,
-            "TS02 section {} exceeded MAX_BLOOM_BYTES {}",
+            "TS03 section {} exceeded MAX_BLOOM_BYTES {}",
             stats.trigram_section_bytes,
             MAX_BLOOM_BYTES
         );
         let reader = ChunkPackReader::open(Arc::new(SliceReader::new(out))).unwrap();
-        let blooms = reader.read_trigram_section().unwrap();
-        assert_eq!(blooms.len(), reader.toc().frames.len());
-        assert!(
-            blooms.iter().all(Option::is_none),
-            "frames exceeding MAX_BLOOM_BYTES guard must omit trigram filters"
-        );
+        assert!(reader.read_pack_trigram_bloom().unwrap().is_some());
+        assert!(reader.read_posting_meta().unwrap().is_some());
     }
 
     #[test]
     fn pass13a_inline_trigram_and_edge_table_slicing_zero_extra_reads() {
-        // Build a pack with both TrigramSkipSection and EdgeTable sitting right before the TOC
+        // Build a pack with PostingIndex, TrigramSkipSection, and EdgeTable sitting right before the TOC
         // inside the default 256 KiB tail prefetch window.
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: true,
@@ -6715,8 +6953,9 @@ pub(crate) mod tests {
         assert!(reader.inline_edge_table.is_some());
 
         // Reading trigram blooms AND edge table must issue 0 extra range reads!
-        let blooms = reader.read_trigram_section().unwrap();
-        assert_eq!(blooms.len(), reader.toc().frames.len());
+        assert!(reader.read_pack_trigram_bloom().unwrap().is_some());
+        let meta = reader.read_posting_meta().unwrap().unwrap();
+        assert_eq!(meta.unit_count, reader.toc().frames.len() as u32);
         let edge_blooms = reader.read_edge_trigram_blooms().unwrap();
         assert!(edge_blooms.is_some());
         let edges = reader.read_edge_table_flat().unwrap();
@@ -6741,7 +6980,11 @@ pub(crate) mod tests {
             },
         ));
         let cold = ChunkPackReader::open_with_tail_hint(s3_small, Some(256)).unwrap();
-        assert_eq!(cold.read_trigram_section().unwrap().len(), blooms.len());
+        assert!(cold.read_pack_trigram_bloom().unwrap().is_some());
+        assert_eq!(
+            cold.read_posting_meta().unwrap().unwrap().unit_count,
+            meta.unit_count
+        );
         assert_eq!(cold.read_edge_table_flat().unwrap().len(), edges.len());
     }
 
@@ -6755,6 +6998,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 128 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -6974,6 +7219,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 256 * 1024,
                 enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -7124,6 +7371,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 64 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -7219,6 +7468,8 @@ pub(crate) mod tests {
                     zstd_level: 1,
                     target_frame_raw_bytes: 256 * 1024,
                     enable_trigram_skip: false,
+                    posting_granularity: PackPostingGranularity::Frame,
+                    max_frame_raw_bytes_cap: None,
                     compress_toc_lz4: false,
                     write_threads: 1,
                     emit_hash_table: false,
@@ -7484,6 +7735,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 64 * 1024,
                 enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -7543,6 +7796,8 @@ pub(crate) mod tests {
                 zstd_level: 0,
                 target_frame_raw_bytes: 512 * 1024,
                 enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -7591,125 +7846,15 @@ pub(crate) mod tests {
         );
     }
 
-    /// Test helper: rewrites an existing `.stpk` pack's `TS02` trigram section so matching-size
-    /// consecutive frame blooms are merged into `group_span`-frame super-frame groups (`span > 1`),
-    /// preserving valid CRCs, offsets, and postscript metadata for variable-span `TS02` & GDPR tests.
-    pub(crate) fn rewrite_pack_ts02_with_frame_span_for_test(
-        pack_bytes: &[u8],
-        group_span: u16,
-    ) -> Vec<u8> {
-        assert!(group_span >= 2);
-        let reader =
-            ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.to_vec()))).unwrap();
-        let mut ps = *reader.postscript();
-        assert!(ps.trigram_off > 0 && ps.trigram_len > 0);
-        let ts = reader.trigram_section_cached().unwrap();
-        let frame_blooms = reader.read_trigram_section().unwrap();
-        let span_usize = usize::from(group_span);
-
-        let mut groups: Vec<(u16, Option<Vec<u8>>)> = Vec::new();
-        let mut i = 0usize;
-        while i < frame_blooms.len() {
-            let end = (i + span_usize).min(frame_blooms.len());
-            let slice = &frame_blooms[i..end];
-            if slice.len() == span_usize
-                && let Some(first) = slice[0].as_ref()
-                && slice.iter().all(|b| {
-                    b.as_ref()
-                        .is_some_and(|x| x.as_bytes().len() == first.as_bytes().len())
-                })
-            {
-                let mut merged = first.as_bytes().to_vec();
-                for item in &slice[1..] {
-                    if let Some(b) = item.as_ref() {
-                        for (dst, &src) in merged.iter_mut().zip(b.as_bytes()) {
-                            *dst |= src;
-                        }
-                    }
-                }
-                groups.push((group_span, Some(merged)));
-                i = end;
-            } else {
-                groups.push((
-                    1u16,
-                    frame_blooms[i].as_ref().map(|b| b.as_bytes().to_vec()),
-                ));
-                i += 1;
-            }
-        }
-
-        let edge_bloom_len = ts
-            .edge_blooms
-            .as_ref()
-            .map_or(0, |(tail_b, _)| tail_b.as_bytes().len());
-        let mut raw_body = Vec::new();
-        if let Some((tail_b, head_b)) = &ts.edge_blooms {
-            raw_body.extend_from_slice(tail_b.as_bytes());
-            raw_body.extend_from_slice(head_b.as_bytes());
-        }
-        for (span, bloom_opt) in &groups {
-            raw_body.extend_from_slice(&span.to_le_bytes());
-            if let Some(bytes) = bloom_opt {
-                raw_body.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-                raw_body.extend_from_slice(bytes);
-            } else {
-                raw_body.extend_from_slice(&0u32.to_le_bytes());
-            }
-        }
-
-        #[cfg(not(miri))]
-        let (ts_flags, stored_body) = {
-            let (c, s) = compress_guarded(&raw_body, Codec::Zstd, 1).unwrap();
-            if c == Codec::Zstd {
-                (TS02_FLAG_ZSTD, s)
-            } else {
-                (0u16, raw_body.clone())
-            }
-        };
-        #[cfg(miri)]
-        let (ts_flags, stored_body) = (0u16, raw_body.clone());
-
-        let mut sec = Vec::with_capacity(TS02_HEADER_LEN + stored_body.len() + 4);
-        sec.extend_from_slice(&TRIGRAM_SECTION_MAGIC);
-        sec.extend_from_slice(&ts_flags.to_le_bytes());
-        sec.extend_from_slice(&0u16.to_le_bytes());
-        sec.extend_from_slice(&(groups.len() as u32).to_le_bytes());
-        sec.extend_from_slice(&(edge_bloom_len as u32).to_le_bytes());
-        sec.extend_from_slice(&(raw_body.len() as u32).to_le_bytes());
-        sec.extend_from_slice(&stored_body);
-        let crc = crc32c::crc32c(&sec);
-        sec.extend_from_slice(&crc.to_le_bytes());
-
-        let old_off = ps.trigram_off as usize;
-        let old_end = old_off + ps.trigram_len as usize;
-        let toc_body_end = pack_bytes.len() - PACK_POSTSCRIPT_LEN;
-        let mut patched = pack_bytes[..old_off].to_vec();
-        let new_off = patched.len() as u64;
-        patched.extend_from_slice(&sec);
-        let delta = (sec.len() as i64) - (ps.trigram_len as i64);
-        patched.extend_from_slice(&pack_bytes[old_end..toc_body_end]);
-        ps.trigram_off = new_off;
-        ps.trigram_len = sec.len() as u32;
-        if ps.edge_table_len > 0 {
-            ps.edge_table_off = (ps.edge_table_off as i64 + delta) as u64;
-        }
-        if ps.dict_len > 0 {
-            ps.dict_off = (ps.dict_off as i64 + delta) as u64;
-        }
-        patched.extend_from_slice(&ps.encode());
-        patched
-    }
-
     #[test]
-    fn pass26_ts02_superframes_auto_dict_validation_coalescing_and_small_pack_tail() {
+    fn pass26_ts03_auto_dict_validation_coalescing_and_small_pack_tail() {
         // 1. Default PackWriteOptions has emit_hash_table == false and 256 KiB target frame.
         let def_opts = PackWriteOptions::default();
         assert!(!def_opts.emit_hash_table);
         assert_eq!(def_opts.target_frame_raw_bytes, 256 * 1024);
 
-        // 2. Adaptive prose (>= 2 MiB of diverse English-like prose with ~6,000+ distinct trigrams
-        //    per 256 KiB frame, matching FineWeb) triggers 16 KiB prose frames, 2-frame (32 KiB)
-        //    2 KiB TS02 blooms (`frame_span == 2`), auto-dict activation (non-Miri), and zero-FN pruning.
+        // 2. Adaptive prose (>= 2 MiB of diverse English-like prose) triggers 16 KiB prose frames,
+        //    auto-dict activation (non-Miri), TS03 pack bloom, PB02 posting index, and zero-FN pruning.
         let mut rng = 0x2626_cafe_babe_1234u64;
         let alpha = b"abcdefghijklmnoprstuvwy"; // 23 letters (excludes q, x, z so test needles are disjoint)
         let vocab: Vec<String> = (0..2_500)
@@ -7738,6 +7883,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: DEFAULT_TARGET_FRAME_RAW_BYTES,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -7764,13 +7911,15 @@ pub(crate) mod tests {
 
         let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
         assert_eq!(reader.postscript().hash_table_off, 0);
+        assert_ne!(reader.postscript().flags & PACK_FLAG_HAS_POSTING, 0);
+        assert!(reader.postscript().posting_len > 0);
         assert!(
             reader
                 .toc()
                 .frames
                 .iter()
                 .all(|f| f.filter_off == 0 && f.filter_len == 0),
-            "TS02 frames must zero out FrameEntry.filter_off and filter_len"
+            "TS03 frames must zero out FrameEntry.filter_off and filter_len"
         );
         #[cfg(not(miri))]
         assert_ne!(
@@ -7779,37 +7928,10 @@ pub(crate) mod tests {
             "adaptive 16 KiB prose switch must auto-enable Zstd dictionary training"
         );
 
-        let ts = reader.trigram_section_cached().unwrap();
-        assert!(
-            ts.group_frame_spans
-                .iter()
-                .all(|&s| (1..=ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES).contains(&s)),
-            "expected TS02 groups with frame_span in 1..=2, got {:?}",
-            ts.group_frame_spans
-        );
-        assert!(
-            ts.group_frame_spans
-                .contains(&ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES),
-            "expected adapted prose TS02 groups with frame_span=2, got {:?}",
-            ts.group_frame_spans
-        );
-        assert_eq!(
-            ts.group_frame_spans
-                .iter()
-                .map(|&s| s as usize)
-                .sum::<usize>(),
-            reader.toc().frames.len()
-        );
-        // Adapted 16 KiB prose frames emit <= 2 KiB 2-frame blooms.
-        let frame_blooms = reader.read_trigram_section().unwrap();
-        assert!(
-            frame_blooms
-                .iter()
-                .skip(12)
-                .filter_map(Option::as_ref)
-                .any(|b| b.as_bytes().len() <= 2048),
-            "expected adapted 16 KiB prose frames to use 2 KiB 2-frame blooms"
-        );
+        let meta = reader.read_posting_meta().unwrap().expect("PB02 meta");
+        assert_eq!(meta.granularity, PackPostingGranularity::Frame);
+        assert_eq!(meta.unit_count, reader.toc().frames.len() as u32);
+        assert!(reader.read_pack_trigram_bloom().unwrap().is_some());
         assert!(
             crate::payload::search::pack_short_circuits_all(
                 &reader,
@@ -7826,59 +7948,24 @@ pub(crate) mod tests {
             )
             .unwrap()
         );
+        let hits = crate::payload::search::search_pack_chunks(
+            &reader,
+            b"PASS26_SUPERFRAME_NEEDLE_ZXQ",
+            false,
+        )
+        .unwrap();
+        assert_eq!(hits, vec![needle_cid]);
         let got = reader.read_chunks(&[0, needle_cid, 899]).unwrap();
         assert_eq!(got[&0], expected_chunks[0]);
         assert_eq!(got[&needle_cid], expected_chunks[needle_cid as usize]);
         assert_eq!(got[&899], expected_chunks[899]);
 
-        // 2b. Explicitly verify variable-group TS02 (`frame_span = 4`) decode, pruning, and search!
-        let span4_pack_bytes = rewrite_pack_ts02_with_frame_span_for_test(&pack_bytes, 4);
-        let span4_reader =
-            ChunkPackReader::open(Arc::new(SliceReader::new(span4_pack_bytes))).unwrap();
-        let span4_ts = span4_reader.trigram_section_cached().unwrap();
-        assert!(
-            span4_ts.group_frame_spans.contains(&4),
-            "expected explicit frame_span=4 TS02 groups, got {:?}",
-            span4_ts.group_frame_spans
-        );
-        assert_eq!(
-            span4_ts
-                .group_frame_spans
-                .iter()
-                .map(|&s| s as usize)
-                .sum::<usize>(),
-            span4_reader.toc().frames.len()
-        );
-        assert!(
-            crate::payload::search::pack_short_circuits_all(
-                &span4_reader,
-                b"PASS26_ABSENT_QQQ_ZZZ_999",
-                false
-            )
-            .unwrap()
-        );
-        assert!(
-            !crate::payload::search::pack_short_circuits_all(
-                &span4_reader,
-                b"PASS26_SUPERFRAME_NEEDLE_ZXQ",
-                false
-            )
-            .unwrap()
-        );
-        let span4_hits = crate::payload::search::search_pack_chunks(
-            &span4_reader,
-            b"PASS26_SUPERFRAME_NEEDLE_ZXQ",
-            false,
-        )
-        .unwrap();
-        assert_eq!(span4_hits, vec![needle_cid]);
-
-        // 3. Strict untrusted TS02 validation: bad CRC, unknown flags, non-zero reserved,
-        //    OOM group_count, frame_span == 0, trailing bytes, non-zero FrameEntry.filter_len.
+        // 3. Strict untrusted TS03 validation: bad CRC, unknown flags, unknown granularity,
+        //    non-zero reserved, bad unit_count, bad num_buckets, non-zero FrameEntry.filter_len.
         let ps = reader.postscript();
         let ts_off = ps.trigram_off as usize;
         let ts_len = ps.trigram_len as usize;
-        assert!(ts_len >= TS02_HEADER_LEN + 4);
+        assert!(ts_len >= TS03_HEADER_LEN + 4);
         let orig_ts = &pack_bytes[ts_off..ts_off + ts_len];
         let mutate_ts =
             |mutator: &dyn Fn(&mut Vec<u8>)| -> Result<TrigramSectionData, StatamError> {
@@ -7896,7 +7983,7 @@ pub(crate) mod tests {
         // 3a. Bad CRC (flip a byte without fixing CRC).
         {
             let mut copy = pack_bytes.clone();
-            copy[ts_off + 20] ^= 0xFF;
+            copy[ts_off + TS03_HEADER_LEN] ^= 0xFF;
             let r = ChunkPackReader::open(Arc::new(SliceReader::new(copy))).unwrap();
             assert!(matches!(
                 r.read_trigram_section_uncached(true),
@@ -7910,36 +7997,46 @@ pub(crate) mod tests {
             }),
             Err(StatamError::Corrupt { .. })
         ));
-        // 3c. Non-zero reserved.
+        // 3c. Unknown granularity & non-zero reserved / reserved2.
         assert!(matches!(
             mutate_ts(&|sec| {
-                sec[6..8].copy_from_slice(&1u16.to_le_bytes());
+                sec[6] = 99;
             }),
             Err(StatamError::Corrupt { .. })
         ));
-        // 3d. OOM group_count (> frame_count).
         assert!(matches!(
             mutate_ts(&|sec| {
-                sec[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+                sec[7] = 1;
             }),
             Err(StatamError::Corrupt { .. })
         ));
-        // 3e. Uncompressed TS02 with frame_span == 0 rejected.
+        assert!(matches!(
+            mutate_ts(&|sec| {
+                sec[22..24].copy_from_slice(&1u16.to_le_bytes());
+            }),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // 3d. Mismatched unit_count & invalid num_buckets (0 or non-pow2).
+        assert!(matches!(
+            mutate_ts(&|sec| {
+                sec[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+            }),
+            Err(StatamError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            mutate_ts(&|sec| {
+                sec[20..22].copy_from_slice(&0u16.to_le_bytes());
+            }),
+            Err(StatamError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            mutate_ts(&|sec| {
+                sec[20..22].copy_from_slice(&3u16.to_le_bytes());
+            }),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // 3e. Non-monotonic bucket_offsets & invalid unindexed_frames in uncompressed TS03 rejected.
         {
-            let mut raw_body = Vec::new();
-            raw_body.extend_from_slice(&0u16.to_le_bytes()); // frame_span = 0!
-            raw_body.extend_from_slice(&0u32.to_le_bytes()); // bloom_len = 0
-            let mut sec = Vec::new();
-            sec.extend_from_slice(&TRIGRAM_SECTION_MAGIC);
-            sec.extend_from_slice(&0u16.to_le_bytes()); // uncompressed
-            sec.extend_from_slice(&0u16.to_le_bytes()); // reserved
-            sec.extend_from_slice(&1u32.to_le_bytes()); // group_count = 1
-            sec.extend_from_slice(&0u32.to_le_bytes()); // edge_bloom_len = 0
-            sec.extend_from_slice(&(raw_body.len() as u32).to_le_bytes());
-            sec.extend_from_slice(&raw_body);
-            let crc = crc32c::crc32c(&sec);
-            sec.extend_from_slice(&crc.to_le_bytes());
-            // Build a 1-frame pack and splice this TS02 section in by patching postscript.
             let mut pb1 = ChunkPackBuilder::new(
                 [0x27u8; 16],
                 PackWriteOptions {
@@ -7947,39 +8044,84 @@ pub(crate) mod tests {
                     zstd_level: 0,
                     target_frame_raw_bytes: 64 * 1024,
                     enable_trigram_skip: true,
+                    posting_granularity: PackPostingGranularity::Frame,
+                    max_frame_raw_bytes_cap: None,
                     compress_toc_lz4: false,
                     write_threads: 1,
                     emit_hash_table: false,
                 },
             );
-            pb1.intern_chunk(&b"sample_trigram_frame_text_for_ts02_validation_".repeat(200))
+            pb1.intern_chunk(&b"sample_trigram_frame_text_for_ts03_validation_".repeat(200))
                 .unwrap();
             let mut p1_bytes = Vec::new();
             pb1.finish(&mut p1_bytes).unwrap();
             let r1 = ChunkPackReader::open(Arc::new(SliceReader::new(p1_bytes.clone()))).unwrap();
-            let mut ps1 = *r1.postscript();
-            assert!(ps1.trigram_off > 0 && ps1.trigram_len > 0);
-            let old_off = ps1.trigram_off as usize;
-            let old_end = old_off + ps1.trigram_len as usize;
-            let toc_body_end = p1_bytes.len() - PACK_POSTSCRIPT_LEN;
-            let mut patched = p1_bytes[..old_off].to_vec();
-            let new_off = patched.len() as u64;
-            patched.extend_from_slice(&sec);
-            let delta = (sec.len() as i64) - (ps1.trigram_len as i64);
-            // Copy remaining trailer sections (edge table + TOC body) verbatim and adjust offsets.
-            patched.extend_from_slice(&p1_bytes[old_end..toc_body_end]);
-            ps1.trigram_off = new_off;
-            ps1.trigram_len = sec.len() as u32;
-            if ps1.edge_table_len > 0 {
-                ps1.edge_table_off = (ps1.edge_table_off as i64 + delta) as u64;
-            }
-            if ps1.dict_len > 0 {
-                ps1.dict_off = (ps1.dict_off as i64 + delta) as u64;
-            }
-            patched.extend_from_slice(&ps1.encode());
-            let r_bad = ChunkPackReader::open(Arc::new(SliceReader::new(patched))).unwrap();
+            let ps1 = *r1.postscript();
+            let meta1 = r1.read_posting_meta().unwrap().unwrap();
+
+            let build_ts03 = |bucket_offsets: &[u32], unindexed: &[u32]| -> Vec<u8> {
+                let mut raw_body = Vec::new();
+                for &off in bucket_offsets {
+                    raw_body.extend_from_slice(&off.to_le_bytes());
+                }
+                raw_body.extend_from_slice(&(unindexed.len() as u32).to_le_bytes());
+                for &fid in unindexed {
+                    raw_body.extend_from_slice(&fid.to_le_bytes());
+                }
+                let mut sec = Vec::new();
+                sec.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
+                sec.extend_from_slice(&0u16.to_le_bytes()); // uncompressed
+                sec.push(PackPostingGranularity::Frame as u8);
+                sec.push(0u8);
+                sec.extend_from_slice(&0u32.to_le_bytes()); // edge_bytes = 0
+                sec.extend_from_slice(&0u32.to_le_bytes()); // pack_bloom_bytes = 0
+                sec.extend_from_slice(&1u32.to_le_bytes()); // unit_count = 1
+                sec.extend_from_slice(&meta1.num_buckets.to_le_bytes());
+                sec.extend_from_slice(&0u16.to_le_bytes());
+                sec.extend_from_slice(&(raw_body.len() as u32).to_le_bytes());
+                sec.extend_from_slice(&raw_body);
+                let crc = crc32c::crc32c(&sec);
+                sec.extend_from_slice(&crc.to_le_bytes());
+                sec
+            };
+            let splice_ts03 = |sec: &[u8]| -> ChunkPackReader {
+                let old_off = ps1.trigram_off as usize;
+                let old_end = old_off + ps1.trigram_len as usize;
+                let toc_body_end = p1_bytes.len() - PACK_POSTSCRIPT_LEN;
+                let mut patched = p1_bytes[..old_off].to_vec();
+                let new_off = patched.len() as u64;
+                patched.extend_from_slice(sec);
+                let delta = (sec.len() as i64) - (ps1.trigram_len as i64);
+                patched.extend_from_slice(&p1_bytes[old_end..toc_body_end]);
+                let mut ps_bad = ps1;
+                ps_bad.trigram_off = new_off;
+                ps_bad.trigram_len = sec.len() as u32;
+                if ps_bad.edge_table_len > 0 {
+                    ps_bad.edge_table_off = (ps_bad.edge_table_off as i64 + delta) as u64;
+                }
+                if ps_bad.dict_len > 0 {
+                    ps_bad.dict_off = (ps_bad.dict_off as i64 + delta) as u64;
+                }
+                patched.extend_from_slice(&ps_bad.encode());
+                ChunkPackReader::open(Arc::new(SliceReader::new(patched))).unwrap()
+            };
+
+            let mut bad_offs = meta1.bucket_offsets.clone();
+            bad_offs[0] = 1; // non-zero initial offset
             assert!(matches!(
-                r_bad.read_trigram_section_uncached(true),
+                splice_ts03(&build_ts03(&bad_offs, &[])).read_trigram_section_uncached(true),
+                Err(StatamError::Corrupt { .. })
+            ));
+            let mut bad_unindexed = vec![1]; // >= frame_count
+            assert!(matches!(
+                splice_ts03(&build_ts03(&meta1.bucket_offsets, &bad_unindexed))
+                    .read_trigram_section_uncached(true),
+                Err(StatamError::Corrupt { .. })
+            ));
+            bad_unindexed = vec![0, 0]; // > frame_count
+            assert!(matches!(
+                splice_ts03(&build_ts03(&meta1.bucket_offsets, &bad_unindexed))
+                    .read_trigram_section_uncached(true),
                 Err(StatamError::Corrupt { .. })
             ));
         }
@@ -8018,6 +8160,8 @@ pub(crate) mod tests {
                 zstd_level: 0,
                 target_frame_raw_bytes: 128 * 1024,
                 enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -8041,13 +8185,10 @@ pub(crate) mod tests {
         let p_small = ChunkPackReader::open(rec_small.clone()).unwrap();
         assert_eq!(*rec_small.calls.lock().unwrap(), vec![0..slen]);
         assert_eq!(p_small.retained_tail_start, Some(0));
-        // Reading chunk 0 hits retained tail with 0 extra GETs!
         let _ = p_small.read_chunks(&[0, 3]).unwrap();
         assert_eq!(rec_small.calls.lock().unwrap().len(), 1);
 
-        // 5. Waste-guarded `.stpk` remote coalescing:
-        //    - Two 8 KiB frames separated by 24 KiB (<= 32 KiB unconditional gap) -> coalesced!
-        //    - Two 8 KiB frames separated by 64 KiB (> 32 KiB, waste 64 KiB > useful 16 KiB) -> SPLIT!
+        // 5. Waste-guarded `.stpk` remote coalescing.
         let rec_coal = Arc::new(TinyTailRecorder {
             data: Bytes::from(small_bytes),
             calls: Mutex::new(Vec::new()),
@@ -8078,32 +8219,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pass26_ts02_none_group_coalescing_and_max_bloom_bytes_budget() {
-        // 1. Consecutive `None` groups coalesce with 0 extra bytes and split cleanly across u16::MAX.
-        let mut pb = ChunkPackBuilder::new(
-            [0x29u8; 16],
-            PackWriteOptions {
-                codec: Codec::None,
-                zstd_level: 0,
-                target_frame_raw_bytes: 64 * 1024,
-                enable_trigram_skip: true,
-                compress_toc_lz4: false,
-                write_threads: 1,
-                emit_hash_table: false,
-            },
-        );
-        pb.push_trigram_group(40_000, None);
-        pb.push_trigram_group(25_535, None); // 65_535 -> merges into single entry!
-        assert_eq!(pb.trigram_groups.len(), 1);
-        assert_eq!(pb.trigram_groups[0], (u16::MAX, None));
-        assert_eq!(pb.trigram_body_est_bytes, 6);
-        pb.push_trigram_group(1, None); // overflows u16::MAX -> starts second None entry!
-        assert_eq!(pb.trigram_groups.len(), 2);
-        assert_eq!(pb.trigram_groups[1], (1, None));
-        assert_eq!(pb.trigram_body_est_bytes, 12);
-
-        // 2. Pack hitting the `MAX_BLOOM_BYTES` budget via `append_raw_frame` with 16 KiB blooms
-        //    degrades tail groups to coalesced `None` entries, finishes `Ok(...)`, and opens cleanly!
+    fn pass26_ts03_unindexed_frames_and_budget_guard() {
         let mut src_pb = ChunkPackBuilder::new(
             [0x2Au8; 16],
             PackWriteOptions {
@@ -8111,6 +8227,8 @@ pub(crate) mod tests {
                 zstd_level: 0,
                 target_frame_raw_bytes: 64 * 1024,
                 enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -8126,11 +8244,6 @@ pub(crate) mod tests {
         let chunks = [(loc0.offset_in_frame, loc0.raw_len)];
         let edges = src_r.read_edge_table().unwrap();
 
-        let mut bloom = TrigramBloom::new(MAX_TRIGRAM_BLOOM_BYTES);
-        bloom.insert_bytes_ilike_folded(b"budget_probe_trigram_token");
-        let bloom_bytes = bloom.as_bytes();
-        // `MAX_BLOOM_BYTES` is 4 MiB (~256 × 16 KiB blooms); append 300 frames to cross the budget!
-        let n_frames = (MAX_BLOOM_BYTES / MAX_TRIGRAM_BLOOM_BYTES) + 44;
         let mut big_pb = ChunkPackBuilder::new(
             [0x2Bu8; 16],
             PackWriteOptions {
@@ -8138,44 +8251,36 @@ pub(crate) mod tests {
                 zstd_level: 0,
                 target_frame_raw_bytes: 64 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 write_threads: 1,
                 emit_hash_table: false,
             },
         );
-        for _ in 0..n_frames {
+        big_pb
+            .intern_chunk(b"indexed_frame_chunk_payload_for_ts03")
+            .unwrap();
+        for _ in 0..8 {
             big_pb
-                .append_raw_frame(&raw_f0, fe0, &chunks, None, bloom_bytes, &edges)
+                .append_raw_frame(&raw_f0, fe0, &chunks, None, &[], &edges)
                 .unwrap();
         }
-        // Tail frames past budget must have coalesced into a single `None` group!
-        assert!(
-            matches!(big_pb.trigram_groups.last(), Some(&(span, None)) if span > 1),
-            "expected tail groups past MAX_BLOOM_BYTES to coalesce into one None group"
-        );
         let mut out_pack = Vec::new();
         big_pb.finish(&mut out_pack).unwrap();
 
         let big_r = ChunkPackReader::open(Arc::new(SliceReader::new(out_pack))).unwrap();
-        assert_eq!(big_r.toc().frames.len(), n_frames);
+        assert_eq!(big_r.toc().frames.len(), 9);
         assert!(big_r.postscript().trigram_len as usize <= MAX_BLOOM_BYTES);
-        let ts = big_r.trigram_section_cached().unwrap();
         assert_eq!(
-            ts.group_frame_spans
-                .iter()
-                .map(|&s| s as usize)
-                .sum::<usize>(),
-            n_frames
+            big_r.unindexed_frame_ids().unwrap(),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
         );
-        assert!(ts.group_blooms.first().unwrap().is_some());
-        assert!(ts.group_blooms.last().unwrap().is_none());
+        assert!(big_r.read_pack_trigram_bloom().unwrap().is_none());
     }
 
     #[test]
-    fn pass27e_adaptive_prose_16k_frames_and_2frame_ts02_superframe_pruning() {
-        // Generate > 4.5 MiB of unique synthetic prose from a 1,800-word vocabulary over
-        // the 23-letter alphabet excluding `q, x, z` (avoiding k=2 bloom saturation while
-        // exceeding 2 MiB so adaptive 16 KiB frames + 2-frame TS02 super-frames activate).
+    fn pass27e_adaptive_prose_16k_frames_and_ts03_pruning() {
         const NUM_CHUNKS: usize = 1_200;
         let alpha = b"abcdefghijklmnoprstuvwy";
         let mut rng_state = 0x27e2_cafe_babe_9876u64;
@@ -8263,76 +8368,20 @@ pub(crate) mod tests {
             "adaptive 16 KiB prose pack > 4 MiB must automatically train a Zstd dictionary"
         );
 
-        let ts = reader.trigram_section_cached().unwrap();
-        assert!(
-            ts.group_frame_spans
-                .contains(&ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES),
-            "expected 2-frame TS02 super-frames (frame_span=2), got {:?}",
-            ts.group_frame_spans
-        );
-        assert!(
-            ts.group_frame_spans
-                .iter()
-                .all(|&s| (1..=ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES).contains(&s)),
-            "every TS02 group span must be in 1..=2, got {:?}",
-            ts.group_frame_spans
-        );
-        assert_eq!(
-            ts.group_frame_spans
-                .iter()
-                .map(|&s| s as usize)
-                .sum::<usize>(),
-            toc.frames.len()
-        );
-
-        let trigrams = reader.read_trigram_section().unwrap();
-        assert_eq!(trigrams.len(), toc.frames.len());
-        let mut frame_cursor = 0usize;
-        let mut two_frame_groups = 0usize;
-        for &span in &ts.group_frame_spans {
-            let span_usize = span as usize;
-            if span == ADAPTIVE_PROSE_TRIGRAM_GROUP_FRAMES {
-                let b0 = trigrams[frame_cursor]
-                    .as_ref()
-                    .expect("2-frame adaptive prose group must emit a non-saturated bloom");
-                let b1 = trigrams[frame_cursor + 1]
-                    .as_ref()
-                    .expect("second frame in 2-frame group must map to the group bloom");
-                assert!(
-                    b0.as_bytes().len() <= 2048,
-                    "2-frame TS02 bloom {} exceeded 2 KiB",
-                    b0.as_bytes().len()
-                );
-                assert_eq!(
-                    b0.as_bytes(),
-                    b1.as_bytes(),
-                    "both frames in a 2-frame TS02 super-frame must map to equal blooms"
-                );
-                two_frame_groups += 1;
-            }
-            frame_cursor += span_usize;
-        }
-        assert_eq!(frame_cursor, toc.frames.len());
-        assert!(two_frame_groups > 0);
-
-        // Absent needle (contains q/x/z) short-circuits all adapted frames and the whole pack.
+        let meta = reader.read_posting_meta().unwrap().expect("PB02 meta");
+        assert_eq!(meta.granularity, PackPostingGranularity::from_env());
+        let pack_bloom = reader
+            .read_pack_trigram_bloom()
+            .unwrap()
+            .expect("adaptive prose pack must emit TS03 pack bloom");
         let mut absent_hashes = Vec::new();
         crate::simd::trigram::extract_trigram_hashes(absent_needle, false, &mut absent_hashes);
-        for (fid, bloom_opt) in trigrams.iter().enumerate().skip(adapted_start) {
-            let bloom = bloom_opt
-                .as_ref()
-                .expect("adapted prose frames must retain non-saturated blooms");
-            assert!(
-                !bloom.may_contain_hashes(&absent_hashes),
-                "adapted frame {fid} failed to short-circuit absent q/x/z needle"
-            );
-        }
+        assert!(!pack_bloom.may_contain_hashes(&absent_hashes));
         assert!(
             crate::payload::search::pack_short_circuits_all(&reader, absent_needle, false).unwrap(),
             "absent q/x/z needle must short-circuit the entire pack"
         );
 
-        // Present rare sentinel is never falsely pruned and finds exact chunk IDs.
         assert!(
             !crate::payload::search::pack_short_circuits_all(&reader, present_needle, false)
                 .unwrap(),
@@ -8342,7 +8391,6 @@ pub(crate) mod tests {
             crate::payload::search::search_pack_chunks(&reader, present_needle, false).unwrap();
         assert_eq!(hits, vec![700, 1_050]);
 
-        // Scattered read_chunks across pre-adaptation and adapted 16 KiB frames matches exact bytes.
         let sample_ids = [0u32, 350, 700, 1_050, (NUM_CHUNKS - 1) as u32];
         let got = reader.read_chunks(&sample_ids).unwrap();
         assert_eq!(got.len(), sample_ids.len());
@@ -8560,6 +8608,8 @@ pub(crate) mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 128 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -8861,5 +8911,360 @@ pub(crate) mod tests {
             )
             .unwrap_err();
         assert!(matches!(err2, StatamError::Cancelled));
+    }
+
+    #[test]
+    fn frame64_caps_chat_frames_and_preserves_16kib_adaptive_prose() {
+        // 1. Parsing `frame64` sets `Frame` granularity + `Some(64 * 1024)` cap.
+        let (gran, cap, _label) = PackPostingGranularity::parse_mode("frame64");
+        assert_eq!(gran, PackPostingGranularity::Frame);
+        assert_eq!(cap, Some(64 * 1024));
+
+        // 2. High-entropy chat-like 3 KiB chunks (density < MAX_TRIGRAM_DENSITY_DEFAULT):
+        //    under `frame64` (start target 256 KiB, capped to 64 KiB), frames stay <= 64 KiB
+        //    while `posting_granularity == Frame`.
+        let mut rng_state = 0xf64a_1234_5678_9abcu64;
+        let mut next_u64 = || {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            rng_state
+        };
+        let chat_vocab: Vec<Vec<u8>> = (0..180usize)
+            .map(|i| format!("tok{i:03}_").into_bytes())
+            .collect();
+        let mut chat_opts = PackWriteOptions {
+            codec: test_codec(),
+            zstd_level: 1,
+            target_frame_raw_bytes: 256 * 1024,
+            enable_trigram_skip: true,
+            posting_granularity: gran,
+            max_frame_raw_bytes_cap: cap,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+        let mut chat_pb = ChunkPackBuilder::new([0xF6u8; 16], chat_opts);
+        for i in 0..80u32 {
+            let mut msg = format!("chat_turn_{i:04}: ").into_bytes();
+            while msg.len() < 3_072 {
+                msg.extend_from_slice(&chat_vocab[(next_u64() as usize) % chat_vocab.len()]);
+            }
+            chat_pb.intern_chunk(&msg).unwrap();
+        }
+        let mut chat_bytes = Vec::new();
+        chat_pb.finish(&mut chat_bytes).unwrap();
+        let chat_r = ChunkPackReader::open(Arc::new(SliceReader::new(chat_bytes))).unwrap();
+        let chat_meta = chat_r.read_posting_meta().unwrap().unwrap();
+        assert_eq!(chat_meta.granularity, PackPostingGranularity::Frame);
+        assert!(chat_r.toc().frames.len() >= 4);
+        for fe in &chat_r.toc().frames {
+            assert!(
+                fe.raw_len <= 64 * 1024 + 4096,
+                "frame64 expected chat frame <= ~64 KiB, got {}",
+                fe.raw_len
+            );
+        }
+
+        // 3. Adaptive prose (>2 MiB of low-density high-trigram-count English-like prose):
+        //    even under `frame64`, adaptive prose shrinks frames down to ~16 KiB!
+        let prose_vocab: Vec<Vec<u8>> = (0..1_800usize)
+            .map(|_| {
+                let alpha = b"abcdefghijklmnoprstuvwy";
+                let wlen = 5 + (next_u64() as usize % 3);
+                (0..wlen)
+                    .map(|_| alpha[(next_u64() as usize) % alpha.len()])
+                    .collect()
+            })
+            .collect();
+        chat_opts.target_frame_raw_bytes = 256 * 1024;
+        let mut prose_pb = ChunkPackBuilder::new([0xF7u8; 16], chat_opts);
+        for idx in 0..900usize {
+            let mut doc = format!("prose_{idx:04}: ").into_bytes();
+            while doc.len() < 4_000 {
+                doc.extend_from_slice(&prose_vocab[(next_u64() as usize) % prose_vocab.len()]);
+                doc.push(b' ');
+            }
+            prose_pb.intern_chunk(&doc).unwrap();
+        }
+        let mut prose_bytes = Vec::new();
+        prose_pb.finish(&mut prose_bytes).unwrap();
+        let prose_r = ChunkPackReader::open(Arc::new(SliceReader::new(prose_bytes))).unwrap();
+        let tail_frames = &prose_r.toc().frames[prose_r.toc().frames.len() / 2..];
+        let avg_tail_raw: usize = tail_frames
+            .iter()
+            .map(|f| f.raw_len as usize)
+            .sum::<usize>()
+            / tail_frames.len();
+        assert!(
+            avg_tail_raw <= 24 * 1024,
+            "adaptive prose under frame64 must still shrink to ~16 KiB, got avg {avg_tail_raw}"
+        );
+    }
+
+    #[test]
+    fn append_indexed_chunk_no_dedup_repack_roundtrip_all_modes() {
+        // Source pack has sequential chunks including two identical chunks and multi-chunk boundaries.
+        let mut src_pb = ChunkPackBuilder::new(
+            [0xA1u8; 16],
+            PackWriteOptions {
+                codec: test_codec(),
+                target_frame_raw_bytes: 256,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        src_pb.enable_boundary_tracking();
+        let payloads: Vec<Vec<u8>> = vec![
+            b"first_chunk_alpha_beta_prefix_".to_vec(),
+            b"boundary_right_tail_gamma_0001".to_vec(),
+            b"duplicate_literal_payload_value_shared_across_cids".to_vec(),
+            b"bypass_like_unindexed_raw_marker_99".to_vec(),
+            b"duplicate_literal_payload_value_shared_across_cids".to_vec(),
+            b"final_indexed_chunk_sigma_omega".to_vec(),
+        ];
+        // Build via append_indexed_chunk_no_dedup + mark_boundary_chunk + append_raw_bypass_with_edge.
+        let cid0 = src_pb.append_indexed_chunk_no_dedup(&payloads[0]).unwrap();
+        src_pb.mark_boundary_chunk(cid0);
+        let cid1 = src_pb.append_indexed_chunk_no_dedup(&payloads[1]).unwrap();
+        src_pb.mark_boundary_chunk(cid1);
+        let cid2 = src_pb.append_indexed_chunk_no_dedup(&payloads[2]).unwrap();
+        let cid3 = src_pb
+            .append_raw_bypass_with_edge(&payloads[3], false)
+            .unwrap();
+        let cid4 = src_pb.append_indexed_chunk_no_dedup(&payloads[4]).unwrap();
+        let cid5 = src_pb.append_indexed_chunk_no_dedup(&payloads[5]).unwrap();
+        assert_eq!([cid0, cid1, cid2, cid3, cid4, cid5], [0, 1, 2, 3, 4, 5]);
+        let mut src_bytes = Vec::new();
+        src_pb.finish(&mut src_bytes).unwrap();
+        let src_r = ChunkPackReader::open(Arc::new(SliceReader::new(src_bytes))).unwrap();
+        assert_eq!(src_r.toc().chunks.len(), 6);
+        assert!(src_r.toc().frames_contiguous());
+        let src_edges = src_r.read_edge_table().unwrap();
+        let src_unindexed: std::collections::HashSet<u32> =
+            src_r.unindexed_frame_ids().unwrap().into_iter().collect();
+        let is_edge = |(h, t): &(Vec<u8>, Vec<u8>)| !h.is_empty() || !t.is_empty();
+
+        for (label, mode) in [
+            ("frame", PackPostingGranularity::Frame),
+            ("frame64", PackPostingGranularity::Frame),
+            ("block16", PackPostingGranularity::Block16),
+            ("hybrid", PackPostingGranularity::Hybrid),
+            ("chunk", PackPostingGranularity::Chunk),
+        ] {
+            let cap = (label == "frame64").then_some(64 * 1024);
+            let mut pb = ChunkPackBuilder::new(
+                [0xA2u8; 16],
+                PackWriteOptions {
+                    codec: test_codec(),
+                    zstd_level: 1,
+                    target_frame_raw_bytes: 64,
+                    enable_trigram_skip: true,
+                    posting_granularity: mode,
+                    max_frame_raw_bytes_cap: cap,
+                    write_threads: 1,
+                    ..PackWriteOptions::default()
+                },
+            );
+            pb.enable_boundary_tracking();
+            for cid in 0..6u32 {
+                let bytes = src_r.read_chunks(&[cid]).unwrap().remove(&cid).unwrap();
+                let is_bypass = src_unindexed.contains(&src_r.toc().chunks[cid as usize].frame_id);
+                let has_edge = is_edge(&src_edges[cid as usize]);
+                let new_cid = if is_bypass {
+                    pb.append_raw_bypass_with_edge(&bytes, has_edge).unwrap()
+                } else {
+                    let c = pb.append_indexed_chunk_no_dedup(&bytes).unwrap();
+                    if has_edge {
+                        pb.mark_boundary_chunk(c);
+                    }
+                    c
+                };
+                assert_eq!(new_cid, cid, "{label}: chunk_id must be preserved 1:1");
+            }
+            let mut out = Vec::new();
+            pb.finish(&mut out).unwrap();
+            let r = ChunkPackReader::open(Arc::new(SliceReader::new(out))).unwrap();
+            assert!(r.toc().frames_contiguous(), "{label}: frames_contiguous");
+            assert_eq!(r.toc().chunks.len(), 6);
+            assert_ne!(
+                cid2, cid4,
+                "{label}: identical chunks must NOT be deduplicated"
+            );
+            for (cid, expected) in payloads.iter().enumerate() {
+                let cid_u32 = cid as u32;
+                assert_eq!(
+                    r.read_chunks(&[cid_u32]).unwrap()[&cid_u32].as_slice(),
+                    expected.as_slice()
+                );
+            }
+            let edges = r.read_edge_table().unwrap();
+            assert!(is_edge(&edges[0]));
+            assert!(is_edge(&edges[1]));
+            assert!(!is_edge(&edges[2]));
+            assert!(!is_edge(&edges[3]));
+            let meta = r.read_posting_meta().unwrap().unwrap();
+            assert_eq!(meta.granularity, mode);
+            assert!(
+                !r.unindexed_frame_ids().unwrap().is_empty(),
+                "{label}: bypass frame must stay unindexed"
+            );
+        }
+    }
+
+    #[test]
+    fn pb02_oversized_bucket_rejected_before_io() {
+        // Build a pack, then splice an >MAX_POSTING_BUCKET_STORED_BYTES dummy posting section
+        // and TS03 bucket_offsets window, wrapped in a range-recording reader. Reading trigram
+        // meta or posting buckets must fail with BoundsExceeded BEFORE issuing any read inside
+        // `[posting_off .. posting_off + posting_len)`.
+        let mut pb = ChunkPackBuilder::new(
+            [0xB1u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                compress_toc_lz4: false,
+                emit_hash_table: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.enable_boundary_tracking();
+        pb.intern_chunk(b"oversized_bucket_rejection_sentinel_payload_0123456789")
+            .unwrap();
+        let mut base = Vec::new();
+        pb.finish(&mut base).unwrap();
+
+        let base_r = ChunkPackReader::open(Arc::new(SliceReader::new(base.clone()))).unwrap();
+        let ps = *base_r.postscript();
+        assert!(ps.posting_len > 0 && ps.trigram_len > 0);
+        let old_posting_off = (ps.trigram_off - u64::from(ps.posting_len)) as usize;
+        let old_toc_off = base.len() - ps.toc_stored_len as usize;
+        assert_eq!(
+            ps.trigram_off as usize + ps.trigram_len as usize,
+            old_toc_off
+        );
+        let meta = base_r.read_posting_meta().unwrap().unwrap();
+        let nb = meta.num_buckets;
+
+        let oversized_len = (MAX_POSTING_BUCKET_STORED_BYTES + 1) as u32;
+        let mut bad_offsets = vec![0u32; usize::from(nb) + 1];
+        for off in bad_offsets.iter_mut().skip(1) {
+            *off = oversized_len;
+        }
+        let mut raw_body = Vec::new();
+        for off in &bad_offsets {
+            raw_body.extend_from_slice(&off.to_le_bytes());
+        }
+        raw_body.extend_from_slice(&0u32.to_le_bytes()); // unindexed_count = 0
+        let mut sec = Vec::new();
+        sec.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
+        sec.extend_from_slice(&0u16.to_le_bytes());
+        sec.push(PackPostingGranularity::Frame as u8);
+        sec.push(0u8);
+        sec.extend_from_slice(&0u32.to_le_bytes()); // edge_bytes = 0
+        sec.extend_from_slice(&0u32.to_le_bytes()); // pack_bloom_bytes = 0
+        sec.extend_from_slice(&meta.unit_count.to_le_bytes());
+        sec.extend_from_slice(&nb.to_le_bytes());
+        sec.extend_from_slice(&0u16.to_le_bytes());
+        sec.extend_from_slice(&(raw_body.len() as u32).to_le_bytes());
+        sec.extend_from_slice(&raw_body);
+        sec.extend_from_slice(&crc32c::crc32c(&sec).to_le_bytes());
+
+        // Reassemble: prefix up to posting_off | oversized posting zeroes | new TS03 | TOC | postscript
+        let old_toc = &base[old_toc_off..base.len() - PACK_POSTSCRIPT_LEN];
+        let mut patched = base[..old_posting_off].to_vec();
+        let new_posting_off = patched.len() as u64;
+        patched.resize(patched.len() + oversized_len as usize, 0);
+        let new_trigram_off = patched.len() as u64;
+        patched.extend_from_slice(&sec);
+        patched.extend_from_slice(old_toc);
+        let mut new_ps = ps;
+        new_ps.posting_len = oversized_len;
+        new_ps.trigram_off = new_trigram_off;
+        new_ps.trigram_len = sec.len() as u32;
+        patched.extend_from_slice(&new_ps.encode());
+
+        struct RecordingReader {
+            data: Bytes,
+            ranges: Mutex<Vec<Range<u64>>>,
+        }
+        impl RangeReader for RecordingReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+                self.ranges.lock().unwrap().push(range.clone());
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+        }
+        let rec = Arc::new(RecordingReader {
+            data: Bytes::from(patched),
+            ranges: Mutex::new(Vec::new()),
+        });
+        let reader = ChunkPackReader::open_with_tail_hint(rec.clone(), Some(4096)).unwrap();
+        rec.ranges.lock().unwrap().clear();
+
+        let err = reader.load_posting_buckets(&[0]).unwrap_err();
+        assert!(matches!(err, StatamError::BoundsExceeded { .. }));
+        let posting_range = new_posting_off..(new_posting_off + u64::from(oversized_len));
+        for r in rec.ranges.lock().unwrap().iter() {
+            assert!(
+                r.end <= posting_range.start || r.start >= posting_range.end,
+                "oversized PB02 bucket must be rejected before issuing posting I/O (saw read {r:?} overlapping {posting_range:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn ts03_asymmetric_trigram_posting_len_rejected_at_open() {
+        let mut pb = ChunkPackBuilder::new(
+            [0xB2u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        pb.intern_chunk(b"asymmetric_postscript_validation_payload_0123456789")
+            .unwrap();
+        let mut base = Vec::new();
+        pb.finish(&mut base).unwrap();
+        let ps = *ChunkPackReader::open(Arc::new(SliceReader::new(base.clone())))
+            .unwrap()
+            .postscript();
+        assert!(ps.trigram_len > 0 && ps.posting_len > 0);
+
+        let rewrite_ps = |ps_bad: PackPostscript| -> Vec<u8> {
+            let mut out = base[..base.len() - PACK_POSTSCRIPT_LEN].to_vec();
+            out.extend_from_slice(&ps_bad.encode());
+            out
+        };
+
+        // 1. trigram_len > 0, posting_len == 0 -> Corrupt at open.
+        let mut ps_no_posting = ps;
+        ps_no_posting.posting_len = 0;
+        ps_no_posting.flags &= !PACK_FLAG_HAS_POSTING;
+        assert!(matches!(
+            ChunkPackReader::open(Arc::new(SliceReader::new(rewrite_ps(ps_no_posting)))),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        // 2. trigram_len == 0, posting_len > 0 -> Corrupt at open.
+        let mut ps_no_trigram = ps;
+        ps_no_trigram.trigram_off = 0;
+        ps_no_trigram.trigram_len = 0;
+        ps_no_trigram.flags &= !PACK_FLAG_HAS_TRIGRAM;
+        assert!(matches!(
+            ChunkPackReader::open(Arc::new(SliceReader::new(rewrite_ps(ps_no_trigram)))),
+            Err(StatamError::Corrupt { .. })
+        ));
     }
 }
