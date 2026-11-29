@@ -424,9 +424,10 @@ it("reads a deleted prompt again when it is opened after the delete", async () =
   await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/prompts"));
 
   const grid = await screen.findByRole("grid", { name: "Prompts" });
-  const before = reads.length;
+  // The deleted prompt is not fetched again on the way out.
+  expect(reads).toHaveLength(1);
   await user.click(within(grid).getByText("support-reply"));
-  await waitFor(() => expect(reads.length).toBeGreaterThan(before));
+  await waitFor(() => expect(reads).toHaveLength(2));
 });
 
 it("shows the changes of the version shown after a Diff of another version", async () => {

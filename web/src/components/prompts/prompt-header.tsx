@@ -125,8 +125,11 @@ export function PromptHeader({
       { params: { path: { project: projectRef(org, project), prompt: prompt.name } } },
       {
         onSuccess: () => {
-          removePrompt(queryClient, org, project, prompt.name);
-          void navigate({ to: "/$org/$project/prompts", params: { org, project } });
+          // Leave the page first: removing the cache while it is mounted refetches the deleted
+          // prompt, and that copy would be served when the name is opened again.
+          void navigate({ to: "/$org/$project/prompts", params: { org, project } }).then(() =>
+            removePrompt(queryClient, org, project, prompt.name),
+          );
         },
       },
     );
