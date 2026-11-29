@@ -1,14 +1,15 @@
 //! Native query-engine (`cetra-query` + `cetra-column`) implementations of the
 //! 10 `traces` and `spans` read entry points.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use cetra_column::{
-    Batch, CancelToken, Column, DataType, Field, Reservation, ScalarValue, Schema, Selection,
+    Batch, CancelToken, Column, DataType, Field, FlatColumn, FlatData, Reservation, ScalarValue,
+    Schema, Selection,
 };
 use cetra_core::enums::SpanStatus;
 use cetra_core::schema::{spans, traces};
@@ -39,8 +40,8 @@ use crate::reads::context::{
 use crate::reads::cursor::{self, Cursor, CursorValue, Page};
 use crate::reads::scope::{
     SearchPredicate, StrictExclusionsFilter, apply_strict_exclusions_spans,
-    prepare_strict_exclusions_spans, scoped_spans_spec, scoped_traces_spec, search_predicate,
-    strict_exclusions_spans,
+    build_trace_search_spans_spec, prepare_strict_exclusions_spans, scoped_spans_spec,
+    scoped_traces_spec, search_predicate, strict_exclusions_spans,
 };
 use crate::reads::scores_join::{apply_compiled_filter, compile_optional_filter};
 use crate::reads::{ListScope, MAX_PAGE, SortOrder, present};
@@ -662,113 +663,221 @@ async fn run_trace_list_two_phase_with_joins(
             }
 
             let p1_scan_schema = ctx_c.traces.projected_schema(&p1_spec)?;
-            let mut p1_streams = ctx_c.traces.open_partitions(&p1_spec, exec_ctx)?;
-            if p1_streams.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            // Apply search semi-join on raw FixedBytes16 trace_id before hex projection.
-            if let Some(text) = &search {
-                match search_predicate(&ctx_c, exec_ctx, FilterView::Traces, text, search_window)
-                    .map_err(run_err_to_query)?
-                {
-                    SearchPredicate::None => {}
-                    SearchPredicate::Traces { trace_ids, schema } => {
-                        if trace_ids.is_empty() {
-                            return Ok(Vec::new());
-                        }
-                        let left_key = col_expr_q(&p1_scan_schema, traces::TRACE_ID)?;
-                        let right_key = col_expr_q(&schema, traces::TRACE_ID)?;
-                        let joined = execute_hash_join(
-                            p1_streams,
-                            Arc::clone(&p1_scan_schema),
-                            trace_ids,
-                            schema,
-                            HashJoinSpec {
-                                join_type: JoinType::LeftSemi,
-                                left_keys: vec![left_key],
-                                right_keys: vec![right_key],
-                                null_equals_null: false,
-                                residual_filter: None,
-                            },
-                            exec_ctx,
-                        )?;
-                        p1_streams = vec![joined];
-                    }
-                    SearchPredicate::Spans { .. } => {
-                        return Err(QueryError::internal(
-                            "unexpected Spans search predicate for Traces",
-                        ));
-                    }
-                }
-            }
-
-            // Project Phase 1 streams to narrow view schema.
-            let mut p1_view_streams: Vec<Box<dyn PartitionStream>> = p1_streams
-                .into_iter()
-                .map(|s| {
-                    let proj = project_view_columns(
-                        &p1_scan_schema,
-                        Arc::clone(&p1_view_schema),
-                        &p1_view_names,
-                        true,
-                        exec_ctx.clone(),
-                    )?;
-                    Ok(
-                        Box::new(OperatorStream::new(s, vec![Box::new(proj)], exec_ctx))
-                            as Box<dyn PartitionStream>,
-                    )
-                })
-                .collect::<Result<Vec<_>, QueryError>>()?;
-
-            // Apply score() left-joins and filter expression when score() is present.
-            if let Some(filter) = &compiled
-                && !filter.scores.is_empty()
-            {
-                p1_view_streams = apply_compiled_filter(
-                    &ctx_c,
-                    exec_ctx,
-                    p1_view_streams,
-                    &p1_view_schema,
-                    filter,
-                )?;
-            }
-
-            // Apply cursor predicate on Phase 1 view schema.
-            if let Some(cur) = &cursor {
-                let after = cursor::after_expr(cur, &p1_view_schema, sort_col, TRACE_TIES)
-                    .map_err(run_err_to_query)?;
-                p1_view_streams = p1_view_streams
-                    .into_iter()
-                    .map(|s| {
-                        let f = FilterOp::new(after.clone(), exec_ctx.clone());
-                        Box::new(OperatorStream::new(s, vec![Box::new(f)], exec_ctx))
-                            as Box<dyn PartitionStream>
-                    })
-                    .collect();
-            }
-
-            // Rank Phase 1 via TopK(limit + 1).
             let p1_sort_keys = cursor::order_by(&p1_view_schema, sort_col, TRACE_TIES, order)
                 .map_err(run_err_to_query)?;
-            let sink_schema = Arc::clone(&p1_view_schema);
-            let sink_keys = p1_sort_keys.clone();
-            let sink_ctx = exec_ctx.clone();
-            let sinks = exec_run_pipeline(
-                exec_ctx,
-                p1_view_streams,
-                |_| Ok(Vec::new()),
-                move |_| {
-                    Ok(TopKSink::new(
-                        Arc::clone(&sink_schema),
-                        sink_keys.clone(),
-                        fetch,
-                        0,
-                        sink_ctx.clone(),
-                    ))
-                },
-            )?;
-            let ranked = TopKSink::merge(sinks, p1_view_schema, &p1_sort_keys, 0, fetch, exec_ctx)?;
+
+            let has_scores = compiled.as_ref().is_some_and(|f| !f.scores.is_empty());
+            let wave_span_spec = if !has_scores
+                && !ctx_c.force_range_mode
+                && sort_col == traces::START_TIME
+                && order == SortOrder::Desc
+                && ctx_c.spans_statam.is_some()
+                && let (Some(text), Some(window)) = (search.as_deref(), search_window)
+            {
+                build_trace_search_spans_spec(text, window).map_err(run_err_to_query)?
+            } else {
+                None
+            };
+
+            let ranked: Vec<Batch> = if let (Some(mut span_spec), Some(spans_statam)) =
+                (wave_span_spec, ctx_c.spans_statam.as_ref())
+            {
+                let spans_raw = spans_raw_schema().map_err(run_err_to_query)?;
+                if let Some(vf) = ctx_c.visible_from {
+                    span_spec = apply_visible_from(&span_spec, &spans_raw, spans::START_TIME, vf)?;
+                }
+                let mut kept_files = spans_statam.prune_files_for_spec(&span_spec)?;
+                kept_files.sort_by(|a, b| {
+                    b.1.max_time
+                        .cmp(&a.1.max_time)
+                        .then_with(|| b.1.min_time.cmp(&a.1.min_time))
+                        .then_with(|| a.1.path.cmp(&b.1.path))
+                });
+                let cursor_after = cursor
+                    .as_ref()
+                    .map(|cur| cursor::after_expr(cur, &p1_view_schema, sort_col, TRACE_TIES))
+                    .transpose()
+                    .map_err(run_err_to_query)?;
+                let wave_ctx = TraceSearchWaveCtx {
+                    ctx: &ctx_c,
+                    exec_ctx,
+                    p1_spec: &p1_spec,
+                    p1_scan_schema: Arc::clone(&p1_scan_schema),
+                    p1_view_schema: Arc::clone(&p1_view_schema),
+                    p1_view_names: &p1_view_names,
+                    p1_sort_keys: &p1_sort_keys,
+                    cursor_after: cursor_after.as_ref(),
+                    fetch,
+                };
+
+                let mut seen_trace_ids: HashSet<[u8; 16]> = HashSet::new();
+                let mut winner_batches: Vec<Batch> = Vec::new();
+                let mut winning_times: Vec<i64> = Vec::new();
+
+                if let Some(spans_mem) = &ctx_c.spans_mem {
+                    let mem_streams = spans_mem.open_partitions(&span_spec, exec_ctx)?;
+                    let new_ids = drain_trace_ids(mem_streams, &mut seen_trace_ids, exec_ctx)?;
+                    let wave_winners = wave_ctx.resolve_candidate_traces(new_ids)?;
+                    wave_ctx.merge_wave_winners(
+                        &mut winner_batches,
+                        wave_winners,
+                        &mut winning_times,
+                    )?;
+                }
+
+                let mut idx = 0usize;
+                let mut wave_size = 1usize;
+                let mut held_small_wave = false;
+                while idx < kept_files.len() {
+                    if exec_ctx.eval.cancel.is_cancelled() {
+                        return Err(QueryError::Cancelled);
+                    }
+                    // Every span `s` in `kept_files[idx..]` has `s.start_time <= kept_files[idx].1.max_time`,
+                    // and `trace.start_time = min(span.start_time) <= s.start_time`. Strict `>` preserves
+                    // exact timestamp ties for `trace_id` tie-breaking.
+                    if fetch > 0
+                        && winning_times.len() >= fetch
+                        && winning_times[fetch - 1] > kept_files[idx].1.max_time
+                    {
+                        break;
+                    }
+
+                    let end = (idx + wave_size).min(kept_files.len());
+                    let wave_files = kept_files[idx..end].to_vec();
+                    let wave_rows: u64 = wave_files
+                        .iter()
+                        .map(|(_, f)| f.rows)
+                        .fold(0u64, u64::saturating_add);
+                    idx = end;
+                    let remaining = kept_files.len() - idx;
+                    wave_size =
+                        next_span_wave_size(wave_size, wave_rows, remaining, &mut held_small_wave);
+
+                    let wave_streams =
+                        spans_statam.open_partitions_for_files(&span_spec, wave_files, exec_ctx)?;
+                    let new_ids = drain_trace_ids(wave_streams, &mut seen_trace_ids, exec_ctx)?;
+                    let wave_winners = wave_ctx.resolve_candidate_traces(new_ids)?;
+                    wave_ctx.merge_wave_winners(
+                        &mut winner_batches,
+                        wave_winners,
+                        &mut winning_times,
+                    )?;
+                }
+
+                winner_batches
+            } else {
+                let mut p1_streams = ctx_c.traces.open_partitions(&p1_spec, exec_ctx)?;
+                if p1_streams.is_empty() {
+                    return Ok(Vec::new());
+                }
+
+                // Apply search semi-join on raw FixedBytes16 trace_id before hex projection.
+                if let Some(text) = &search {
+                    match search_predicate(
+                        &ctx_c,
+                        exec_ctx,
+                        FilterView::Traces,
+                        text,
+                        search_window,
+                    )
+                    .map_err(run_err_to_query)?
+                    {
+                        SearchPredicate::None => {}
+                        SearchPredicate::Traces { trace_ids, schema } => {
+                            if trace_ids.is_empty() {
+                                return Ok(Vec::new());
+                            }
+                            let left_key = col_expr_q(&p1_scan_schema, traces::TRACE_ID)?;
+                            let right_key = col_expr_q(&schema, traces::TRACE_ID)?;
+                            let joined = execute_hash_join(
+                                p1_streams,
+                                Arc::clone(&p1_scan_schema),
+                                trace_ids,
+                                schema,
+                                HashJoinSpec {
+                                    join_type: JoinType::LeftSemi,
+                                    left_keys: vec![left_key],
+                                    right_keys: vec![right_key],
+                                    null_equals_null: false,
+                                    residual_filter: None,
+                                },
+                                exec_ctx,
+                            )?;
+                            p1_streams = vec![joined];
+                        }
+                        SearchPredicate::Spans { .. } => {
+                            return Err(QueryError::internal(
+                                "unexpected Spans search predicate for Traces",
+                            ));
+                        }
+                    }
+                }
+
+                // Project Phase 1 streams to narrow view schema.
+                let mut p1_view_streams: Vec<Box<dyn PartitionStream>> = p1_streams
+                    .into_iter()
+                    .map(|s| {
+                        let proj = project_view_columns(
+                            &p1_scan_schema,
+                            Arc::clone(&p1_view_schema),
+                            &p1_view_names,
+                            true,
+                            exec_ctx.clone(),
+                        )?;
+                        Ok(
+                            Box::new(OperatorStream::new(s, vec![Box::new(proj)], exec_ctx))
+                                as Box<dyn PartitionStream>,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, QueryError>>()?;
+
+                // Apply score() left-joins and filter expression when score() is present.
+                if let Some(filter) = &compiled
+                    && !filter.scores.is_empty()
+                {
+                    p1_view_streams = apply_compiled_filter(
+                        &ctx_c,
+                        exec_ctx,
+                        p1_view_streams,
+                        &p1_view_schema,
+                        filter,
+                    )?;
+                }
+
+                // Apply cursor predicate on Phase 1 view schema.
+                if let Some(cur) = &cursor {
+                    let after = cursor::after_expr(cur, &p1_view_schema, sort_col, TRACE_TIES)
+                        .map_err(run_err_to_query)?;
+                    p1_view_streams = p1_view_streams
+                        .into_iter()
+                        .map(|s| {
+                            let f = FilterOp::new(after.clone(), exec_ctx.clone());
+                            Box::new(OperatorStream::new(s, vec![Box::new(f)], exec_ctx))
+                                as Box<dyn PartitionStream>
+                        })
+                        .collect();
+                }
+
+                // Rank Phase 1 via TopK(limit + 1).
+                let sink_schema = Arc::clone(&p1_view_schema);
+                let sink_keys = p1_sort_keys.clone();
+                let sink_ctx = exec_ctx.clone();
+                let sinks = exec_run_pipeline(
+                    exec_ctx,
+                    p1_view_streams,
+                    |_| Ok(Vec::new()),
+                    move |_| {
+                        Ok(TopKSink::new(
+                            Arc::clone(&sink_schema),
+                            sink_keys.clone(),
+                            fetch,
+                            0,
+                            sink_ctx.clone(),
+                        ))
+                    },
+                )?;
+                TopKSink::merge(sinks, p1_view_schema, &p1_sort_keys, 0, fetch, exec_ctx)?
+            };
 
             let mut winning_ids: Vec<[u8; 16]> = Vec::new();
             for batch in &ranked {
@@ -874,6 +983,201 @@ fn restore_trace_rank_order(
     drop(combined);
     res.free();
     Ok(vec![ordered])
+}
+
+fn drain_trace_ids(
+    streams: Vec<Box<dyn PartitionStream>>,
+    seen: &mut HashSet<[u8; 16]>,
+    exec_ctx: &ExecContext,
+) -> Result<Vec<[u8; 16]>, QueryError> {
+    if streams.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pool = Arc::clone(&exec_ctx.pool);
+    let sinks = exec_run_pipeline(
+        exec_ctx,
+        streams,
+        |_| Ok(Vec::new()),
+        move |_| Ok(CollectSink::new(&pool)),
+    )?;
+    let mut new_ids = Vec::new();
+    for sink in sinks {
+        for batch in sink.into_batches() {
+            if batch.is_empty() {
+                continue;
+            }
+            let id_col = require_col(&batch, spans::TRACE_ID).map_err(run_err_to_query)?;
+            for phys in active_rows(&batch) {
+                let Some(tid) = super::targets::raw_fixed16_at(id_col, phys) else {
+                    continue;
+                };
+                if seen.insert(tid) {
+                    new_ids.push(tid);
+                }
+            }
+        }
+    }
+    Ok(new_ids)
+}
+
+struct TraceSearchWaveCtx<'a> {
+    ctx: &'a EngineContext,
+    exec_ctx: &'a ExecContext,
+    p1_spec: &'a ScanSpec,
+    p1_scan_schema: Arc<Schema>,
+    p1_view_schema: Arc<Schema>,
+    p1_view_names: &'a [&'a str],
+    p1_sort_keys: &'a [SortKey],
+    cursor_after: Option<&'a Expr>,
+    fetch: usize,
+}
+
+impl<'a> TraceSearchWaveCtx<'a> {
+    fn resolve_candidate_traces(&self, new_ids: Vec<[u8; 16]>) -> Result<Vec<Batch>, QueryError> {
+        if new_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut wave_p1_spec = self.p1_spec.clone();
+        if new_ids.len() <= 2_048 {
+            wave_p1_spec.id_lookups.push(IdLookupHint::Fixed16 {
+                column: traces::TRACE_ID.to_owned(),
+                values: new_ids.clone(),
+            });
+        }
+        let wave_streams = self
+            .ctx
+            .traces
+            .open_partitions(&wave_p1_spec, self.exec_ctx)?;
+        if wave_streams.is_empty() {
+            return Ok(Vec::new());
+        }
+        let right_schema = Schema::try_new_arc(vec![Field::new(
+            traces::TRACE_ID,
+            DataType::FixedBytes16,
+            false,
+        )])?;
+        let row_len = new_ids.len();
+        let col = FlatColumn::try_new(FlatData::FixedBytes16(new_ids), None)?;
+        let id_batch =
+            Batch::try_new_all(Arc::clone(&right_schema), vec![Column::Flat(col)], row_len)?;
+        let mut id_res = self.exec_ctx.pool.register("trace_search_wave_ids", false);
+        id_res.try_grow(id_batch.memory_bytes())?;
+        let right_streams: Vec<Box<dyn PartitionStream>> =
+            vec![Box::new(BufferedBatchStream::new(vec![id_batch], id_res))];
+
+        let left_key = col_expr_q(&self.p1_scan_schema, traces::TRACE_ID)?;
+        let right_key = col_expr_q(&right_schema, traces::TRACE_ID)?;
+        let joined = execute_hash_join(
+            wave_streams,
+            Arc::clone(&self.p1_scan_schema),
+            right_streams,
+            right_schema,
+            HashJoinSpec {
+                join_type: JoinType::LeftSemi,
+                left_keys: vec![left_key],
+                right_keys: vec![right_key],
+                null_equals_null: false,
+                residual_filter: None,
+            },
+            self.exec_ctx,
+        )?;
+
+        let proj = project_view_columns(
+            &self.p1_scan_schema,
+            Arc::clone(&self.p1_view_schema),
+            self.p1_view_names,
+            true,
+            self.exec_ctx.clone(),
+        )?;
+        let mut stream: Box<dyn PartitionStream> = Box::new(OperatorStream::new(
+            joined,
+            vec![Box::new(proj)],
+            self.exec_ctx,
+        ));
+        if let Some(after) = self.cursor_after {
+            let f = FilterOp::new(after.clone(), self.exec_ctx.clone());
+            stream = Box::new(OperatorStream::new(
+                stream,
+                vec![Box::new(f)],
+                self.exec_ctx,
+            ));
+        }
+
+        let sink_schema = Arc::clone(&self.p1_view_schema);
+        let sink_keys = self.p1_sort_keys.to_vec();
+        let sink_ctx = self.exec_ctx.clone();
+        let fetch = self.fetch;
+        let sinks = exec_run_pipeline(
+            self.exec_ctx,
+            vec![stream],
+            |_| Ok(Vec::new()),
+            move |_| {
+                Ok(TopKSink::new(
+                    Arc::clone(&sink_schema),
+                    sink_keys.clone(),
+                    fetch,
+                    0,
+                    sink_ctx.clone(),
+                ))
+            },
+        )?;
+        TopKSink::merge(
+            sinks,
+            Arc::clone(&self.p1_view_schema),
+            self.p1_sort_keys,
+            0,
+            self.fetch,
+            self.exec_ctx,
+        )
+    }
+
+    fn merge_wave_winners(
+        &self,
+        winner_batches: &mut Vec<Batch>,
+        mut wave_winners: Vec<Batch>,
+        winning_times: &mut Vec<i64>,
+    ) -> Result<(), QueryError> {
+        wave_winners.retain(|b| !b.is_empty());
+        if wave_winners.is_empty() {
+            return Ok(());
+        }
+        if winner_batches.is_empty() {
+            *winner_batches = wave_winners;
+        } else {
+            let mut sink = TopKSink::new(
+                Arc::clone(&self.p1_view_schema),
+                self.p1_sort_keys.to_vec(),
+                self.fetch,
+                0,
+                self.exec_ctx.clone(),
+            );
+            let mut res = self
+                .exec_ctx
+                .pool
+                .register("trace_search_wave_merge", false);
+            for batch in winner_batches.drain(..).chain(wave_winners) {
+                if batch.is_empty() {
+                    continue;
+                }
+                res.try_grow(batch.memory_bytes())?;
+                sink.consume(batch, &mut res)?;
+                res.free();
+            }
+            *winner_batches = TopKSink::merge(
+                vec![sink],
+                Arc::clone(&self.p1_view_schema),
+                self.p1_sort_keys,
+                0,
+                self.fetch,
+                self.exec_ctx,
+            )?;
+        }
+        let mut times = extract_start_times(winner_batches)?;
+        times.sort_unstable_by(|a, b| b.cmp(a));
+        times.truncate(self.fetch);
+        *winning_times = times;
+        Ok(())
+    }
 }
 
 /// Minimum row count a Wave-1 file must cover before `span_list` doubles `wave_size` to `2`.
@@ -5624,6 +5928,291 @@ mod tests {
             );
             assert_eq!(page_2p.next_cursor.is_some(), page_1p.next_cursor.is_some());
         }
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn trace_list_search_wave_early_stop_matches_force_range_mode() {
+        use crate::{Deletion, DeletionScope};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(dir.path());
+        cfg.compaction.interval = Duration::from_secs(3_600);
+        let storage = Storage::open(cfg).await.expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000012".parse().expect("pid");
+
+        let t_base = parse_rfc3339("2026-01-01T12:00:00Z").expect("ts");
+        let sec = 1_000_000_000_i64;
+        let mk = |trace: u16,
+                  span: u8,
+                  parent: Option<u8>,
+                  s: i64,
+                  status: SpanStatus,
+                  user: Option<&str>,
+                  needle: bool| {
+            let start = t_base + s * sec;
+            let mut row = span_row(trace, span, start, start + 1_000);
+            row.project_id = project;
+            row.parent_span_id =
+                parent.map(|p| cetra_core::ids::SpanId::from_bytes([p + 1; 8]).expect("sid"));
+            row.name = format!("span-{trace}-{span}");
+            row.status = status;
+            row.user_id = user.map(str::to_owned);
+            row.input = Some(if needle {
+                format!("chloroplast photosynthesis trace={trace} span={span}")
+            } else {
+                format!("ordinary payload trace={trace} span={span}")
+            });
+            row
+        };
+
+        // File 0 (oldest, [10s..15s], max_time = 15s):
+        // - trace 1: hidden when visible_from = 12s
+        // - trace 2: root span only (matching child span is in File 2 at 32s)
+        // - trace 3, 4: matching spans in oldest file
+        let f0 = vec![
+            mk(1, 0, None, 10, SpanStatus::Ok, Some("alice"), true),
+            mk(2, 0, None, 13, SpanStatus::Error, Some("alice"), false),
+            mk(3, 0, None, 14, SpanStatus::Ok, Some("bob"), true),
+            mk(4, 0, None, 15, SpanStatus::Error, Some("alice"), true),
+        ];
+        // File 1 ([20s..30s], max_time = 30s):
+        // - trace 7 at 30s ties File 2's trace 8 at 30s (exact kth_time == max_time tie!)
+        let f1 = vec![
+            mk(5, 0, None, 20, SpanStatus::Error, Some("alice"), true),
+            mk(6, 0, None, 25, SpanStatus::Ok, Some("bob"), true),
+            mk(7, 0, None, 30, SpanStatus::Ok, Some("alice"), true),
+        ];
+        // File 2 ([30s..35s], max_time = 35s):
+        // - trace 8 at 30s (tie with trace 7 in File 1)
+        // - trace 2 child span at 32s (root in File 0 at 13s -> trace.start_time = 13s)
+        // - trace 9 root span at 33s (also has matching child in memtable -> 2-wave dedup!)
+        // - trace 10 at 35s (will be deleted)
+        let f2 = vec![
+            mk(8, 0, None, 30, SpanStatus::Error, Some("alice"), true),
+            mk(2, 1, Some(0), 32, SpanStatus::Error, Some("alice"), true),
+            mk(9, 0, None, 33, SpanStatus::Ok, Some("alice"), true),
+            mk(10, 0, None, 35, SpanStatus::Ok, Some("alice"), true),
+        ];
+        // File 3 (newest disk file, [36s..42s], max_time = 42s):
+        let f3 = vec![
+            mk(11, 0, None, 36, SpanStatus::Error, Some("alice"), true),
+            mk(12, 0, None, 40, SpanStatus::Ok, Some("bob"), true),
+            mk(13, 0, None, 42, SpanStatus::Ok, Some("alice"), false),
+        ];
+
+        for batch in [f0, f1, f2, f3] {
+            storage
+                .append_spans(project, span_rows(&batch))
+                .await
+                .expect("append disk");
+            storage.flush_now(TIMEOUT).await.expect("flush disk");
+        }
+
+        // Memtable ([45s..50s]):
+        // - trace 9 child span at 45s (matches in memtable wave AND File 2 wave)
+        // - trace 14 at 50s (newest match)
+        let mem = vec![
+            mk(9, 1, Some(0), 45, SpanStatus::Ok, Some("alice"), true),
+            mk(14, 0, None, 50, SpanStatus::Error, Some("alice"), true),
+        ];
+        storage
+            .append_spans(project, span_rows(&mem))
+            .await
+            .expect("append mem");
+
+        // Delete trace 10.
+        storage
+            .register_deletion(Deletion {
+                id: "018f6b4e-7c1a-7c1a-8c1a-0000000000d9".parse().expect("did"),
+                project,
+                cutoff: i64::MAX,
+                scope: DeletionScope::Traces {
+                    trace_ids: vec![span_row(10, 0, 0, 0).trace_id],
+                },
+            })
+            .await
+            .expect("delete trace 10");
+
+        let mut files = storage.catalog_files(crate::wal::Table::Spans);
+        files.sort_by_key(|f| f.min_time);
+        assert_eq!(files.len(), 4);
+
+        let win = TimeWindow::new(t_base, t_base + 100 * sec).expect("win");
+        let scope = ListScope {
+            window: Some(win),
+            include_eval: false,
+            include_experiments: false,
+        };
+        let vf_ts = t_base + 12 * sec;
+
+        // First check early-stop before force_range_mode populates metadata_cache:
+        // limit=2 -> fetch=3 -> memtable + File 3 yield [50s, 40s, 36s], stopping before File 2 (max_time 35s).
+        let eng_wave =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("wave eng");
+        assert!(eng_wave.spans_statam.is_some());
+        assert!(eng_wave.spans_mem.is_some());
+        let mut eng_range = eng_wave.clone();
+        eng_range.set_force_range_mode(true);
+        let ctx_wave = QueryContext::from_engine(eng_wave);
+        let ctx_range = QueryContext::from_engine(eng_range);
+
+        let early_page = trace_list(
+            &ctx_wave,
+            TraceListRequest {
+                filter: None,
+                search: Some("photosynthesis"),
+                scope,
+                strict_exclusions: false,
+                sort: TraceSort::StartTime,
+                order: SortOrder::Desc,
+                limit: 2,
+                cursor: None,
+                timeout: TIMEOUT,
+            },
+        )
+        .await
+        .expect("early wave page");
+        assert_eq!(qe_rows(&early_page.batches).len(), 2);
+        assert!(
+            storage
+                .qe_runtime
+                .metadata_cache
+                .get_statam(files[3].id)
+                .is_some(),
+            "newest disk file must be opened"
+        );
+        assert!(
+            storage
+                .qe_runtime
+                .metadata_cache
+                .get_statam(files[0].id)
+                .is_none(),
+            "oldest file must be skipped by early-stop"
+        );
+
+        let trace_ids_of = |batches: &[Batch]| -> Vec<String> {
+            qe_rows(batches)
+                .into_iter()
+                .map(|r| r["trace_id"].as_str().expect("trace_id").to_owned())
+                .collect()
+        };
+
+        // Parity matrix across visible_from, filter+search, tie-crossing limits, cursor pagination, and miss.
+        for visible_from in [None, Some(vf_ts)] {
+            let eng_w = EngineContext::from_storage(
+                &storage,
+                project,
+                &QueryOptions::new(visible_from, None),
+            )
+            .expect("w");
+            let mut eng_r = eng_w.clone();
+            eng_r.set_force_range_mode(true);
+            let ctx_w = QueryContext::from_engine(eng_w);
+            let ctx_r = QueryContext::from_engine(eng_r);
+
+            for (filter, search, limit) in [
+                (None, Some("photosynthesis"), 2usize),
+                (None, Some("photosynthesis"), 4usize),
+                (
+                    Some("status = 'error' AND user_id = 'alice'"),
+                    Some("photosynthesis"),
+                    2usize,
+                ),
+                (None, Some("absent-needle-never-matches"), 5usize),
+            ] {
+                let mut cur: Option<String> = None;
+                let mut all_w = Vec::new();
+                let mut all_r = Vec::new();
+                loop {
+                    let req = TraceListRequest {
+                        filter,
+                        search,
+                        scope,
+                        strict_exclusions: false,
+                        sort: TraceSort::StartTime,
+                        order: SortOrder::Desc,
+                        limit,
+                        cursor: cur.as_deref(),
+                        timeout: TIMEOUT,
+                    };
+                    let pw = trace_list(&ctx_w, req.clone()).await.expect("wave page");
+                    let pr = trace_list(&ctx_r, req).await.expect("range page");
+                    let ids_w = trace_ids_of(&pw.batches);
+                    let ids_r = trace_ids_of(&pr.batches);
+                    assert_eq!(
+                        ids_w, ids_r,
+                        "trace_id/order mismatch for vf={visible_from:?}, filter={filter:?}, search={search:?}, limit={limit}, cursor={cur:?}"
+                    );
+                    assert_eq!(
+                        pw.next_cursor, pr.next_cursor,
+                        "next_cursor mismatch for vf={visible_from:?}, filter={filter:?}, search={search:?}, limit={limit}, cursor={cur:?}"
+                    );
+                    all_w.extend(ids_w);
+                    all_r.extend(ids_r);
+                    match pw.next_cursor {
+                        Some(next) => cur = Some(next),
+                        None => break,
+                    }
+                }
+                if search == Some("absent-needle-never-matches") {
+                    assert!(all_w.is_empty());
+                } else {
+                    // Verify no duplicate trace_ids across pages and deleted trace 10 is absent.
+                    let unique: HashSet<&String> = all_w.iter().collect();
+                    assert_eq!(unique.len(), all_w.len(), "duplicate trace_id returned");
+                    let deleted_hex = span_row(10, 0, 0, 0).trace_id.to_string();
+                    assert!(
+                        !all_w.contains(&deleted_hex),
+                        "deleted trace 10 must be absent"
+                    );
+                    let cross_file_hex = span_row(2, 0, 0, 0).trace_id.to_string();
+                    assert!(
+                        all_w.contains(&cross_file_hex),
+                        "cross-file trace 2 must be returned"
+                    );
+                    assert!(!all_w.is_empty());
+                }
+            }
+        }
+
+        // Also check full single-shot page parity at limit=4 (fetch=5 -> crosses 30s tie across File 2 and File 1).
+        let tie_w = trace_list(
+            &ctx_wave,
+            TraceListRequest {
+                filter: None,
+                search: Some("photosynthesis"),
+                scope,
+                strict_exclusions: false,
+                sort: TraceSort::StartTime,
+                order: SortOrder::Desc,
+                limit: 4,
+                cursor: None,
+                timeout: TIMEOUT,
+            },
+        )
+        .await
+        .expect("tie wave");
+        let tie_r = trace_list(
+            &ctx_range,
+            TraceListRequest {
+                filter: None,
+                search: Some("photosynthesis"),
+                scope,
+                strict_exclusions: false,
+                sort: TraceSort::StartTime,
+                order: SortOrder::Desc,
+                limit: 4,
+                cursor: None,
+                timeout: TIMEOUT,
+            },
+        )
+        .await
+        .expect("tie range");
+        assert_eq!(trace_ids_of(&tie_w.batches), trace_ids_of(&tie_r.batches));
+        assert_eq!(tie_w.next_cursor, tie_r.next_cursor);
 
         let _ = storage.shutdown().await;
     }

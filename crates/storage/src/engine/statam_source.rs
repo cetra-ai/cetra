@@ -247,6 +247,18 @@ impl StatamSource {
         Ok((streams, coord_schema))
     }
 
+    /// Opens partition streams for a pre-pruned subset of `kept_files` using the exact
+    /// projected schema of `spec` (without row-coordinate columns).
+    pub(crate) fn open_partitions_for_files(
+        &self,
+        spec: &ScanSpec,
+        kept_files: Vec<(u32, Arc<FileMeta>)>,
+        ctx: &ExecContext,
+    ) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
+        let out_schema = self.projected_schema(spec)?;
+        self.open_partitions_for_kept_files(spec, kept_files, ctx, out_schema, false)
+    }
+
     /// Directly materializes the requested `(file_ordinal, row_idx)` coordinates with
     /// `projection` using [`StatamReader::take_rows_with_limits`], respecting cancellation,
     /// `Reservation` accounting, schema evolution, metadata caching, and corrupt-file reporting.

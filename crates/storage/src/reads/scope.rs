@@ -604,6 +604,84 @@ pub(crate) fn apply_trace_id_semi_join(
     .map_err(crate::reads::context::query_err_to_run)
 }
 
+fn build_span_search_terms(
+    spans_raw: &Schema,
+    query: &str,
+) -> Result<(Expr, Vec<SubstringHint>), RunError> {
+    let pattern = cetra_query::like_pattern(query);
+    let search_cols = [
+        spans::INPUT,
+        spans::OUTPUT,
+        spans::NAME,
+        spans::SYSTEM_INSTRUCTIONS,
+    ];
+    let mut disjuncts = Vec::with_capacity(search_cols.len());
+    let mut substrings = Vec::with_capacity(search_cols.len());
+    for col_name in search_cols {
+        let col = col_expr(spans_raw, col_name).map_err(crate::reads::context::query_err_to_run)?;
+        disjuncts.push(Expr::Like {
+            expr: Box::new(col),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(pattern.clone()))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        });
+        substrings.push(SubstringHint {
+            column: col_name.to_owned(),
+            needle: query.to_owned(),
+            case_insensitive: true,
+        });
+    }
+    let Some(ilike_expr) = reduce_or(disjuncts) else {
+        return Err(crate::reads::columns::internal("empty search column list"));
+    };
+    Ok((ilike_expr, substrings))
+}
+
+/// Builds a windowed `spans` `ScanSpec` projecting only `spans::TRACE_ID` and matching `query`
+/// across `input`, `output`, `name`, and `system_instructions` (`Ok(None)` when `query` is blank).
+pub(crate) fn build_trace_search_spans_spec(
+    query: &str,
+    window: TimeWindow,
+) -> Result<Option<ScanSpec>, RunError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let spans_raw = spans_raw_schema()?;
+    let (ilike_expr, substrings) = build_span_search_terms(&spans_raw, query)?;
+    let trace_id_idx = spans_raw
+        .index_of(spans::TRACE_ID)
+        .ok_or_else(|| crate::reads::columns::internal("trace_id missing from spans schema"))?;
+    let start_col =
+        col_expr(&spans_raw, spans::START_TIME).map_err(crate::reads::context::query_err_to_run)?;
+    let max_ns = window.to().checked_sub(1);
+    let filters = vec![
+        cmp_ts(&start_col, BinaryOp::GtEq, window.from()),
+        cmp_ts(&start_col, BinaryOp::Lt, window.to()),
+        ilike_expr,
+    ];
+
+    Ok(Some(ScanSpec {
+        projection: Some(vec![trace_id_idx]),
+        map_projections: BTreeMap::new(),
+        time_range: TimeRangeHint {
+            min_ns: Some(window.from()),
+            max_ns,
+            around_ns: None,
+        },
+        id_lookups: Vec::new(),
+        filters,
+        substrings: if substrings.is_empty() {
+            Vec::new()
+        } else {
+            vec![substrings]
+        },
+        sort_hints: Vec::new(),
+        limit: None,
+    }))
+}
+
 /// Builds the full-text search predicate for `Spans` (`spec.filters` + `spec.substrings`) or
 /// windowed `spans` `trace_id` semi-join streams for `Traces`.
 pub(crate) fn search_predicate(
@@ -628,73 +706,21 @@ pub(crate) fn search_predicate(
         ));
     };
     let spans_raw = spans_raw_schema()?;
-    let pattern = cetra_query::like_pattern(query);
-    let search_cols = [
-        spans::INPUT,
-        spans::OUTPUT,
-        spans::NAME,
-        spans::SYSTEM_INSTRUCTIONS,
-    ];
-    let mut disjuncts = Vec::with_capacity(search_cols.len());
-    let mut substrings = Vec::with_capacity(search_cols.len());
-    for col_name in search_cols {
-        let col =
-            col_expr(&spans_raw, col_name).map_err(crate::reads::context::query_err_to_run)?;
-        disjuncts.push(Expr::Like {
-            expr: Box::new(col),
-            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(pattern.clone()))),
-            escape: Some('\\'),
-            case_insensitive: true,
-            negated: false,
-        });
-        substrings.push(SubstringHint {
-            column: col_name.to_owned(),
-            needle: query.to_owned(),
-            case_insensitive: true,
-        });
-    }
-    let Some(ilike_expr) = reduce_or(disjuncts) else {
-        return Err(crate::reads::columns::internal("empty search column list"));
-    };
 
     if view == FilterView::Spans {
+        let (ilike_expr, substrings) = build_span_search_terms(&spans_raw, query)?;
         return Ok(SearchPredicate::Spans {
             filter: ilike_expr,
             substrings,
         });
     }
 
+    let Some(spec) = build_trace_search_spans_spec(query, window)? else {
+        return Ok(SearchPredicate::None);
+    };
     let trace_id_idx = spans_raw
         .index_of(spans::TRACE_ID)
         .ok_or_else(|| crate::reads::columns::internal("trace_id missing from spans schema"))?;
-    let start_col =
-        col_expr(&spans_raw, spans::START_TIME).map_err(crate::reads::context::query_err_to_run)?;
-    let max_ns = window.to().checked_sub(1);
-    let filters = vec![
-        cmp_ts(&start_col, BinaryOp::GtEq, window.from()),
-        cmp_ts(&start_col, BinaryOp::Lt, window.to()),
-        ilike_expr,
-    ];
-
-    let spec = ScanSpec {
-        projection: Some(vec![trace_id_idx]),
-        map_projections: BTreeMap::new(),
-        time_range: TimeRangeHint {
-            min_ns: Some(window.from()),
-            max_ns,
-            around_ns: None,
-        },
-        id_lookups: Vec::new(),
-        filters,
-        substrings: if substrings.is_empty() {
-            Vec::new()
-        } else {
-            vec![substrings]
-        },
-        sort_hints: Vec::new(),
-        limit: None,
-    };
-
     let streams = ctx
         .spans
         .open_partitions(&spec, exec_ctx)
