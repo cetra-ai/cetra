@@ -426,12 +426,13 @@ async fn open_catalog(data_dir: &Path) -> sqlx::SqliteConnection {
         .expect("open catalog.db read-only")
 }
 
-/// Every object name the catalog knows, in any state: `data_files` paths, `staged_objects` paths
-/// and every media key (N's B5 "known").
+/// Every object name the catalog knows, in any state: `data_files` paths and pack paths,
+/// `staged_objects` paths and every media key (N's B5 "known").
 async fn known_names(data_dir: &Path) -> BTreeSet<String> {
     let mut connection = open_catalog(data_dir).await;
     sqlx::query_scalar::<_, String>(
         "SELECT path FROM data_files
+         UNION SELECT pack_path FROM data_files WHERE pack_path IS NOT NULL
          UNION SELECT path FROM staged_objects
          UNION SELECT 'media/' || project_id || '/' || sha256 FROM media",
     )
@@ -442,12 +443,13 @@ async fn known_names(data_dir: &Path) -> BTreeSet<String> {
     .collect()
 }
 
-/// The names the catalog needs in the store: active data files, and the media of projects that
+/// The names the catalog needs in the store: active data files and their packs, and the media of projects that
 /// are not dropping or dropped (N's B5 "needed").
 async fn needed_names(data_dir: &Path) -> BTreeSet<String> {
     let mut connection = open_catalog(data_dir).await;
     sqlx::query_scalar::<_, String>(
         "SELECT path FROM data_files WHERE state = 'active'
+         UNION SELECT pack_path FROM data_files WHERE state = 'active' AND pack_path IS NOT NULL
          UNION SELECT 'media/' || m.project_id || '/' || m.sha256 FROM media m
          WHERE NOT EXISTS (
              SELECT 1 FROM projects p

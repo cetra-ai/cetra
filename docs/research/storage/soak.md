@@ -47,8 +47,10 @@ Growth rules are enforced only when `hours ≥ max(warmup_hours, (retention_days
 | `20261122-vm-48h` | 2026-11-22 | 041b2b1 + #214 | VM, 12 vCPUs, virtual disk | local | 48 | 1,000 | fail: `rss_growth`, `rss_max`, `ingest_rate` | [`soak/20261122-vm-48h/`](soak/20261122-vm-48h/) |
 | `20261124-vm-noq-12h` | 2026-11-24 | b0e5710 | VM, 12 vCPUs, virtual disk | local | 12 | 1,000, no queries | fail: `rss_max`, `ingest_rate` (0.9885 at worst) | [`soak/20261124-vm-noq-12h/`](soak/20261124-vm-noq-12h/) |
 | `20261124-vm-q-12h` | 2026-11-24 | b0e5710 | VM, 12 vCPUs, virtual disk | local | 12 | 1,000, 1 query/s | fail: `rss_max`, `ingest_rate` | [`soak/20261124-vm-q-12h/`](soak/20261124-vm-q-12h/) |
+| `20261125-vm-q4-12h` | 2026-11-25 | 8487c09 | VM, 12 vCPUs, virtual disk | local | 12 | 1,000, 4 queries/s from 4 tasks | pass (28 rules; growth rules reported, not enforced) | [`soak/20261125-vm-q4-12h/`](soak/20261125-vm-q4-12h/) |
+| `20261128-m4vm-statam-q4-12h` | 2026-11-28 | d7f11b9 (`statam` branch) | VM, 10 aarch64 vCPUs, virtual disk | local | 12 | 1,000, 4 queries/s from 4 tasks | pass (28 rules; growth rules reported, not enforced) | [`soak/20261128-m4vm-statam-q4-12h/`](soak/20261128-m4vm-statam-q4-12h/) |
 
-The VM run is a dry run on a virtual disk, on a shared VM: its numbers are not publishable bare-metal numbers and back no claim.
+The VM runs are dry runs on virtual disks: their numbers are not publishable bare-metal numbers and back no claim.
 
 ### The VM dry run: rate and calibration
 
@@ -163,6 +165,117 @@ The ingest ratio is appended / target spans in each hour, CPU the process's per 
   - **The test binary used glibc malloc, the `cetra` binary mimalloc (D56).** glibc keeps freed memory in per-thread arenas, a known cause of RSS that rises in steps and does not fall, so the RSS of these runs and of the 48 h run is glibc's, not the server's. The test binary now uses mimalloc.
 - **Caveats.** A and B ran at the same time on one VM, so each one's ingest and latencies include the other's load on the 12 vCPUs and the disk; the difference between them is what the queries add, not two clean baselines. 12 h runs do not enforce the growth rules.
 - **Deviations from the plan.** None beyond the coordinating session's: these A/B runs were added after the 48 h run to locate M7-2 and M7-4.
+
+## 20261125-vm-q4-12h: 12 h with 4 queries/s on the fixed harness
+
+The first run with clock pacing and mimalloc (§ Method), at four times the 48 h run's query load.
+
+- **Machine.** The same VM as `20261122-vm-48h`, alone on it.
+- **Code.** A `git archive` of 8487c09.
+- **Command.** In a `systemd-run --user` unit with `MemoryMax=16G` and `LimitNOFILE=65536`: `CETRA_SOAK_HOURS=12 CETRA_SOAK_RATE=1000 CETRA_SOAK_QPS=4 CETRA_SOAK_QUERY_TASKS=4 CETRA_SOAK_RETENTION_DAYS=0 CETRA_SOAK_LABEL=vm-q4-fixed … just soak`. Started 2026-11-25 00:15 UTC, ended 12:24 UTC (43,729 s, settle included). A run with the same settings on the old harness was stopped after 40 minutes, when the harness flaws were found; it is not recorded.
+- **Result.** Pass: 28 rules, none failed. The growth rules are reported, not enforced, at 12 h; `rss_growth` reports no growth, and every `query_growth_<kind>` reports growth (below).
+
+| hour | ingest | CPU, cores | RSS, GB | append p50, ms | append p99, ms | tick lateness p99, ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.000 | 1.18 | 2.52 | 12.3 | 37.8 | 24.8 |
+| 2 | 1.000 | 1.86 | 2.06 | 11.6 | 62.8 | 60.9 |
+| 4 | 1.000 | 2.34 | 3.28 | 11.0 | 87.8 | 109.5 |
+| 6 | 1.000 | 2.60 | 2.75 | 11.3 | 123.1 | 148.7 |
+| 8 | 1.000 | 3.11 | 2.68 | 11.6 | 161.7 | 198.5 |
+| 10 | 1.000 | 3.39 | 3.09 | 11.9 | 202.9 | 256.6 |
+| 12 | 1.000 | 3.99 | 2.57 | 11.6 | 306.8 | 453.1 |
+
+Per hour: the ingest ratio, the process's CPU, RSS at the end of the hour, and the median over the hour's samples of each sample's append p50, append p99 and tick lateness p99.
+
+| series | min | median | p95 | max |
+|---|---:|---:|---:|---:|
+| RSS, GiB | 1.019 | 2.429 | 3.239 | 4.883 |
+| fds | 20 | 20 | 23 | 26 |
+| threads | 21 | 60 | 60 | 60 |
+| WAL, MiB | 50.74 | 117.1 | 172.3 | 182.4 |
+| memtable, MiB | 0 | 139 | 258.2 | 282.3 |
+| spans L0 files | 0 | 16 | 32 | 32 |
+| oldest L0 file, s | 0 | 180.2 | 366.6 | 402.4 |
+| objects, GiB | 4.217 | 21.78 | 37.74 | 40.52 |
+
+  - Ingest: 988 spans/s over the run, settle included; 1.000 of target in every hour. No backpressure.
+  - Queries: 3.9–4.0 per second, 154 k in all, no error. p95 of the per-minute p95s: list 965 ms, filter 997 ms, detail 314 ms, sessions 841 ms, metrics 1,737 ms (max 3,407 ms), scores 353 ms. Each kind's p95 grows with the retained data, about 2.5× (list) to 5.8× (metrics) from the first quarter to the last.
+  - Appends: 1.27 M; p50 11.4 ms all run; p99 (p95 of the samples) 347 ms, max 1,615 ms. Ticks: lateness p99 493 ms, max 1,531 ms.
+  - Deletions: 84 registered and applied, lag p95 1,020 s. Shutdown 1.7 s, reopen 0.38 s, settled in 3 passes. No warning in the log.
+- **Plots.**
+
+![memory](soak/20261125-vm-q4-12h/plots/memory.png)
+![appends](soak/20261125-vm-q4-12h/plots/appends.png)
+![ingest](soak/20261125-vm-q4-12h/plots/ingest.png)
+![queries](soak/20261125-vm-q4-12h/plots/queries.png)
+![lag](soak/20261125-vm-q4-12h/plots/lag.png)
+![files](soak/20261125-vm-q4-12h/plots/files.png)
+![wal and memtable](soak/20261125-vm-q4-12h/plots/wal_memtable.png)
+![disk](soak/20261125-vm-q4-12h/plots/disk.png)
+![fds and threads](soak/20261125-vm-q4-12h/plots/fds_threads.png)
+
+- **What it shows.**
+  - **Storage keeps up with 1,000 spans/s under 4 queries/s (M7-4 was the harness).** With the budget on the clock, every hour reaches 1.000 of target, where the old harness lost 3% by 3 h at a quarter of this query load.
+  - **RSS stays under 5 GiB with mimalloc (M7-2 was glibc's).** It moves between 2 and 3.5 GB with spikes to 4–4.9 GB on the hour (the hourly retention and oracle round), returns after each, and its baseline rises slowly with the retained data (about 1.8 → 2.6 GB). The glibc runs held 12–15 GB.
+  - **Queries delay ingest as the day grows (M7-5).** The append p50 stays at 11–12 ms, but the append p99 grows from 38 to 307 ms and the ticks' lateness p99 from 25 to 453 ms, in step with the queries' latency. A late tick means the ingest task waited for a runtime worker: the queries' DataFusion work runs on the same 8 Tokio workers and keeps them busy longer as the scans grow. Throughput holds; latency does not.
+- **Caveats.** A shared VM on a virtual disk. 12 h does not enforce the growth rules, nor cross a retention drop. The soak's runtime has 8 workers for load, queries and storage alike, like a server's one runtime.
+
+## 20261128-m4vm-statam-q4-12h: the Statam engine, 12 h with 4 queries/s
+
+The first soak on the Statam engine (the `statam` branch: `.statam` files and `cetra-query` in place of Parquet and DataFusion), with the settings of `20261125-vm-q4-12h`.
+
+- **Machine.** macbook-m4-vm: a VM with 10 aarch64 vCPUs, 31 GB of RAM and a 193 GB virtual disk (`rota=1`), Ubuntu, kernel 6.8. Alone on it during the run. Another machine and architecture than `20261125-vm-q4-12h`, so the two runs compare only roughly.
+- **Code.** The tree of d7f11b9 on `claude/r-statam-validation` (`statam` at 848ba19 plus the validation fixes), copied to the VM.
+- **Command.** In a `systemd-run --user` unit with `MemoryMax=16G` and `LimitNOFILE=65536`: `CETRA_SOAK_HOURS=12 CETRA_SOAK_RATE=1000 CETRA_SOAK_QPS=4 CETRA_SOAK_QUERY_TASKS=4 CETRA_SOAK_RETENTION_DAYS=0 … just soak`. Started 2026-11-28 10:58 UTC, ended 23:06 UTC (43,564 s, settle included).
+- **Result.** Pass: 28 rules, none failed. The growth rules are reported, not enforced, at 12 h: `rss_growth` and every `query_growth_<kind>` report growth (below).
+
+| hour | ingest | CPU, cores | RSS, GB | append p50, ms | append p99, ms | tick lateness p99, ms |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.000 | 0.85 | 1.27 | 19.2 | 50.3 | 151.2 |
+| 2 | 1.000 | 1.33 | 1.31 | 17.9 | 50.9 | 151.1 |
+| 4 | 1.000 | 1.65 | 2.37 | 17.4 | 51.3 | 151.1 |
+| 6 | 1.000 | 2.00 | 1.33 | 15.8 | 51.8 | 151.0 |
+| 8 | 1.000 | 2.39 | 2.24 | 14.4 | 48.6 | 151.0 |
+| 10 | 1.000 | 2.88 | 1.70 | 12.3 | 49.0 | 151.0 |
+| 12 | 1.000 | 3.47 | 1.84 | 10.6 | 45.5 | 151.0 |
+
+Per hour, as in `20261125-vm-q4-12h`.
+
+| series | min | median | p95 | max |
+|---|---:|---:|---:|---:|
+| RSS, GiB | 0.7923 | 1.333 | 1.927 | 2.943 |
+| fds | 20 | 20 | 28 | 35 |
+| threads | 35 | 40 | 41 | 41 |
+| WAL, MiB | 0.3414 | 67.22 | 105.6 | 145.5 |
+| memtable, MiB | 0 | 131.4 | 247.5 | 348 |
+| spans L0 files | 0 | 16 | 32 | 32 |
+| oldest L0 file, s | 0 | 181.4 | 371.8 | 401.4 |
+| objects, GiB | 4 | 19.38 | 32.81 | 36.17 |
+
+  - Ingest: 993 spans/s over the run, settle included; 1.000 of target in every hour; 43.2 M spans at 4.6 KB of payload per span. No backpressure, no WAL failure, no orphan.
+  - Queries: 148 k in all, no error. p95 of the per-minute p95s: list 1,455 ms, filter 1,455 ms, detail 887 ms, sessions 1,649 ms, metrics 2,468 ms (max 4,492 ms), scores 876 ms. Per quarter they grow 6.1× (list) to 10.8× (scores): list 285 → 1,739 ms, metrics 408 → 2,904 ms, detail 130 → 1,226 ms.
+  - Appends: 974 k; p50 15.1 ms (median of the samples); p99 (p95 of the samples) 64 ms, max 765 ms. Ticks: lateness p99 151 ms in every sample, max 480 ms.
+  - Memory: RSS is heap (file-backed at most 0.02 GB). The p95 per quarter grows 1.52 → 2.43 GB; the highest sample is 2.94 GiB, the high-water mark 3.71 GB.
+  - Deletions: 84 registered and applied, lag p95 1,020 s. Shutdown 5.2 s, reopen 0.13 s, settled in 3 passes. The log's 48 `compaction job failed` warnings are all `error = "stopped"`, within the last second, when the end of the run stopped compaction.
+- **Plots.**
+
+![memory](soak/20261128-m4vm-statam-q4-12h/plots/memory.png)
+![appends](soak/20261128-m4vm-statam-q4-12h/plots/appends.png)
+![ingest](soak/20261128-m4vm-statam-q4-12h/plots/ingest.png)
+![queries](soak/20261128-m4vm-statam-q4-12h/plots/queries.png)
+![lag](soak/20261128-m4vm-statam-q4-12h/plots/lag.png)
+![files](soak/20261128-m4vm-statam-q4-12h/plots/files.png)
+![wal and memtable](soak/20261128-m4vm-statam-q4-12h/plots/wal_memtable.png)
+![disk](soak/20261128-m4vm-statam-q4-12h/plots/disk.png)
+![fds and threads](soak/20261128-m4vm-statam-q4-12h/plots/fds_threads.png)
+
+- **What it shows.**
+  - **Storage keeps up on Statam.** 1.000 of target in every hour, no backpressure, the oracle and the settled state pass.
+  - **Queries no longer delay the appends (M7-5).** The append p99 stays at 45–52 ms all run while the queries slow down 6–11×, where on DataFusion it grew from 38 to 307 ms with them.
+  - **Memory is about half of DataFusion's.** Median 1.33 GiB against 2.43 GiB, highest sample 2.94 against 4.88 GiB. The p95 per quarter grows (1.5 → 2.4 GB) with the day's data; 12 h does not say whether it levels off.
+  - **Queries are slower and grow faster with the day (M7-7).** Every kind's p95 is above DataFusion's on the other machine (detail 887 against 314 ms, scores 876 against 353 ms), and grows 6–11× from the first quarter to the last, against 2.5–5.8×. The machines differ (10 aarch64 vCPUs and a rotational virtual disk against 12 x86 vCPUs on an NVMe-backed file), so the absolute figures do not compare; the growth does. Cause: `hardening.md` § M7-7 (the day-window metrics query and the memory reservation lock; the lock is fixed).
+  - **The constant 151 ms tick lateness is the VM's timer, not storage.** The ticks' lateness p99 is 151 ms in every sample, from the first hour, while the slowest append of a minute is often under it. Two 15-minute runs on the same VM, without queries and with 4 queries/s, show the same 151 ms, and a plain Python loop of 100 ms sleeps on the VM wakes 36 ms late at the median and 150 ms at p99 (max 150 ms): the guest's timer wake-ups are coalesced by its host. So this run cannot measure ingest's scheduling delay below 150 ms; it shows only that the p99 never grows past it, where on DataFusion it grew to 453 ms.
+- **Caveats.** A VM on a virtual disk, another machine than the earlier runs. 12 h does not enforce the growth rules, nor cross a retention drop.
 
 ## Claims
 

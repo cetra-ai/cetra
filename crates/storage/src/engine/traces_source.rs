@@ -1303,6 +1303,29 @@ impl PartitionStream for MemPartialsStream {
     }
 }
 
+/// Grows the trace merger's reservation to cover `size` bytes, in steps of about a sixteenth
+/// of `budget_bytes`, instead of on every trace (M7-7). Each grow locks the query's pool, and
+/// the query's partitions contend on it. The reservation never passes `max(budget_bytes, size)`,
+/// which the merger reaches anyway before it emits, so the peak is no higher than one grow
+/// per trace. When the step does not fit, it reserves `size` exactly, so the limits are unchanged.
+fn reserve_merger(
+    res: &mut Reservation,
+    size: usize,
+    budget_bytes: usize,
+) -> Result<(), QueryError> {
+    let held = res.size();
+    if size <= held {
+        return Ok(());
+    }
+    let ahead = size
+        .saturating_add(budget_bytes / 16)
+        .min(budget_bytes.max(size));
+    if ahead > size && res.try_grow(ahead - held).is_ok() {
+        return Ok(());
+    }
+    reconcile_res(Some(res), 0, size)
+}
+
 struct NativeTraceMergeStream {
     input: Box<dyn PartitionStream>,
     input_res: Reservation,
@@ -1602,7 +1625,9 @@ impl PartitionStream for NativeTraceMergeStream {
                     rollback_res(res, before);
                     return Err(err);
                 }
-                if let Err(err) = reconcile_res(Some(&mut self.merger_res), 0, self.merger.size()) {
+                if let Err(err) =
+                    reserve_merger(&mut self.merger_res, self.merger.size(), self.budget_bytes)
+                {
                     self.scratch_res.free();
                     self.merger_res.free();
                     self.input_res.free();
@@ -3076,4 +3101,40 @@ fn read_str_map_at(col: &Column, row: usize) -> Option<Vec<(String, String)>> {
             .filter_map(|(k, v)| v.map(|val| (k, val)))
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_merger_reservation_grows_in_steps_up_to_the_budget() {
+        let pool = cetra_column::GlobalPool::standalone(1 << 20);
+        let mut res = pool.register("trace_merger", false);
+        reserve_merger(&mut res, 100, 16_000).expect("fits");
+        assert_eq!(res.size(), 1_100);
+        reserve_merger(&mut res, 900, 16_000).expect("fits");
+        assert_eq!(
+            res.size(),
+            1_100,
+            "a size under the held bytes takes no lock"
+        );
+        reserve_merger(&mut res, 15_500, 16_000).expect("fits");
+        assert_eq!(res.size(), 16_000, "the step stops at the budget");
+        reserve_merger(&mut res, 20_000, 16_000).expect("fits");
+        assert_eq!(
+            res.size(),
+            20_000,
+            "past the budget it reserves the size exactly"
+        );
+    }
+
+    #[test]
+    fn the_merger_reservation_falls_back_to_the_exact_size_at_the_cap() {
+        let pool = cetra_column::GlobalPool::standalone(1_050);
+        let mut res = pool.register("trace_merger", false);
+        reserve_merger(&mut res, 1_000, 16_000).expect("the exact size fits");
+        assert_eq!(res.size(), 1_000);
+        assert!(reserve_merger(&mut res, 1_100, 16_000).is_err());
+    }
 }

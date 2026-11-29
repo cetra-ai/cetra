@@ -319,10 +319,13 @@ impl Sampler {
                 .fetch_all(&mut *tx)
                 .await
                 .map_err(|error| error.to_string())?;
-        let paths: Vec<(String,)> = sqlx::query_as("SELECT path FROM data_files")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+        let paths: Vec<(String,)> = sqlx::query_as(
+            "SELECT path FROM data_files
+             UNION ALL SELECT pack_path FROM data_files WHERE pack_path IS NOT NULL",
+        )
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
         let staged: Vec<(String,)> = sqlx::query_as("SELECT path FROM staged_objects")
             .fetch_all(&mut *tx)
             .await

@@ -16,7 +16,7 @@ use super::super::check::check_full;
 use super::super::harness::{Harness, HarnessOptions, memory_store};
 use super::super::ops::{Op, new_model};
 use super::super::shape::{HOUR_NS, P, day, midnight};
-use super::fill::{Text, append_filler, filler, filler_batch, filler_rows};
+use super::fill::{append_filler, filler, filler_batch, filler_rows};
 use super::small_fs::{
     Ballast, FreeSampler, InodeBallast, SMALL_FS_BYTES, SmallFs, free_bytes, on_small_fs,
     temp_files,
@@ -121,7 +121,7 @@ fn appends_stop_at_min_free_before_the_disk_fills() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::from_millis(100),
             |outcome| outcome.is_err(),
@@ -158,7 +158,7 @@ fn appends_stop_at_min_free_before_the_disk_fills() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(first_number + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(first_number + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| true,
@@ -202,7 +202,7 @@ fn a_full_disk_fails_the_wal_and_a_restart_recovers() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |outcome| outcome.is_err(),
@@ -226,7 +226,7 @@ fn a_full_disk_fails_the_wal_and_a_restart_recovers() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| false,
@@ -392,7 +392,7 @@ fn running_out_of_inodes_is_an_error_not_a_panic() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 32, 4 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 32, 4 * 1024, 0, clock)
             },
             Duration::from_millis(20),
             |outcome| outcome.is_err(),
@@ -477,6 +477,11 @@ fn wait_for(limit: Duration, step: Duration, mut done: impl FnMut() -> bool) -> 
 /// The rows of project C the spill query counts, through `QueryContext::sql_json`. Its
 /// `ORDER BY` sorts the whole project, so with a small memory pool it spills.
 fn spill_query(h: &Harness) -> Result<u64, RunError> {
+    count_query(h, SPILL_SQL)
+}
+
+/// Runs `sql` (one `n` column) on project C through `QueryContext::sql_json`.
+fn count_query(h: &Harness, sql: &str) -> Result<u64, RunError> {
     h.block_on(async {
         let query = h
             .storage()
@@ -487,7 +492,7 @@ fn spill_query(h: &Harness) -> Result<u64, RunError> {
         let params = serde_json::Map::new();
         let json = ctx
             .sql_json(SqlRequest {
-                query: SPILL_SQL,
+                query: sql,
                 params: &params,
                 limit: 1,
                 timeout: Duration::from_secs(60),
@@ -497,7 +502,7 @@ fn spill_query(h: &Harness) -> Result<u64, RunError> {
     })
 }
 
-/// Appends `batches` filler batches of `input_bytes` and `text` (numbered from `first`) and then
+/// Appends `batches` filler batches of `input_bytes` (numbered from `first`) and then
 /// restarts, so each call leaves one flushed file of project C. Returns the rows accepted.
 fn filler_file(
     h: &mut Harness,
@@ -506,13 +511,12 @@ fn filler_file(
     batches: u16,
     spans: u8,
     input_bytes: usize,
-    text: Text,
 ) -> u64 {
     let outcomes = append_filler(
         h,
         |batch| {
             *clock += MICRO_NS;
-            filler_batch(first + batch, spans, input_bytes, text, 0, *clock)
+            filler_batch(first + batch, spans, input_bytes, 0, *clock)
         },
         Duration::ZERO,
         |outcome| outcome.is_err(),
@@ -549,7 +553,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |outcome| {
@@ -570,7 +574,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(next_batch + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(next_batch + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| false,
@@ -662,8 +666,8 @@ fn a_compaction_that_does_not_fit_is_deferred_until_it_does() {
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
         // Two L0 files of the filler on day 0, a clean restart after each.
-        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024, Text::Words);
-        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024, Text::Words);
+        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024);
+        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024);
         let day0 = filler_day0_files(&h);
         assert_eq!(
             day0.len(),
@@ -740,8 +744,8 @@ fn a_compaction_that_meets_enospc_fails_cleanly_and_runs_later() {
         let mut clock = clock_start();
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
-        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024, Text::Words);
-        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024, Text::Words);
+        let mut accepted = filler_file(&mut h, &mut clock, 0, 16, 64, 16 * 1024);
+        accepted += filler_file(&mut h, &mut clock, 16, 16, 64, 16 * 1024);
         assert_eq!(
             filler_day0_files(&h).len(),
             2,
@@ -864,9 +868,11 @@ fn a_spilling_query_stops_at_min_free() {
         let mut clock = clock_start();
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
-        // Four chunks of 16 batches (about 25 MiB of column batches). Each chunk ends with a restart, so the WAL
-        // holds at most one chunk. Larger tries failed run 1 as TooLarge: 40 batches per chunk, and
-        // then 20 (a 33 MiB spill that the query pool cap counted above the 47 MB above min_free).
+        // Four chunks of 20 batches of 200 spans: 16 000 rows whose `input` (2 KiB of words) the sort
+        // buffers in full, about 33 MB of Arrow, above what the 32 MiB pool lets it keep (the sort
+        // spills at about 31 MB). The words compress under LZ4, so a spill file is about half the
+        // buffered size (a repeated pattern would shrink 100 times and spill almost nothing). Each
+        // chunk ends with a restart, so the WAL holds at most one chunk.
         let mut accepted = 0;
         let mut sent: u16 = 0;
         for _ in 0..4 {
@@ -875,17 +881,17 @@ fn a_spilling_query_stops_at_min_free() {
                 &h,
                 |batch| {
                     clock += MICRO_NS;
-                    filler_batch(first + batch, 200, 2048, Text::Repeated, 0, clock)
+                    filler_batch(first + batch, 200, 2048, 0, clock)
                 },
                 Duration::ZERO,
                 |outcome| outcome.is_err(),
-                16,
+                20,
             );
             assert!(
                 outcomes.iter().all(Result::is_ok),
                 "filler appends on enough space are Ok: {outcomes:?}"
             );
-            sent += 16;
+            sent += 20;
             accepted += accepted_rows(&outcomes);
             h.restart();
         }
@@ -962,7 +968,7 @@ fn a_spilling_query_stops_at_min_free() {
             &h,
             |batch| {
                 clock += MICRO_NS;
-                filler_batch(sent + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                filler_batch(sent + batch, 64, 16 * 1024, 0, clock)
             },
             Duration::ZERO,
             |_| true,
@@ -976,7 +982,7 @@ fn a_spilling_query_stops_at_min_free() {
 
         // Run 3: the space is back, so the same query runs. A restart first flushes the append:
         // with rows in the memtable the plan adds a merge that needs memory the sort already
-        // holds, and this 26 MiB sort in a 32 MiB pool is then too large (a clean TooLarge).
+        // holds, and this 33 MB sort in a 32 MiB pool is then too large (a clean TooLarge).
         ballast.remove();
         h.restart();
         h.storage().disk().refresh().expect("measure the free disk");
@@ -985,8 +991,9 @@ fn a_spilling_query_stops_at_min_free() {
 
         model_steps(&mut h, &mut model, &mut clock, &after_ops(), 100);
         settle_and_check(&mut h, &mut model, &mut clock);
+        // Not `filler_rows`: that collects every raw row, about 40 MiB here, in a 32 MiB pool.
         assert_eq!(
-            filler_rows(&h),
+            count_query(&h, "SELECT count(*) AS n FROM spans").expect("count the filler rows"),
             accepted,
             "the filler rows read back are all there"
         );
@@ -1030,7 +1037,7 @@ fn the_read_cache_never_fills_the_disk() {
                 &h,
                 |batch| {
                     clock += MICRO_NS;
-                    filler_batch(first + batch, 64, 16 * 1024, Text::Words, 0, clock)
+                    filler_batch(first + batch, 64, 16 * 1024, 0, clock)
                 },
                 Duration::ZERO,
                 |outcome| outcome.is_err(),

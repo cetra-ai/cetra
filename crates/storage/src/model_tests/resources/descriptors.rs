@@ -19,7 +19,7 @@ use super::super::harness::{Harness, HarnessOptions, model_config};
 use super::super::ops::{Op, apply, new_model};
 use super::super::shape::{HOUR_NS, P, day, midnight};
 use super::disk_full::SPILL_SQL;
-use super::fill::{Text, filler, filler_batch};
+use super::fill::{filler, filler_batch};
 use super::memory::{data_dir_under_target, field, marked_lines, run_to_end, tail, until_stopped};
 use super::{model_steps, seed_ops, settle_and_check};
 use crate::error::{AppendError, OpenError, QueryError};
@@ -188,14 +188,7 @@ fn next_batch(counter: &AtomicU32) -> Batch {
     let number = counter.fetch_add(1, Ordering::SeqCst);
     let batch = u16::try_from(number % 60_000).expect("a batch number below 60 000 fits in u16");
     let day_offset = u8::try_from(number % 60).expect("a day offset below 60 fits in u8");
-    filler_batch(
-        batch,
-        BATCH_SPANS,
-        BATCH_INPUT_BYTES,
-        Text::Words,
-        day_offset,
-        INGEST_NS,
-    )
+    filler_batch(batch, BATCH_SPANS, BATCH_INPUT_BYTES, day_offset, INGEST_NS)
 }
 
 /// Appends filler batches until `stop` or the byte cap. `Backpressure` waits 50 ms; `WalFailed`

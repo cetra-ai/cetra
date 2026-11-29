@@ -21,7 +21,7 @@ use super::super::harness::{Harness, HarnessOptions};
 use super::super::ops::new_model;
 use super::super::shape::{HOUR_NS, P, day, midnight};
 use super::disk_full::SPILL_SQL;
-use super::fill::{Text, filler, filler_batch};
+use super::fill::{filler, filler_batch};
 use super::{model_steps, seed_ops};
 use crate::config::{
     CompactionConfig, FlushConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig, WalConfig,
@@ -62,10 +62,11 @@ const INGEST_NS: i64 = 0;
 /// defaults (about 8.4 GiB with the query pool at half the limit) times 1.25, rounded up to 256 MiB.
 /// Set it from the measured minimum before relying on `defaults_at_the_documented_minimum`.
 const MIN_MEMORY_DEFAULTS: u64 = 10_752 * MIB;
-/// Provisional, until `minimum_memory` measures the small profile: its budget (about 968 MiB) times
-/// 1.25, rounded up to 256 MiB. Set it from the measured minimum before relying on
-/// `small_profile_at_its_minimum`.
-const MIN_MEMORY_SMALL: u64 = 1_280 * MIB;
+/// The small profile's measured minimum on the Statam engine, with margin: on a 10-core aarch64 VM
+/// (2026-11-28, mimalloc) `minimum_memory` was killed at 1.25 GiB and passed at 1.375 GiB (peak
+/// RSS 1.26 GB), while 1.5 GiB passed once and was killed once. Unlimited (at 2 GiB) its peak RSS
+/// is 1.59 GB, so the minimum is that peak plus about 15 %. The peak grows with the core count.
+const MIN_MEMORY_SMALL: u64 = 1_792 * MIB;
 
 /// What the child configures. `Probe` only reports the limit it sees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -390,14 +391,7 @@ fn next_batch(counter: &AtomicU32, days: u32) -> Batch {
     let number = counter.fetch_add(1, Ordering::SeqCst);
     let batch = u16::try_from(number % 60_000).expect("a batch number below 60 000 fits in u16");
     let day_offset = u8::try_from(number % days).expect("a day offset below 60 fits in u8");
-    filler_batch(
-        batch,
-        BATCH_SPANS,
-        BATCH_INPUT_BYTES,
-        Text::Words,
-        day_offset,
-        INGEST_NS,
-    )
+    filler_batch(batch, BATCH_SPANS, BATCH_INPUT_BYTES, day_offset, INGEST_NS)
 }
 
 /// Appends filler batches until `stop`. A `Backpressure` ends the loop when `stop_at_backpressure`
