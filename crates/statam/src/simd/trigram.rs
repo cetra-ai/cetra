@@ -579,21 +579,28 @@ impl TrigramBloom {
         self.bits[p2 >> 3] |= 1u8 << (p2 & 7);
     }
 
+    /// Returns `true` if `h` may be present (`false` guarantees it is absent).
+    #[inline]
+    pub fn may_contain_hash(&self, h: u32) -> bool {
+        let bit_mask = (self.bits.len() * 8) - 1;
+        let p1 = (h as usize) & bit_mask;
+        if (self.bits[p1 >> 3] & (1u8 << (p1 & 7))) == 0 {
+            return false;
+        }
+        let p2 = (h.rotate_right(16) as usize) & bit_mask;
+        (self.bits[p2 >> 3] & (1u8 << (p2 & 7))) != 0
+    }
+
     /// Returns `true` if all `hashes` may be present (`false` guarantees at least one is absent).
     #[inline]
     pub fn may_contain_hashes(&self, hashes: &[u32]) -> bool {
-        let bit_mask = (self.bits.len() * 8) - 1;
-        for &h in hashes {
-            let p1 = (h as usize) & bit_mask;
-            if (self.bits[p1 >> 3] & (1u8 << (p1 & 7))) == 0 {
-                return false;
-            }
-            let p2 = (h.rotate_right(16) as usize) & bit_mask;
-            if (self.bits[p2 >> 3] & (1u8 << (p2 & 7))) == 0 {
-                return false;
-            }
-        }
-        true
+        hashes.iter().all(|&h| self.may_contain_hash(h))
+    }
+
+    /// Returns `true` if `hashes` is empty or at least one hash in `hashes` may be present.
+    #[inline]
+    pub fn may_contain_any_hash(&self, hashes: &[u32]) -> bool {
+        hashes.is_empty() || hashes.iter().any(|&h| self.may_contain_hash(h))
     }
 
     /// Bitwise-ORs `other` into `self` when both blooms share the exact same byte length.

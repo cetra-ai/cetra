@@ -26,14 +26,13 @@ use crate::format::{
 };
 use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static};
 use crate::payload::search::{
-    NeedleMatcher, RetainedPackChunks, extract_ilike_trigram_hashes, pack_short_circuits_all,
+    NeedleMatcher, RetainedPackChunks, extract_needle_trigram_probes, pack_short_circuits_all,
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, scan_payload_refs_inline_substring,
 };
 use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
-use crate::simd::trigram::extract_trigram_hashes;
 
 use super::meta::StatamFileMeta;
 use super::payload::ParsedL0Payload;
@@ -956,8 +955,8 @@ impl StatamReader {
         if tasks.is_empty() {
             return Ok(Vec::new());
         }
-        let tri_hashes = needle_trigram_hashes(needle, case_insensitive);
-        let surviving: Vec<(usize, usize, BlockEntry, Bitmap)> = if !tri_hashes.is_empty() {
+        let tri_probes = extract_needle_trigram_probes(needle, case_insensitive);
+        let surviving: Vec<(usize, usize, BlockEntry, Bitmap)> = if !tri_probes.is_empty() {
             let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
             tasks
                 .into_iter()
@@ -969,7 +968,7 @@ impl StatamReader {
                             let global_mb_idx = self.global_mb_idx(cidx, rg_idx, mb_idx);
                             tri_vec.get(global_mb_idx).and_then(Option::as_ref)
                         })
-                        .is_some_and(|bloom| !bloom.may_contain_hashes(&tri_hashes));
+                        .is_some_and(|bloom| !tri_probes.may_match(bloom));
                     (!pruned).then_some((pos, mb_row_count, blk, mask))
                 })
                 .collect()
@@ -1071,16 +1070,6 @@ fn group_payload_or_disjuncts<'a>(
         }
     }
     groups
-}
-
-fn needle_trigram_hashes(needle: &[u8], case_insensitive: bool) -> Vec<u32> {
-    if case_insensitive {
-        extract_ilike_trigram_hashes(needle)
-    } else {
-        let mut hashes = Vec::new();
-        extract_trigram_hashes(needle, false, &mut hashes);
-        hashes
-    }
 }
 
 #[allow(clippy::too_many_arguments)]

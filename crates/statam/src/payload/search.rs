@@ -381,6 +381,67 @@ fn is_caseless_unicode_scalar(c: char) -> bool {
     )
 }
 
+/// Returns the closed set of 2-byte UTF-8 case variants for `c` under context-free Unicode
+/// lowercasing (`char::to_lowercase()` with `'ς' -> 'σ'`), or `None` if `c` has any non-2-byte
+/// peer, multi-char expansion, or lies outside the covered Latin/Greek/Cyrillic ranges.
+fn closed_two_byte_case_variants(c: char) -> Option<([[u8; 2]; 3], u8)> {
+    let cp = c as u32;
+    let encode_pair = |a: char, b: char| -> [[u8; 2]; 3] {
+        let mut out = [[0u8; 2]; 3];
+        a.encode_utf8(&mut out[0]);
+        b.encode_utf8(&mut out[1]);
+        out
+    };
+    let encode_triple = |a: char, b: char, d: char| -> [[u8; 2]; 3] {
+        let mut out = [[0u8; 2]; 3];
+        a.encode_utf8(&mut out[0]);
+        b.encode_utf8(&mut out[1]);
+        d.encode_utf8(&mut out[2]);
+        out
+    };
+    match cp {
+        // Latin-1 Supplement (29 pairs + ÿ/Ÿ; excludes Å/å and ß)
+        0x00C0..=0x00C4 | 0x00C6..=0x00D6 | 0x00D8..=0x00DE => {
+            Some((encode_pair(c, char::from_u32(cp + 0x20)?), 2))
+        }
+        0x00E0..=0x00E4 | 0x00E6..=0x00F6 | 0x00F8..=0x00FE => {
+            Some((encode_pair(c, char::from_u32(cp - 0x20)?), 2))
+        }
+        0x00FF | 0x0178 => Some((encode_pair('\u{00FF}', '\u{0178}'), 2)),
+        // Latin Extended-A (61 clean 2-way 2-byte pairs; excludes İ, ı, ĸ, ŉ, ſ)
+        0x0100..=0x012F | 0x0132..=0x0137 | 0x014A..=0x0177 => {
+            Some((encode_pair(c, char::from_u32(cp ^ 1)?), 2))
+        }
+        0x0139..=0x0148 | 0x0179..=0x017E => {
+            let peer = if cp & 1 == 1 { cp + 1 } else { cp - 1 };
+            Some((encode_pair(c, char::from_u32(peer)?), 2))
+        }
+        // Greek 2-way pairs (excludes Ω/ω, µ, ΐ, ΰ)
+        0x0391..=0x0397 | 0x0399..=0x039F | 0x03A0..=0x03A1 | 0x03A4..=0x03A8 | 0x03AA..=0x03AB => {
+            Some((encode_pair(c, char::from_u32(cp + 0x20)?), 2))
+        }
+        0x03B1..=0x03B7 | 0x03B9..=0x03BF | 0x03C0..=0x03C1 | 0x03C4..=0x03C8 | 0x03CA..=0x03CB => {
+            Some((encode_pair(c, char::from_u32(cp - 0x20)?), 2))
+        }
+        0x0386 | 0x03AC => Some((encode_pair('\u{0386}', '\u{03AC}'), 2)),
+        0x0388 | 0x03AD => Some((encode_pair('\u{0388}', '\u{03AD}'), 2)),
+        0x0389 | 0x03AE => Some((encode_pair('\u{0389}', '\u{03AE}'), 2)),
+        0x038A | 0x03AF => Some((encode_pair('\u{038A}', '\u{03AF}'), 2)),
+        0x038C | 0x03CC => Some((encode_pair('\u{038C}', '\u{03CC}'), 2)),
+        0x038E | 0x03CD => Some((encode_pair('\u{038E}', '\u{03CD}'), 2)),
+        0x038F | 0x03CE => Some((encode_pair('\u{038F}', '\u{03CE}'), 2)),
+        // Greek 3-way equivalence classes
+        0x0398 | 0x03B8 | 0x03F4 => Some((encode_triple('\u{0398}', '\u{03B8}', '\u{03F4}'), 3)),
+        0x03A3 | 0x03C3 | 0x03C2 => Some((encode_triple('\u{03A3}', '\u{03C3}', '\u{03C2}'), 3)),
+        // Cyrillic (U+0400..=U+045F)
+        0x0400..=0x040F => Some((encode_pair(c, char::from_u32(cp + 0x50)?), 2)),
+        0x0450..=0x045F => Some((encode_pair(c, char::from_u32(cp - 0x50)?), 2)),
+        0x0410..=0x042F => Some((encode_pair(c, char::from_u32(cp + 0x20)?), 2)),
+        0x0430..=0x044F => Some((encode_pair(c, char::from_u32(cp - 0x20)?), 2)),
+        _ => None,
+    }
+}
+
 /// Returns a byte mask of length `full.len()` where `mask[i]` is `true` iff byte `full[i]` is
 /// guaranteed to appear at that exact relative byte position (up to ASCII case on `A..=Z`/`a..=z`)
 /// in every raw haystack matching `full` under `ILIKE`.
@@ -2292,7 +2353,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
     };
 
     if !multi_rows.is_empty() && pack.toc().postscript.trigram_len > 0 {
-        let disjoint = extract_disjoint_trigram_hashes(needle, case_insensitive);
+        let disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
         if !disjoint.is_empty() {
             let ts = pack.trigram_section_cached()?;
             let toc_chunks = &pack.toc().chunks;
@@ -2712,21 +2773,259 @@ fn search_short_needle_rows(
     Ok(())
 }
 
-/// Extracts pairwise-disjoint 3-byte trigram hashes (stride `3` within each safe run) so no
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TrigramAlt {
+    hashes: [u32; 6], // zero-initialized unused tail slots
+    len: u8,
+}
+
+impl TrigramAlt {
+    #[inline]
+    pub(crate) fn from_single(h: u32) -> Self {
+        Self {
+            hashes: [h, 0, 0, 0, 0, 0],
+            len: 1,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn from_sorted_slice(slice: &[u32]) -> Self {
+        let mut hashes = [0u32; 6];
+        let len = slice.len().min(6);
+        hashes[..len].copy_from_slice(&slice[..len]);
+        Self {
+            hashes,
+            len: len as u8,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[u32] {
+        &self.hashes[..usize::from(self.len)]
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NeedleTrigramProbes {
+    pub(crate) exact: Vec<u32>,
+    pub(crate) disjunctive: Vec<TrigramAlt>,
+}
+
+impl NeedleTrigramProbes {
+    #[inline]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.exact.is_empty() && self.disjunctive.is_empty()
+    }
+
+    #[inline]
+    pub(crate) fn may_match(&self, bloom: &TrigramBloom) -> bool {
+        bloom.may_contain_hashes(&self.exact)
+            && self
+                .disjunctive
+                .iter()
+                .all(|alt| bloom.may_contain_any_hash(alt.as_slice()))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SafeRunChar {
+    start: usize,
+    len: u8,
+    n_alts: u8,
+    alts: [[u8; 4]; 3],
+}
+
+fn classify_safe_ilike_char(full: &[u8], byte_idx: usize, c: char) -> Option<SafeRunChar> {
+    if c.is_ascii() {
+        let b = full[byte_idx];
+        let trailing_i = matches!(b, b'i' | b'I')
+            && (byte_idx + 1 == full.len() || full[byte_idx + 1..].starts_with(&[0xCC, 0x87]));
+        if is_safe_ilike_ascii_byte(b) && !trailing_i {
+            let mut alts = [[0u8; 4]; 3];
+            alts[0][0] = b.to_ascii_lowercase();
+            return Some(SafeRunChar {
+                start: 0,
+                len: 1,
+                n_alts: 1,
+                alts,
+            });
+        }
+        return None;
+    }
+    if is_caseless_unicode_scalar(c) {
+        let mut alts = [[0u8; 4]; 3];
+        let len = c.encode_utf8(&mut alts[0]).len() as u8;
+        return Some(SafeRunChar {
+            start: 0,
+            len,
+            n_alts: 1,
+            alts,
+        });
+    }
+    if let Some((pairs, n_alts)) = closed_two_byte_case_variants(c) {
+        let mut alts = [[0u8; 4]; 3];
+        for (dst, src) in alts.iter_mut().zip(pairs.iter()).take(usize::from(n_alts)) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+        }
+        return Some(SafeRunChar {
+            start: 0,
+            len: 2,
+            n_alts,
+            alts,
+        });
+    }
+    None
+}
+
+fn emit_safe_run_window_probes(
+    run_chars: &[SafeRunChar],
+    run_len: usize,
+    stride: usize,
+    mut on_window: impl FnMut(&[u32]),
+) {
+    let mut first_c = 0usize;
+    let mut off = 0usize;
+    while off + 3 <= run_len {
+        while first_c < run_chars.len()
+            && run_chars[first_c].start + usize::from(run_chars[first_c].len) <= off
+        {
+            first_c += 1;
+        }
+        let mut last_c = first_c + 1;
+        while last_c < run_chars.len()
+            && run_chars[last_c - 1].start + usize::from(run_chars[last_c - 1].len) < off + 3
+        {
+            last_c += 1;
+        }
+        let mut buf = [0u32; 9];
+        let mut n = 0usize;
+        match last_c - first_c {
+            1 => {
+                let c0 = &run_chars[first_c];
+                let o0 = off - c0.start;
+                for a0 in 0..usize::from(c0.n_alts) {
+                    if n < buf.len() {
+                        buf[n] =
+                            trigram_hash(c0.alts[a0][o0], c0.alts[a0][o0 + 1], c0.alts[a0][o0 + 2]);
+                        n += 1;
+                    }
+                }
+            }
+            2 => {
+                let c0 = &run_chars[first_c];
+                let c1 = &run_chars[first_c + 1];
+                let o0 = off - c0.start;
+                if c1.start == off + 1 {
+                    for a0 in 0..usize::from(c0.n_alts) {
+                        for a1 in 0..usize::from(c1.n_alts) {
+                            if n < buf.len() {
+                                buf[n] =
+                                    trigram_hash(c0.alts[a0][o0], c1.alts[a1][0], c1.alts[a1][1]);
+                                n += 1;
+                            }
+                        }
+                    }
+                } else {
+                    for a0 in 0..usize::from(c0.n_alts) {
+                        for a1 in 0..usize::from(c1.n_alts) {
+                            if n < buf.len() {
+                                buf[n] = trigram_hash(
+                                    c0.alts[a0][o0],
+                                    c0.alts[a0][o0 + 1],
+                                    c1.alts[a1][0],
+                                );
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            3 => {
+                let c0 = &run_chars[first_c];
+                let c1 = &run_chars[first_c + 1];
+                let c2 = &run_chars[first_c + 2];
+                let o0 = off - c0.start;
+                for a0 in 0..usize::from(c0.n_alts) {
+                    for a1 in 0..usize::from(c1.n_alts) {
+                        for a2 in 0..usize::from(c2.n_alts) {
+                            if n < buf.len() {
+                                buf[n] =
+                                    trigram_hash(c0.alts[a0][o0], c1.alts[a1][0], c2.alts[a2][0]);
+                                n += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        buf[..n].sort_unstable();
+        let mut unique = 0usize;
+        for i in 0..n {
+            if unique == 0 || buf[i] != buf[unique - 1] {
+                buf[unique] = buf[i];
+                unique += 1;
+            }
+        }
+        on_window(&buf[..unique]);
+        off += stride;
+    }
+}
+
+fn walk_unicode_ilike_safe_runs(
+    s: &str,
+    start: usize,
+    end: usize,
+    stride: usize,
+    mut on_window: impl FnMut(&[u32]),
+) {
+    let full = s.as_bytes();
+    let mut run_chars: Vec<SafeRunChar> = Vec::new();
+    let mut run_len = 0usize;
+    for (byte_idx, c) in s.char_indices() {
+        let c_end = byte_idx + c.len_utf8();
+        if byte_idx < start || c_end > end {
+            if run_len >= 3 {
+                emit_safe_run_window_probes(&run_chars, run_len, stride, &mut on_window);
+            }
+            run_chars.clear();
+            run_len = 0;
+            continue;
+        }
+        if let Some(mut rc) = classify_safe_ilike_char(full, byte_idx, c) {
+            rc.start = run_len;
+            run_len += usize::from(rc.len);
+            run_chars.push(rc);
+        } else {
+            if run_len >= 3 {
+                emit_safe_run_window_probes(&run_chars, run_len, stride, &mut on_window);
+            }
+            run_chars.clear();
+            run_len = 0;
+        }
+    }
+    if run_len >= 3 {
+        emit_safe_run_window_probes(&run_chars, run_len, stride, &mut on_window);
+    }
+}
+
+/// Extracts pairwise-disjoint 3-byte trigram probes (stride `3` within each safe run) so no
 /// two extracted trigrams share a byte index.
 ///
-/// Does NOT deduplicate the returned hashes: repeating 3-byte windows occupy distinct disjoint
-/// intervals in any matching haystack, and the multi-chunk pigeonhole bound `P - (k - 1)` relies
-/// on preserving that multiplicity.
-fn extract_disjoint_trigram_hashes(needle: &[u8], case_insensitive: bool) -> Vec<u32> {
+/// Deduplicates alternative hashes *within* each `TrigramAlt`, but does NOT deduplicate the
+/// returned `Vec<TrigramAlt>`: repeating 3-byte windows occupy distinct disjoint intervals in
+/// any matching haystack, and the multi-chunk pigeonhole bound `P - (k - 1)` relies on
+/// preserving that multiplicity.
+fn extract_disjoint_trigram_probes(needle: &[u8], case_insensitive: bool) -> Vec<TrigramAlt> {
     let mut out = Vec::new();
-    let push_run_stride3 = |run: &[u8], out: &mut Vec<u32>| {
+    let push_run_stride3 = |run: &[u8], out: &mut Vec<TrigramAlt>| {
         for &[b0, b1, b2] in run.as_chunks::<3>().0 {
-            out.push(trigram_hash(
+            out.push(TrigramAlt::from_single(trigram_hash(
                 b0.to_ascii_lowercase(),
                 b1.to_ascii_lowercase(),
                 b2.to_ascii_lowercase(),
-            ));
+            )));
         }
     };
 
@@ -2746,6 +3045,15 @@ fn extract_disjoint_trigram_hashes(needle: &[u8], case_insensitive: bool) -> Vec
                 push_run_stride3(run, &mut out);
             }
         }
+        return out;
+    }
+
+    if let Ok(s) = std::str::from_utf8(needle) {
+        walk_unicode_ilike_safe_runs(s, 0, needle.len(), 3, |alts| {
+            if (1..=6).contains(&alts.len()) {
+                out.push(TrigramAlt::from_sorted_slice(alts));
+            }
+        });
         return out;
     }
 
@@ -2782,9 +3090,9 @@ fn multi_chunk_row_survives_disjoint_blooms(
     ts: &TrigramSectionData,
     toc_chunks: &[ChunkLoc],
     cids: impl ExactSizeIterator<Item = u32>,
-    disjoint_hashes: &[u32],
+    disjoint_probes: &[TrigramAlt],
 ) -> bool {
-    let p = disjoint_hashes.len();
+    let p = disjoint_probes.len();
     // `k` must count total chunk refs (including duplicate `cid`s from chunk dedup), not
     // unique chunks or frame groups, because duplicate `cid`s still have chunk boundaries
     // between them in the reconstructed row payload.
@@ -2805,8 +3113,11 @@ fn multi_chunk_row_survives_disjoint_blooms(
 
     let max_misses = k - 1;
     let mut misses = 0usize;
-    for &h in disjoint_hashes {
-        if !row_blooms.iter().any(|(_, b)| b.may_contain_hashes(&[h])) {
+    for alt in disjoint_probes {
+        if !row_blooms
+            .iter()
+            .any(|(_, b)| b.may_contain_any_hash(alt.as_slice()))
+        {
             misses += 1;
             if misses > max_misses {
                 return false;
@@ -3069,7 +3380,7 @@ fn search_long_needle_rows(
     };
 
     if !multi_rows.is_empty() && pack.toc().postscript.trigram_len > 0 {
-        let disjoint = extract_disjoint_trigram_hashes(needle, case_insensitive);
+        let disjoint = extract_disjoint_trigram_probes(needle, case_insensitive);
         if !disjoint.is_empty() {
             let ts = pack.trigram_section_cached()?;
             let toc_chunks = &pack.toc().chunks;
@@ -3211,43 +3522,63 @@ fn trim_trailing_incomplete_utf8(bytes: &[u8]) -> &[u8] {
     }
 }
 
-/// Soundly extracts ASCII-lowercased trigram hashes for `ILIKE` pruning.
+/// Soundly extracts exact and disjunctive trigram probes for `ILIKE` pruning.
 ///
-/// - If `needle.is_ascii()`, extracts all lowercased trigrams as before.
-/// - If `!needle.is_ascii()`, extracts trigrams across contiguous runs of bytes marked safe by
-///   [`build_safe_ilike_byte_mask`] (`allow_s = false`: safe ASCII bytes excluding `'k'`/`'s'` and
-///   trailing `'i'` at end or before `"\u{0307}"`, plus proven-caseless Unicode script UTF-8 runs).
-pub fn extract_ilike_trigram_hashes(needle: &[u8]) -> Vec<u32> {
+/// - If `needle.is_ascii()`, extracts all lowercased trigrams into `exact`.
+/// - If `!needle.is_ascii()`, extracts exact trigrams for safe ASCII + caseless Unicode runs and
+///   disjunctive 2..=6-way `TrigramAlt` probes for closed 2-byte UTF-8 cased scripts.
+pub(crate) fn extract_ilike_trigram_probes(needle: &[u8]) -> NeedleTrigramProbes {
     if needle.is_ascii() {
-        let mut out = Vec::new();
-        extract_trigram_hashes(needle, true, &mut out);
-        return out;
+        let mut exact = Vec::new();
+        extract_trigram_hashes(needle, true, &mut exact);
+        exact.sort_unstable();
+        exact.dedup();
+        return NeedleTrigramProbes {
+            exact,
+            disjunctive: Vec::new(),
+        };
     }
-    extract_unicode_ilike_trigram_hashes_in_slice(needle, 0, needle.len())
+    extract_unicode_ilike_trigram_probes_in_slice(needle, 0, needle.len())
 }
 
-fn extract_unicode_ilike_trigram_hashes_in_slice(
+fn extract_unicode_ilike_trigram_probes_in_slice(
     full: &[u8],
     start: usize,
     end: usize,
-) -> Vec<u32> {
-    let safe = build_safe_ilike_byte_mask(full, false);
-    let mut out = Vec::new();
+) -> NeedleTrigramProbes {
     let end = end.min(full.len());
-    let mut i = start.min(end);
-    while i < end {
-        while i < end && !safe[i] {
-            i += 1;
-        }
-        let run_start = i;
-        while i < end && safe[i] {
-            i += 1;
-        }
-        if i - run_start >= 3 {
-            extract_trigram_hashes(&full[run_start..i], false, &mut out);
+    let start = start.min(end);
+    let mut exact = Vec::new();
+    let mut disjunctive = Vec::new();
+
+    if let Ok(s) = std::str::from_utf8(full) {
+        walk_unicode_ilike_safe_runs(s, start, end, 1, |alts| match alts.len() {
+            1 => exact.push(alts[0]),
+            2..=6 => disjunctive.push(TrigramAlt::from_sorted_slice(alts)),
+            _ => {}
+        });
+    } else {
+        let safe = build_safe_ilike_byte_mask(full, false);
+        let mut i = start;
+        while i < end {
+            while i < end && !safe[i] {
+                i += 1;
+            }
+            let run_start = i;
+            while i < end && safe[i] {
+                i += 1;
+            }
+            if i - run_start >= 3 {
+                extract_trigram_hashes(&full[run_start..i], false, &mut exact);
+            }
         }
     }
-    out
+
+    exact.sort_unstable();
+    exact.dedup();
+    disjunctive.sort_unstable_by_key(|a| (a.len, a.hashes));
+    disjunctive.dedup();
+    NeedleTrigramProbes { exact, disjunctive }
 }
 
 #[inline]
@@ -3256,13 +3587,21 @@ fn is_safe_ilike_ascii_byte(b: u8) -> bool {
 }
 
 #[inline]
-fn extract_needle_trigram_hashes(needle: &[u8], case_insensitive: bool) -> Vec<u32> {
+pub(crate) fn extract_needle_trigram_probes(
+    needle: &[u8],
+    case_insensitive: bool,
+) -> NeedleTrigramProbes {
     if case_insensitive {
-        extract_ilike_trigram_hashes(needle)
+        extract_ilike_trigram_probes(needle)
     } else {
-        let mut out = Vec::new();
-        extract_trigram_hashes(needle, false, &mut out);
-        out
+        let mut exact = Vec::new();
+        extract_trigram_hashes(needle, false, &mut exact);
+        exact.sort_unstable();
+        exact.dedup();
+        NeedleTrigramProbes {
+            exact,
+            disjunctive: Vec::new(),
+        }
     }
 }
 
@@ -3337,10 +3676,10 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
                 let half = n.div_ceil(2);
                 (&needle[..half], &needle[n - half..])
             };
-        let prefix_hashes = extract_needle_trigram_hashes(prefix, case_insensitive);
-        let suffix_hashes = extract_needle_trigram_hashes(suffix, case_insensitive);
-        let tail_may = tail_bloom.may_contain_hashes(&prefix_hashes);
-        let head_may = head_bloom.may_contain_hashes(&suffix_hashes);
+        let prefix_probes = extract_needle_trigram_probes(prefix, case_insensitive);
+        let suffix_probes = extract_needle_trigram_probes(suffix, case_insensitive);
+        let tail_may = prefix_probes.may_match(tail_bloom);
+        let head_may = suffix_probes.may_match(head_bloom);
         return !tail_may && !head_may;
     }
 
@@ -3358,11 +3697,11 @@ pub(crate) fn pack_rejects_boundary_pigeonhole(
         return false;
     }
     let half = nl.len().div_ceil(2);
-    let prefix_hashes = extract_unicode_ilike_trigram_hashes_in_slice(nl, 0, half);
-    let suffix_hashes =
-        extract_unicode_ilike_trigram_hashes_in_slice(nl, nl.len() - half, nl.len());
-    let tail_may = tail_bloom.may_contain_hashes(&prefix_hashes);
-    let head_may = head_bloom.may_contain_hashes(&suffix_hashes);
+    let prefix_probes = extract_unicode_ilike_trigram_probes_in_slice(nl, 0, half);
+    let suffix_probes =
+        extract_unicode_ilike_trigram_probes_in_slice(nl, nl.len() - half, nl.len());
+    let tail_may = prefix_probes.may_match(tail_bloom);
+    let head_may = suffix_probes.may_match(head_bloom);
     !tail_may && !head_may
 }
 
@@ -3521,7 +3860,7 @@ fn postscript_can_short_circuit_needle(
         if max_haystack_match_bytes(needle, case_insensitive) > MAX_EDGE_NEEDLE_LEN {
             return split_short_needle_windows(needle, case_insensitive)
                 .into_iter()
-                .any(|w| !extract_needle_trigram_hashes(w, case_insensitive).is_empty());
+                .any(|w| !extract_needle_trigram_probes(w, case_insensitive).is_empty());
         }
     }
     true
@@ -3539,15 +3878,15 @@ fn trigram_section_short_circuits_all_short(
         return false;
     }
 
-    let hashes = extract_needle_trigram_hashes(needle, case_insensitive);
-    if hashes.is_empty() {
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    if probes.is_empty() {
         return false;
     }
 
     let any_group_may = ts
         .group_blooms
         .iter()
-        .any(|opt| opt.as_ref().is_none_or(|b| b.may_contain_hashes(&hashes)));
+        .any(|opt| opt.as_ref().is_none_or(|b| probes.may_match(b)));
     !any_group_may
 }
 
@@ -3671,8 +4010,8 @@ fn filter_needed_bits_by_trigram(
         return Ok(collect_set_bits(needed_bits));
     }
 
-    let hashes = extract_needle_trigram_hashes(needle, case_insensitive);
-    if hashes.is_empty() {
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    if probes.is_empty() {
         return Ok(collect_set_bits(needed_bits));
     }
 
@@ -3682,7 +4021,7 @@ fn filter_needed_bits_by_trigram(
         .iter()
         .map(|opt| match opt {
             None => true,
-            Some(bloom) => bloom.may_contain_hashes(&hashes),
+            Some(bloom) => probes.may_match(bloom),
         })
         .collect();
     let frame_matches = |fid: usize| -> bool {
@@ -3766,8 +4105,8 @@ fn filter_candidates_by_trigram(
         return Ok(chunk_ids.to_vec());
     }
 
-    let hashes = extract_needle_trigram_hashes(needle, case_insensitive);
-    if hashes.is_empty() {
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    if probes.is_empty() {
         return Ok(chunk_ids.to_vec());
     }
 
@@ -3777,7 +4116,7 @@ fn filter_candidates_by_trigram(
         .iter()
         .map(|opt| match opt {
             None => true,
-            Some(bloom) => bloom.may_contain_hashes(&hashes),
+            Some(bloom) => probes.may_match(bloom),
         })
         .collect();
 
@@ -4550,8 +4889,8 @@ mod tests {
         let pack = ChunkPackReader::open(s3.clone()).unwrap();
         assert_eq!(pack.postscript().edge_table_len, 0);
 
-        let hashes = extract_ilike_trigram_hashes("Alienación".as_bytes());
-        assert!(!hashes.is_empty());
+        let probes = extract_ilike_trigram_probes("Alienación".as_bytes());
+        assert!(!probes.is_empty());
 
         let rows = vec![
             PayloadRefRow::Chunks(vec![(0, 0)]),
@@ -6303,7 +6642,7 @@ mod tests {
     fn cjk_arabic_thai_emoji_ilike_extracts_trigrams_prunes_packs_and_matches_exact() {
         // 1. Trigram extraction counts and NeedleMatcher fast paths.
         let cjk = "人工智能";
-        assert_eq!(extract_ilike_trigram_hashes(cjk.as_bytes()).len(), 10);
+        assert_eq!(extract_ilike_trigram_probes(cjk.as_bytes()).exact.len(), 10);
         assert!(matches!(
             NeedleMatcher::new(cjk.as_bytes(), true),
             NeedleMatcher::Exact(_)
@@ -6312,7 +6651,9 @@ mod tests {
         let absent_cjk = "不存在的测试查询词九七";
         assert_eq!(absent_cjk.len(), 33);
         assert_eq!(
-            extract_ilike_trigram_hashes(absent_cjk.as_bytes()).len(),
+            extract_ilike_trigram_probes(absent_cjk.as_bytes())
+                .exact
+                .len(),
             31
         );
         assert!(matches!(
@@ -6321,8 +6662,13 @@ mod tests {
         ));
 
         for pure in ["مرحبا", "สวัสดี", "🚀2026"] {
-            let tris = extract_ilike_trigram_hashes(pure.as_bytes());
-            assert_eq!(tris.len(), pure.len() - 2);
+            let probes = extract_ilike_trigram_probes(pure.as_bytes());
+            let mut expected = Vec::new();
+            extract_trigram_hashes(pure.as_bytes(), false, &mut expected);
+            expected.sort_unstable();
+            expected.dedup();
+            assert_eq!(probes.exact, expected);
+            assert!(probes.disjunctive.is_empty());
             assert!(matches!(
                 NeedleMatcher::new(pure.as_bytes(), true),
                 NeedleMatcher::Exact(_)
@@ -6330,7 +6676,7 @@ mod tests {
         }
 
         let mixed = "GPT 人工智能";
-        assert!(!extract_ilike_trigram_hashes(mixed.as_bytes()).is_empty());
+        assert!(!extract_ilike_trigram_probes(mixed.as_bytes()).is_empty());
         assert!(matches!(
             NeedleMatcher::new(mixed.as_bytes(), true),
             NeedleMatcher::UnicodeIlike {
@@ -6564,7 +6910,7 @@ mod tests {
     fn extract_disjoint_trigram_hashes_and_pigeonhole_edge_cases() {
         // Repeating trigrams must NOT be deduplicated because `P - (k - 1)` relies on multiplicity.
         let rep = b"aaaaaaaaa"; // 9 bytes -> 3 disjoint "aaa" trigrams
-        let h_rep = extract_disjoint_trigram_hashes(rep, false);
+        let h_rep = extract_disjoint_trigram_probes(rep, false);
         assert_eq!(h_rep.len(), 3);
         assert_eq!(h_rep[0], h_rep[1]);
         assert_eq!(h_rep[1], h_rep[2]);
@@ -6572,7 +6918,7 @@ mod tests {
         // Case-insensitive ASCII excludes `k`, `s`, and trailing `i`, keeping stride-3 runs.
         let ci_ascii = b"abcdefksghijklmni";
         // Runs: "abcdef" (2), 'k','s' split, "ghi" (1), 'k' split, "lmn" (1), trailing 'i' dropped -> 4.
-        let h_ci = extract_disjoint_trigram_hashes(ci_ascii, true);
+        let h_ci = extract_disjoint_trigram_probes(ci_ascii, true);
         assert_eq!(h_ci.len(), 4);
 
         // Pigeonhole boundary check with duplicate `cid`s and missing (`None`) group blooms.
@@ -6606,7 +6952,7 @@ mod tests {
 
         // Needle has 3 disjoint trigrams ("abc", "def", "mno"): "abc"+"def" in b0, "mno" misses (1 miss).
         // With duplicate cid `[0, 0]` (`k = 2`, `max_misses = 1`), it survives (boundary between 0 and 0).
-        let disjoint = extract_disjoint_trigram_hashes(b"abcdefmno", false);
+        let disjoint = extract_disjoint_trigram_probes(b"abcdefmno", false);
         assert_eq!(disjoint.len(), 3);
         assert!(multi_chunk_row_survives_disjoint_blooms(
             &ts,
@@ -6615,7 +6961,7 @@ mod tests {
             &disjoint,
         ));
         // With 2 misses ("abc" in b0, "mno" + "pqr" absent) and `k = 2`, `misses = 2 > 1` -> pruned!
-        let disjoint_miss2 = extract_disjoint_trigram_hashes(b"abcmnopqr", false);
+        let disjoint_miss2 = extract_disjoint_trigram_probes(b"abcmnopqr", false);
         assert!(!multi_chunk_row_survives_disjoint_blooms(
             &ts,
             &toc_chunks,
@@ -7192,5 +7538,393 @@ mod tests {
         assert!(invalid_utf8_long.len() > MAX_EDGE_NEEDLE_LEN);
         assert!(split_short_needle_windows(&invalid_utf8_long, true).is_empty());
         assert!(!pack_short_circuits_all(&pack_absent, &invalid_utf8_long, true).unwrap());
+    }
+
+    #[test]
+    fn closed_two_byte_case_variants_exhaustive_unicode_check() {
+        let norm_chars = |c: char| -> Vec<char> {
+            if c == '\u{03C2}' {
+                vec!['\u{03C3}']
+            } else {
+                c.to_lowercase()
+                    .map(|x| if x == '\u{03C2}' { '\u{03C3}' } else { x })
+                    .collect()
+            }
+        };
+
+        let mut by_norm: HashMap<Vec<char>, Vec<char>> = HashMap::new();
+        for cp in 0u32..=0x10_FFFF {
+            if let Some(c) = char::from_u32(cp) {
+                by_norm.entry(norm_chars(c)).or_default().push(c);
+            }
+        }
+
+        for ex in ['Å', 'Ω', 'ß', 'İ', 'ı', 'ĸ', 'ŉ', 'ſ'] {
+            assert!(
+                closed_two_byte_case_variants(ex).is_none(),
+                "excluded char {ex:?} (U+{:04X}) must return None",
+                ex as u32
+            );
+        }
+
+        for cp in 0u32..=0x10_FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            if let Some((bytes, len)) = closed_two_byte_case_variants(c) {
+                assert!(
+                    len == 2 || len == 3,
+                    "unexpected variant count {len} for U+{cp:04X}"
+                );
+                assert_eq!(c.len_utf8(), 2, "U+{cp:04X} must be 2-byte UTF-8");
+                let mut got: Vec<char> = (0..usize::from(len))
+                    .map(|i| {
+                        let s = std::str::from_utf8(&bytes[i]).expect("valid 2-byte UTF-8");
+                        let mut chars = s.chars();
+                        let ch = chars.next().expect("non-empty");
+                        assert!(chars.next().is_none());
+                        ch
+                    })
+                    .collect();
+                got.sort_unstable();
+                got.dedup();
+                assert_eq!(
+                    got.len(),
+                    usize::from(len),
+                    "duplicate peers for U+{cp:04X}"
+                );
+                assert!(got.contains(&c), "self missing for U+{cp:04X}");
+
+                let mut expected = by_norm[&norm_chars(c)].clone();
+                expected.sort_unstable();
+                assert_eq!(
+                    got, expected,
+                    "peer mismatch for U+{cp:04X} ({c:?}): got={got:?} expected={expected:?}"
+                );
+
+                for &peer in &got {
+                    assert_eq!(
+                        peer.len_utf8(),
+                        2,
+                        "peer U+{:04X} of U+{cp:04X} must be 2-byte UTF-8",
+                        peer as u32
+                    );
+                    let (p_bytes, p_len) =
+                        closed_two_byte_case_variants(peer).expect("closure requires peer");
+                    let mut p_got: Vec<char> = (0..usize::from(p_len))
+                        .map(|i| {
+                            std::str::from_utf8(&p_bytes[i])
+                                .unwrap()
+                                .chars()
+                                .next()
+                                .unwrap()
+                        })
+                        .collect();
+                    p_got.sort_unstable();
+                    assert_eq!(p_got, got, "non-closed equivalence class for U+{cp:04X}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn disjunctive_trigram_probes_prune_cyrillic_greek_latin1_with_zero_false_negatives() {
+        use cetra_column::{
+            Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
+        };
+
+        use crate::codec::WriteProfile;
+        use crate::io::RangeReader;
+        use crate::reader::{ScanRequest, StatamReader, SubstringQuery};
+        use crate::writer::{StatamWriter, WriteOptions};
+
+        let needles = [
+            "при",
+            "привет",
+            "ПРИВЕТ",
+            "programación",
+            "PROGRAMACIÓN",
+            "ΟΔΥΣΣΕΥΣ",
+            "οδυσσεύς",
+            "café",
+            "CAFÉ",
+            "český",
+            "Łódź",
+            "Ёжик",
+        ];
+        for n in needles {
+            let p = extract_ilike_trigram_probes(n.as_bytes());
+            assert!(
+                !p.is_empty(),
+                "expected non-empty disjunctive probes for {n:?}"
+            );
+        }
+        let absent_cyrillic = "яфцщыъэю";
+        let absent_probes = extract_ilike_trigram_probes(absent_cyrillic.as_bytes());
+        assert!(!absent_probes.disjunctive.is_empty());
+
+        // 1. `.stpk` pack with multiple frames + mid-codepoint boundary split + zero frame reads on absent Cyrillic.
+        let mut builder = ChunkPackBuilder::new(
+            [0xC7u8; 16],
+            PackWriteOptions {
+                target_frame_raw_bytes: 8 * 1024,
+                codec: Codec::None,
+                zstd_level: 1,
+                enable_trigram_skip: true,
+                compress_toc_lz4: false,
+                write_threads: 1,
+                ..PackWriteOptions::default()
+            },
+        );
+        builder.enable_boundary_tracking();
+
+        let make_pad = |seed: u64, byte_base: u8| -> Vec<u8> {
+            let mut v = Vec::with_capacity(3072);
+            let mut s = seed;
+            for _ in 0..3072 {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                v.push(byte_base + ((s >> 24) as u8 % 4));
+            }
+            v
+        };
+
+        let mut c0 = make_pad(0x1111_2222_3333_4444, b'q');
+        c0.extend_from_slice(
+            "Привет мир! programación ΟΔΥΣΣΕΥΣ ΟΔΥΣΣΕΎΣ café český Łódź Ёжик".as_bytes(),
+        );
+        let mut c1 = make_pad(0x5555_6666_7777_8888, b'q');
+        c1.extend_from_slice(
+            "ПРИВЕТ ВСЕМ! PROGRAMACIÓN οδυσσευς οδυσσεύς CAFÉ ČESKÝ ŁÓDŹ ЁЖИК".as_bytes(),
+        );
+
+        // Mid-codepoint split inside "привет" and "ΟΔΥΣΣΕΥΣ" across two chunks (>= 256 B each).
+        let split_src = "привет и ΟΔΥΣΣΕΥΣ и café";
+        let split_b = split_src.as_bytes();
+        // Inside 'р' (2nd char of "привет", byte 3 is mid-codepoint).
+        let mut c_split_l = make_pad(0x2222_3333_4444_5555, b'q');
+        c_split_l.extend_from_slice(&split_b[..3]);
+        let mut c_split_r = split_b[3..].to_vec();
+        c_split_r.extend_from_slice(&make_pad(0x3333_4444_5555_6666, b'q'));
+
+        // Unrelated frame 1 filler (no matching scripts).
+        let c_absent = make_pad(0x9999_AAAA_BBBB_CCCC, b'm');
+
+        let cid0 = builder.intern_chunk(&c0).unwrap();
+        let cid1 = builder.intern_chunk(&c1).unwrap();
+        let cid_sl = builder.intern_chunk(&c_split_l).unwrap();
+        let cid_sr = builder.intern_chunk(&c_split_r).unwrap();
+        builder.mark_boundary_chunks(&[cid_sl, cid_sr]);
+        let cid_abs = builder.intern_chunk(&c_absent).unwrap();
+
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+            pack_bytes,
+            SimulatedS3Config::default(),
+        ));
+        let pack = ChunkPackReader::open(s3.clone()).unwrap();
+        assert!(pack.postscript().trigram_len > 0);
+        assert!(pack.postscript().edge_table_len > 0);
+
+        let rows = vec![
+            PayloadRefRow::Chunks(vec![(0, cid0)]),
+            PayloadRefRow::Chunks(vec![(0, cid1)]),
+            PayloadRefRow::Chunks(vec![(0, cid_sl), (0, cid_sr)]),
+            PayloadRefRow::Chunks(vec![(0, cid_abs)]),
+            PayloadRefRow::Inline("В чащах жил бы Ёжик и программист".as_bytes().to_vec()),
+            PayloadRefRow::Null,
+        ];
+        let mut encoded = Vec::new();
+        crate::payload::encode_payload_refs(&rows, &mut encoded).unwrap();
+        let flat =
+            crate::payload::decode_payload_refs_flat(&encoded, rows.len(), 64 * 1024).unwrap();
+        let mask = Bitmap::new_ones(rows.len());
+
+        let row_payloads: Vec<Vec<u8>> = vec![
+            c0.clone(),
+            c1.clone(),
+            [c_split_l, c_split_r].concat(),
+            c_absent,
+            "В чащах жил бы Ёжик и программист".as_bytes().to_vec(),
+            Vec::new(),
+        ];
+
+        for needle in needles {
+            let nb = needle.as_bytes();
+            let mut uni_needle = String::new();
+            unicode_lowercase_context_free_into(needle, &mut uni_needle);
+            let expected: Vec<usize> = row_payloads
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, p)| {
+                    if idx == 5 {
+                        return None;
+                    }
+                    let s = std::str::from_utf8(p).unwrap();
+                    let mut uni_hay = String::new();
+                    unicode_lowercase_context_free_into(s, &mut uni_hay);
+                    uni_hay.contains(&uni_needle).then_some(idx)
+                })
+                .collect();
+            assert!(!expected.is_empty(), "test needle {needle:?} should match");
+            let bm_rows = search_pack_rows(&pack, &rows, 0, nb, true).unwrap();
+            let bm_flat =
+                search_flat_masked_for_test(&pack, &flat, &mask, 0, nb, true, 1, None, None)
+                    .unwrap();
+            assert_eq!(
+                bm_rows.iter_ones().collect::<Vec<_>>(),
+                expected,
+                "pack_rows mismatch for {needle:?}"
+            );
+            assert_eq!(
+                bm_flat.iter_ones().collect::<Vec<_>>(),
+                expected,
+                "pack_flat mismatch for {needle:?}"
+            );
+        }
+
+        // Absent Cyrillic must short-circuit with 0 frame reads on `.stpk`.
+        let before_pack = s3.counters();
+        assert!(pack_short_circuits_all(&pack, absent_cyrillic.as_bytes(), true).unwrap());
+        let bm_absent_pack = search_flat_masked_for_test(
+            &pack,
+            &flat,
+            &mask,
+            0,
+            absent_cyrillic.as_bytes(),
+            true,
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+        let after_pack = s3.counters();
+        assert!(bm_absent_pack.all_zeros());
+        assert_eq!(
+            after_pack.gets - before_pack.gets,
+            0,
+            "absent Cyrillic ILIKE must read 0 frames on .stpk"
+        );
+
+        // 2. `.stbl` narrow_trigrams: 0 block reads on absent Cyrillic + zero false negatives on matches.
+        let schema = Arc::new(
+            Schema::try_new(vec![
+                Field::new("ts", DataType::TimestampNs { utc: true }, false),
+                Field::new("title", DataType::Utf8, false),
+            ])
+            .unwrap(),
+        );
+        let total = 1536usize;
+        let mut ts_vals = Vec::with_capacity(total);
+        let mut titles = Vec::with_capacity(total);
+        for i in 0..total {
+            ts_vals.push(1_700_000_000_000_000_000i64 + i as i64 * 1_000_000);
+            if i == 100 {
+                titles
+                    .push("Привет! programación ΟΔΥΣΣΕΥΣ ΟΔΥΣΣΕΎΣ café český Łódź Ёжик".to_owned());
+            } else if i == 900 {
+                titles
+                    .push("ПРИВЕТ! PROGRAMACIÓN οδυσσευς οδυσσεύς CAFÉ ČESKÝ ŁÓDŹ ЁЖИК".to_owned());
+            } else {
+                titles.push(format!("qqq mmm qqq mmm row {i:04}"));
+            }
+        }
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::TimestampNs {
+                            values: ts_vals,
+                            utc: true,
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(titles.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            total,
+        )
+        .unwrap();
+
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            mini_block_size: 256,
+            row_group_size: total,
+            narrow_trigram_cols: vec!["title".to_owned()],
+            ..WriteOptions::default()
+        };
+        let mut stbl_bytes = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut stbl_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+
+        let stbl_s3 = Arc::new(SimulatedS3Reader::from_bytes(
+            stbl_bytes,
+            SimulatedS3Config::default(),
+        ));
+        let reader = StatamReader::open(stbl_s3.clone() as Arc<dyn RangeReader>, None).unwrap();
+
+        // Warm narrow_trigrams once, then verify absent Cyrillic reads 0 blocks on `.stbl`.
+        let warm_req = ScanRequest {
+            projection: Some(vec![0]),
+            substrings: vec![vec![SubstringQuery::ilike("title", "привет".as_bytes())]],
+            ..ScanRequest::default()
+        };
+        let warm_batches = reader.scan(&warm_req).unwrap();
+        let warm_rows: usize = warm_batches.iter().map(|b| b.num_rows()).sum();
+        assert_eq!(warm_rows, 2);
+
+        let before_stbl = stbl_s3.counters();
+        let absent_req = ScanRequest {
+            projection: Some(vec![0, 1]),
+            substrings: vec![vec![SubstringQuery::ilike(
+                "title",
+                absent_cyrillic.as_bytes(),
+            )]],
+            ..ScanRequest::default()
+        };
+        let absent_batches = reader.scan(&absent_req).unwrap();
+        let after_stbl = stbl_s3.counters();
+        assert_eq!(
+            absent_batches.iter().map(|b| b.num_rows()).sum::<usize>(),
+            0
+        );
+        assert_eq!(
+            after_stbl.gets - before_stbl.gets,
+            0,
+            "absent Cyrillic ILIKE must issue 0 block reads on .stbl with warm narrow_trigrams"
+        );
+
+        for needle in needles {
+            let req = ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![SubstringQuery::ilike("title", needle.as_bytes())]],
+                ..ScanRequest::default()
+            };
+            let scanned = reader.scan(&req).unwrap();
+            let got_rows: usize = scanned.iter().map(|b| b.num_rows()).sum();
+            assert_eq!(
+                got_rows, 2,
+                ".stbl narrow_trigrams false negative for {needle:?}"
+            );
+        }
     }
 }

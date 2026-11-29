@@ -20,10 +20,10 @@ use crate::format::{
 use crate::io::RangeReader;
 use crate::payload::pack::{ChunkPackReader, PackToc};
 use crate::payload::search::{
-    extract_ilike_trigram_hashes, pack_short_circuits_all, pack_toc_short_circuits_all_if_cached,
+    NeedleTrigramProbes, extract_needle_trigram_probes, pack_short_circuits_all,
+    pack_toc_short_circuits_all_if_cached,
 };
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
-use crate::simd::trigram::extract_trigram_hashes;
 
 use super::eval::id_lookup_zone_pred;
 use super::{
@@ -736,6 +736,21 @@ impl StatamReader {
     ) -> Vec<usize> {
         let rg_has_no_l0_payload = self.meta.rg_dir[rg_idx].l0_payload_len == 0;
         let pack_ids = &self.meta.schema_meta.pack_ids;
+        let query_probes: Vec<Vec<NeedleTrigramProbes>> = subs
+            .iter()
+            .map(|clause| {
+                clause
+                    .iter()
+                    .map(|(_, sq)| {
+                        if sq.needle.is_empty() {
+                            NeedleTrigramProbes::default()
+                        } else {
+                            extract_needle_trigram_probes(&sq.needle, sq.case_insensitive)
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
         let mut surviving = Vec::with_capacity(candidates.len());
 
         for &mb_idx in candidates {
@@ -795,14 +810,8 @@ impl StatamReader {
                             if allow_trigram_prune {
                                 let global_mb_idx = self.global_mb_idx(cidx, rg_idx, mb_idx);
                                 if let Some(Some(bloom)) = tri_vec.get(global_mb_idx) {
-                                    let hashes = if sq.case_insensitive {
-                                        extract_ilike_trigram_hashes(&sq.needle)
-                                    } else {
-                                        let mut h = Vec::new();
-                                        extract_trigram_hashes(&sq.needle, false, &mut h);
-                                        h
-                                    };
-                                    if !hashes.is_empty() && !bloom.may_contain_hashes(&hashes) {
+                                    let probes = &query_probes[cl_idx][d_idx];
+                                    if !probes.is_empty() && !probes.may_match(bloom) {
                                         disjunct_ok = false;
                                     }
                                 }
