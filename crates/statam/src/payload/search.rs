@@ -15,7 +15,7 @@ use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSecti
 #[cfg(test)]
 use crate::payload::{FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL};
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
-use crate::simd::find_ascii_icase_pair;
+use crate::simd::find_masked_pair;
 use crate::simd::trigram::{
     TrigramBloom, ascii_lowercase_append, ascii_lowercase_fold_ks_into, ascii_lowercase_into,
     contains_kelvin_or_long_s, extract_trigram_hashes, trigram_hash,
@@ -482,42 +482,235 @@ fn build_safe_ilike_byte_mask(full: &[u8], allow_s: bool) -> Vec<bool> {
     mask
 }
 
-/// Extracts an exact SIMD pre-filter anchor (ASCII + caseless Unicode byte runs) from a
-/// context-free Unicode-lowercased `ILIKE` needle.
-///
-/// Under Rust's `char::to_lowercase()`, the only non-ASCII scalar values (`c >= '\u{0080}'`) whose
-/// lowercase expansion emits any ASCII byte (`0x00..=0x7F`) are:
-/// - `U+0130` (`'İ' -> "i\u{0307}"`), where `'i'` is always immediately followed by `0xCC 0x87`,
-/// - `U+212A` (`'K' -> "k"`).
-///
-/// Any contiguous run accepted by [`build_safe_ilike_byte_mask`] with `allow_s = true` (containing
-/// only safe ASCII bytes and caseless Unicode scalar UTF-8 bytes) can only arise from matching
-/// raw haystack bytes (up to ASCII case). Requiring `memmem::find(needle_raw_lower, cand)`
-/// additionally guarantees zero false negatives on the invalid-UTF-8 raw-ASCII fallback path.
-fn extract_unicode_ilike_ascii_anchor(
-    uni_lower: &[u8],
-    needle_raw_lower: &[u8],
-) -> Option<Vec<u8>> {
-    let safe = build_safe_ilike_byte_mask(uni_lower, true);
-    let mut best: Option<&[u8]> = None;
-    let mut i = 0usize;
-    while i < uni_lower.len() {
-        while i < uni_lower.len() && !safe[i] {
-            i += 1;
-        }
-        let run_start = i;
-        while i < uni_lower.len() && safe[i] {
-            i += 1;
-        }
-        let cand = &uni_lower[run_start..i];
-        if cand.len() >= 2
-            && best.is_none_or(|b| cand.len() > b.len())
-            && memmem::find(needle_raw_lower, cand).is_some()
-        {
-            best = Some(cand);
+/// Returns `(targets, masks)` for 2-byte UTF-8 case variants where a single `(b | mask) == target`
+/// SIMD check covers all case peers with high selectivity (`mask0` <= 1 bit, `mask1` <= 2 bits).
+fn two_byte_case_simd_mask(c: char) -> Option<([u8; 2], [u8; 2])> {
+    let (variants, len) = closed_two_byte_case_variants(c)?;
+    let mut or0 = 0u8;
+    let mut and0 = 0xFFu8;
+    let mut or1 = 0u8;
+    let mut and1 = 0xFFu8;
+    for v in &variants[..usize::from(len)] {
+        or0 |= v[0];
+        and0 &= v[0];
+        or1 |= v[1];
+        and1 &= v[1];
+    }
+    let mask0 = or0 ^ and0;
+    let mask1 = or1 ^ and1;
+    if mask0.count_ones() <= 1 && mask1.count_ones() <= 2 {
+        Some(([or0, or1], [mask0, mask1]))
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn masked_byte_freq_rank(target: u8, mask: u8) -> u8 {
+    if target < 0x80 {
+        ASCII_BYTE_FREQ_RANK[target.to_ascii_lowercase() as usize].saturating_add(if mask != 0 {
+            5
+        } else {
+            0
+        })
+    } else if mask == 0x00 && matches!(target, 0xC3 | 0xC4 | 0xC5 | 0xCE | 0xCF | 0xD0 | 0xD1) {
+        50
+    } else if mask != 0x00 && matches!(target, 0xC3 | 0xC5 | 0xCF | 0xD1) {
+        55
+    } else {
+        10 + (mask.count_ones() as u8) * 3
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MaskedPair {
+    idx0: usize,
+    dist: usize,
+    b0: u8,
+    mask0: u8,
+    b1: u8,
+    mask1: u8,
+}
+
+pub(crate) struct UnicodeMaskedAnchor {
+    targets: Vec<u8>,
+    masks: Vec<u8>,
+    pair: MaskedPair,
+    max_prefix_bytes: usize,
+    max_suffix_bytes: usize,
+}
+
+fn select_masked_pair(targets: &[u8], masks: &[u8]) -> MaskedPair {
+    debug_assert!(targets.len() >= 2 && targets.len() == masks.len());
+    let mut p0 = 0usize;
+    let mut best_r0 = masked_byte_freq_rank(targets[0], masks[0]);
+    for i in 1..targets.len() {
+        let r = masked_byte_freq_rank(targets[i], masks[i]);
+        if r < best_r0 {
+            best_r0 = r;
+            p0 = i;
         }
     }
-    best.map(<[u8]>::to_vec)
+
+    let mut p1 = if p0 == 0 { 1 } else { 0 };
+    let mut best_key = (
+        masked_byte_freq_rank(targets[p1], masks[p1]),
+        p1.abs_diff(p0) < 2,
+    );
+    for i in 0..targets.len() {
+        if i == p0 {
+            continue;
+        }
+        let key = (
+            masked_byte_freq_rank(targets[i], masks[i]),
+            i.abs_diff(p0) < 2,
+        );
+        if key < best_key {
+            best_key = key;
+            p1 = i;
+        }
+    }
+
+    let idx0 = p0.min(p1);
+    let idx1 = p0.max(p1);
+    MaskedPair {
+        idx0,
+        dist: idx1 - idx0,
+        b0: targets[idx0],
+        mask0: masks[idx0],
+        b1: targets[idx1],
+        mask1: masks[idx1],
+    }
+}
+
+#[inline]
+fn raw_matches_masked_anchor(hay: &[u8], targets: &[u8], masks: &[u8]) -> bool {
+    let n = targets.len();
+    if n == 0 || hay.len() < n {
+        return false;
+    }
+    hay.windows(n).any(|w| {
+        w.iter()
+            .zip(targets.iter().zip(masks.iter()))
+            .all(|(&h, (&t, &m))| (h | m) == t)
+    })
+}
+
+/// Extracts the longest masked SIMD anchor run (safe ASCII, caseless Unicode, and masked 2-byte
+/// cased UTF-8 letters) from a context-free Unicode-lowercased `ILIKE` needle.
+fn extract_unicode_ilike_masked_anchor(
+    uni_lower: &[u8],
+    needle_raw_lower: &[u8],
+) -> Option<UnicodeMaskedAnchor> {
+    let s = std::str::from_utf8(uni_lower).ok()?;
+    let mut best: Option<(usize, usize, Vec<u8>, Vec<u8>)> = None;
+
+    let mut run_start = 0usize;
+    let mut targets = Vec::new();
+    let mut masks = Vec::new();
+
+    let flush_run = |run_start: usize,
+                     run_end: usize,
+                     targets: &mut Vec<u8>,
+                     masks: &mut Vec<u8>,
+                     best: &mut Option<(usize, usize, Vec<u8>, Vec<u8>)>| {
+        if targets.len() >= 2
+            && best
+                .as_ref()
+                .is_none_or(|(_, _, bt, _)| targets.len() > bt.len())
+            && raw_matches_masked_anchor(needle_raw_lower, targets, masks)
+        {
+            *best = Some((
+                run_start,
+                run_end,
+                std::mem::take(targets),
+                std::mem::take(masks),
+            ));
+        } else {
+            targets.clear();
+            masks.clear();
+        }
+    };
+
+    for (byte_idx, c) in s.char_indices() {
+        let char_end = byte_idx + c.len_utf8();
+        if c.is_ascii() {
+            let b = uni_lower[byte_idx];
+            let trailing_i = matches!(b, b'i' | b'I')
+                && (byte_idx + 1 == uni_lower.len()
+                    || uni_lower[byte_idx + 1..].starts_with(&[0xCC, 0x87]));
+            if !matches!(b, b'k' | b'K') && !trailing_i {
+                if targets.is_empty() {
+                    run_start = byte_idx;
+                }
+                targets.push(b.to_ascii_lowercase());
+                masks.push(if b.is_ascii_alphabetic() { 0x20 } else { 0x00 });
+                continue;
+            }
+        } else if is_caseless_unicode_scalar(c) {
+            if targets.is_empty() {
+                run_start = byte_idx;
+            }
+            targets.extend_from_slice(&uni_lower[byte_idx..char_end]);
+            masks.extend(std::iter::repeat_n(0x00, c.len_utf8()));
+            continue;
+        } else if let Some((t, m)) = two_byte_case_simd_mask(c) {
+            if targets.is_empty() {
+                run_start = byte_idx;
+            }
+            targets.extend_from_slice(&t);
+            masks.extend_from_slice(&m);
+            continue;
+        }
+        flush_run(run_start, byte_idx, &mut targets, &mut masks, &mut best);
+    }
+    flush_run(
+        run_start,
+        uni_lower.len(),
+        &mut targets,
+        &mut masks,
+        &mut best,
+    );
+
+    let (uni_start, uni_end, targets, masks) = best?;
+    let pair = select_masked_pair(&targets, &masks);
+    let max_prefix_bytes = max_unicode_haystack_match_bytes(&uni_lower[..uni_start]).max(uni_start);
+    let max_suffix_bytes =
+        max_unicode_haystack_match_bytes(&uni_lower[uni_end..]).max(uni_lower.len() - uni_end);
+    Some(UnicodeMaskedAnchor {
+        targets,
+        masks,
+        pair,
+        max_prefix_bytes,
+        max_suffix_bytes,
+    })
+}
+
+/// Expands `[raw_start..raw_end]` inside `buf[c_start..c_end]` by at most 3 bytes on each side
+/// across UTF-8 continuation bytes (`0x80..=0xBF`) so valid multi-byte codepoints are never sliced.
+#[inline]
+fn align_utf8_window(
+    buf: &[u8],
+    c_start: usize,
+    c_end: usize,
+    raw_start: usize,
+    raw_end: usize,
+) -> (usize, usize) {
+    let mut w_start = raw_start.clamp(c_start, c_end);
+    if w_start < c_end {
+        let mut back = 0usize;
+        while w_start > c_start && back < 3 && (buf[w_start] & 0xC0) == 0x80 {
+            w_start -= 1;
+            back += 1;
+        }
+    }
+    let mut w_end = raw_end.clamp(w_start, c_end);
+    let mut fwd = 0usize;
+    while w_end < c_end && fwd < 3 && (buf[w_end] & 0xC0) == 0x80 {
+        w_end += 1;
+        fwd += 1;
+    }
+    (w_start, w_end)
 }
 
 /// Fast SIMD-accelerated context-free Unicode lowercasing into a UTF-8 byte buffer.
@@ -655,9 +848,9 @@ struct PackedPairSpec {
     idx0: usize,
     dist: usize,
     b0: u8,
-    b0_alpha: bool,
+    mask0: u8,
     b1: u8,
-    b1_alpha: bool,
+    mask1: u8,
     /// Upper bound on raw haystack bytes before `idx0` (including `K` +2 / `ſ` +1 expansion
     /// when `has_ks` is true; `0` otherwise). Because `lowered[idx0..=idx0 + dist]` contains
     /// no `'k'` or `'s'` under `has_ks`, the byte distance `dist` is strictly invariant.
@@ -763,9 +956,9 @@ fn select_packed_pair(lowered: &[u8], has_ks: bool) -> Option<PackedPairSpec> {
         idx0,
         dist,
         b0,
-        b0_alpha: b0.is_ascii_lowercase(),
+        mask0: if b0.is_ascii_lowercase() { 0x20 } else { 0x00 },
         b1,
-        b1_alpha: b1.is_ascii_lowercase(),
+        mask1: if b1.is_ascii_lowercase() { 0x20 } else { 0x00 },
         max_prefix_bytes,
         max_suffix_bytes,
     })
@@ -902,7 +1095,7 @@ impl AsciiIlikeFinder {
     }
 
     /// Finds the next candidate `(p0, p1, idx0)` in `frame[pos..frame_end]`.
-    /// - When `self.pair` is `Some(p)`: searches `frame[pos..frame_end]` with `find_ascii_icase_pair`,
+    /// - When `self.pair` is `Some(p)`: searches `frame[pos..frame_end]` with `find_masked_pair`,
     ///   returning `(p0, p0 + p.dist, p.idx0)`.
     /// - When `self.pair` is `None`: searches `frame[pos..frame_end]` with `self.find_anchor`,
     ///   returning `(anchor_pos, anchor_pos, self.anchor_idx)`.
@@ -917,14 +1110,8 @@ impl AsciiIlikeFinder {
             return None;
         }
         if let Some(p) = self.pair {
-            let rel = find_ascii_icase_pair(
-                &frame[pos..frame_end],
-                p.b0,
-                p.b0_alpha,
-                p.dist,
-                p.b1,
-                p.b1_alpha,
-            )?;
+            let rel =
+                find_masked_pair(&frame[pos..frame_end], p.b0, p.mask0, p.dist, p.b1, p.mask1)?;
             let p0 = pos + rel;
             Some((p0, p0 + p.dist, p.idx0))
         } else {
@@ -975,13 +1162,13 @@ impl AsciiIlikeFinder {
             let slice_end = haystack.len() - suffix_len;
             let mut pos = p.idx0;
             while pos + p.dist < slice_end {
-                let Some(rel) = find_ascii_icase_pair(
+                let Some(rel) = find_masked_pair(
                     &haystack[pos..slice_end],
                     p.b0,
-                    p.b0_alpha,
+                    p.mask0,
                     p.dist,
                     p.b1,
-                    p.b1_alpha,
+                    p.mask1,
                 ) else {
                     break;
                 };
@@ -1038,13 +1225,13 @@ impl AsciiIlikeFinder {
             let slice_end = haystack.len() - suffix_len;
             let mut pos = p.idx0;
             while pos + p.dist < slice_end {
-                let Some(rel) = find_ascii_icase_pair(
+                let Some(rel) = find_masked_pair(
                     &haystack[pos..slice_end],
                     p.b0,
-                    p.b0_alpha,
+                    p.mask0,
                     p.dist,
                     p.b1,
-                    p.b1_alpha,
+                    p.mask1,
                 ) else {
                     break;
                 };
@@ -1160,7 +1347,7 @@ pub(crate) enum NeedleMatcher {
     },
     UnicodeIlike {
         finder: memmem::Finder<'static>,
-        ascii_anchor: Option<Box<AsciiIlikeFinder>>,
+        anchor: Option<Box<UnicodeMaskedAnchor>>,
         needle_has_non_ascii: bool,
         needle_raw_lower: Vec<u8>,
         scratch: Vec<u8>,
@@ -1194,11 +1381,11 @@ impl NeedleMatcher {
             let mut uni_lower = Vec::new();
             unicode_lowercase_context_free_into_bytes(s, &mut uni_lower);
             let needle_has_non_ascii = !uni_lower.is_ascii();
-            let ascii_anchor = extract_unicode_ilike_ascii_anchor(&uni_lower, &ascii_lowered)
-                .map(|anchor| Box::new(AsciiIlikeFinder::new(anchor, false)));
+            let anchor =
+                extract_unicode_ilike_masked_anchor(&uni_lower, &ascii_lowered).map(Box::new);
             Self::UnicodeIlike {
                 finder: memmem::Finder::new(&uni_lower).into_owned(),
-                ascii_anchor,
+                anchor,
                 needle_has_non_ascii,
                 needle_raw_lower: ascii_lowered,
                 scratch: Vec::new(),
@@ -1220,7 +1407,7 @@ impl NeedleMatcher {
             Self::AsciiIlike { finder, scratch } => finder.matches(haystack, scratch),
             Self::UnicodeIlike {
                 finder,
-                ascii_anchor,
+                anchor,
                 needle_has_non_ascii,
                 needle_raw_lower,
                 scratch,
@@ -1229,19 +1416,76 @@ impl NeedleMatcher {
                 if *needle_has_non_ascii && haystack.is_ascii() {
                     return false;
                 }
-                if let Some(anchor) = ascii_anchor
-                    && !anchor.matches_ascii_only(haystack)
-                {
+                let Some(anchor) = anchor.as_deref() else {
+                    return matches_unicode_ilike_after_anchor(
+                        finder,
+                        *needle_has_non_ascii,
+                        needle_raw_lower,
+                        scratch,
+                        uni_scratch,
+                        haystack,
+                    );
+                };
+                let an = anchor.targets.len();
+                if haystack.len() < an {
                     return false;
                 }
-                matches_unicode_ilike_after_anchor(
-                    finder,
-                    *needle_has_non_ascii,
-                    needle_raw_lower,
-                    scratch,
-                    uni_scratch,
-                    haystack,
-                )
+                let pair = anchor.pair;
+                let slice_end = haystack.len() - (an - 1 - (pair.idx0 + pair.dist));
+                let mut pos = pair.idx0;
+                let mut false_hits: u8 = 0;
+                while pos + pair.dist < slice_end {
+                    let Some(rel) = find_masked_pair(
+                        &haystack[pos..slice_end],
+                        pair.b0,
+                        pair.mask0,
+                        pair.dist,
+                        pair.b1,
+                        pair.mask1,
+                    ) else {
+                        break;
+                    };
+                    let p0 = pos + rel;
+                    let start = p0 - pair.idx0;
+                    let full_anchor_ok = haystack[start..start + an]
+                        .iter()
+                        .zip(anchor.targets.iter().zip(anchor.masks.iter()))
+                        .all(|(&h, (&t, &m))| (h | m) == t);
+                    if !full_anchor_ok {
+                        pos = p0 + 1;
+                        continue;
+                    }
+                    let raw_start = start.saturating_sub(anchor.max_prefix_bytes);
+                    let raw_end = start
+                        .saturating_add(an)
+                        .saturating_add(anchor.max_suffix_bytes)
+                        .min(haystack.len());
+                    let (w_start, w_end) =
+                        align_utf8_window(haystack, 0, haystack.len(), raw_start, raw_end);
+                    if false_hits >= 4 || (w_end - w_start).saturating_mul(2) >= haystack.len() {
+                        return matches_unicode_ilike_after_anchor(
+                            finder,
+                            *needle_has_non_ascii,
+                            needle_raw_lower,
+                            scratch,
+                            uni_scratch,
+                            &haystack[w_start..],
+                        );
+                    }
+                    if matches_unicode_ilike_after_anchor(
+                        finder,
+                        *needle_has_non_ascii,
+                        needle_raw_lower,
+                        scratch,
+                        uni_scratch,
+                        &haystack[w_start..w_end],
+                    ) {
+                        return true;
+                    }
+                    false_hits += 1;
+                    pos = p0 + 1;
+                }
+                false
             }
         }
     }
@@ -1391,26 +1635,33 @@ impl NeedleMatcher {
             }
             Self::UnicodeIlike {
                 finder,
-                ascii_anchor,
+                anchor,
                 needle_has_non_ascii,
                 needle_raw_lower,
                 scratch,
                 uni_scratch,
             } => {
-                if let Some(anchor) = ascii_anchor.as_deref()
-                    && !anchor.lowered.is_empty()
-                {
-                    let an = anchor.lowered.len();
+                if let Some(anchor) = anchor.as_deref() {
+                    let an = anchor.targets.len();
+                    let pair = anchor.pair;
                     let mut ci = 0usize;
                     let mut pos = frame_start;
+                    let mut false_hits_in_chunk: u8 = 0;
                     while ci < chunks.len() && pos < frame_end {
-                        let Some((p0, _p1, idx0)) =
-                            anchor.find_next_candidate(frame, pos, frame_end)
-                        else {
+                        let Some(rel) = find_masked_pair(
+                            &frame[pos..frame_end],
+                            pair.b0,
+                            pair.mask0,
+                            pair.dist,
+                            pair.b1,
+                            pair.mask1,
+                        ) else {
                             break;
                         };
+                        let p0 = pos + rel;
                         while ci < chunks.len() && chunks[ci].2 <= p0 {
                             ci += 1;
+                            false_hits_in_chunk = 0;
                         }
                         if ci >= chunks.len() {
                             break;
@@ -1420,34 +1671,66 @@ impl NeedleMatcher {
                             pos = c_start;
                             continue;
                         }
-                        let anchor_matched = p0 - c_start >= idx0 && {
-                            let start = p0 - idx0;
-                            c_end - start >= an
-                                && anchor.check_secondary_at(frame, start)
-                                && frame[start..start + an].eq_ignore_ascii_case(&anchor.lowered)
-                        };
-                        if anchor_matched {
-                            if matches_unicode_ilike_after_anchor(
-                                finder,
-                                *needle_has_non_ascii,
-                                needle_raw_lower,
-                                scratch,
-                                uni_scratch,
-                                &frame[c_start..c_end],
-                            ) {
-                                out_matched_cids.push(cid);
+                        if p0 - c_start >= pair.idx0 {
+                            let start = p0 - pair.idx0;
+                            if c_end - start >= an {
+                                let full_anchor_ok = frame[start..start + an]
+                                    .iter()
+                                    .zip(anchor.targets.iter().zip(anchor.masks.iter()))
+                                    .all(|(&h, (&t, &m))| (h | m) == t);
+                                if full_anchor_ok {
+                                    let raw_start =
+                                        start.saturating_sub(anchor.max_prefix_bytes).max(c_start);
+                                    let raw_end = start
+                                        .saturating_add(an)
+                                        .saturating_add(anchor.max_suffix_bytes)
+                                        .min(c_end);
+                                    let (w_start, w_end) = align_utf8_window(
+                                        frame, c_start, c_end, raw_start, raw_end,
+                                    );
+                                    if false_hits_in_chunk >= 4
+                                        || (w_end - w_start).saturating_mul(2) >= (c_end - c_start)
+                                    {
+                                        if matches_unicode_ilike_after_anchor(
+                                            finder,
+                                            *needle_has_non_ascii,
+                                            needle_raw_lower,
+                                            scratch,
+                                            uni_scratch,
+                                            &frame[w_start..c_end],
+                                        ) {
+                                            out_matched_cids.push(cid);
+                                        }
+                                        ci += 1;
+                                        false_hits_in_chunk = 0;
+                                        if ci >= chunks.len() {
+                                            break;
+                                        }
+                                        pos = chunks[ci].1;
+                                        continue;
+                                    }
+                                    if matches_unicode_ilike_after_anchor(
+                                        finder,
+                                        *needle_has_non_ascii,
+                                        needle_raw_lower,
+                                        scratch,
+                                        uni_scratch,
+                                        &frame[w_start..w_end],
+                                    ) {
+                                        out_matched_cids.push(cid);
+                                        ci += 1;
+                                        false_hits_in_chunk = 0;
+                                        if ci >= chunks.len() {
+                                            break;
+                                        }
+                                        pos = chunks[ci].1;
+                                        continue;
+                                    }
+                                    false_hits_in_chunk += 1;
+                                }
                             }
-                            // Whole chunk `chunks[ci]` was just verified — advance to next chunk.
-                            ci += 1;
-                            if ci >= chunks.len() {
-                                break;
-                            }
-                            pos = chunks[ci].1;
-                        } else {
-                            // Pair/anchor false positive inside `chunks[ci]`: advance past `p0` ONLY
-                            // (do NOT skip `chunks[ci]`, since a real anchor match may follow later in it).
-                            pos = p0 + 1;
                         }
+                        pos = p0 + 1;
                     }
                 } else {
                     for &(cid, start, end) in chunks {
@@ -5493,23 +5776,55 @@ mod tests {
         assert_eq!(fast.as_slice(), scalar.as_bytes());
 
         // Verify anchor extraction directly on representative needles.
-        let anchor_for = |needle: &str| {
+        let anchor_for = |needle: &str| -> Option<UnicodeMaskedAnchor> {
             let mut raw_lower = Vec::new();
             ascii_lowercase_into(needle.as_bytes(), &mut raw_lower);
             let mut uni_lower = Vec::new();
             unicode_lowercase_context_free_into_bytes(needle, &mut uni_lower);
-            extract_unicode_ilike_ascii_anchor(&uni_lower, &raw_lower)
+            extract_unicode_ilike_masked_anchor(&uni_lower, &raw_lower)
         };
-        assert_eq!(anchor_for("Alienación").as_deref(), Some(&b"alienaci"[..]));
-        assert_eq!(anchor_for("abci\u{0307}ef").as_deref(), Some(&b"abc"[..]));
-        assert_eq!(anchor_for("éabci").as_deref(), Some(&b"abc"[..]));
-        assert_eq!(anchor_for("café").as_deref(), Some(&b"caf"[..]));
-        assert_eq!(anchor_for("İSTANBUL").as_deref(), Some(&b"stanbul"[..]));
-        assert_eq!(anchor_for("Kelvin").as_deref(), Some(&b"elvin"[..]));
-        assert_eq!(anchor_for("ΟΔΥΣΣΕΥΣ"), None);
-        assert_eq!(anchor_for("ς"), None);
-        assert_eq!(anchor_for("i\u{0307}"), None);
-        assert_eq!(anchor_for("aKb"), None);
+        let matches_anchor = |a: &UnicodeMaskedAnchor, hay: &[u8]| {
+            a.targets.len() == hay.len()
+                && hay
+                    .iter()
+                    .zip(a.targets.iter().zip(a.masks.iter()))
+                    .all(|(&h, (&t, &m))| (h | m) == t)
+        };
+        let a_alien = anchor_for("Alienación").expect("Alienación anchor");
+        assert_eq!(a_alien.targets.len(), "alienación".len());
+        assert!(matches_anchor(&a_alien, "alienación".as_bytes()));
+        assert!(matches_anchor(&a_alien, "ALIENACIÓN".as_bytes()));
+
+        let a_abci = anchor_for("abci\u{0307}ef").expect("abci\\u{0307}ef anchor");
+        assert_eq!(a_abci.targets, b"abc");
+
+        let a_eabci = anchor_for("éabci").expect("éabci anchor");
+        assert_eq!(a_eabci.targets.len(), "éabc".len());
+        assert!(matches_anchor(&a_eabci, "éabc".as_bytes()));
+        assert!(matches_anchor(&a_eabci, "ÉABC".as_bytes()));
+
+        let a_cafe = anchor_for("café").expect("café anchor");
+        assert_eq!(a_cafe.targets.len(), "café".len());
+        assert!(matches_anchor(&a_cafe, "café".as_bytes()));
+        assert!(matches_anchor(&a_cafe, "CAFÉ".as_bytes()));
+
+        let a_istanbul = anchor_for("İSTANBUL").expect("İSTANBUL anchor");
+        assert_eq!(a_istanbul.targets, b"stanbul");
+
+        let a_kelvin = anchor_for("Kelvin").expect("Kelvin anchor");
+        assert_eq!(a_kelvin.targets, b"elvin");
+
+        let a_odysseus = anchor_for("ΟΔΥΣΣΕΥΣ").expect("ΟΔΥΣΣΕΥΣ anchor");
+        assert_eq!(a_odysseus.targets.len(), "ΟΔΥΣΣΕΥΣ".len());
+        assert!(matches_anchor(&a_odysseus, "ΟΔΥΣΣΕΥΣ".as_bytes()));
+        assert!(matches_anchor(&a_odysseus, "οδυσσευς".as_bytes()));
+
+        let a_sigma = anchor_for("ς").expect("ς anchor");
+        assert_eq!(a_sigma.targets, vec![0xCF, 0xA3]);
+        assert_eq!(a_sigma.masks, vec![0x01, 0x21]);
+
+        assert!(anchor_for("i\u{0307}").is_none());
+        assert!(anchor_for("aKb").is_none());
 
         // 3. Zero false negatives on NeedleMatcher across special foldings, CJK, and invalid UTF-8.
         let mut alien = NeedleMatcher::new("Alienación".as_bytes(), true);
@@ -6680,23 +6995,31 @@ mod tests {
         assert!(matches!(
             NeedleMatcher::new(mixed.as_bytes(), true),
             NeedleMatcher::UnicodeIlike {
-                ascii_anchor: Some(_),
+                anchor: Some(_),
                 ..
             }
         ));
 
-        let anchor_for = |needle: &str| {
+        let anchor_for = |needle: &str| -> Option<UnicodeMaskedAnchor> {
             let mut raw_lower = Vec::new();
             ascii_lowercase_into(needle.as_bytes(), &mut raw_lower);
             let mut uni_lower = Vec::new();
             unicode_lowercase_context_free_into_bytes(needle, &mut uni_lower);
-            extract_unicode_ilike_ascii_anchor(&uni_lower, &raw_lower)
+            extract_unicode_ilike_masked_anchor(&uni_lower, &raw_lower)
         };
         assert_eq!(
-            anchor_for(mixed).as_deref(),
+            anchor_for(mixed).as_ref().map(|a| a.targets.as_slice()),
             Some("gpt 人工智能".as_bytes())
         );
-        assert_eq!(anchor_for("spanish_é").as_deref(), Some(&b"spanish_"[..]));
+        let a_spanish = anchor_for("spanish_é").expect("spanish_é anchor");
+        assert_eq!(a_spanish.targets.len(), "spanish_é".len());
+        assert!(
+            "SPANISH_É"
+                .as_bytes()
+                .iter()
+                .zip(a_spanish.targets.iter().zip(a_spanish.masks.iter()))
+                .all(|(&h, (&t, &m))| (h | m) == t)
+        );
 
         // 2. Pack trigram bloom pruning + 0-frame-read short-circuit + exact parity across
         //    single-chunk, multi-chunk boundary seam (including mid-codepoint split), and invalid UTF-8.
@@ -7924,6 +8247,232 @@ mod tests {
             assert_eq!(
                 got_rows, 2,
                 ".stbl narrow_trigrams false negative for {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_byte_case_simd_mask_exhaustive_soundness() {
+        let mut accepted = 0usize;
+        for cp in 0u32..=0x10_FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            let variants = closed_two_byte_case_variants(c);
+            let simd = two_byte_case_simd_mask(c);
+            if let Some((target, mask)) = simd {
+                let (vars, len) = variants.expect("simd mask requires closed variants");
+                assert_eq!(target[0] & mask[0], mask[0]);
+                assert_eq!(target[1] & mask[1], mask[1]);
+                assert!(mask[0].count_ones() <= 1, "U+{cp:04X} mask0={:#x}", mask[0]);
+                assert!(mask[1].count_ones() <= 2, "U+{cp:04X} mask1={:#x}", mask[1]);
+                for v in &vars[..usize::from(len)] {
+                    assert_eq!(v[0] | mask[0], target[0], "U+{cp:04X} byte0 failed mask");
+                    assert_eq!(v[1] | mask[1], target[1], "U+{cp:04X} byte1 failed mask");
+                }
+                accepted += 1;
+            }
+        }
+        assert!(accepted > 100);
+        // ÿ / Ÿ differ in 2 bits of byte 0 (0xC3 vs 0xC5), so mask0.count_ones() == 2 -> None.
+        assert!(two_byte_case_simd_mask('ÿ').is_none());
+        assert!(two_byte_case_simd_mask('Ÿ').is_none());
+    }
+
+    #[test]
+    fn unicode_ilike_masked_anchor_and_local_window_parity_and_utf8_alignment() {
+        let ref_matches = |needle: &[u8], hay: &[u8]| -> bool {
+            let needle_s = std::str::from_utf8(needle).unwrap();
+            let mut uni_needle = String::new();
+            unicode_lowercase_context_free_into(needle_s, &mut uni_needle);
+            if let Ok(hs) = std::str::from_utf8(hay) {
+                let mut uni_hay = String::new();
+                unicode_lowercase_context_free_into(hs, &mut uni_hay);
+                uni_hay.contains(&uni_needle)
+            } else {
+                let lossy = String::from_utf8_lossy(hay);
+                let mut uni_hay = String::new();
+                unicode_lowercase_context_free_into(&lossy, &mut uni_hay);
+                if uni_hay.contains(&uni_needle) {
+                    return true;
+                }
+                let mut raw_n = Vec::new();
+                let mut raw_h = Vec::new();
+                ascii_lowercase_into(needle, &mut raw_n);
+                ascii_lowercase_into(hay, &mut raw_h);
+                memmem::find(&raw_h, &raw_n).is_some()
+            }
+        };
+
+        // 1. Cyrillic, Greek, Spanish anchors must be populated on NeedleMatcher::UnicodeIlike.
+        for needle in [
+            "Привет",
+            "ПРИВЕТ",
+            "программист",
+            "ΟΔΥΣΣΕΥΣ",
+            "οδυσσεύς",
+            "ς",
+            "Alienación",
+            "programación",
+            "café",
+            "español",
+        ] {
+            assert!(
+                matches!(
+                    NeedleMatcher::new(needle.as_bytes(), true),
+                    NeedleMatcher::UnicodeIlike {
+                        anchor: Some(_),
+                        ..
+                    }
+                ),
+                "expected masked anchor for {needle:?}"
+            );
+        }
+
+        // 2. Multi-hit chunk where 1st anchor hit is false and later hit is true, plus >4 false hits
+        //    triggering the O(N) fallback, tested on both `matches` and `scan_frame_chunks`.
+        let needles_and_cases: &[(&str, Vec<Vec<u8>>)] = &[
+            (
+                "привет-мир",
+                vec![
+                    format!(
+                        "{}ПРИВЕТ-нет {} привет-МИР{}",
+                        "x".repeat(64),
+                        "y".repeat(64),
+                        "z".repeat(64)
+                    )
+                    .into_bytes(),
+                    format!("{}{}", "ПРИВЕТ-нет ".repeat(6), "z".repeat(256)).into_bytes(),
+                    format!(
+                        "{}{}{}",
+                        "ПРИВЕТ-нет ".repeat(6),
+                        "Привет-Мир ",
+                        "z".repeat(256)
+                    )
+                    .into_bytes(),
+                    format!("{}🚀ПРИВЕТ-МИР🚀{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                ],
+            ),
+            (
+                "KcaféK",
+                vec![
+                    // `max_prefix_bytes = 3`, `max_suffix_bytes = 3`: multi-byte UTF-8 right on raw window boundaries.
+                    format!("{}🚀CAFÉ🚀{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    format!("{}🚀KCAFÉK🚀{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    format!(
+                        "{}中CAFÉ中{}kCAFÉk{}",
+                        "a".repeat(128),
+                        "b".repeat(128),
+                        "c".repeat(128)
+                    )
+                    .into_bytes(),
+                    format!("{}éCAFÉé{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    format!(
+                        "{}{}KcaféK{}",
+                        "kCAFÉx ".repeat(6),
+                        "p".repeat(128),
+                        "q".repeat(128)
+                    )
+                    .into_bytes(),
+                ],
+            ),
+            (
+                "café\u{FFFD}",
+                vec![
+                    // Valid UTF-8 with 4-byte 🚀 right at raw_end: align_utf8_window must NOT slice 🚀 into fake \u{FFFD}!
+                    format!("{}CAFÉ🚀{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    format!("{}CAFÉ中{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    // Real literal U+FFFD and invalid UTF-8 byte at boundary MUST still match.
+                    format!("{}CAFÉ\u{FFFD}{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    [
+                        &b"a".repeat(128)[..],
+                        "CAFÉ".as_bytes(),
+                        &[0xFF],
+                        &b"b".repeat(128)[..],
+                    ]
+                    .concat(),
+                ],
+            ),
+            (
+                "\u{FFFD}café",
+                vec![
+                    format!("{}🚀CAFÉ{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    format!("{}\u{FFFD}CAFÉ{}", "a".repeat(128), "b".repeat(128)).into_bytes(),
+                    [
+                        &b"a".repeat(128)[..],
+                        &[0x80],
+                        "CAFÉ".as_bytes(),
+                        &b"b".repeat(128)[..],
+                    ]
+                    .concat(),
+                ],
+            ),
+            (
+                "ΟΔΥΣΣΕΥΣ-τέλος",
+                vec![
+                    format!(
+                        "{}οδυσσευσ-αρχή {} ΟΔΥΣΣΕΥΣ-ΤΈΛΟΣ{}",
+                        "p".repeat(100),
+                        "q".repeat(100),
+                        "r".repeat(100)
+                    )
+                    .into_bytes(),
+                    format!("{}{}", "οδυσσεύς-nope ".repeat(6), "r".repeat(128)).into_bytes(),
+                ],
+            ),
+        ];
+
+        for &(needle, ref cases) in needles_and_cases {
+            let nb = needle.as_bytes();
+            let mut matcher = NeedleMatcher::new(nb, true);
+            assert!(
+                matches!(
+                    matcher,
+                    NeedleMatcher::UnicodeIlike {
+                        anchor: Some(_),
+                        ..
+                    }
+                ),
+                "expected anchor for {needle:?}"
+            );
+
+            // Check `matches` directly.
+            for (idx, hay) in cases.iter().enumerate() {
+                let expected = ref_matches(nb, hay);
+                assert_eq!(
+                    matcher.matches(hay),
+                    expected,
+                    "matches() parity failed for needle={needle:?} case={idx}"
+                );
+            }
+
+            // Check `scan_frame_chunks` across >= 4 chunks in one contiguous frame.
+            let mut frame = Vec::new();
+            let mut spans = Vec::new();
+            let mut expected_cids = Vec::new();
+            for (cid, hay) in cases.iter().enumerate() {
+                let start = frame.len();
+                frame.extend_from_slice(hay);
+                let end = frame.len();
+                frame.extend_from_slice(b"||gap||");
+                spans.push((cid as u32, start, end));
+                if ref_matches(nb, hay) {
+                    expected_cids.push(cid as u32);
+                }
+            }
+            // Pad to at least 4 chunks if fewer.
+            while spans.len() < 4 {
+                let cid = spans.len() as u32;
+                let start = frame.len();
+                frame.extend_from_slice(b"unrelated ascii filler chunk");
+                let end = frame.len();
+                spans.push((cid, start, end));
+            }
+            let mut got_cids = Vec::new();
+            matcher.scan_frame_chunks(&frame, &spans, &mut got_cids);
+            assert_eq!(
+                got_cids, expected_cids,
+                "scan_frame_chunks() parity failed for needle={needle:?}"
             );
         }
     }
