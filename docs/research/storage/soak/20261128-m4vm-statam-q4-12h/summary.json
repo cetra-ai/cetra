@@ -1,0 +1,454 @@
+{
+  "label": "local",
+  "passed": true,
+  "rules": [
+    {
+      "name": "rss_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [1519534080.000, 1719955456.000, 2123022336.000, 2428829696.000]"
+    },
+    {
+      "name": "fd_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: no growth"
+    },
+    {
+      "name": "thread_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: no growth"
+    },
+    {
+      "name": "wal_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: no growth"
+    },
+    {
+      "name": "memtable_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: no growth"
+    },
+    {
+      "name": "l0_growth",
+      "verdict": "info",
+      "detail": "not enforced in this run: no growth"
+    },
+    {
+      "name": "query_growth_list",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [285.047, 615.177, 895.870, 1738.648]"
+    },
+    {
+      "name": "query_growth_filter",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [287.312, 634.184, 896.517, 1822.491]"
+    },
+    {
+      "name": "query_growth_detail",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [129.645, 147.466, 474.458, 1225.905]"
+    },
+    {
+      "name": "query_growth_sessions",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [423.031, 685.753, 968.916, 2049.132]"
+    },
+    {
+      "name": "query_growth_metrics",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [407.594, 822.502, 1555.146, 2904.080]"
+    },
+    {
+      "name": "query_growth_scores",
+      "verdict": "info",
+      "detail": "not enforced in this run: 95th percentiles per quarter grow: [116.586, 129.067, 490.428, 1255.458]"
+    },
+    {
+      "name": "rss_max",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "ingest_rate",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "compaction_lag",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "day_close",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "retention",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "deletion_lag",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "orphans",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "wal_failed",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "sampling",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "appends",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "queries",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "deletions",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "retention_calls",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "log_errors",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "oracle",
+      "verdict": "pass",
+      "detail": ""
+    },
+    {
+      "name": "settled",
+      "verdict": "pass",
+      "detail": ""
+    }
+  ],
+  "stats": {
+    "elapsed_s": 43563.833409269,
+    "spans_per_s": 992.6180415243124,
+    "payload_bytes_per_span": 4632.472665885352,
+    "payload_total": 203371289666,
+    "scores_written": 857182,
+    "deletions": {
+      "registered": 84,
+      "applied": 84,
+      "pending_at_end": 0,
+      "lag_s": {
+        "p50": 300.662116387,
+        "p95": 1020.548844608,
+        "max": 1260.881156331
+      }
+    },
+    "retention_reports": [
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ],
+      [
+        0,
+        0
+      ]
+    ],
+    "shutdown_s": 5.23468891,
+    "reopen_s": 0.13291504,
+    "compaction_passes": 3,
+    "queries": {
+      "list": {
+        "n": 44293,
+        "p50_ms_median_of_samples": 114.824751,
+        "p95_ms_p95_of_samples": 1455.390089,
+        "max_ms": 4802.249352999999
+      },
+      "filter": {
+        "n": 22193,
+        "p50_ms_median_of_samples": 118.930295,
+        "p95_ms_p95_of_samples": 1455.13038,
+        "max_ms": 3931.730143
+      },
+      "detail": {
+        "n": 37122,
+        "p50_ms_median_of_samples": 44.649281,
+        "p95_ms_p95_of_samples": 887.1738740000001,
+        "max_ms": 2649.084817
+      },
+      "sessions": {
+        "n": 14648,
+        "p50_ms_median_of_samples": 272.944051,
+        "p95_ms_p95_of_samples": 1648.759074,
+        "max_ms": 3645.29916
+      },
+      "metrics": {
+        "n": 14864,
+        "p50_ms_median_of_samples": 525.601189,
+        "p95_ms_p95_of_samples": 2467.9614810000003,
+        "max_ms": 4492.3134119999995
+      },
+      "scores": {
+        "n": 14588,
+        "p50_ms_median_of_samples": 49.71837,
+        "p95_ms_p95_of_samples": 875.7890649999999,
+        "max_ms": 3278.786255
+      }
+    },
+    "appends": {
+      "n": 973870,
+      "p50_ms_median_of_samples": 15.055843,
+      "p99_ms_p95_of_samples": 64.065106,
+      "max_ms": 764.908017,
+      "tick_late_p99_ms_p95_of_samples": 151.309754,
+      "tick_late_max_ms": 480.293183
+    },
+    "rss_bytes": {
+      "min": 850690048.0,
+      "median": 1431609344.0,
+      "p95": 2068959232.0,
+      "max": 3160076288.0
+    },
+    "fds": {
+      "min": 20.0,
+      "median": 20.0,
+      "p95": 28.0,
+      "max": 35.0
+    },
+    "wal_bytes": {
+      "min": 357977.0,
+      "median": 70480625.0,
+      "p95": 110709174.0,
+      "max": 152608965.0
+    },
+    "memtable_bytes": {
+      "min": 0.0,
+      "median": 137780939.0,
+      "p95": 259493137.0,
+      "max": 364919717.0
+    },
+    "l0_files": {
+      "min": 0.0,
+      "median": 16.0,
+      "p95": 32.0,
+      "max": 32.0
+    },
+    "l0_oldest_age_s": {
+      "min": 0.0,
+      "median": 181.388548336,
+      "p95": 371.808608076,
+      "max": 401.37263825
+    },
+    "objects_bytes": {
+      "min": 4295203847.0,
+      "median": 20812014901.0,
+      "p95": 35234004318.0,
+      "max": 38839875242.0
+    },
+    "warn_messages_top20": [
+      {
+        "message": "compaction job failed",
+        "count": 48
+      }
+    ]
+  }
+}

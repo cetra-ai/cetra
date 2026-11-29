@@ -234,6 +234,7 @@ What M7 covers:
 | 2026-11-22 | 041b2b1 + #214 | soak `20261122-vm-48h`, 48 h at 1,000 spans/s, local, `retention_days` 0 | VM, virtual disk | 25/28; fail: `rss_growth`, `rss_max`, `ingest_rate` (M7-2, M7-4) | `soak.md` § 20261122-vm-48h |
 | 2026-11-24 | b0e5710 | soaks `20261124-vm-noq-12h` and `20261124-vm-q-12h`, 12 h at 1,000 spans/s side by side, without and with 1 query/s | VM, virtual disk | both fail `rss_max`, `ingest_rate` (M7-2, M7-4) | `soak.md` § 20261124 |
 | 2026-11-25 | 8487c09 | soak `20261125-vm-q4-12h`, 12 h at 1,000 spans/s with 4 queries/s, clock pacing and mimalloc | VM, virtual disk | pass, 28 rules (M7-5 found) | `soak.md` § 20261125-vm-q4-12h |
+| 2026-11-28 | `statam` + fixes (§ Statam re-validation, state C) | soak `20261128-m4vm-statam-q4-12h`, the same settings on the Statam engine | another VM (10 aarch64 vCPUs), virtual disk | pass, 28 rules (M7-6, M7-7 found) | `soak.md` § 20261128-m4vm-statam-q4-12h |
 
 The benchmark runs 8–14 and the 72 h soak on dedicated hardware are run by hand and not made yet. See `benchmarks.md` § Track R M7 runs and `soak.md` § Runs.
 
@@ -299,6 +300,58 @@ Two consequences drove the design: an older binary could destroy newer data in t
 
 - No golden directory is committed yet: the first one is written at the first stable release, with `release-prep` and `release-verify` (requests in the plan).
 - `check-golden` is not in CI until a workflow step fetches `origin/main`.
+
+---
+
+## Statam re-validation (2026-11-28)
+
+The `statam` branch replaces Parquet with the Statam format (`.statam` files, with `.stpk` packs for large payloads) and DataFusion with `cetra-query`. Every track R suite ran again on it, on another machine than the earlier sections, so the figures compare only roughly.
+
+- **Machine.** macbook-m4-vm: a VM with 10 aarch64 vCPUs, 31 GB of RAM and a 193 GB virtual disk (`rota=1`), Ubuntu, kernel 6.8, on a MacBook host. Alone on it during the runs. Its timer wake-ups are coalesced by the host (M7-6).
+- **Code.** `statam` at 848ba19 plus #257's docs, then the fixes below, in four states: **A** the first test fixes (Parquet and flat-column assumptions, a racy pool test); **B** A plus the pack-file orphan fix (M5-10); **C** B plus the D6 redesign (M5-11) and the filler clean-up; **D** C plus the small profile's 1.75 GiB minimum (M5-12). The branch was then rebased onto `statam` 8230a98, which fixed the same tests as A its own way; A's commit now holds only the pool test.
+- **Memory runs** in `systemd-run --user --scope -p MemoryMax=…`, at most 16 GiB; one cargo build at a time (`CARGO_BUILD_JOBS=8`).
+
+### Runs
+
+| Date (UTC) | Code | Command | Duration | Result |
+|---|---|---|---|---|
+| 2026-11-27 | `statam` + #257 | `just check-rust` | 412 s | fail: tests that assumed Parquet files or flat columns, and a racy pool test (fixed in A) |
+| 2026-11-28 | A | `CETRA_CRASH_ITERATIONS=200 CETRA_HOOK_CRASH_CASES=26 CETRA_LOSSY_SEEDS=5 just test-crash` | 250 s | pass |
+| 2026-11-28 | A | `just model 500` | 3,114 s | pass |
+| 2026-11-28 | A | `just model-s3 200` | 80 s | pass |
+| 2026-11-28 | A | `CETRA_CONCURRENT_CASES=32`, the `model_tests::concurrent` tests | 54 s | pass |
+| 2026-11-28 | A | `just stress 1800` | 1,806 s | pass |
+| 2026-11-28 | A | `just resources` filters on tmpfs (×3) and on the 128 MiB ext4 loop disk | 106 s, 38 s | 4/15 and 2/10: `.stpk` packs reported as orphans (M5-10) |
+| 2026-11-28 | A | `just resources-memory`; `resources-memory-min defaults` and `small` | 123 s; 818 s, 225 s | defaults pass at 10.5 GiB, and the search passes down to 5.25 GiB (peak RSS 5.3 GB; 8 GiB on DataFusion); small killed at its 1,280 MiB constant, search: 1.25 GiB killed, 1.375 GiB passes (peak RSS 1.26 GB; 4.25 GiB on DataFusion) |
+| 2026-11-28 | B | the Statam pool test ×50 | 82 s | pass |
+| 2026-11-28 | B | `just check-rust` | 757 s | pass: 6,563 tests, doctests, clippy, `ee`, deny |
+| 2026-11-28 | B | `just resources` filters, tmpfs ×3 and ext4 | 315–322 s, 38 s | 14/15 and 9/10: D6 does not spill (M5-11) |
+| 2026-11-28 | B | `just lazyfs` (LazyFS 3edad01) | 120 s | pass: crash children and the short ingest |
+| 2026-11-28 | B | `just fuzz-all 300` | 5,477 s | 16 targets, no crash |
+| 2026-11-28 | C | `just resources` filters on tmpfs, then ext4 | 2,692 s, 216 s | 15/15 and 10/10 |
+| 2026-11-28 | C | `just resources-memory` at 1,536 MiB | 146 s | small killed (it had passed once at 1.5 GiB earlier) (M5-12) |
+| 2026-11-28 | C | soak `20261128-m4vm-statam-q4-12h`, 12 h at 1,000 spans/s, 4 queries/s | 43,564 s | pass, 28 rules (`soak.md`) |
+| 2026-11-28 | D | `just resources-memory`, three times | 346 s, 163 s, 166 s | pass: small at 1,792 MiB, defaults at 10.5 GiB |
+| 2026-11-28 | D | Versity Gateway v1.11.0 in Docker (tmpfs) and toxiproxy 2.13.0: the S3 `it` test, `s3_probe`, `just s3-chaos`, `CETRA_MODEL_S3_REMOTE=1 just model-s3 50` | 2 s, 12 s, 314 s, 31 s | pass, except one probe: `list_after_write` listed 38 of 50 keys once, then passed 10 reruns on tmpfs and on disk (M4-2) |
+| 2026-11-29 | C | soaks of 15 min at 1,000 spans/s, with 0 and 4 queries/s | 9,534 s, 9,398 s | fail: `settled`, a spans day close fails with `write` every pass (M7-8) |
+
+### Findings
+
+**M5-10, Statam pack files counted as orphans (test and harness; fixed).** The orphan checks of `test_support` (`known_names`, `needed_names`) and the soak sampler listed only `data_files.path`, so every `.stpk` pack (`data_files.pack_path`) looked like an orphan. Fixed in B: both include `pack_path`.
+
+**M5-11, D6 no longer spills on Statam (test; fixed).** `a_spilling_query_stops_at_min_free` sorted filler whose 2 KiB payloads DataFusion's sort carried, so the sort passed its cap and spilled. `cetra-query`'s external sort charges the batches it buffers and spilled only 0–290 KB, and a 24 MiB cap made the model's final read refuse as too large. D6 now writes 4 chunks of 20 batches of 200 spans with 2,048-byte text, so the sort spills on Statam, and checks the row count with `count(*)` instead of a model read. Fixed in C.
+
+**M5-12, the small profile's minimum on Statam (measured).** Killed at 1.25 GiB, passed at 1.375 GiB (peak RSS 1.26 GB), passed once and was killed once at 1.5 GiB; unlimited its peak RSS is 1.59 GB. `MIN_MEMORY_SMALL` is 1,792 MiB (that peak plus about 15%), which passed three times in D. The defaults pass at 10.5 GiB and down to 5.25 GiB. Statam needs about a third of DataFusion's memory for the small profile (4.25 GiB under glibc), but the self-hosting guide's 2 GiB machine now leaves only 256 MiB above it, and the peak grows with the core count. Whether to raise the documented floor is the coordinator's call.
+
+**M4-2, Versity listed 38 of 50 fresh keys once (provider).** `s3_probe::list_after_write` failed once against Versity Gateway v1.11.0 on tmpfs, run right after the S3 `it` test, and passed 5 reruns on tmpfs and 5 on a disk-backed directory. A short listing only hides orphans from one audit or GC pass; it never removes a live object.
+
+**M7-5 on Statam: not seen.** The append p99 stays at 45–52 ms all 12 h while the queries' p95 grows 6–11×; on DataFusion it grew from 38 to 307 ms with them.
+
+**M7-6, the VM's timer coalescing (machine).** The soak's tick lateness p99 is 151 ms in every sample, with and without queries, and a plain Python loop of 100 ms sleeps on the VM wakes 36 ms late at the median and 150 ms at p99. Ingest scheduling delays below 150 ms cannot be measured on this VM.
+
+**M7-7, queries slow down faster with the day on Statam (open).** In the 12 h soak every query kind's p95 grows 6.1× (list) to 10.8× (scores) from the first quarter to the last, against 2.5–5.8× on DataFusion; detail goes 130 → 1,226 ms and scores 117 → 1,255 ms. The growth rules are not enforced at 12 h, so the run passes, but a 24 h run would likely fail `query_growth_*`. Not investigated: a profile of the detail and scores reads late in the day is the next step.
+
+**M7-8, a whole-partition day close writes a pack whose edge table passes 64 MiB (storage; open).** Two 15-minute soaks (1,000 spans/s, 0 and 4 queries/s) fail `settled`: the largest project's spans day close fails with `error = write` on every pass. A rerun of the job on a copy of the data directory gives `Statam { source: BoundsExceeded { reason: "pack frame raw payload exceeds max_raw" } }`, with an edge table of 80,157,424 raw bytes against `MAX_BLOCK_RAW_BYTES` (64 MiB, `crates/statam/src/format.rs`). `ChunkPackBuilder::finish_into_inner` (`crates/statam/src/payload/pack.rs`, step 3) writes up to 2 + 2 × `EDGE_LEN` (63) bytes per chunk into one frame. So a pack holds at most about 524 k chunks at full edge size, while the builder accepts `MAX_PACK_CHUNKS` (16,777,216). The partition was three L1 files with their packs (about 347 MB in all), under `compaction.target_file_size` (512 MiB). So `day_close_job` (`compaction/plan.rs`) merged the whole partition into one file and one pack, which received every input's chunks. The 12 h run's partitions were far above 512 MiB, so its day close merged only the L0 files. A server whose project writes between about 0.3 and 0.5 GiB a day would fail every day close and keep its files unmerged. The log hid the cause: `job.rs` logs `error.label()` and `read_source()` only, and `read_source()` is empty for a write. Not fixed here: the fix is the `statam` owner's choice. One option bounds a merge's output by its inputs' pack chunks as well as by bytes, which needs the chunk count in the catalog or from each pack's footer. The other writes an edge table that always fits, if cross-chunk search allows it. Either way the two limits should agree, and the job log should carry the write error's source. Regression tests: a `ChunkPackBuilder` with about 640 k distinct 63-byte chunks must finish, and a day close of L1 files whose packs hold over 524 k chunks in all must succeed.
 
 ---
 
