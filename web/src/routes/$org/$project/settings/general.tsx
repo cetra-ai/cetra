@@ -201,9 +201,7 @@ function RetentionCard() {
       onSubmit={onSubmit}
       footerExtra={planRefused ? <UpgradeButton org={org} /> : undefined}
     >
-      {locked ? (
-        <LockedFeature feature="retention_management" org={org} />
-      ) : null}
+      {locked ? <LockedFeature feature="retention_management" org={org} /> : null}
       <TextField
         id="project-retention"
         type="number"
