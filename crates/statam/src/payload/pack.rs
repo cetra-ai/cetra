@@ -4020,13 +4020,10 @@ impl ChunkPackReader {
 
         let max_frames = max_edge_table_frames(chunk_count);
         let max_total_raw = chunk_count.saturating_mul(MAX_EDGE_ENTRY_RAW_BYTES);
-        let data_bytes_est = framed.len() / 2;
-        let mut head_data = Vec::with_capacity(data_bytes_est);
-        let mut tail_data = Vec::with_capacity(data_bytes_est);
-        let mut head_offs = Vec::with_capacity(chunk_count.saturating_add(1));
-        let mut tail_offs = Vec::with_capacity(chunk_count.saturating_add(1));
-        head_offs.push(0);
-        tail_offs.push(0);
+        let mut head_data = Vec::new();
+        let mut tail_data = Vec::new();
+        let mut head_offs = Vec::new();
+        let mut tail_offs = Vec::new();
 
         let mut frame_pos = 0usize;
         let mut frames_seen = 0usize;
@@ -4063,8 +4060,10 @@ impl ChunkPackReader {
                 });
             }
 
+            let remaining_raw = max_total_raw.saturating_sub(total_raw);
+            let frame_max_raw = MAX_BLOCK_RAW_BYTES.min(remaining_raw);
             let (_, flags, raw) =
-                read_framed_pack_frame(&framed[frame_pos..frame_end], MAX_BLOCK_RAW_BYTES)?;
+                read_framed_pack_frame(&framed[frame_pos..frame_end], frame_max_raw)?;
             if flags != 0 {
                 return Err(StatamError::Corrupt {
                     reason: "edge table frame has unexpected flags",
@@ -4084,6 +4083,24 @@ impl ChunkPackReader {
                 return Err(StatamError::BoundsExceeded {
                     reason: "edge table total raw bytes exceeds maximum for chunk_count",
                 });
+            }
+
+            if frames_seen == 1 {
+                head_offs.reserve_exact(chunk_count.saturating_add(1));
+                tail_offs.reserve_exact(chunk_count.saturating_add(1));
+                head_offs.push(0);
+                tail_offs.push(0);
+                if frame_end == framed.len() {
+                    let est = raw.len().saturating_sub(chunk_count.saturating_mul(2)) / 2;
+                    head_data.reserve(est);
+                    tail_data.reserve(est);
+                } else {
+                    head_data.reserve(raw.len() / 2);
+                    tail_data.reserve(raw.len() / 2);
+                }
+            } else {
+                head_data.reserve(raw.len() / 2);
+                tail_data.reserve(raw.len() / 2);
             }
 
             let mut pos = 0usize;
@@ -8482,6 +8499,33 @@ pub(crate) mod tests {
         assert!(matches!(
             r_dict_flag.read_edge_table_flat(),
             Err(StatamError::Corrupt { .. })
+        ));
+
+        // 1b. Per-frame remaining raw budget (chunk_count = 500, max_total_raw = 64_000,
+        //     compressed 1 MiB payload whose stored bytes fit in max_edge_table_stored_bytes(500))
+        //     must fail BoundsExceeded before decompression.
+        let mut oversized_raw = vec![0u8; 1024 * 1024];
+        for (i, b) in oversized_raw[..2048].iter_mut().enumerate() {
+            *b = (i.wrapping_mul(73) ^ (i >> 3)) as u8;
+        }
+        let mut oversized_raw_pf = Vec::new();
+        write_framed_pack_frame_with_limit(
+            &oversized_raw,
+            test_codec(),
+            0,
+            1,
+            MAX_BLOCK_RAW_BYTES,
+            &mut oversized_raw_pf,
+        )
+        .unwrap();
+        assert!(oversized_raw_pf.len() <= max_edge_table_stored_bytes(500));
+        let r_oversized_raw = ChunkPackReader::open(Arc::new(SliceReader::new(
+            craft_pack_with_edge_table(500, &oversized_raw_pf),
+        )))
+        .unwrap();
+        assert!(matches!(
+            r_oversized_raw.read_edge_table_flat(),
+            Err(StatamError::BoundsExceeded { .. })
         ));
 
         // 2. Multi-frame (chunk_count = 524_288, max_frames = 2) checks:

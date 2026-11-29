@@ -1903,6 +1903,7 @@ pub(crate) mod tests {
         let config = config_in(dir.path(), compaction, Duration::from_secs(3_600));
         let mut storage = Storage::open(config.clone()).await.unwrap();
 
+        let pad = "x".repeat(240);
         let make_span = |span_idx: usize, start: i64| {
             let mut input = String::with_capacity(1_000 * 262 + 2);
             input.push('[');
@@ -1911,12 +1912,7 @@ pub(crate) mod tests {
                     input.push(',');
                 }
                 let global_idx = span_idx * 1_000 + elem_idx;
-                write!(
-                    input,
-                    "\"h{global_idx:07}_{}_t{global_idx:07}\"",
-                    "x".repeat(240)
-                )
-                .unwrap();
+                write!(input, "\"h{global_idx:07}_{pad}_t{global_idx:07}\"").unwrap();
             }
             input.push(']');
             let mut span = span_row(
@@ -2019,6 +2015,11 @@ pub(crate) mod tests {
             merged_reader.postscript().chunk_count
         );
         merged_reader.verify_full(merged_pack.id).unwrap();
+        assert!(merged_reader.postscript().edge_table_len > 0);
+        assert_eq!(
+            merged_reader.read_edge_table_flat().unwrap().len(),
+            merged_reader.postscript().chunk_count as usize
+        );
 
         let again = storage.compact(now).await.unwrap();
         assert_eq!((again.jobs, again.failed), (0, 0), "{again:?}");

@@ -238,7 +238,9 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
   followed by per-frame lowercase ASCII trigram bloom filters with `filter_off` relative to section start;
   cap = clamp(min(stored_len / 6, clamp(raw_len / 8, 256, 16_384)), 256, 16_384) rounded down to power of 2;
   omitted (filter_len = 0) if stored_len < 1024, bit density > 72%, or section would exceed MAX_BLOOM_BYTES; `TS02` magic required when `trigram_len > 0`)
-[EdgeTable] (`PF`-framed Zstd-3 compressed payload capped at `MAX_BLOCK_RAW_BYTES = 64 MiB`: per unique chunk [u8 head_len, head_bytes (<=63), u8 tail_len, tail_bytes (<=63)];
+[EdgeTable] (1 or more back-to-back `PF`-framed Zstd-3 compressed payloads, each capped at `MAX_BLOCK_RAW_BYTES = 64 MiB` raw,
+  with total frames and stored bytes bounded by `max_edge_table_frames(chunk_count)` / `max_edge_table_stored_bytes(chunk_count)`:
+  per unique chunk [u8 head_len, head_bytes (<=63), u8 tail_len, tail_bytes (<=63)];
   when boundary tracking is enabled, omitted (`edge_table_len = 0`) if all rows are single-chunk, and non-boundary
   chunks store zero-length edges on mixed packs; multi-chunk rows referencing an `edge_table_len == 0` pack return `Corrupt`)
 [DictSection] (opt-in via `ChunkPackBuilder::new_with_dict`, 0 B by default or when unique raw chunks < 2 MiB; otherwise a `PF`-framed Zstd-3 compressed
