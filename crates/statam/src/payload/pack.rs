@@ -14,13 +14,14 @@ use crate::StatamError;
 use crate::format::{
     BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES, CHUNK_LOC_LEN,
     ChunkLoc, Codec, FORMAT_VERSION, FRAME_ENTRY_LEN, FrameEntry, FramedWriteInfo,
-    MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_FRAME_RAW_BYTES,
-    MAX_HOT_TAIL_BYTES, MAX_PACK_CHUNKS, MAX_PACK_DICT_BYTES, MAX_PACK_FRAMES,
-    MAX_ROW_PAYLOAD_BYTES, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
-    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC,
-    PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PackDecoderDict, PackDictCompressor, PackEncoderDict,
-    PackFrameDecompressor, PackHeader, PackPostscript, compress_guarded, decompress_checked,
-    decompress_verified_pack_frame_with_decompressor, pack_frame_crc, read_framed_pack_frame,
+    MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES, MAX_EDGE_ENTRY_RAW_BYTES,
+    MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_PACK_CHUNKS, MAX_PACK_DICT_BYTES, MAX_PACK_FRAMES,
+    MAX_ROW_PAYLOAD_BYTES, PACK_EDGE_LEN, PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_TRIGRAM,
+    PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT, PACK_FRAME_HEADER_LEN,
+    PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, PackDecoderDict, PackDictCompressor,
+    PackEncoderDict, PackFrameDecompressor, PackHeader, PackPostscript, compress_guarded,
+    decompress_checked, decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
+    max_edge_table_stored_bytes, pack_frame_crc, read_framed_pack_frame,
     verify_pack_frame_matches_entry, write_framed_pack_frame,
     write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
 };
@@ -33,7 +34,7 @@ use crate::parallel::{
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
 /// Maximum head/tail edge bytes stored per chunk in `EdgeTable`.
-pub const EDGE_LEN: usize = 63;
+pub const EDGE_LEN: usize = PACK_EDGE_LEN;
 
 /// `(head_63, tail_63)` edge bytes for one chunk.
 pub type ChunkEdge = (Vec<u8>, Vec<u8>);
@@ -1222,7 +1223,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             (0u64, 0u32)
         };
 
-        // 3. EdgeTable (Zstd-3 compressed `PF`-framed payload)
+        // 3. EdgeTable (one or more back-to-back Zstd-3 compressed `PF` frames, <= 64 MiB raw each)
         let mut edge_framed = Vec::new();
         let emit_edge_table =
             !self.edges.is_empty() && (!self.track_boundary_chunks || self.has_any_boundary);
@@ -1231,12 +1232,30 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 self.edges.len().saturating_mul(2)
             } else {
                 self.edges.len().saturating_mul(16)
-            };
+            }
+            .min(MAX_BLOCK_RAW_BYTES);
             let mut raw_edges = Vec::with_capacity(cap);
+            let edge_codec = default_edge_codec();
             for (cid, (head, tail)) in self.edges.iter().enumerate() {
-                if self.track_boundary_chunks
-                    && !self.boundary_chunks.get(cid).copied().unwrap_or(false)
-                {
+                let suppressed = self.track_boundary_chunks
+                    && !self.boundary_chunks.get(cid).copied().unwrap_or(false);
+                let entry_len = if suppressed {
+                    2
+                } else {
+                    2 + head.as_slice().len() + tail.as_slice().len()
+                };
+                if !raw_edges.is_empty() && raw_edges.len() + entry_len > MAX_BLOCK_RAW_BYTES {
+                    write_framed_pack_frame_with_limit(
+                        &raw_edges,
+                        edge_codec,
+                        0,
+                        self.options.zstd_level,
+                        MAX_BLOCK_RAW_BYTES,
+                        &mut edge_framed,
+                    )?;
+                    raw_edges.clear();
+                }
+                if suppressed {
                     raw_edges.push(0);
                     raw_edges.push(0);
                 } else {
@@ -1248,15 +1267,16 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                     raw_edges.extend_from_slice(ts);
                 }
             }
-            let edge_codec = default_edge_codec();
-            write_framed_pack_frame_with_limit(
-                &raw_edges,
-                edge_codec,
-                0,
-                self.options.zstd_level,
-                MAX_BLOCK_RAW_BYTES,
-                &mut edge_framed,
-            )?;
+            if !raw_edges.is_empty() {
+                write_framed_pack_frame_with_limit(
+                    &raw_edges,
+                    edge_codec,
+                    0,
+                    self.options.zstd_level,
+                    MAX_BLOCK_RAW_BYTES,
+                    &mut edge_framed,
+                )?;
+            }
             let len =
                 u32::try_from(edge_framed.len()).map_err(|_| StatamError::BoundsExceeded {
                     reason: "edge table exceeds u32",
@@ -3962,9 +3982,15 @@ impl ChunkPackReader {
                 tail_offs: vec![0],
             });
         }
-        if (ps.edge_table_len as usize) > MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN {
+        if ps.chunk_count == 0 {
+            return Err(StatamError::Corrupt {
+                reason: "non-zero edge_table_len when chunk_count is 0",
+            });
+        }
+        let chunk_count = ps.chunk_count as usize;
+        if (ps.edge_table_len as usize) > max_edge_table_stored_bytes(chunk_count) {
             return Err(StatamError::BoundsExceeded {
-                reason: "pack edge_table_len exceeds MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN",
+                reason: "pack edge_table_len exceeds maximum for chunk_count",
             });
         }
 
@@ -3991,22 +4017,10 @@ impl ChunkPackReader {
                 reason: "short read on pack edge table",
             });
         }
-        let (_, _, raw) = read_framed_pack_frame(&framed, MAX_BLOCK_RAW_BYTES)?;
 
-        let chunk_count = ps.chunk_count as usize;
-        // Each chunk entry needs at least 2 bytes (head_len: u8 + tail_len: u8).
-        let min_bytes = chunk_count
-            .checked_mul(2)
-            .ok_or(StatamError::BoundsExceeded {
-                reason: "edge table minimum byte count overflow",
-            })?;
-        if raw.len() < min_bytes {
-            return Err(StatamError::Corrupt {
-                reason: "truncated edge table",
-            });
-        }
-
-        let data_bytes_est = raw.len().saturating_sub(min_bytes) / 2;
+        let max_frames = max_edge_table_frames(chunk_count);
+        let max_total_raw = chunk_count.saturating_mul(MAX_EDGE_ENTRY_RAW_BYTES);
+        let data_bytes_est = framed.len() / 2;
         let mut head_data = Vec::with_capacity(data_bytes_est);
         let mut tail_data = Vec::with_capacity(data_bytes_est);
         let mut head_offs = Vec::with_capacity(chunk_count.saturating_add(1));
@@ -4014,58 +4028,129 @@ impl ChunkPackReader {
         head_offs.push(0);
         tail_offs.push(0);
 
-        let mut pos = 0usize;
-        for _ in 0..chunk_count {
-            let head_len = *raw.get(pos).ok_or(StatamError::Corrupt {
-                reason: "unexpected end of edge table head_len",
-            })? as usize;
-            pos += 1;
-            if head_len > EDGE_LEN {
-                return Err(StatamError::Corrupt {
-                    reason: "edge table head_len exceeds 63",
-                });
-            }
-            let head_end = pos.checked_add(head_len).ok_or(StatamError::Corrupt {
-                reason: "edge table head slice overflow",
-            })?;
-            let head_slice = raw.get(pos..head_end).ok_or(StatamError::Corrupt {
-                reason: "truncated edge table head bytes",
-            })?;
-            head_data.extend_from_slice(head_slice);
-            let head_off =
-                u32::try_from(head_data.len()).map_err(|_| StatamError::BoundsExceeded {
-                    reason: "edge table head_data exceeds u32",
-                })?;
-            head_offs.push(head_off);
-            pos = head_end;
+        let mut frame_pos = 0usize;
+        let mut frames_seen = 0usize;
+        let mut total_raw = 0usize;
+        let mut decoded_chunks = 0usize;
 
-            let tail_len = *raw.get(pos).ok_or(StatamError::Corrupt {
-                reason: "unexpected end of edge table tail_len",
-            })? as usize;
-            pos += 1;
-            if tail_len > EDGE_LEN {
-                return Err(StatamError::Corrupt {
-                    reason: "edge table tail_len exceeds 63",
+        while frame_pos < framed.len() {
+            frames_seen += 1;
+            if frames_seen > max_frames {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "edge table frame count exceeds maximum for chunk_count",
                 });
             }
-            let tail_end = pos.checked_add(tail_len).ok_or(StatamError::Corrupt {
-                reason: "edge table tail slice overflow",
-            })?;
-            let tail_slice = raw.get(pos..tail_end).ok_or(StatamError::Corrupt {
-                reason: "truncated edge table tail bytes",
-            })?;
-            tail_data.extend_from_slice(tail_slice);
-            let tail_off =
-                u32::try_from(tail_data.len()).map_err(|_| StatamError::BoundsExceeded {
-                    reason: "edge table tail_data exceeds u32",
+            if framed.len() - frame_pos < PACK_FRAME_HEADER_LEN {
+                return Err(StatamError::Corrupt {
+                    reason: "truncated edge table frame header",
+                });
+            }
+            let stored_len = read_u32_le(&framed, frame_pos + 8) as usize;
+            let frame_total = PACK_FRAME_HEADER_LEN.checked_add(stored_len).ok_or(
+                StatamError::BoundsExceeded {
+                    reason: "edge table frame total length overflow",
+                },
+            )?;
+            let frame_end =
+                frame_pos
+                    .checked_add(frame_total)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "edge table frame end offset overflow",
+                    })?;
+            if frame_end > framed.len() {
+                return Err(StatamError::Corrupt {
+                    reason: "truncated edge table frame payload",
+                });
+            }
+
+            let (_, flags, raw) =
+                read_framed_pack_frame(&framed[frame_pos..frame_end], MAX_BLOCK_RAW_BYTES)?;
+            if flags != 0 {
+                return Err(StatamError::Corrupt {
+                    reason: "edge table frame has unexpected flags",
+                });
+            }
+            if raw.is_empty() {
+                return Err(StatamError::Corrupt {
+                    reason: "empty edge table frame",
+                });
+            }
+            total_raw = total_raw
+                .checked_add(raw.len())
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "edge table total raw byte count overflow",
                 })?;
-            tail_offs.push(tail_off);
-            pos = tail_end;
+            if total_raw > max_total_raw {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "edge table total raw bytes exceeds maximum for chunk_count",
+                });
+            }
+
+            let mut pos = 0usize;
+            while pos < raw.len() {
+                if decoded_chunks >= chunk_count {
+                    return Err(StatamError::Corrupt {
+                        reason: "edge table contains more chunks than chunk_count",
+                    });
+                }
+                let head_len = *raw.get(pos).ok_or(StatamError::Corrupt {
+                    reason: "unexpected end of edge table head_len",
+                })? as usize;
+                pos += 1;
+                if head_len > EDGE_LEN {
+                    return Err(StatamError::Corrupt {
+                        reason: "edge table head_len exceeds 63",
+                    });
+                }
+                let head_end = pos.checked_add(head_len).ok_or(StatamError::Corrupt {
+                    reason: "edge table head slice overflow",
+                })?;
+                let head_slice = raw.get(pos..head_end).ok_or(StatamError::Corrupt {
+                    reason: "truncated edge table head bytes",
+                })?;
+
+                let tail_len = *raw.get(head_end).ok_or(StatamError::Corrupt {
+                    reason: "unexpected end of edge table tail_len",
+                })? as usize;
+                let tail_start = head_end + 1;
+                if tail_len > EDGE_LEN {
+                    return Err(StatamError::Corrupt {
+                        reason: "edge table tail_len exceeds 63",
+                    });
+                }
+                let tail_end = tail_start
+                    .checked_add(tail_len)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "edge table tail slice overflow",
+                    })?;
+                let tail_slice = raw.get(tail_start..tail_end).ok_or(StatamError::Corrupt {
+                    reason: "truncated edge table tail bytes",
+                })?;
+
+                head_data.extend_from_slice(head_slice);
+                let head_off =
+                    u32::try_from(head_data.len()).map_err(|_| StatamError::BoundsExceeded {
+                        reason: "edge table head_data exceeds u32",
+                    })?;
+                head_offs.push(head_off);
+
+                tail_data.extend_from_slice(tail_slice);
+                let tail_off =
+                    u32::try_from(tail_data.len()).map_err(|_| StatamError::BoundsExceeded {
+                        reason: "edge table tail_data exceeds u32",
+                    })?;
+                tail_offs.push(tail_off);
+
+                pos = tail_end;
+                decoded_chunks += 1;
+            }
+
+            frame_pos = frame_end;
         }
 
-        if pos != raw.len() {
+        if decoded_chunks != chunk_count {
             return Err(StatamError::Corrupt {
-                reason: "trailing bytes in edge table",
+                reason: "edge table chunk count mismatch",
             });
         }
 
@@ -4280,9 +4365,14 @@ fn validate_trailer_sections(
         sections.push((ps.trigram_off, end));
     }
     if ps.edge_table_len > 0 {
-        if (ps.edge_table_len as usize) > MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN {
+        if ps.chunk_count == 0 {
+            return Err(StatamError::Corrupt {
+                reason: "non-zero edge_table_len when chunk_count is 0",
+            });
+        }
+        if (ps.edge_table_len as usize) > max_edge_table_stored_bytes(ps.chunk_count as usize) {
             return Err(StatamError::BoundsExceeded {
-                reason: "pack edge_table_len exceeds MAX_BLOCK_RAW_BYTES + PACK_FRAME_HEADER_LEN",
+                reason: "pack edge_table_len exceeds maximum for chunk_count",
             });
         }
         let end = check_pack_range(
@@ -8129,6 +8219,475 @@ pub(crate) mod tests {
         assert_eq!(got.len(), sample_ids.len());
         for &cid in &sample_ids {
             assert_eq!(got[&cid], chunks[cid as usize]);
+        }
+    }
+
+    #[cfg(not(miri))]
+    fn make_edge_test_chunk(i: usize) -> [u8; EDGE_LEN] {
+        let mut buf = [b'_'; EDGE_LEN];
+        let head_tag = format!("H{i:06x}");
+        buf[..7].copy_from_slice(head_tag.as_bytes());
+        let tail_tag = format!("T{i:06x}");
+        buf[EDGE_LEN - 7..].copy_from_slice(tail_tag.as_bytes());
+        if i == 524_287 {
+            buf[EDGE_LEN - 18..].copy_from_slice(b"CROSS_LEFT_T524287");
+        } else if i == 524_288 {
+            buf[..18].copy_from_slice(b"H524288CROSS_RIGHT");
+        }
+        buf
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn edge_table_640k_distinct_63byte_chunks_multi_frame_roundtrip_and_verify() {
+        const N: usize = 640_000;
+        let pack_id = [0xE7u8; 16];
+        let opts = PackWriteOptions {
+            codec: Codec::Lz4,
+            ..PackWriteOptions::default()
+        };
+        let mut pb = ChunkPackBuilder::new(pack_id, opts);
+        for i in 0..N {
+            let chunk = make_edge_test_chunk(i);
+            let cid = pb.intern_chunk(&chunk).unwrap();
+            assert_eq!(cid, i as u32);
+        }
+
+        let mut pack_bytes = Vec::new();
+        let stats = pb.finish(&mut pack_bytes).unwrap();
+        assert_eq!(stats.chunk_count, N as u32);
+        assert!(stats.edge_table_bytes > 0);
+
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        let ps = reader.postscript();
+        assert!(ps.edge_table_len > 0);
+
+        // Inspect raw PF frame headers inside the EdgeTable section to confirm 2 PF frames.
+        let et_start = ps.edge_table_off as usize;
+        let et_end = et_start + ps.edge_table_len as usize;
+        let et_bytes = &pack_bytes[et_start..et_end];
+        let mut frame_pos = 0usize;
+        let mut pf_raw_lens = Vec::new();
+        while frame_pos < et_bytes.len() {
+            assert_eq!(&et_bytes[frame_pos..frame_pos + 2], &PACK_FRAME_MAGIC);
+            let raw_len = read_u32_le(et_bytes, frame_pos + 4) as usize;
+            let stored_len = read_u32_le(et_bytes, frame_pos + 8) as usize;
+            pf_raw_lens.push(raw_len);
+            frame_pos += PACK_FRAME_HEADER_LEN + stored_len;
+        }
+        assert_eq!(frame_pos, et_bytes.len());
+        assert_eq!(pf_raw_lens.len(), 2);
+        assert_eq!(pf_raw_lens[0], 524_288 * MAX_EDGE_ENTRY_RAW_BYTES);
+        assert_eq!(pf_raw_lens[1], (N - 524_288) * MAX_EDGE_ENTRY_RAW_BYTES);
+
+        // Full verification must validate all EdgeTable frames and all data frames.
+        reader.verify_full(pack_id).unwrap();
+
+        let flat = reader.read_edge_table_flat().unwrap();
+        assert_eq!(flat.len(), N);
+        for cid in [0u32, 524_287, 524_288, (N - 1) as u32] {
+            let expected = make_edge_test_chunk(cid as usize);
+            assert_eq!(flat.head(cid), &expected);
+            assert_eq!(flat.tail(cid), &expected);
+        }
+
+        // Cross-chunk substring search across the exact 524,287 / 524,288 PF frame split.
+        let rows = vec![
+            crate::payload::PayloadRefRow::Chunks(vec![(0, 524_286), (0, 524_287)]),
+            crate::payload::PayloadRefRow::Chunks(vec![(0, 524_287), (0, 524_288)]),
+        ];
+        let bm = crate::payload::search::search_pack_rows(
+            &reader,
+            &rows,
+            0,
+            b"CROSS_LEFT_T524287H524288CROSS_RIGHT",
+            false,
+        )
+        .unwrap();
+        assert_eq!(bm.iter_ones().collect::<Vec<_>>(), vec![1]);
+    }
+
+    fn craft_pack_with_edge_table(chunk_count: u32, edge_table_bytes: &[u8]) -> Vec<u8> {
+        let pack_id = [0xC0u8; 16];
+        let mut data_frame = Vec::new();
+        let data_info = write_framed_pack_frame(b"x", Codec::None, 0, 0, &mut data_frame).unwrap();
+        let fe = FrameEntry {
+            offset: PACK_HEADER_LEN as u64,
+            stored_len: data_info.stored_len,
+            raw_len: data_info.raw_len,
+            codec: data_info.codec,
+            flags: 0,
+            dict_id: 0,
+            first_chunk_id: 0,
+            chunk_count,
+            filter_off: 0,
+            filter_len: 0,
+            crc32c: data_info.crc32c,
+        };
+        let mut toc_body =
+            Vec::with_capacity(FRAME_ENTRY_LEN + chunk_count as usize * CHUNK_LOC_LEN);
+        toc_body.extend_from_slice(&fe.encode());
+        let loc_bytes = ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 1,
+        }
+        .encode();
+        for _ in 0..chunk_count {
+            toc_body.extend_from_slice(&loc_bytes);
+        }
+
+        let edge_table_off = (PACK_HEADER_LEN + data_frame.len()) as u64;
+        let edge_table_len = edge_table_bytes.len() as u32;
+        let toc_raw_len = toc_body.len() as u32;
+        let toc_stored_len = (toc_body.len() + PACK_POSTSCRIPT_LEN) as u32;
+        let hdr = PackHeader {
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            reserved: 0,
+        };
+        let ps = PackPostscript {
+            toc_stored_len,
+            toc_raw_len,
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            required_features: 0,
+            pack_id,
+            frame_count: 1,
+            chunk_count,
+            hash_table_off: 0,
+            trigram_off: 0,
+            trigram_len: 0,
+            edge_table_len,
+            edge_table_off,
+            dict_off: 0,
+            dict_len: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            reserved: 0,
+            toc_crc32c: crc32c::crc32c(&toc_body),
+        };
+
+        let mut out = Vec::with_capacity(
+            PACK_HEADER_LEN
+                + data_frame.len()
+                + edge_table_bytes.len()
+                + toc_body.len()
+                + PACK_POSTSCRIPT_LEN,
+        );
+        out.extend_from_slice(&hdr.encode());
+        out.extend_from_slice(&data_frame);
+        out.extend_from_slice(edge_table_bytes);
+        out.extend_from_slice(&toc_body);
+        out.extend_from_slice(&ps.encode());
+        out
+    }
+
+    #[test]
+    fn edge_table_corrupt_multi_frame_truncated_extra_chunks_and_zero_byte_frames_rejected() {
+        // 1. Small-pack (chunk_count = 4, max_frames = 1) checks:
+        //    excessive frames (> max_frames), empty PF frame, non-zero PF flags.
+        let mut two_frames_for_4 = Vec::new();
+        write_framed_pack_frame_with_limit(
+            &[0u8; 4],
+            Codec::None,
+            0,
+            0,
+            MAX_BLOCK_RAW_BYTES,
+            &mut two_frames_for_4,
+        )
+        .unwrap();
+        write_framed_pack_frame_with_limit(
+            &[0u8; 4],
+            Codec::None,
+            0,
+            0,
+            MAX_BLOCK_RAW_BYTES,
+            &mut two_frames_for_4,
+        )
+        .unwrap();
+        let r_excess = ChunkPackReader::open(Arc::new(SliceReader::new(
+            craft_pack_with_edge_table(4, &two_frames_for_4),
+        )))
+        .unwrap();
+        assert!(matches!(
+            r_excess.read_edge_table_flat(),
+            Err(StatamError::BoundsExceeded { .. })
+        ));
+
+        let mut empty_pf = Vec::new();
+        write_framed_pack_frame_with_limit(
+            &[],
+            Codec::None,
+            0,
+            0,
+            MAX_BLOCK_RAW_BYTES,
+            &mut empty_pf,
+        )
+        .unwrap();
+        let r_empty = ChunkPackReader::open(Arc::new(SliceReader::new(
+            craft_pack_with_edge_table(4, &empty_pf),
+        )))
+        .unwrap();
+        assert!(matches!(
+            r_empty.read_edge_table_flat(),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        let mut bad_flags_pf = Vec::new();
+        write_framed_pack_frame_with_limit(
+            &[0u8; 8],
+            Codec::None,
+            0,
+            0,
+            MAX_BLOCK_RAW_BYTES,
+            &mut bad_flags_pf,
+        )
+        .unwrap();
+        bad_flags_pf[3] = 0x02;
+        let bad_flags_crc =
+            pack_frame_crc(&bad_flags_pf[0..12], &bad_flags_pf[PACK_FRAME_HEADER_LEN..]);
+        bad_flags_pf[12..16].copy_from_slice(&bad_flags_crc.to_le_bytes());
+        let r_bad_flags = ChunkPackReader::open(Arc::new(SliceReader::new(
+            craft_pack_with_edge_table(4, &bad_flags_pf),
+        )))
+        .unwrap();
+        assert!(matches!(
+            r_bad_flags.read_edge_table_flat(),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        let mut dict_flag_pf = Vec::new();
+        write_framed_pack_frame_with_limit(
+            &[0u8; 8],
+            test_codec(),
+            0,
+            0,
+            MAX_BLOCK_RAW_BYTES,
+            &mut dict_flag_pf,
+        )
+        .unwrap();
+        dict_flag_pf[3] = PACK_FRAME_FLAG_USES_DICT;
+        let dict_flag_crc =
+            pack_frame_crc(&dict_flag_pf[0..12], &dict_flag_pf[PACK_FRAME_HEADER_LEN..]);
+        dict_flag_pf[12..16].copy_from_slice(&dict_flag_crc.to_le_bytes());
+        let r_dict_flag = ChunkPackReader::open(Arc::new(SliceReader::new(
+            craft_pack_with_edge_table(4, &dict_flag_pf),
+        )))
+        .unwrap();
+        assert!(matches!(
+            r_dict_flag.read_edge_table_flat(),
+            Err(StatamError::Corrupt { .. })
+        ));
+
+        // 2. Multi-frame (chunk_count = 524_288, max_frames = 2) checks:
+        //    truncated 2nd frame, entry split across frames, extra chunks, missing chunks,
+        //    excessive frames (3 > 2), and trailing empty 2nd frame.
+        #[cfg(not(miri))]
+        {
+            const MULTI_CHUNKS: u32 = 524_288;
+            let codec = test_codec();
+            let mut f1_524287 = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &vec![0u8; 524_287 * 2],
+                codec,
+                0,
+                1,
+                MAX_BLOCK_RAW_BYTES,
+                &mut f1_524287,
+            )
+            .unwrap();
+
+            // 2a. Truncated 2nd frame (payload truncated and header truncated).
+            let mut f2_one_entry = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &[0u8; 2],
+                Codec::None,
+                0,
+                0,
+                MAX_BLOCK_RAW_BYTES,
+                &mut f2_one_entry,
+            )
+            .unwrap();
+
+            let mut trunc_payload = f1_524287.clone();
+            trunc_payload.extend_from_slice(&f2_one_entry[..f2_one_entry.len() - 1]);
+            let r_trunc_payload = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &trunc_payload),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_trunc_payload.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            let mut trunc_hdr = f1_524287.clone();
+            trunc_hdr.extend_from_slice(&f2_one_entry[..8]);
+            let r_trunc_hdr = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &trunc_hdr),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_trunc_hdr.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            // 2b. Entry split across frame boundary (between head and tail, and mid-head).
+            let mut split_head_tail_raw = vec![0u8; 524_287 * 2];
+            split_head_tail_raw.extend_from_slice(&[2, b'a', b'b']);
+            let mut split_et = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &split_head_tail_raw,
+                codec,
+                0,
+                1,
+                MAX_BLOCK_RAW_BYTES,
+                &mut split_et,
+            )
+            .unwrap();
+            write_framed_pack_frame_with_limit(
+                &[2, b'c', b'd'],
+                Codec::None,
+                0,
+                0,
+                MAX_BLOCK_RAW_BYTES,
+                &mut split_et,
+            )
+            .unwrap();
+            let r_split_ht = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &split_et),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_split_ht.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            let mut split_mid_head_raw = vec![0u8; 524_287 * 2];
+            split_mid_head_raw.extend_from_slice(&[3, b'a', b'b']);
+            let mut split_mid_et = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &split_mid_head_raw,
+                codec,
+                0,
+                1,
+                MAX_BLOCK_RAW_BYTES,
+                &mut split_mid_et,
+            )
+            .unwrap();
+            write_framed_pack_frame_with_limit(
+                &[b'c', 0],
+                Codec::None,
+                0,
+                0,
+                MAX_BLOCK_RAW_BYTES,
+                &mut split_mid_et,
+            )
+            .unwrap();
+            let r_split_mh = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &split_mid_et),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_split_mh.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            // 2c. Extra chunks beyond chunk_count (524_287 + 2 = 524_289 > 524_288).
+            let mut extra_et = f1_524287.clone();
+            write_framed_pack_frame_with_limit(
+                &[0u8; 4],
+                Codec::None,
+                0,
+                0,
+                MAX_BLOCK_RAW_BYTES,
+                &mut extra_et,
+            )
+            .unwrap();
+            let r_extra = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &extra_et),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_extra.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            // 2d. Missing chunks (524_280 + 5 = 524_285 < 524_288).
+            let mut missing_et = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &vec![0u8; 524_280 * 2],
+                codec,
+                0,
+                1,
+                MAX_BLOCK_RAW_BYTES,
+                &mut missing_et,
+            )
+            .unwrap();
+            write_framed_pack_frame_with_limit(
+                &[0u8; 10],
+                Codec::None,
+                0,
+                0,
+                MAX_BLOCK_RAW_BYTES,
+                &mut missing_et,
+            )
+            .unwrap();
+            let r_missing = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &missing_et),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_missing.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
+
+            // 2e. Excessive frames (3 frames when max_frames == 2).
+            let mut three_frames = Vec::new();
+            for _ in 0..3 {
+                write_framed_pack_frame_with_limit(
+                    &[0u8; 2],
+                    Codec::None,
+                    0,
+                    0,
+                    MAX_BLOCK_RAW_BYTES,
+                    &mut three_frames,
+                )
+                .unwrap();
+            }
+            let r_three = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &three_frames),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_three.read_edge_table_flat(),
+                Err(StatamError::BoundsExceeded { .. })
+            ));
+
+            // 2f. Trailing empty 2nd PF frame after 524_288 valid entries.
+            let mut trailing_empty = Vec::new();
+            write_framed_pack_frame_with_limit(
+                &vec![0u8; 524_288 * 2],
+                codec,
+                0,
+                1,
+                MAX_BLOCK_RAW_BYTES,
+                &mut trailing_empty,
+            )
+            .unwrap();
+            trailing_empty.extend_from_slice(&empty_pf);
+            let r_trailing_empty = ChunkPackReader::open(Arc::new(SliceReader::new(
+                craft_pack_with_edge_table(MULTI_CHUNKS, &trailing_empty),
+            )))
+            .unwrap();
+            assert!(matches!(
+                r_trailing_empty.read_edge_table_flat(),
+                Err(StatamError::Corrupt { .. })
+            ));
         }
     }
 }
