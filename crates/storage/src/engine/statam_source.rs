@@ -913,13 +913,13 @@ struct CompiledScanSpec {
 
 /// Returns `true` iff every Unicode Simple Case Folding peer of `c` (under `regex (?i)`)
 /// maps to the exact same output under `cetra_statam`'s context-free Unicode lowercasing
-/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3`).
+/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3}` and Church Slavonic
+/// `U+1C80..=U+1C88` -> lowercase Cyrillic peers).
 ///
-/// The excluded 66 codepoints are the exhaustive set across `regex-syntax 0.8.12`
+/// The excluded 41 codepoints are the exhaustive set across `regex-syntax 0.8.12`
 /// `CASE_FOLDING_SIMPLE` (Unicode 16.0.0) and `rustc 1.99.1` (Unicode 17.0.0) where `regex (?i)`
 /// matches a peer that `cetra_statam`'s `UnicodeIlike` does not fold identically (e.g. `s`/`S`/`ſ`,
-/// `µ`/`Μ`/`μ`, Greek alternates `ϐ`/`ϑ`/`ϕ`/`ϖ`/`ϰ`/`ϱ`/`ϵ`, Church Slavonic Cyrillic
-/// `В`/`Д`/`О`/`С`/`Т`/`Ъ`/`Ѣ`/`Ꙋ` <-> `ᲀ`..=`ᲈ`, `Ṡ`/`ṡ`/`ẛ`, `ﬅ`/`ﬆ`).
+/// `µ`/`Μ`/`μ`, Greek alternates `ϐ`/`ϑ`/`ϕ`/`ϖ`/`ϰ`/`ϱ`/`ϵ`, `Ṡ`/`ṡ`/`ẛ`, `ﬅ`/`ﬆ`).
 #[inline]
 fn is_unicode_ilike_pushdown_safe_char(c: char) -> bool {
     !matches!(
@@ -956,33 +956,53 @@ fn is_unicode_ilike_pushdown_safe_char(c: char) -> bool {
             | '\u{03F1}'
             | '\u{03F4}'
             | '\u{03F5}'
-            | '\u{0412}'
-            | '\u{0414}'
-            | '\u{041E}'
-            | '\u{0421}'
-            | '\u{0422}'
-            | '\u{042A}'
-            | '\u{0432}'
-            | '\u{0434}'
-            | '\u{043E}'
-            | '\u{0441}'
-            | '\u{0442}'
-            | '\u{044A}'
-            | '\u{0462}'
-            | '\u{0463}'
-            | '\u{1C80}'
-            ..='\u{1C88}'
-                | '\u{1E60}'
-                | '\u{1E61}'
-                | '\u{1E9B}'
-                | '\u{1FBE}'
-                | '\u{1FD3}'
-                | '\u{1FE3}'
-                | '\u{A64A}'
-                | '\u{A64B}'
-                | '\u{FB05}'
-                | '\u{FB06}'
+            | '\u{1E60}'
+            | '\u{1E61}'
+            | '\u{1E9B}'
+            | '\u{1FBE}'
+            | '\u{1FD3}'
+            | '\u{1FE3}'
+            | '\u{FB05}'
+            | '\u{FB06}'
     )
+}
+
+/// Returns `true` iff `c` has identical bidirectional equivalence under both `regex (?i)`
+/// (`CASE_FOLDING_SIMPLE`) and `cetra_statam`'s `UnicodeIlike` lowercasing:
+/// - Excludes `U+0130` `'İ'` and `U+0307` `'\u{0307}'` so `'İ'.to_lowercase()` -> `"i\u{0307}"`
+///   never causes false positives.
+/// - Excludes the 56 Unicode 17.0 codepoints whose `char::to_lowercase()` / `to_uppercase()` pairs
+///   are present in `rustc 1.99.1` (Unicode 17.0) but absent from `regex-syntax 0.8.12`
+///   `CASE_FOLDING_SIMPLE` (Unicode 16.0): `U+A7CE..=U+A7CF`, `U+A7D2..=U+A7D5`,
+///   `U+16EA0..=U+16EB8`, `U+16EBB..=U+16ED3`.
+#[inline]
+fn is_unicode_ilike_exact_parity_char(c: char) -> bool {
+    is_unicode_ilike_pushdown_safe_char(c)
+        && !matches!(
+            c,
+            '\u{0130}'
+                | '\u{0307}'
+                | '\u{A7CE}'
+                | '\u{A7CF}'
+                | '\u{A7D2}'..='\u{A7D5}'
+                | '\u{16EA0}'..='\u{16EB8}'
+                | '\u{16EBB}'..='\u{16ED3}'
+        )
+}
+
+/// Returns `true` iff `cetra_statam` substring `ILIKE` evaluation of `%needle%` has 100%
+/// bidirectional parity with `cetra_query`'s `regex (?i)` evaluator (zero false negatives AND zero
+/// false positives), allowing `StatamSource` to drop the `residual_full` re-check.
+fn is_unicode_ilike_exact_parity_needle(needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    if needle.is_ascii() {
+        return true;
+    }
+    // Trailing `'i'`/`'I'` in a non-ASCII needle would match a haystack containing `'İ'` (`U+0130`)
+    // under `UnicodeIlike` (`"İ".to_lowercase() == "i\u{0307}"`), whereas `regex (?i)` does not.
+    !needle.ends_with(['i', 'I']) && needle.chars().all(is_unicode_ilike_exact_parity_char)
 }
 
 /// Extracts the best sound prefilter needle for a `case_insensitive` `SubstringHint` so
@@ -991,10 +1011,10 @@ fn is_unicode_ilike_pushdown_safe_char(c: char) -> bool {
 /// - Pure ASCII needles are returned verbatim (`cetra_statam`'s `AsciiIlike` folds both `K` and `ſ`).
 /// - Non-ASCII needles where every char satisfies [`is_unicode_ilike_pushdown_safe_char`] are
 ///   returned verbatim (e.g. `"programación"`, `"人工智能"`, `"不存在的测试查询词九七"`, `"über"`).
-/// - Non-ASCII needles containing an excluded char (e.g. `'s'` in `"français"` or `'в'`/`'т'` in
-///   `"привет"`) return their longest contiguous safe substring (preferring a substring of `>= 3`
-///   bytes, or any non-empty safe substring of `>= 2` bytes; e.g. `"françai"` for `"français"`,
-///   `"при"` for `"привет"`). Returns `None` if no safe substring of `>= 2` bytes exists.
+/// - Non-ASCII needles containing an excluded char (e.g. `'s'` in `"français"`) return their
+///   longest contiguous safe substring (preferring a substring of `>= 3` bytes, or any non-empty
+///   safe substring of `>= 2` bytes; e.g. `"françai"` for `"français"`). Returns `None` if no safe
+///   substring of `>= 2` bytes exists.
 fn sound_ilike_prefilter_needle(needle: &str) -> Option<&str> {
     if needle.is_empty() {
         return None;
@@ -1106,8 +1126,9 @@ impl CompiledScanSpec {
         // Forward ALL CNF `spec.substrings` clauses whose disjuncts all target `DataType::Utf8`
         // columns and yield a sound Statam prefilter needle (for `case_insensitive`, non-ASCII
         // `ILIKE` pushes the full needle or its longest safe substring via
-        // `sound_ilike_prefilter_needle`, while `extract_exact_substring_clause` keeps non-ASCII
-        // `ILIKE` in `residual` so `regex (?i)` verifies exact semantics with zero false negatives).
+        // `sound_ilike_prefilter_needle`; `extract_exact_substring_clause` drops residual for
+        // exact-parity needles via `is_unicode_ilike_exact_parity_needle` and keeps anomaly
+        // needles in `residual` so `regex (?i)` verifies exact semantics with zero false negatives).
         let mut substrings = Vec::new();
         let mut has_unpushed_substrings = false;
         for clause in &spec.substrings {
@@ -1379,7 +1400,7 @@ fn target_value(target: &PredTarget<'_>, sv: &ScalarValue) -> Option<ZoneValue> 
 }
 
 /// Checks if a top-level filter conjunct is a pure OR-of-substrings (`LIKE`/`ILIKE '%needle%'`
-/// or `contains(col, needle)`) with exact Statam parity (ASCII-only for `ILIKE`).
+/// or `contains(col, needle)`) with exact Statam parity (ASCII or exact-parity Unicode `ILIKE`).
 fn extract_exact_substring_clause(expr: &Expr, schema: &Schema) -> Option<Vec<SubstringQuery>> {
     let mut disjuncts = Vec::new();
     flatten_or(expr, &mut disjuncts);
@@ -1418,7 +1439,7 @@ fn extract_exact_substring_clause(expr: &Expr, schema: &Schema) -> Option<Vec<Su
                 if needle.is_empty() {
                     return None;
                 }
-                if *case_insensitive && !needle.is_ascii() {
+                if *case_insensitive && !is_unicode_ilike_exact_parity_needle(needle) {
                     return None;
                 }
                 out.push(SubstringQuery {
@@ -4123,7 +4144,7 @@ pub(crate) mod tests {
         );
         assert_eq!(sound_ilike_prefilter_needle("人工智能"), Some("人工智能"));
         assert_eq!(sound_ilike_prefilter_needle("français"), Some("françai"));
-        assert_eq!(sound_ilike_prefilter_needle("привет"), Some("при"));
+        assert_eq!(sound_ilike_prefilter_needle("привет"), Some("привет"));
         assert_eq!(sound_ilike_prefilter_needle("s"), Some("s"));
         assert_eq!(sound_ilike_prefilter_needle("\u{017f}"), None);
         assert_eq!(sound_ilike_prefilter_needle(""), None);
@@ -5610,5 +5631,404 @@ pub(crate) mod tests {
         .await
         .unwrap();
         assert_eq!(total_coord_rows, 32);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exact_non_ascii_ilike_pushdown_drops_residual_for_cjk_spanish_cyrillic() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let mut s1 = span_row(1, 0, ns(5, 10), ns(5, 11));
+        s1.name = "人工智能".to_owned();
+        s1.input = Some(format!("{} 人工智能 {}", "x".repeat(700), "y".repeat(700)));
+
+        let mut s2 = span_row(2, 0, ns(5, 20), ns(5, 21));
+        s2.name = "PROGRAMACIÓN".to_owned();
+        s2.input = Some(format!(
+            "{} programación {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let mut s3 = span_row(3, 0, ns(5, 30), ns(5, 31));
+        s3.name = "при\u{1C80}е\u{1C84}".to_owned();
+        s3.input = Some(format!("{} ПРИВЕТ {}", "x".repeat(700), "y".repeat(700)));
+
+        let mut s4 = span_row(4, 0, ns(5, 40), ns(5, 41));
+        s4.name = "\u{0130}zmir".to_owned();
+        s4.input = Some(format!(
+            "{} i\u{0307}zmir {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let mut s5 = span_row(5, 0, ns(5, 50), ns(5, 51));
+        s5.name = "français".to_owned();
+        s5.input = Some(format!(
+            "{} fran\u{00e7}ai\u{017f} {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let batch = span_rows(&[s1, s2, s3, s4, s5]);
+        let file = put_l1_spans_with_pack(&store, day(5), &batch).await;
+        assert!(file.pack.is_some());
+
+        let schema = FileTable::Spans.column_schema();
+        let in_idx = schema.index_of(spans::INPUT).unwrap();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+
+        let bytes = store
+            .get(&ObjectPath::from(file.path.as_str()))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let file_meta =
+            StatamFileMeta::read_from_with_hint(&SliceReader::new(bytes), Some(file.footer_size))
+                .unwrap();
+
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let mk_ilike = |idx: usize, col: &str, needle: &str| Expr::Like {
+            expr: Box::new(Expr::Column {
+                index: idx,
+                name: col.to_owned(),
+                data_type: DataType::Utf8,
+            }),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{needle}%")))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        };
+
+        // Exact-parity non-ASCII needles MUST compile with `residual_full.is_empty()`!
+        for needle in [
+            "人工智能",
+            "programación",
+            "PROGRAMACIÓN",
+            "привет",
+            "ПРИВЕТ",
+            "при\u{1C80}е\u{1C84}",
+        ] {
+            let filter = mk_ilike(in_idx, spans::INPUT, needle);
+            let spec = ScanSpec {
+                projection: Some(vec![name_idx]),
+                filters: vec![filter],
+                substrings: vec![vec![SubstringHint {
+                    column: spans::INPUT.to_owned(),
+                    needle: needle.to_owned(),
+                    case_insensitive: true,
+                }]],
+                ..ScanSpec::default()
+            };
+            let compiled = CompiledScanSpec::compile(
+                FileTable::Spans,
+                &schema,
+                Arc::clone(&schema),
+                &spec,
+                false,
+            )
+            .unwrap();
+            let classified = classify_file_filters(&compiled, &schema, &file_meta).unwrap();
+            assert!(
+                classified.residual_full.is_empty(),
+                "expected exact-parity needle {needle:?} to drop residual_full, got {:?}",
+                classified.residual_full
+            );
+            assert_eq!(classified.substrings.len(), 1);
+            assert_eq!(classified.substrings[0][0].needle, needle.as_bytes());
+            let pushed_rows: usize = drain_source(&source, &spec, &ctx)
+                .unwrap()
+                .iter()
+                .map(Batch::num_rows)
+                .sum();
+            assert_eq!(pushed_rows, 1, "expected 1 exact-pushed row for {needle:?}");
+        }
+
+        // Anomaly needles (`İzmir`, `français`, `éai`, `ſ`) MUST remain in `residual_full`.
+        for needle in ["\u{0130}zmir", "français", "éai", "\u{017f}"] {
+            let filter = mk_ilike(in_idx, spans::INPUT, needle);
+            let spec = ScanSpec {
+                projection: Some(vec![name_idx]),
+                filters: vec![filter],
+                substrings: vec![vec![SubstringHint {
+                    column: spans::INPUT.to_owned(),
+                    needle: needle.to_owned(),
+                    case_insensitive: true,
+                }]],
+                ..ScanSpec::default()
+            };
+            let compiled = CompiledScanSpec::compile(
+                FileTable::Spans,
+                &schema,
+                Arc::clone(&schema),
+                &spec,
+                false,
+            )
+            .unwrap();
+            let classified = classify_file_filters(&compiled, &schema, &file_meta).unwrap();
+            assert_eq!(
+                classified.residual_full.len(),
+                1,
+                "anomaly needle {needle:?} must stay in residual_full"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_ilike_exact_parity_matches_regex_case_fold_simple_exhaustively() {
+        use cetra_column::{Field, FlatColumn, FlatData, Schema, Utf8Data};
+        use cetra_query::{EvalContext, eval_filter};
+        use cetra_statam::io::SliceReader;
+        use cetra_statam::payload::PayloadRefRow;
+        use cetra_statam::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
+        use cetra_statam::payload::search::search_pack_rows;
+
+        let fold_char = |c: char| -> char {
+            match c {
+                '\u{03C2}' => '\u{03C3}',
+                '\u{1C80}' => '\u{0432}',
+                '\u{1C81}' => '\u{0434}',
+                '\u{1C82}' => '\u{043E}',
+                '\u{1C83}' => '\u{0441}',
+                '\u{1C84}' | '\u{1C85}' => '\u{0442}',
+                '\u{1C86}' => '\u{044A}',
+                '\u{1C87}' => '\u{0463}',
+                '\u{1C88}' => '\u{A64B}',
+                _ => c,
+            }
+        };
+        let statam_fold = |c: char| -> Vec<char> {
+            let fc = fold_char(c);
+            if fc != c {
+                vec![fc]
+            } else {
+                c.to_lowercase().map(fold_char).collect()
+            }
+        };
+
+        let mut all_chars: Vec<char> = Vec::with_capacity(1_114_112);
+        let mut by_fold: HashMap<Vec<char>, Vec<char>> = HashMap::new();
+        for cp in 0u32..=0x10_FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            all_chars.push(c);
+            let f = statam_fold(c);
+            if is_unicode_ilike_exact_parity_char(c) {
+                assert_eq!(
+                    f.len(),
+                    1,
+                    "multi-char to_lowercase expansion for exact-parity char U+{cp:04X}: {f:?}"
+                );
+            }
+            by_fold.entry(f).or_default().push(c);
+        }
+
+        let mut singleton_chars: Vec<char> = Vec::new();
+        let mut interesting_chars: Vec<char> = Vec::new();
+        for &c in &all_chars {
+            let f = statam_fold(c);
+            let is_singleton = is_unicode_ilike_exact_parity_char(c)
+                && f == vec![c]
+                && by_fold[&f].len() == 1
+                && c.to_uppercase().eq(std::iter::once(c));
+            if is_singleton {
+                singleton_chars.push(c);
+            } else {
+                interesting_chars.push(c);
+            }
+        }
+
+        let col_schema =
+            Arc::new(Schema::try_new(vec![Field::new("s", DataType::Utf8, false)]).unwrap());
+        let make_batch = |strs: &[String]| -> Batch {
+            let col = Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(strs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            );
+            Batch::try_new_all(Arc::clone(&col_schema), vec![col], strs.len()).unwrap()
+        };
+        let build_char_class_regex = |chars: &[char]| -> String {
+            let mut pat = String::from(r"\A[");
+            let mut i = 0usize;
+            while i < chars.len() {
+                let start = chars[i] as u32;
+                let mut end = start;
+                while i + 1 < chars.len() && chars[i + 1] as u32 == end + 1 {
+                    i += 1;
+                    end = chars[i] as u32;
+                }
+                if start == end {
+                    pat.push_str(&format!(r"\u{{{start:X}}}"));
+                } else {
+                    pat.push_str(&format!(r"\u{{{start:X}}}-\u{{{end:X}}}"));
+                }
+                i += 1;
+            }
+            pat.push_str(r"]\z");
+            pat
+        };
+        let eval_ctx = EvalContext::new(0, CancelToken::new());
+        let col_expr = Expr::Column {
+            index: 0,
+            name: "s".to_owned(),
+            data_type: DataType::Utf8,
+        };
+        let mk_regexp_like = |pat: String| Expr::Call {
+            func: cetra_query::ScalarFn::RegexpLike,
+            args: vec![
+                col_expr.clone(),
+                Expr::Literal(ScalarValue::Utf8(pat)),
+                Expr::Literal(ScalarValue::Utf8("i".to_owned())),
+            ],
+            data_type: DataType::Bool,
+        };
+
+        // 1. Verify no scalar in `interesting_chars` matches ANY `singleton_chars` under `regex (?i)`.
+        let interesting_strs: Vec<String> =
+            interesting_chars.iter().map(|c| c.to_string()).collect();
+        let interesting_batch = make_batch(&interesting_strs);
+        for chunk in singleton_chars.chunks(65_536) {
+            let re = mk_regexp_like(build_char_class_regex(chunk));
+            let bm = eval_filter(&re, &interesting_batch, &eval_ctx, None).unwrap();
+            assert!(
+                bm.all_zeros(),
+                "interesting char unexpectedly matched singleton class: {:?}",
+                bm.iter_ones()
+                    .map(|i| format!("U+{:04X}", interesting_chars[i] as u32))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // 2. Verify no two distinct scalars inside `singleton_chars` fold to each other under `regex (?i)`
+        //    via binary-hypercube bit partitioning across all 21 codepoint bits.
+        let check_block_bits = |subset: &[char], bits: std::ops::Range<u32>| {
+            let subset_strs: Vec<String> = subset.iter().map(|c| c.to_string()).collect();
+            let batch = make_batch(&subset_strs);
+            for bit in bits {
+                for want_one in [false, true] {
+                    let mut pat_chars = Vec::new();
+                    for &c in subset {
+                        if (((c as u32 >> bit) & 1) != 0) == want_one {
+                            pat_chars.push(c);
+                        }
+                    }
+                    if pat_chars.is_empty() || pat_chars.len() == subset.len() {
+                        continue;
+                    }
+                    let re = mk_regexp_like(build_char_class_regex(&pat_chars));
+                    let bm = eval_filter(&re, &batch, &eval_ctx, None).unwrap();
+                    for idx in bm.iter_ones() {
+                        let matched_c = subset[idx];
+                        assert_eq!(
+                            ((matched_c as u32 >> bit) & 1) != 0,
+                            want_one,
+                            "bit {bit} cross-fold in singleton_chars: U+{:04X}",
+                            matched_c as u32
+                        );
+                    }
+                }
+            }
+        };
+
+        check_block_bits(&singleton_chars, 10..21);
+        let run_banded_bits = |shift: u32, bits: std::ops::Range<u32>| {
+            let mut start = 0usize;
+            while start < singleton_chars.len() {
+                let key = (singleton_chars[start] as u32) >> shift;
+                let mut end = start + 1;
+                while end < singleton_chars.len() && ((singleton_chars[end] as u32) >> shift) == key
+                {
+                    end += 1;
+                }
+                check_block_bits(&singleton_chars[start..end], bits.clone());
+                start = end;
+            }
+        };
+        run_banded_bits(15, 5..10);
+        run_banded_bits(13, 0..5);
+
+        // 3. Exhaustively verify EVERY `interesting_chars` scalar against BOTH `cetra_query`'s
+        //    `Expr::Like` (`regex (?i)`) AND `cetra_statam::search_pack_rows`.
+        let pb = ChunkPackBuilder::new([0u8; 16], PackWriteOptions::default());
+        let mut pb_bytes = Vec::new();
+        pb.finish(&mut pb_bytes).unwrap();
+        let empty_pack = ChunkPackReader::open(Arc::new(SliceReader::new(pb_bytes))).unwrap();
+        let inline_rows: Vec<PayloadRefRow> = interesting_strs
+            .iter()
+            .map(|s| PayloadRefRow::Inline(s.as_bytes().to_vec()))
+            .collect();
+
+        let mut mismatches = Vec::new();
+        for &c in &interesting_chars {
+            if !is_unicode_ilike_exact_parity_char(c) {
+                continue;
+            }
+            let needle = c.to_string();
+            let escaped = if matches!(c, '\\' | '%' | '_') {
+                format!("\\{c}")
+            } else {
+                needle.clone()
+            };
+            let like_expr = Expr::Like {
+                expr: Box::new(col_expr.clone()),
+                pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{escaped}%")))),
+                escape: Some('\\'),
+                case_insensitive: true,
+                negated: false,
+            };
+            let bm_regex = eval_filter(&like_expr, &interesting_batch, &eval_ctx, None).unwrap();
+            let mut got_regex: Vec<char> = bm_regex
+                .iter_ones()
+                .map(|idx| interesting_chars[idx])
+                .collect();
+            got_regex.sort_unstable();
+
+            let mut expected = by_fold[&statam_fold(c)].clone();
+            expected.sort_unstable();
+            if got_regex != expected {
+                mismatches.push(format!(
+                    "U+{:04X} ({c:?}): regex={got_regex:?} statam_fold={expected:?}",
+                    c as u32
+                ));
+                continue;
+            }
+
+            // Also cross-check actual `cetra_statam::search_pack_rows` (`NeedleMatcher::UnicodeIlike` / `AsciiIlike`).
+            let bm_statam =
+                search_pack_rows(&empty_pack, &inline_rows, 0, needle.as_bytes(), true).unwrap();
+            let mut got_statam: Vec<char> = bm_statam
+                .iter_ones()
+                .map(|idx| interesting_chars[idx])
+                .collect();
+            got_statam.sort_unstable();
+            assert_eq!(
+                got_statam, got_regex,
+                "search_pack_rows vs regex parity mismatch for U+{:04X} ({c:?})",
+                c as u32
+            );
+        }
+        assert!(
+            mismatches.is_empty(),
+            "found {} bidirectional parity mismatches:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
     }
 }

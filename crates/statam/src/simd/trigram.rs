@@ -60,8 +60,9 @@ pub fn ascii_lowercase_into(src: &[u8], dst: &mut Vec<u8>) {
     ascii_lowercase_append(src, dst);
 }
 
-/// Returns `true` if `bytes` contains UTF-8 Kelvin sign `K` (`U+212A` = `[0xE2, 0x84, 0xAA]`)
-/// or Latin small letter long s `ſ` (`U+017F` = `[0xC5, 0xBF]`).
+/// Returns `true` if `bytes` contains UTF-8 Kelvin sign `K` (`U+212A` = `[0xE2, 0x84, 0xAA]`),
+/// Latin small letter long s `ſ` (`U+017F` = `[0xC5, 0xBF]`), or Church Slavonic Cyrillic letters
+/// `ᲀ..=ᲈ` (`U+1C80..=U+1C88` = `[0xE1, 0xB2, 0x80..=0x88]`).
 ///
 /// Zero-cost on pure-ASCII inputs (`bytes.is_ascii()` fast reject).
 #[inline]
@@ -78,14 +79,22 @@ pub(crate) fn contains_kelvin_or_long_s(bytes: &[u8]) -> bool {
         if b == 0xE2 && i + 2 < bytes.len() && bytes[i + 1] == 0x84 && bytes[i + 2] == 0xAA {
             return true;
         }
+        if b == 0xE1
+            && i + 2 < bytes.len()
+            && bytes[i + 1] == 0xB2
+            && (0x80..=0x88).contains(&bytes[i + 2])
+        {
+            return true;
+        }
         i += 1;
     }
     false
 }
 
-/// Writes ASCII-lowercased `src` into `dst`, also folding UTF-8 `K` (`U+212A`) -> `b'k'`
-/// and `ſ` (`U+017F`) -> `b's'` for exact Unicode simple-case-fold `ILIKE` parity with
-/// `cetra-query`'s `regex (?i)` matcher.
+/// Writes ASCII-lowercased `src` into `dst`, also folding UTF-8 `K` (`U+212A`) -> `b'k'`,
+/// `ſ` (`U+017F`) -> `b's'`, and Church Slavonic `U+1C80..=U+1C88` -> lowercase Cyrillic peers
+/// (`в`, `д`, `о`, `с`, `т`, `т`, `ъ`, `ѣ`, `ꙋ`) for exact Unicode simple-case-fold `ILIKE`
+/// parity with `cetra-query`'s `regex (?i)` matcher.
 pub(crate) fn ascii_lowercase_fold_ks_into(src: &[u8], dst: &mut Vec<u8>) {
     dst.clear();
     dst.reserve(src.len());
@@ -97,6 +106,23 @@ pub(crate) fn ascii_lowercase_fold_ks_into(src: &[u8], dst: &mut Vec<u8>) {
             i += 2;
         } else if b == 0xE2 && i + 2 < src.len() && src[i + 1] == 0x84 && src[i + 2] == 0xAA {
             dst.push(b'k');
+            i += 3;
+        } else if b == 0xE1
+            && i + 2 < src.len()
+            && src[i + 1] == 0xB2
+            && (0x80..=0x88).contains(&src[i + 2])
+        {
+            match src[i + 2] {
+                0x80 => dst.extend_from_slice(&[0xD0, 0xB2]), // ᲀ -> в (U+0432)
+                0x81 => dst.extend_from_slice(&[0xD0, 0xB4]), // ᲁ -> д (U+0434)
+                0x82 => dst.extend_from_slice(&[0xD0, 0xBE]), // ᲂ -> о (U+043E)
+                0x83 => dst.extend_from_slice(&[0xD1, 0x81]), // ᲃ -> с (U+0441)
+                0x84 | 0x85 => dst.extend_from_slice(&[0xD1, 0x82]), // ᲄ, ᲅ -> т (U+0442)
+                0x86 => dst.extend_from_slice(&[0xD1, 0x8A]), // ᲆ -> ъ (U+044A)
+                0x87 => dst.extend_from_slice(&[0xD1, 0xA3]), // ᲇ -> ѣ (U+0463)
+                0x88 => dst.extend_from_slice(&[0xEA, 0x99, 0x8B]), // ᲈ -> ꙋ (U+A64B)
+                _ => unreachable!(),
+            }
             i += 3;
         } else {
             dst.push(b.to_ascii_lowercase());
