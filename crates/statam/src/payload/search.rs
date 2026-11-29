@@ -1,6 +1,7 @@
 //! Exact substring search (`LIKE` / `ILIKE`) over inline payloads and `.stpk` chunk packs.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::hash::BuildHasherDefault;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -16,9 +17,11 @@ use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSecti
 use crate::payload::{FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL};
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
 use crate::simd::find_masked_pair;
+#[cfg(test)]
+use crate::simd::trigram::extract_trigram_hashes;
 use crate::simd::trigram::{
     TrigramBloom, ascii_lowercase_append, ascii_lowercase_fold_ks_into, ascii_lowercase_into,
-    contains_kelvin_or_long_s, extract_trigram_hashes, trigram_hash,
+    contains_kelvin_or_long_s, trigram_hash_key, trigram_key_u24,
 };
 
 /// Maximum needle byte length guaranteed to span at most two adjacent `>= 256 B` chunks
@@ -446,38 +449,16 @@ fn closed_two_byte_case_variants(c: char) -> Option<([[u8; 2]; 3], u8)> {
 /// guaranteed to appear at that exact relative byte position (up to ASCII case on `A..=Z`/`a..=z`)
 /// in every raw haystack matching `full` under `ILIKE`.
 ///
-/// When `allow_s` is `true` (used for `UnicodeIlike` prefilter anchors, where
-/// `unicode_lowercase_context_free_into` does not fold `'ſ'` -> `'s'`), ASCII `'s'`/`'S'` is kept;
-/// when `allow_s` is `false` (used for `.stpk` trigram bloom pruning, whose blooms index both raw
-/// and `ſ` -> `s` folded chunks, so `ſ` (2 B) in raw haystacks can expand/split differently across
-/// boundaries relative to ASCII `'s'`, matching [`is_safe_ilike_ascii_byte`]), `'s'`/`'S'` is excluded.
-fn build_safe_ilike_byte_mask(full: &[u8], allow_s: bool) -> Vec<bool> {
-    let ascii_ok = |b: u8| {
-        if allow_s {
-            b < 0x80 && !matches!(b, b'k' | b'K')
-        } else {
-            is_safe_ilike_ascii_byte(b)
-        }
-    };
+/// Excludes `'k'`/`'K'` and `'s'`/`'S'` (via [`is_safe_ilike_ascii_byte`]) and trailing `'i'`/`'I'`
+/// (which could precede combining dot above `U+0307`) because `.stpk` trigram blooms index both
+/// raw and `K` -> `k` / `ſ` -> `s` folded chunks, where `K` (3 B) and `ſ` (2 B) can expand/split
+/// differently across boundaries relative to ASCII `'k'`/`'s'`.
+fn build_safe_ilike_byte_mask(full: &[u8]) -> Vec<bool> {
     let mut mask = vec![false; full.len()];
-    if let Ok(s) = std::str::from_utf8(full) {
-        for (byte_idx, c) in s.char_indices() {
-            if c.is_ascii() {
-                let b = full[byte_idx];
-                let trailing_i = matches!(b, b'i' | b'I')
-                    && (byte_idx + 1 == full.len()
-                        || full[byte_idx + 1..].starts_with(&[0xCC, 0x87]));
-                mask[byte_idx] = ascii_ok(b) && !trailing_i;
-            } else if is_caseless_unicode_scalar(c) {
-                mask[byte_idx..byte_idx + c.len_utf8()].fill(true);
-            }
-        }
-    } else {
-        for (i, (&b, slot)) in full.iter().zip(&mut mask).enumerate() {
-            let trailing_i = matches!(b, b'i' | b'I')
-                && (i + 1 == full.len() || full[i + 1..].starts_with(&[0xCC, 0x87]));
-            *slot = ascii_ok(b) && !trailing_i;
-        }
+    for (i, (&b, slot)) in full.iter().zip(&mut mask).enumerate() {
+        let trailing_i = matches!(b, b'i' | b'I')
+            && (i + 1 == full.len() || full[i + 1..].starts_with(&[0xCC, 0x87]));
+        *slot = is_safe_ilike_ascii_byte(b) && !trailing_i;
     }
     mask
 }
@@ -3087,42 +3068,59 @@ fn search_short_needle_rows(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TrigramAlt {
-    hashes: [u32; 6], // zero-initialized unused tail slots
+    keys: [u32; 6], // canonical 24-bit trigram keys (`< 1 << 24`), zero-initialized tail
     len: u8,
+}
+
+impl fmt::Debug for TrigramAlt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrigramAlt")
+            .field("len", &self.len)
+            .finish()
+    }
 }
 
 impl TrigramAlt {
     #[inline]
-    pub(crate) fn from_single(h: u32) -> Self {
+    pub(crate) fn from_single(key: u32) -> Self {
         Self {
-            hashes: [h, 0, 0, 0, 0, 0],
+            keys: [key, 0, 0, 0, 0, 0],
             len: 1,
         }
     }
 
     #[inline]
     pub(crate) fn from_sorted_slice(slice: &[u32]) -> Self {
-        let mut hashes = [0u32; 6];
+        let mut keys = [0u32; 6];
         let len = slice.len().min(6);
-        hashes[..len].copy_from_slice(&slice[..len]);
+        keys[..len].copy_from_slice(&slice[..len]);
         Self {
-            hashes,
+            keys,
             len: len as u8,
         }
     }
 
     #[inline]
     pub(crate) fn as_slice(&self) -> &[u32] {
-        &self.hashes[..usize::from(self.len)]
+        &self.keys[..usize::from(self.len)]
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct NeedleTrigramProbes {
     pub(crate) exact: Vec<u32>,
     pub(crate) disjunctive: Vec<TrigramAlt>,
+}
+
+impl fmt::Debug for NeedleTrigramProbes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NeedleTrigramProbes")
+            .field("exact_len", &self.exact.len())
+            .field("disjunctive_len", &self.disjunctive.len())
+            .finish()
+    }
 }
 
 impl NeedleTrigramProbes {
@@ -3133,11 +3131,14 @@ impl NeedleTrigramProbes {
 
     #[inline]
     pub(crate) fn may_match(&self, bloom: &TrigramBloom) -> bool {
-        bloom.may_contain_hashes(&self.exact)
-            && self
-                .disjunctive
-                .iter()
-                .all(|alt| bloom.may_contain_any_hash(alt.as_slice()))
+        self.exact
+            .iter()
+            .all(|&k| bloom.may_contain_hash(trigram_hash_key(k)))
+            && self.disjunctive.iter().all(|alt| {
+                alt.as_slice()
+                    .iter()
+                    .any(|&k| bloom.may_contain_hash(trigram_hash_key(k)))
+            })
     }
 }
 
@@ -3220,8 +3221,11 @@ fn emit_safe_run_window_probes(
                 let o0 = off - c0.start;
                 for a0 in 0..usize::from(c0.n_alts) {
                     if n < buf.len() {
-                        buf[n] =
-                            trigram_hash(c0.alts[a0][o0], c0.alts[a0][o0 + 1], c0.alts[a0][o0 + 2]);
+                        buf[n] = trigram_key_u24(
+                            c0.alts[a0][o0],
+                            c0.alts[a0][o0 + 1],
+                            c0.alts[a0][o0 + 2],
+                        );
                         n += 1;
                     }
                 }
@@ -3234,8 +3238,11 @@ fn emit_safe_run_window_probes(
                     for a0 in 0..usize::from(c0.n_alts) {
                         for a1 in 0..usize::from(c1.n_alts) {
                             if n < buf.len() {
-                                buf[n] =
-                                    trigram_hash(c0.alts[a0][o0], c1.alts[a1][0], c1.alts[a1][1]);
+                                buf[n] = trigram_key_u24(
+                                    c0.alts[a0][o0],
+                                    c1.alts[a1][0],
+                                    c1.alts[a1][1],
+                                );
                                 n += 1;
                             }
                         }
@@ -3244,7 +3251,7 @@ fn emit_safe_run_window_probes(
                     for a0 in 0..usize::from(c0.n_alts) {
                         for a1 in 0..usize::from(c1.n_alts) {
                             if n < buf.len() {
-                                buf[n] = trigram_hash(
+                                buf[n] = trigram_key_u24(
                                     c0.alts[a0][o0],
                                     c0.alts[a0][o0 + 1],
                                     c1.alts[a1][0],
@@ -3264,8 +3271,11 @@ fn emit_safe_run_window_probes(
                     for a1 in 0..usize::from(c1.n_alts) {
                         for a2 in 0..usize::from(c2.n_alts) {
                             if n < buf.len() {
-                                buf[n] =
-                                    trigram_hash(c0.alts[a0][o0], c1.alts[a1][0], c2.alts[a2][0]);
+                                buf[n] = trigram_key_u24(
+                                    c0.alts[a0][o0],
+                                    c1.alts[a1][0],
+                                    c2.alts[a2][0],
+                                );
                                 n += 1;
                             }
                         }
@@ -3327,7 +3337,7 @@ fn walk_unicode_ilike_safe_runs(
 /// Extracts pairwise-disjoint 3-byte trigram probes (stride `3` within each safe run) so no
 /// two extracted trigrams share a byte index.
 ///
-/// Deduplicates alternative hashes *within* each `TrigramAlt`, but does NOT deduplicate the
+/// Deduplicates alternative keys *within* each `TrigramAlt`, but does NOT deduplicate the
 /// returned `Vec<TrigramAlt>`: repeating 3-byte windows occupy distinct disjoint intervals in
 /// any matching haystack, and the multi-chunk pigeonhole bound `P - (k - 1)` relies on
 /// preserving that multiplicity.
@@ -3335,7 +3345,7 @@ fn extract_disjoint_trigram_probes(needle: &[u8], case_insensitive: bool) -> Vec
     let mut out = Vec::new();
     let push_run_stride3 = |run: &[u8], out: &mut Vec<TrigramAlt>| {
         for &[b0, b1, b2] in run.as_chunks::<3>().0 {
-            out.push(TrigramAlt::from_single(trigram_hash(
+            out.push(TrigramAlt::from_single(trigram_key_u24(
                 b0.to_ascii_lowercase(),
                 b1.to_ascii_lowercase(),
                 b2.to_ascii_lowercase(),
@@ -3371,7 +3381,7 @@ fn extract_disjoint_trigram_probes(needle: &[u8], case_insensitive: bool) -> Vec
         return out;
     }
 
-    let safe = build_safe_ilike_byte_mask(needle, false);
+    let safe = build_safe_ilike_byte_mask(needle);
     let mut i = 0usize;
     while i < needle.len() {
         while i < needle.len() && !safe[i] {
@@ -3428,10 +3438,13 @@ fn multi_chunk_row_survives_disjoint_blooms(
     let max_misses = k - 1;
     let mut misses = 0usize;
     for alt in disjoint_probes {
-        if !row_blooms
-            .iter()
-            .any(|(_, b)| b.may_contain_any_hash(alt.as_slice()))
-        {
+        if !row_blooms.iter().any(|(_, b)| {
+            let slice = alt.as_slice();
+            slice.is_empty()
+                || slice
+                    .iter()
+                    .any(|&k| b.may_contain_hash(trigram_hash_key(k)))
+        }) {
             misses += 1;
             if misses > max_misses {
                 return false;
@@ -3852,6 +3865,25 @@ fn trim_trailing_incomplete_utf8(bytes: &[u8]) -> &[u8] {
     }
 }
 
+/// Extracts ASCII-lowercased canonical 24-bit trigram keys from `bytes`, appending to `out`.
+///
+/// When `ascii_only` is `true` (used for `ILIKE` query pruning), only trigrams whose three bytes
+/// are all `< 128` are emitted so multi-byte UTF-8 case folding never produces false negatives.
+fn extract_trigram_keys(bytes: &[u8], ascii_only: bool, out: &mut Vec<u32>) {
+    if bytes.len() < 3 {
+        return;
+    }
+    let mut lowered = Vec::new();
+    ascii_lowercase_into(bytes, &mut lowered);
+    out.reserve(lowered.len() - 2);
+    for w in lowered.windows(3) {
+        let (b0, b1, b2) = (w[0], w[1], w[2]);
+        if !ascii_only || (b0 < 128 && b1 < 128 && b2 < 128) {
+            out.push(trigram_key_u24(b0, b1, b2));
+        }
+    }
+}
+
 /// Soundly extracts exact and disjunctive trigram probes for `ILIKE` pruning.
 ///
 /// - If `needle.is_ascii()`, extracts all lowercased trigrams into `exact`.
@@ -3860,7 +3892,7 @@ fn trim_trailing_incomplete_utf8(bytes: &[u8]) -> &[u8] {
 pub(crate) fn extract_ilike_trigram_probes(needle: &[u8]) -> NeedleTrigramProbes {
     if needle.is_ascii() {
         let mut exact = Vec::new();
-        extract_trigram_hashes(needle, true, &mut exact);
+        extract_trigram_keys(needle, true, &mut exact);
         exact.sort_unstable();
         exact.dedup();
         return NeedleTrigramProbes {
@@ -3888,7 +3920,7 @@ fn extract_unicode_ilike_trigram_probes_in_slice(
             _ => {}
         });
     } else {
-        let safe = build_safe_ilike_byte_mask(full, false);
+        let safe = build_safe_ilike_byte_mask(full);
         let mut i = start;
         while i < end {
             while i < end && !safe[i] {
@@ -3899,14 +3931,14 @@ fn extract_unicode_ilike_trigram_probes_in_slice(
                 i += 1;
             }
             if i - run_start >= 3 {
-                extract_trigram_hashes(&full[run_start..i], false, &mut exact);
+                extract_trigram_keys(&full[run_start..i], false, &mut exact);
             }
         }
     }
 
     exact.sort_unstable();
     exact.dedup();
-    disjunctive.sort_unstable_by_key(|a| (a.len, a.hashes));
+    disjunctive.sort_unstable_by_key(|a| (a.len, a.keys));
     disjunctive.dedup();
     NeedleTrigramProbes { exact, disjunctive }
 }
@@ -3925,7 +3957,7 @@ pub(crate) fn extract_needle_trigram_probes(
         extract_ilike_trigram_probes(needle)
     } else {
         let mut exact = Vec::new();
-        extract_trigram_hashes(needle, false, &mut exact);
+        extract_trigram_keys(needle, false, &mut exact);
         exact.sort_unstable();
         exact.dedup();
         NeedleTrigramProbes {
@@ -7362,7 +7394,7 @@ mod tests {
         for pure in ["مرحبا", "สวัสดี", "🚀2026"] {
             let probes = extract_ilike_trigram_probes(pure.as_bytes());
             let mut expected = Vec::new();
-            extract_trigram_hashes(pure.as_bytes(), false, &mut expected);
+            extract_trigram_keys(pure.as_bytes(), false, &mut expected);
             expected.sort_unstable();
             expected.dedup();
             assert_eq!(probes.exact, expected);
@@ -7613,11 +7645,12 @@ mod tests {
     }
 
     #[test]
-    fn extract_disjoint_trigram_hashes_and_pigeonhole_edge_cases() {
+    fn extract_disjoint_trigram_probes_and_pigeonhole_edge_cases() {
         // Repeating trigrams must NOT be deduplicated because `P - (k - 1)` relies on multiplicity.
         let rep = b"aaaaaaaaa"; // 9 bytes -> 3 disjoint "aaa" trigrams
         let h_rep = extract_disjoint_trigram_probes(rep, false);
         assert_eq!(h_rep.len(), 3);
+        assert_eq!(h_rep[0].as_slice(), &[trigram_key_u24(b'a', b'a', b'a')]);
         assert_eq!(h_rep[0], h_rep[1]);
         assert_eq!(h_rep[1], h_rep[2]);
 
@@ -9345,6 +9378,77 @@ mod tests {
             )
             .unwrap();
             assert_eq!(bms_flat[0].iter_ones().collect::<Vec<_>>(), vec![0, 1]);
+        }
+    }
+
+    #[test]
+    fn needle_trigram_probes_store_canonical_24bit_keys() {
+        const KEY_MASK: u32 = 1 << 24;
+
+        // 1. ASCII (exact & case-insensitive) stores canonical 24-bit keys, not hashes.
+        let ascii_exact = extract_needle_trigram_probes(b"AbCd", false);
+        assert_eq!(
+            ascii_exact.exact,
+            vec![
+                trigram_key_u24(b'a', b'b', b'c'),
+                trigram_key_u24(b'b', b'c', b'd'),
+            ]
+        );
+        assert!(ascii_exact.disjunctive.is_empty());
+
+        let ascii_ci = extract_needle_trigram_probes(b"AbCd", true);
+        assert_eq!(ascii_ci, ascii_exact);
+
+        // Privacy-safe Debug hides raw 24-bit keys on both TrigramAlt and NeedleTrigramProbes.
+        let dbg_probes = format!("{ascii_exact:?}");
+        assert!(dbg_probes.contains("exact_len: 2"));
+        assert!(dbg_probes.contains("disjunctive_len: 0"));
+        let abc_key = trigram_key_u24(b'a', b'b', b'c');
+        assert!(!dbg_probes.contains(&abc_key.to_string()));
+        let alt_single = TrigramAlt::from_single(abc_key);
+        let dbg_alt = format!("{alt_single:?}");
+        assert!(dbg_alt.contains("len: 1"));
+        assert!(!dbg_alt.contains(&abc_key.to_string()));
+
+        // 2. CJK, accented Spanish, Cyrillic, and Greek (`Σ`/`σ`/`ς`) all produce keys `< 1 << 24`.
+        for &(needle, expect_disjunctive) in &[
+            ("AbCdef", false),
+            ("人工智能", false),
+            ("programación", true),
+            ("привет", true),
+            ("Σοφία", true),
+            ("σοφία", true),
+            ("ςοφία", true),
+            ("Σσς", true),
+        ] {
+            let probes = extract_ilike_trigram_probes(needle.as_bytes());
+            assert!(
+                !probes.is_empty(),
+                "expected non-empty probes for {needle:?}"
+            );
+            if expect_disjunctive {
+                assert!(
+                    !probes.disjunctive.is_empty(),
+                    "expected disjunctive probes for {needle:?}"
+                );
+            } else {
+                assert!(
+                    probes.disjunctive.is_empty(),
+                    "expected only exact probes for {needle:?}"
+                );
+            }
+            for &k in &probes.exact {
+                assert!(k < KEY_MASK, "exact key {k:#x} >= 2^24 for {needle:?}");
+            }
+            for alt in &probes.disjunctive {
+                assert!(!alt.as_slice().is_empty());
+                for &k in alt.as_slice() {
+                    assert!(
+                        k < KEY_MASK,
+                        "disjunctive key {k:#x} >= 2^24 for {needle:?}"
+                    );
+                }
+            }
         }
     }
 }
