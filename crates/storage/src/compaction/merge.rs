@@ -1561,7 +1561,7 @@ mod tests {
             Ok(_) => panic!("expected compaction.max_memory limit error"),
             Err(err) => err,
         };
-        assert_eq!(err.read_source(), Some("resources_exhausted"));
+        assert_eq!(err.source_label(), Some("resources_exhausted"));
         if let CompactionError::Read { ref source } = err {
             assert!(!may_be_corrupt(source));
         } else {

@@ -994,13 +994,14 @@ impl CompactionError {
         }
     }
 
-    /// For [`Self::Read`], the engine error category in snake case; `None` otherwise.
-    /// Never exposes query text or row literals (spec 03 §7).
-    pub(crate) fn read_source(&self) -> Option<&'static str> {
-        let Self::Read { source } = self else {
-            return None;
-        };
-        Some(source.kind_label())
+    /// For [`Self::Read`] and [`Self::Write`], the static privacy-safe error category/reason;
+    /// `None` otherwise. Never exposes query text, paths, or row literals (spec 03 §7).
+    pub(crate) fn source_label(&self) -> Option<&'static str> {
+        match self {
+            Self::Read { source } => Some(source.kind_label()),
+            Self::Write(err) => Some(err.source_label()),
+            _ => None,
+        }
     }
 }
 
@@ -1082,7 +1083,10 @@ impl OrphanError {
 
 #[cfg(test)]
 mod tests {
-    use super::{CompactionError, EngineError, ObjectError, OrphanError, engine_error_for_test};
+    use super::{
+        CompactionError, EngineError, FileWriteError, ObjectError, OrphanError,
+        engine_error_for_test,
+    };
 
     #[test]
     fn a_read_failure_names_its_category_and_hides_arbitrary_text() {
@@ -1092,13 +1096,99 @@ mod tests {
         let wrapped = CompactionError::Read {
             source: EngineError::from_resources_exhausted(),
         };
-        assert_eq!(wrapped.read_source(), Some("resources_exhausted"));
+        assert_eq!(wrapped.source_label(), Some("resources_exhausted"));
         let io = CompactionError::Read {
             source: EngineError::from_io(),
         };
-        assert_eq!(io.read_source(), Some("io"));
-        assert_eq!(CompactionError::DiskFull.read_source(), None);
-        assert_eq!(CompactionError::Task.read_source(), None);
+        assert_eq!(io.source_label(), Some("io"));
+        assert_eq!(CompactionError::DiskFull.source_label(), None);
+        assert_eq!(CompactionError::Task.source_label(), None);
+    }
+
+    #[test]
+    fn compaction_write_error_source_label_covers_file_write_and_statam_variants() {
+        use cetra_column::ColumnError;
+        use cetra_statam::StatamError;
+
+        let bounds = CompactionError::Write(FileWriteError::statam(StatamError::BoundsExceeded {
+            reason: "pack frame raw payload exceeds max_raw",
+        }));
+        assert_eq!(
+            bounds.source_label(),
+            Some("pack frame raw payload exceeds max_raw")
+        );
+
+        let statam_io = CompactionError::Write(FileWriteError::statam(StatamError::Io(
+            std::io::Error::other("disk full"),
+        )));
+        assert_eq!(statam_io.source_label(), Some("io"));
+
+        let invalid = CompactionError::Write(FileWriteError::invalid("empty batch"));
+        assert_eq!(invalid.source_label(), Some("empty batch"));
+
+        let column = CompactionError::Write(FileWriteError::from_column(ColumnError::InvalidUtf8));
+        assert_eq!(column.source_label(), Some("column"));
+
+        assert_eq!(
+            FileWriteError::statam(StatamError::Corrupt {
+                reason: "bad magic",
+            })
+            .source_label(),
+            "bad magic"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::SchemaMismatch {
+                reason: "column count mismatch",
+            })
+            .source_label(),
+            "column count mismatch"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::ChecksumMismatch {
+                context: "pack frame",
+            })
+            .source_label(),
+            "pack frame"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::Store {
+                reason: "object store write failed",
+            })
+            .source_label(),
+            "object store write failed"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::UnsupportedVersion {
+                found: 99,
+                expected: 1,
+            })
+            .source_label(),
+            "unsupported_version"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::UnsupportedFeature { mask: 0x1 }).source_label(),
+            "unsupported_feature"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::EncryptionRequired).source_label(),
+            "encryption_required"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::MissingPack { pack_id: [0; 16] }).source_label(),
+            "missing_pack"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::Column(ColumnError::InvalidUtf8)).source_label(),
+            "column"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::Cancelled).source_label(),
+            "cancelled"
+        );
+        assert_eq!(
+            FileWriteError::statam(StatamError::MemoryExceeded).source_label(),
+            "memory_exceeded"
+        );
     }
 
     #[test]
@@ -1127,7 +1217,7 @@ mod tests {
         let too_large = EngineError::from_query(&QueryError::TooLarge);
         assert!(!may_be_corrupt(&too_large));
         assert_eq!(
-            CompactionError::Read { source: too_large }.read_source(),
+            CompactionError::Read { source: too_large }.source_label(),
             Some("resources_exhausted")
         );
 
@@ -1135,7 +1225,7 @@ mod tests {
             EngineError::from_query(&QueryError::CorruptData("corrupt statam file".to_owned()));
         assert!(may_be_corrupt(&corrupt));
         assert_eq!(
-            CompactionError::Read { source: corrupt }.read_source(),
+            CompactionError::Read { source: corrupt }.source_label(),
             Some("statam")
         );
 
@@ -1143,7 +1233,7 @@ mod tests {
             EngineError::from_query(&QueryError::StorageIo("storage read error".to_owned()));
         assert!(!may_be_corrupt(&store));
         assert_eq!(
-            CompactionError::Read { source: store }.read_source(),
+            CompactionError::Read { source: store }.source_label(),
             Some("object_store")
         );
 
@@ -1262,5 +1352,28 @@ impl FileWriteError {
 
     pub(crate) fn from_column(err: ColumnError) -> Self {
         Self::Column { source: err }
+    }
+
+    /// Static privacy-safe diagnostic label/reason (never row content, paths, or literals).
+    pub(crate) fn source_label(&self) -> &'static str {
+        match self {
+            Self::Invalid { reason } => reason,
+            Self::Column { .. } => "column",
+            Self::Statam { source } => match source.as_ref() {
+                cetra_statam::StatamError::BoundsExceeded { reason } => reason,
+                cetra_statam::StatamError::Corrupt { reason } => reason,
+                cetra_statam::StatamError::SchemaMismatch { reason } => reason,
+                cetra_statam::StatamError::ChecksumMismatch { context } => context,
+                cetra_statam::StatamError::Store { reason } => reason,
+                cetra_statam::StatamError::UnsupportedVersion { .. } => "unsupported_version",
+                cetra_statam::StatamError::UnsupportedFeature { .. } => "unsupported_feature",
+                cetra_statam::StatamError::EncryptionRequired => "encryption_required",
+                cetra_statam::StatamError::MissingPack { .. } => "missing_pack",
+                cetra_statam::StatamError::Io(_) => "io",
+                cetra_statam::StatamError::Column(_) => "column",
+                cetra_statam::StatamError::Cancelled => "cancelled",
+                cetra_statam::StatamError::MemoryExceeded => "memory_exceeded",
+            },
+        }
     }
 }
