@@ -8,7 +8,7 @@ M1 builds `tools/sql-oracle`: a test crate that records what today's SQL console
 - `AGENTS.md` (rules, § Dependencies, § Tests).
 - `00-design.md`: D-SP-2 (last paragraph), D-SP-9 (layer 1), § Accepted with no effect, § Accidents, Appendix A.
 - `crates/query/src/lib.rs` and `crates/query/src/sql/mod.rs` (the public names used below).
-- `crates/query/src/sql/logical.rs:106-270` (`LogicalPlan`), `crates/query/src/ir.rs:288-350` (`Expr`, the whole enum), `crates/column/src/types.rs:19-26, 229-257, 268-319` (`Interval`, `EventItem`, `LinkItem`, `ScalarValue`), `crates/query/src/exec/hash_agg.rs:404-473` (`AggFunc`, `AggExpr`), `crates/query/src/exec/sort_key.rs:16-21` (`SortKey`), `crates/query/src/exec/sort_window.rs:1582-1648` (`WindowFunc`, `FrameBound`, `WindowSpec`), `crates/query/src/exec/source.rs:17-115` (the scan hints).
+- `crates/query/src/sql/logical.rs:106-270` (`LogicalPlan`), `crates/query/src/ir.rs:288-399` (`Expr`, the whole enum), `crates/column/src/types.rs:19-26, 229-257, 268-319` (`Interval`, `EventItem`, `LinkItem`, `ScalarValue`), `crates/query/src/exec/hash_agg.rs:404-473` (`AggFunc`, `AggExpr`), `crates/query/src/exec/sort_key.rs:16-21` (`SortKey`), `crates/query/src/exec/sort_window.rs:1582-1648` (`WindowFunc`, `FrameBound`, `WindowSpec`), `crates/query/src/exec/source.rs:17-115` (the scan hints).
 
 ## What it is, and what it is not
 
@@ -34,7 +34,7 @@ Out of scope: any change under `crates/` (M2 and M3), `lower` and the differenti
 
 ## Versions
 
-No new dependency. The crate uses `cetra-query`, `cetra-column` and `serde_json` (1.0, already in `[workspace.dependencies]`, with `preserve_order`). It does not depend on `sqlparser` in M1: the one place that needs sqlparser's own tree (the `shape` cases of O2) reaches it through `cetra_query::text`, without naming a sqlparser type.
+No new dependency. The crate uses `cetra-query`, `cetra-column`, `serde_json` (1.0, with `preserve_order`) and `thiserror`, all already in `[workspace.dependencies]`. It does not depend on `sqlparser` in M1: the one place that needs sqlparser's own tree (the `shape` cases of O2) reaches it through `cetra_query::text`, without naming a sqlparser type.
 
 ## Phases
 
@@ -83,6 +83,7 @@ The check commands name the package (`-p cetra-sql-oracle`). That resolves featu
    cetra-column = { workspace = true }
    cetra-query = { workspace = true }
    serde_json = { workspace = true }
+   thiserror = { workspace = true }
 
    [lints]
    workspace = true
@@ -123,6 +124,11 @@ The check commands name the package (`-p cetra-sql-oracle`). That resolves featu
        [FilterView::Traces, FilterView::Spans, FilterView::Sessions, FilterView::Scores];
 
    pub fn view_name(view: FilterView) -> &'static str; // "traces" | "spans" | "sessions" | "scores"
+
+   /// The schema of the `dataset_items` view, copied from `cetra-server`.
+   pub fn dataset_items_schema() -> Arc<Schema>;
+   /// The schema of the `experiment_items` view, copied from `cetra-server`.
+   pub fn experiment_items_schema() -> Arc<Schema>;
    ```
 
    - `oracle_catalog`: `SqlCatalog::new(None, None)`, then `register_batch_source("dataset_items", …)` and `register_batch_source("experiment_items", …)`, each with `Arc::new(BatchSource::empty(schema))` (`cetra_query::exec::source::BatchSource`). `register_batch_source` and `Schema::try_new_arc` return a `Result` that cannot be an error here: call `.expect("…")` with a fixed message, and put `#[allow(clippy::expect_used)] // the schemas below are constants; a failure is a bug in this file` on the function.
@@ -145,7 +151,7 @@ The check commands name the package (`-p cetra-sql-oracle`). That resolves featu
    - **R2, strings.** Every `String`, `&str` and `char` is written with `{:?}` (Rust's escaped form), so an outcome never holds a raw newline.
    - **R3, bytes.** `Vec<u8>`, `[u8; 8]` and `[u8; 16]` are written as lowercase hex, two digits per byte, with the prefix `x`.
    - **R4, floats.** An `f64` is written as `{:?}` followed by `#` and its `to_bits()` as 16 lowercase hex digits (`1.5#3ff8000000000000`).
-   - **R5, lists.** A list is `[a, b, c]`; an empty one is `[]`. An `Option` is `none` or `some(…)`. A `bool` is `true` or `false`.
+   - **R5, numbers and lists.** An integer of any width is written with `{}`. A list is `[a, b, c]`; an empty one is `[]`. An `Option` is `none` or `some(…)`. A `bool` is `true` or `false`.
    - **R6, plain types.** `DataType`, `SqlViewKind`, `LogicalJoinKind`, `FrameBound`, `MapProjection`, `UnaryOp`, `BinaryOp`, `ScalarFn` and `CastMode` are written with `{:?}`: their `Debug` is derived and holds no value type. If the compiler shows that one of them contains an `Expr` or a `ScalarValue`, stop and report.
    - **R7, shape.** A value of an enum or struct is `(Name field=value field=value)`, with the fields in declaration order; a tuple variant uses `0=`, `1=`. Unit variants are `(Name)`.
    - **R8, tuples.** A Rust tuple (`(String, Expr)` of `group_by`, `(Expr, Expr)` of `when_then`, `(FrameBound, FrameBound)` of `frame`, `(String, Option<String>)` of `MapUtf8`, a map entry) is `<a, b>`, each part by the rules above.
@@ -172,16 +178,22 @@ The check commands name the package (`-p cetra-sql-oracle`). That resolves featu
    /// Runs `f` on a thread with a 2 MiB stack (a tokio worker's size) and returns its result,
    /// or `"PANIC\n"` when the thread panicked.
    pub fn on_worker_stack(f: impl FnOnce() -> String + Send + 'static) -> String;
+
+   /// `ERR invalid <line>:<column> "<message>"\n`, with `-` for a missing position.
+   pub fn invalid_line(error: &InvalidQuery) -> String;
+   /// The `ERR …` line of any query error.
+   pub fn err_line(error: &QueryError) -> String;
    ```
 
    - `sql_outcome` calls `cetra_query::sql::prepare_sql_plan(catalog, text, params)`.
      - `Ok(plan)`: `"OK\n"` + `"columns " + dump_schema(plan.schema()) + "\n"` + `dump_plan(&plan)`.
      - `Err(e)`: `err_line(&e)`.
-   - `err_line(e: &QueryError) -> String`: for `QueryError::Invalid(q)`: `"ERR invalid "` + (`"{line}:{column}"` or `"-"` when `q.position` is `None`) + `" "` + `format!("{:?}", q.message)` + `"\n"`. For every other variant: `"ERR "` + the variant's name as written in `crates/query/src/error.rs` (`InvalidRequest`, `Failed`, `TooLarge`, `Cancelled`, `Busy`, `Internal`, `CorruptData`, `StorageIo`, `Column`, and any other the enum has: match exhaustively) + `" "` + `format!("{:?}", e.to_string())` + `"\n"`.
+   - `invalid_line(q)`: `"ERR invalid "` + (`"{line}:{column}"` or `"-"` when `q.position` is `None`) + `" "` + `format!("{:?}", q.message)` + `"\n"`.
+   - `err_line(e)`: for `QueryError::Invalid(q)`: `invalid_line(q)`. For every other variant: `"ERR "` + the variant's name as written in `crates/query/src/error.rs` (`InvalidRequest`, `Failed`, `TooLarge`, `Cancelled`, `Busy`, `Internal`, `CorruptData`, `StorageIo`, `Column`, and any other the enum has: match exhaustively) + `" "` + `format!("{:?}", e.to_string())` + `"\n"`.
    - `filter_outcome`: for each view of `FILTER_VIEWS`: `"view " + view_name(view) + "\n"`, then `cetra_query::compile_filter(view, &filter_schema(view), text)`:
      - `Ok(c)`: `"OK\n"` + `"expr " + dump_expr(&c.expr) + "\n"` + `"schema " + dump_schema(&c.planning_schema) + "\n"` + `"references_environment " + bool + "\n"` + `"scores " + format!("{:?}", c.scores) + "\n"`. Destructure `CompiledFilter` with all its fields and no `..`; the `view` field is not written.
-     - `Err(q)`: the `ERR invalid …` line as above.
-   - `on_worker_stack`: `std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(f)`; a spawn error panics with a fixed message (harness setup, not input); `join()` → the string, or `"PANIC\n"` on `Err`. Do not catch a stack overflow: it aborts the process, and that is a finding to report.
+     - `Err(q)`: `invalid_line(&q)`.
+   - `on_worker_stack`: `std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(f)`; a spawn error is `.expect("spawn the worker thread")`, with `#[allow(clippy::expect_used)] // harness setup, not input-dependent` on the function; `join()` → the string, or `"PANIC\n"` on `Err`. Do not catch a stack overflow: it aborts the process, and that is a finding to report.
 
 **Tests** (in the files they test)
 - `catalog::tests::the_catalog_has_six_tables`: `registered_names()` is exactly `spans, traces, scores, sessions, dataset_items, experiment_items`.
@@ -238,9 +250,13 @@ pub enum Kind { Sql, Filter, Shape }
 pub struct Case { pub id: String, pub kind: Kind, pub text: String,
                   pub params: serde_json::Map<String, serde_json::Value>, // empty unless Sql
                   pub note: Option<String> }
-#[derive(Debug)]
-pub enum CorpusError { Io { path: PathBuf, message: String },
-                       Line { path: PathBuf, line: usize, message: String } }
+#[derive(Debug, thiserror::Error)]
+pub enum CorpusError {
+    #[error("{}: {message}", path.display())]
+    Io { path: PathBuf, message: String },
+    #[error("{}:{line}: {message}", path.display())]
+    Line { path: PathBuf, line: usize, message: String },
+}
 pub fn read_corpus(path: &Path) -> Result<Vec<Case>, CorpusError>;
 pub fn write_corpus(path: &Path, cases: &[Case]) -> Result<(), CorpusError>;
 pub fn corpus_dir() -> PathBuf;  // Path::new(env!("CARGO_MANIFEST_DIR")).join("corpus")
@@ -253,32 +269,39 @@ pub fn render_golden(cases: &[Case]) -> String;  // the golden file's full text
 pub fn first_difference(expected: &str, actual: &str) -> Option<String>;
 
 // tool.rs — the three subcommands of the binary, as library functions
-pub fn import_dir(dir: &Path, kind: Kind, strip_first_byte: bool, id_prefix: &str, out: &Path) -> Result<(), String>;
-pub fn import_lines(input: &Path, id_prefix: &str, out: &Path) -> Result<(), String>;
-pub fn fill_params(file: &Path) -> Result<(), String>;
+#[derive(Debug, thiserror::Error)]
+pub enum ToolError {
+    #[error(transparent)]
+    Corpus(#[from] CorpusError),
+    #[error("{}: {message}", path.display())]
+    Io { path: PathBuf, message: String },
+    #[error("{0}")]
+    Input(String),   // a malformed line of an import-lines input: "<path>:<line>: <what>"
+}
+pub fn import_dir(dir: &Path, kind: Kind, strip_first_byte: bool, id_prefix: &str, out: &Path) -> Result<(), ToolError>;
+pub fn import_lines(input: &Path, id_prefix: &str, out: &Path) -> Result<(), ToolError>;
+pub fn fill_params(file: &Path) -> Result<(), ToolError>;
+
+// replay.rs, continued
+/// Replays every corpus file of `corpus` against `golden`, or rewrites the golden files when `bless`.
+/// Returns the failures, one message each; empty means success.
+pub fn compare_dir(corpus: &Path, golden: &Path, bless: bool) -> Vec<String>;
 ```
 
-`CorpusError` implements `std::fmt::Display` and `std::error::Error` by hand (no `thiserror`: the crate has three dependencies). `Case` gets a hand-written `Debug` that prints `id`, `kind` and the length of `text`, not the text. `lib.rs` gains `pub mod corpus; pub mod replay; pub mod tool;`.
+`Case` gets a hand-written `Debug` that prints `id`, `kind` and the length of `text`, not the text. `lib.rs` gains `pub mod corpus; pub mod replay; pub mod tool;`.
 
 **Steps**
 
 1. `corpus.rs`:
-   - `read_corpus`: read the file; for each line (1-based `line`), parse with `serde_json::from_str::<serde_json::Value>`; check it is an object with exactly the keys allowed above; build the `Case`. Errors, as `Line` messages: `not a JSON object`, `missing "<key>"`, `unknown key "<key>"`, `"id" must match [a-z0-9-]+`, `duplicate id "<id>"`, `"kind" must be "sql", "filter" or "shape"`, `a sql case needs "params"`, `only a sql case may have "params"`, `"params" must be an object`, `"note" must be a string`, `"<key>" must be a string` (for `id`, `kind`, `text`), `blank line`.
+   - `read_corpus`: read the file; for each line (1-based `line`), parse with `serde_json::from_str::<serde_json::Value>`; check it is an object with exactly the keys allowed above; build the `Case`. A line is checked in the order of this list and the first rule it breaks gives the message. Errors, as `Line` messages: `not a JSON object`, `missing "<key>"`, `unknown key "<key>"`, `"id" must match [a-z0-9-]+`, `duplicate id "<id>"`, `"kind" must be "sql", "filter" or "shape"`, `a sql case needs "params"`, `only a sql case may have "params"`, `"params" must be an object`, `"note" must be a string`, `"<key>" must be a string` (for `id`, `kind`, `text`), `blank line`.
    - `write_corpus`: one line per case; keys in the order `id`, `kind`, `text`, `params` (only for `Sql`), `note` (only when `Some`); built with `serde_json::Map` so the order is kept; `\n` after every line.
 2. `replay.rs`:
    - `case_outcome`: builds `oracle_catalog()` inside the worker closure for `Sql` (the catalog is cheap); clones what the closure needs.
    - `shape_outcome`: `cetra_query::text::tokenize(text, &cetra_query::SQL_LIMITS, cetra_query::TextKind::Sql)`; on `Err(q)` the `ERR invalid …` line of O1. Otherwise `let mut parser = cetra_query::text::parser(tokens);`, `parser.parse_expr()`: on `Err(e)`, the `ERR invalid …` line built from `cetra_query::text::parse_failure(e, &parser, text)`; on `Ok(expr)`, call `cetra_query::text::expect_end(&mut parser, text)`: `Err(q)` → its `ERR invalid …` line; `Ok(())` → `"OK\n" + "tree " + format!("{expr:?}") + "\n"`. Do not add `sqlparser` to `Cargo.toml` and do not name a sqlparser type: the three calls need none. (`Debug` of sqlparser's tree prints literals; a `shape` case is corpus text, not user payload.)
-   - `render_golden`: compute `case_outcome` of every case on `std::thread::available_parallelism()` threads (`std::thread::scope`, the cases split into contiguous chunks, results put back in corpus order), then for each case `"== " + id + "\n" + outcome`. The result does not depend on the number of threads.
-   - `first_difference`: split both texts into blocks at lines that start with `== `; return `None` when equal; otherwise `Some` of a message with the first id whose block differs (or is missing on one side), the 1-based number of the first differing line inside the block, and that line with the two lines before and after it, from each side (`--- expected`, `--- actual`), every shown line cut to 2,000 characters.
-3. `tests/replay.rs`, one test `the_curated_corpus_matches_the_golden_record`:
-   1. list `corpus_dir()` for `*.jsonl`, sorted by file name; if there is none, fail with `no corpus file`;
-   2. for each: `read_corpus`, `render_golden`;
-   3. if the environment variable `CETRA_SQL_ORACLE_BLESS` is `1`: write the text to `golden_dir()/<stem>.golden` and continue;
-   4. otherwise read the golden file (missing → fail with `no golden file for <stem>; run just sql-oracle-bless`) and compare with `first_difference`; collect the failures;
-   5. also fail if `golden_dir()` holds a `*.golden` whose stem has no corpus file;
-   6. at the end, if any failure: `panic!` with all the messages joined by a blank line.
-   
-   The test's messages may contain corpus text: the corpus is test data in the repository, not user payload.
+   - `render_golden`: compute `case_outcome` of every case on `std::thread::available_parallelism().map_or(1, std::num::NonZero::get)` threads (`std::thread::scope`, the cases split into contiguous chunks, results put back in corpus order; a worker's `join()` that returns `Err(payload)` is passed to `std::panic::resume_unwind(payload)`), then for each case `"== " + id + "\n" + outcome`. The result does not depend on the number of threads.
+   - `first_difference`: return `None` when the texts are equal. Otherwise split both into blocks at lines that start with `== ` and compare the blocks by position (first with first, …). For the first position where the blocks differ or one side has none, return `Some` of this message: `case <id>` (the id of the expected block, or of the actual one when the expected side has none), then ` is missing from the record` or ` is missing from the corpus` when one side has no block; else `, line <n>` where `n` is the 1-based number of the first differing line inside the block, the `== ` line being line 1; then a newline, `--- expected`, the differing line with the two lines before and after it from the expected block, `--- actual`, and the same from the actual block. A shown line longer than 400 characters is cut to the 400 characters that start 100 characters before its first differing character (or at its start for the context lines).
+   - `compare_dir`: (1) list `corpus` for `*.jsonl`, sorted by file name; none → one failure `no corpus file`; (2) for each: `read_corpus` (an error is a failure with its text), `render_golden`; (3) when `bless`: write the text to `golden/<stem>.golden`; otherwise read that file (missing → the failure `no golden file for <stem>; run just sql-oracle-bless`) and add `first_difference`'s message, prefixed by `<stem>: `, if any; (4) in both modes, a `*.golden` in `golden` whose stem has no corpus file is the failure `<stem>.golden has no corpus file`.
+3. `tests/replay.rs`, one test `the_curated_corpus_matches_the_golden_record`: call `compare_dir(&corpus_dir(), &golden_dir(), bless)` with `bless` true when the environment variable `CETRA_SQL_ORACLE_BLESS` is `1`; if the result is not empty, `panic!` with the messages joined by a blank line. The messages may contain corpus text: the corpus is test data in the repository, not user payload.
 4. `src/tool.rs` holds the three functions; `src/bin/sql-oracle-tool.rs` only parses `std::env::args` by hand and calls them. A wrong usage or an `Err` writes one line to stderr with `eprintln!` (put `#[allow(clippy::print_stderr)] // a command-line tool` on `main`) and exits with code 2.
    - `import-dir <dir> <sql|filter|shape> <strip|keep> <id-prefix> <out.jsonl>`: for every regular file of `<dir>`, sorted by file name: read its bytes; with `strip`, drop the first byte (the `filter_dsl` fuzz target's view selector) and skip the file if it is then empty; convert with `String::from_utf8_lossy`; make a case with id `<id-prefix>-<n>` (`n` from 1, in order), `params` `{}` for `sql`, no note. Write with `write_corpus`.
    - `import-lines <in.jsonl> <id-prefix> <out.jsonl>`: the input has one JSON object per line with `kind` (`"sql"` or `"filter"`) and `text` only. Keep the first occurrence of each `(kind, text)` pair, in input order; ids `<id-prefix>-<n>`; `params` `{}` for `sql`. Write with `write_corpus`.
@@ -304,9 +327,10 @@ pub fn fill_params(file: &Path) -> Result<(), String>;
 - `replay::tests::the_golden_text_has_one_block_per_case`: `render_golden` of two seed cases has two lines that start with `== `.
 - `tool::tests`: `import_dir_strips_the_first_byte_when_asked` (and keeps it with `keep`), `import_lines_removes_duplicates_and_keeps_order`, `fill_params_gives_each_kind_its_default` (a case `SELECT {a:Int}, {b:String}, {c:Float}, {d:Bool}, {e:Timestamp}` gets the five values; a case with a text that does not tokenize is unchanged; a case with a note keeps its note; a case whose `params` is not empty is unchanged).
 - `replay::tests::a_shape_shows_the_grouping`: `shape_outcome("1 + 2 * 3")` starts with `OK\ntree ` and its text has `Multiply` after `Plus`; `shape_outcome("1 +")` starts with `ERR invalid`.
-- `replay::tests::the_golden_text_does_not_depend_on_the_thread_count`: `render_golden` of the six seed cases equals the concatenation of `"== id\n" + case_outcome(case)` computed one by one.
+- `replay::tests::the_golden_text_does_not_depend_on_the_thread_count`: `render_golden` of the seven seed cases equals the concatenation of `"== id\n" + case_outcome(case)` computed one by one.
 - `replay::tests::a_difference_shows_the_line`: two blocks of 30 lines that differ on line 20 give a message that contains `line 20` and that line from both sides.
-- `tests/replay.rs::the_curated_corpus_matches_the_golden_record` passes. The comparison itself is a function `compare_dir(corpus: &Path, golden: &Path, bless: bool) -> Vec<String>` in `replay.rs` (the failures), which the test calls with the two real directories; its unit tests, on directories under `std::env::temp_dir()`: `a_missing_golden_file_is_a_failure`, `a_golden_file_without_a_corpus_is_a_failure`, `a_changed_outcome_is_a_failure_that_names_the_case`, `bless_writes_the_file`.
+- `tests/replay.rs::the_curated_corpus_matches_the_golden_record` passes.
+- `replay::tests` for `compare_dir`, on directories under `std::env::temp_dir()` named with the process id and removed at the end: `a_missing_golden_file_is_a_failure`, `a_golden_file_without_a_corpus_is_a_failure`, `a_changed_outcome_is_a_failure_that_names_the_case`, `bless_writes_the_file`.
 
 **Done when**
 - `cargo fmt --all -- --check`
@@ -350,6 +374,8 @@ pub const GENERATED_TOTAL: usize = 20_000;
 pub const GENERATOR_SEED: u64 = 0x5350_5f4d_315f_3031; // "SP_M1_01"
 /// The `index`-th generated case (0-based). Even indexes are SQL, odd indexes are filters.
 pub fn generated_case(index: usize) -> Case;
+/// The statement shape (1 to 16) the `index`-th case ended with, after the "requires" rule; `None` for a filter.
+pub fn generated_shape(index: usize) -> Option<u8>;
 ```
 
 `pick` indexes a slice that the caller guarantees non-empty; add the comment `// callers pass constant, non-empty tables`. `Rng` derives `Debug`.
@@ -379,7 +405,7 @@ pub fn generated_case(index: usize) -> Case;
 
 *Scalar expressions* `expr(class, depth)`. These use only what the filter DSL allows (spec 05 § Grammar), so `expr` serves both kinds.
 - `B`: *leaf* `<S col> = <lit S>`; *leaf* `<I col> > <lit I>`; `<expr B> AND <expr B>`; `<expr B> OR <expr B>`; `NOT <expr B>`; `(<expr B>)`; `<S col> IS NULL`; `<S col> IS NOT NULL`; `<S col> LIKE <lit S>`; `<S col> ILIKE <lit S>`; `<S col> NOT LIKE <lit S>`; `<S col> IN (<lit S>, <lit S>)`; `<I col> NOT IN (<lit I>, <lit I>)`; `<expr I> BETWEEN <lit I> AND <lit I>`; `<expr F> >= <lit F>`; `<expr I> <> <lit I>`; `<expr I> != <lit I>`; `<expr T> > <lit T>`; `<L col> @> <lit L>`; `<M col>['k'] = <lit S>`; `<S col> IS DISTINCT FROM <lit S>`; `<S col> IS NOT DISTINCT FROM <lit S>`; `<B col>`; `array_has(<L col>, <lit S>)`.
-- `I`: *leaf* `<I col>`; *leaf* `<lit I>`; `<expr I> + <expr I>`; `<expr I> - <expr I>`; `<expr I> * <lit I>`; `<expr I> % <lit I>`; `-<expr I>`; `(<expr I>)`; `length(<expr S>)`; `abs(<expr I>)`; `array_length(<L col>)`; `CAST(<expr S> AS BIGINT)`; `<expr S>::BIGINT`; `coalesce(<I col>, <lit I>)`.
+- `I`: *leaf* `<I col>`; *leaf* `<lit I>`; `<expr I> + <expr I>`; `<expr I> - <expr I>`; `<expr I> * <lit I>`; `<expr I> % <lit I>`; `-(<expr I>)`; `(<expr I>)`; `length(<expr S>)`; `abs(<expr I>)`; `array_length(<L col>)`; `CAST(<expr S> AS BIGINT)`; `<expr S>::BIGINT`; `coalesce(<I col>, <lit I>)`.
 - `F`: *leaf* `<F col>`; *leaf* `<lit F>`; `<expr F> / <lit F>`; `<expr I> / <lit F>`; `CAST(<expr I> AS DOUBLE)`; `<expr I>::DOUBLE`; `abs(<expr F>)`.
 - `S`: *leaf* `<S col>`; *leaf* `<lit S>`; `lower(<expr S>)`; `upper(<expr S>)`; `coalesce(<S col>, <lit S>)`; `<M col>['k']`; `CAST(<expr I> AS VARCHAR)`; `<expr I>::VARCHAR`.
 - `T`: *leaf* `<T col>`; *leaf* `<lit T>`; `date_trunc('day', <T col>)`; `<T col> - INTERVAL '1 hour'`.
@@ -402,8 +428,8 @@ After the text is complete (faults included), `params` is: `"p0": "llm"` if the 
 1. `SELECT <c1>, <c2> FROM <t> WHERE <sql_expr B> ORDER BY <c1> LIMIT <n>`, with `<n>` a pick of `1`, `10`, `100`. Requires nothing.
 2. `SELECT * FROM <t> WHERE <sql_expr B> LIMIT 10`. Requires nothing.
 3. `SELECT <S col>, count(*) AS n FROM <t> WHERE <sql_expr B> GROUP BY <S col> ORDER BY n DESC LIMIT 5`, the same `S` column twice. Requires `S`.
-4. `SELECT <S col>, <agg> FROM <t> GROUP BY 1 HAVING count(*) > <lit I> ORDER BY 2 DESC`, with `<agg>` one alternative of: `sum(<I col>)`; `avg(<I col>)`; `min(<I col>)`; `max(<I col>)`; `count(DISTINCT <S col>)`; `count(*) FILTER (WHERE <expr B>)`; `approx_percentile_cont(<I col>, 0.95)`; `bool_or(<expr B>)`. The `<S col>` inside `<agg>` is a new draw. Requires `S`.
-5. `SELECT <sql_expr S> AS a, <sql_expr I> AS b FROM <t> ORDER BY b DESC NULLS LAST, a LIMIT 20 OFFSET 5`. Requires nothing.
+4. `SELECT <S col>, <agg> FROM <t> GROUP BY 1 HAVING count(*) > <lit I> ORDER BY 2 DESC`, with `<agg>` one alternative of: `sum(<I col>)`; `avg(<I col>)`; `min(<I col>)`; `max(<I col>)`; `count(DISTINCT <S col>)`; `count(*) FILTER (WHERE <expr B>)`; `approx_percentile_cont(<I col>, 0.95)`; `bool_or(<expr B>)`. The `<S col>` inside `<agg>` is a new draw, and the `<expr B>` inside `<agg>` is `expr(B, 1)`. Requires `S`.
+5. `SELECT <sql_expr S> AS a, <sql_expr I> AS b, <sql_expr T> AS c FROM <t> ORDER BY b DESC NULLS LAST, a LIMIT 20 OFFSET 5`. Requires nothing.
 6. `SELECT <sql_expr I> FROM <t>` (no alias: the column name comes from the expression). Requires nothing.
 7. `SELECT <sql_expr S>, <sql_expr F> FROM <t> WHERE <sql_expr B>` (no alias). Requires nothing.
 8. `WITH x AS (SELECT <S col> AS k, count(*) AS n FROM <t> GROUP BY 1) SELECT k, n FROM x WHERE n > <lit I> ORDER BY n DESC LIMIT 10`. Requires `S`.
@@ -416,9 +442,9 @@ After the text is complete (faults included), `params` is: `"p0": "llm"` if the 
 15. `EXPLAIN SELECT <c1> FROM <t> WHERE <sql_expr B>`. Requires nothing.
 16. `SELECT * FROM (SELECT <c1> AS v FROM <t> WHERE <sql_expr B>) AS d LIMIT 3`. Requires nothing.
 
-In every shape, `<expr …>` and `<sql_expr …>` slots at statement level are called with `depth = 0`, and their column slots use `t`'s table.
+In every shape, the `<sql_expr …>` slots written in the template are called with `depth = 0`; the only `<expr …>` slots a template reaches outside them are those of `<agg>`, at depth 1 as said in shape 4. Every column slot uses `t`'s table.
 
-*Faults.* After the text is built: `rng.chance(1, 10)`; when `true`, one fault is picked by `rng.below(8)` (0 → F1 … 7 → F8) and applied; then `rng.chance(1, 4)`; when `true`, a second fault is picked the same way and applied to the result. No other draw is made. A fault edits the text; "first" means the leftmost occurrence, matched exactly as written, with its spaces:
+*Faults.* After the text is built, draw `rng.chance(1, 10)`. When it is `false`, nothing more is drawn. When it is `true`: pick one fault by `rng.below(8)` (0 → F1 … 7 → F8) and apply it; then draw `rng.chance(1, 4)`, and only when that is `true`, pick a second fault by `rng.below(8)` and apply it to the result. So a text has no fault, one, or two. A fault edits the text; "first" means the leftmost occurrence, matched exactly as written, with its spaces:
 - F1: SQL: replace the first ` WHERE ` by ` WHERE nope_col = 1 AND `; if there is no ` WHERE `, append ` WHERE nope_col = 1` when the text contains none of ` GROUP BY`, ` ORDER BY`, ` LIMIT`, ` UNION`, ` HAVING`, and otherwise leave the text unchanged. Filter: prefix with `nope_col = 1 AND `.
 - F2: SQL: replace the first `SELECT ` by `SELECT repeat('x', 3), `. Filter: prefix with `repeat('x', 3) = 'x' AND `.
 - F3: SQL: prefix with `WITH RECURSIVE r AS (SELECT 1) `. Filter: unchanged.
@@ -455,9 +481,9 @@ In every shape, `<expr …>` and `<sql_expr …>` slots at statement level are c
 - `rng::tests::the_stream_is_fixed`: `Rng::new(0).next_u64()` is `0xe220a8397b1dcdaf`; `below(10)` is always below 10 over 1,000 draws.
 - `generate::tests::a_case_is_a_function_of_its_index`: `generated_case(7)` twice gives equal text and params; `generated_case(7)` and `generated_case(9)` differ.
 - `generate::tests::even_is_sql_and_odd_is_filter`: over `0..200`.
-- `generate::tests::every_statement_shape_and_fault_appears`: over `0..20_000`, each of the 16 shapes' first keyword pattern appears (assert that each of these 16 substrings appears in at least one SQL text: ` LIMIT 1`, `SELECT * FROM`, `count(*) AS n FROM`, `HAVING`, `NULLS LAST`, ` FROM spans` at the end of a text that has no ` WHERE ` and no ` AS ` (shape 6), `WHERE` in a text with no ` AS `, no `LIMIT`, no `UNION` and no `EXPLAIN` (shape 7), `WITH x AS`, `UNION ALL`, `SELECT DISTINCT`, `row_number()`, `ROWS BETWEEN`, ` JOIN `, `IN (SELECT`, `EXPLAIN`, `AS d LIMIT 3`) and each fault's marker appears (`nope_col`, `repeat('x', 3)`, `WITH RECURSIVE`, `DISTINCT ON`, `; SELECT 2`, ` )`, `NATURAL JOIN`, `INTO z`).
+- `generate::tests::every_statement_shape_and_fault_appears`: over `0..20_000`, each of the 16 shapes' first keyword pattern appears (assert that `generated_shape` takes each value from 1 to 16 for some even index, and is `None` for index 1) and each fault's marker appears (`nope_col`, `repeat('x', 3)`, `WITH RECURSIVE`, `DISTINCT ON`, `; SELECT 2`, ` )`, `NATURAL JOIN`, `INTO z`).
 - `generate::tests::a_parameter_case_carries_its_value`: a generated text that contains `{p0:String}` has `p0` in `params`.
-- `generate::tests::the_first_cases_are_pinned`: the texts of `generated_case(0)`, `(1)`, `(2)` and `(3)` equal four string constants in the test. Write the constants from the first run, and say in the report what the four texts are, so the coordinator can check them by hand against the rules.
+- `generate::tests::the_first_cases_are_pinned`: the texts of `generated_case(0)`, `(1)`, `(2)` and `(3)` equal four string constants in the test. `generated_case(0)` must be `SELECT a.input, b.input FROM experiment_items AS a JOIN experiment_items AS b ON a.input = b.input WHERE a.dataset_version > 1 LIMIT 10` and `generated_case(1)` must be `release IN ('é', 'a')`: an independent implementation of these rules gave them. If yours gives another text for either, do not adjust the code until it matches by trial: re-read the draw rules, and if you cannot find the difference, stop and report both texts. Write the constants for indexes 2 and 3 from your first run and give them in the report.
 - `tests/generated.rs::the_generated_set_matches_its_hashes` passes with the default count.
 
 **Done when**
@@ -479,9 +505,9 @@ These are not implementer phases: they write data, and the hand-written cases ar
 - **K2, harvested texts** → `corpus/harvest.jsonl`: with a patch to `text::tokenize` that is never committed (append `{"kind", "text"}` as one JSON line to the file named by an environment variable, one file per process id), run `just test` and `just e2e` on `precision-5770-vm`, concatenate the files, and run `import-lines`. Commit: `Add harvested test texts to the SQL oracle corpus`.
 - **K3, texts built in code** → `corpus/built.jsonl`: the three statements of `crates/server/src/eval/stats.rs` and the filter of `crates/server/src/issues/worker.rs`, and the web's serializers (`web/src/lib/dsl/dsl.ts`, `facets.ts`, `session-turns.ts`, `search/users.ts`, `lib/dashboards/`), each called over the values `a`, `it's`, `100%`, `a_b`, `back\slash`, `é`, an empty string, a string with a newline, and `'; DROP`, by a throwaway vitest file and a throwaway Rust test that are not committed. Also the fuzz corpora and regressions, by `import-dir`: `sql` as `sql keep`, `filter_dsl` as `filter strip`, `query_expr` as `filter keep` (that target reads the whole input as an expression). Commit: `Add built and fuzz texts to the SQL oracle corpus`.
 - **K4, the design's tables** → `corpus/design-*.jsonl`, one file per table, each case's `note` naming its row:
-  - `design-precedence`: `shape` cases, whose outcome is sqlparser's own tree: for each row and each "kept exactly" rule of D-SP-5, an expression that shows the grouping (`1 + 2 * 3`, `-a::int`, `-a * b`, `NOT a = b`, `a LIKE b = c`, `a BETWEEN b > 1 AND c`, `a[b + c]`, `a[b = 1]`, `a IS NULL[1]`, `x NOT NULL`, `a || b * c`, `a -> b + c`, …), and each pair of adjacent rows of the table, tier 2 operators included (they parse, so their tree is visible even though the binder refuses them).
+  - `design-precedence`: `shape` cases, whose outcome is sqlparser's own tree (its `Debug` text, so a sqlparser version bump before M3 needs a re-bless of these files): for each row and each "kept exactly" rule of D-SP-5, an expression that shows the grouping (`1 + 2 * 3`, `-a::int`, `-a * b`, `NOT a = b`, `a LIKE b = c`, `a BETWEEN b > 1 AND c`, `a[b + c]`, `a[b = 1]`, `a IS NULL[1]`, `x NOT NULL`, `a || b * c`, `a -> b + c`, …), and each pair of adjacent rows of the table, tier 2 operators included (they parse, so their tree is visible even though the binder refuses them).
   - `design-keywords`: the keyword fallbacks of D-SP-5, as `sql` and `shape` cases: each special-form word (`case`, `cast`, `exists`, `extract`, `substring`, `trim`, `position`, `ceil`, `floor`, `interval`, `array`, `not`, `date`, `timestamp`, `left`, `right`, `user`, `values`, `end`, `limit`, `top`, `select`, `from`) as a column name in a select list, in `WHERE`, as an alias with and without `AS`, as a table alias, and as a function name.
-  - `design-types`: every type name of D-SP-5 in `CAST`, `::`, `TRY_CAST` and as a typed literal, with and without each parameter form sqlparser's type grammar allows for it.
+  - `design-types`: every type name of D-SP-5 in `CAST`, `::`, `TRY_CAST` and as a typed literal, with and without each parameter form sqlparser's type grammar allows for it, and the typed-literal special cases of sqlparser's `parse_prefix` (`XML '…'` and the like).
   - `design-no-effect` and `design-accidents`: every row of the two tables, each "to be checked" row in at least two variants.
   - `design-explain`: every row of § `EXPLAIN`, with each leading word, with and without each option, with a query, a malformed query, a table name, a non-query statement and a nested `EXPLAIN`.
   - `design-appendix-a`: every row of Appendix A, once alone and once with a second fault before it and after it (an unknown column, a denied function).
@@ -492,7 +518,7 @@ These are not implementer phases: they write data, and the hand-written cases ar
 
 ### K5 — Bless and budget (Coordinator)
 
-On `precision-5770-vm` (checkout `~/travaux/cetra-own-sql-parser`): `just sql-oracle-bless`, then `just sql-oracle-full` three times and `cargo nextest run -p cetra-sql-oracle` three times: every run must pass with the same record (no flaky outcome). Run the full generated set once in a debug build too (`CETRA_SQL_ORACLE_GENERATED=20000 cargo nextest run -p cetra-sql-oracle`): a debug and a release build must agree on every hash; a difference is a finding to investigate before going on. Measure `cargo nextest run -p cetra-sql-oracle` on that VM with the default count; if it takes more than 30 s, lower the default of `CETRA_SQL_ORACLE_GENERATED` in `tests/generated.rs` until it does, and if the curated corpus alone passes 30 s, move the largest harvested file's replay behind the same variable and say so in the report. Then `just check`. Commit the record: `Bless the SQL oracle's golden record`.
+On `precision-5770-vm` (checkout `~/travaux/cetra-own-sql-parser`): `just sql-oracle-bless`, then `just sql-oracle-full` three times and `cargo nextest run -p cetra-sql-oracle` three times: every run must pass with the same record (no flaky outcome). Run the full generated set once in a debug build too (`CETRA_SQL_ORACLE_GENERATED=20000 cargo nextest run -p cetra-sql-oracle`): a debug and a release build must agree on every hash; a difference is a finding to investigate before going on. Measure `cargo nextest run -p cetra-sql-oracle` on that VM with the default count; if it takes more than 30 s, lower the default of `CETRA_SQL_ORACLE_GENERATED` in `tests/generated.rs` until it does. If the curated corpus alone passes 30 s, or the `golden/` directory passes 25 MB, stop and ask the user: the design says the curated corpus always runs. Report the size of `golden/` and the three timings. Then `just check`. Commit the record: `Bless the SQL oracle's golden record`.
 
 ### K6 — The design's fact tables (Coordinator)
 
@@ -500,12 +526,12 @@ Read `golden/design-*.golden` against the design, row by row. For each row that 
 
 ### K7 — Probes (Coordinator)
 
-1. **The `&&` chain.** A throwaway test, not committed, runs `sql_outcome` on `SELECT 1` followed by `&& 1` repeated to 64 KiB, on a 2 MiB thread, in debug and in release. If the process aborts, report it to the user at once as a bug on `main`, with the text's length, and record it in § Risks of the design.
+1. **The `&&` and `:=` chains.** A throwaway test, not committed, runs `sql_outcome` on `SELECT 1` followed by `&& 1` repeated to 64 KiB, and the same with `:= 1`, each on a 2 MiB thread, in debug and in release. If the process aborts, report it to the user at once as a bug on `main`, with the text's length, and record it in § Risks of the design.
 2. **The record detects a change.** In a scratch copy that is never committed, change one binder behaviour (make `count(*)` name its column `count_star`), run `cargo nextest run -p cetra-sql-oracle`, and check that it fails on named cases. Undo it.
 
 ### K8 — Compile-time baseline (Coordinator)
 
-On `precision-5770-vm`, at the commit before O1 (`git merge-base` with `origin/main`), with the profiling session's `cold.sh` (copied to the VM from the local worktree `compile-time-profile-44ccb9/compile-profile/`): three cold `cargo build --timings` runs for the dev profile and three for the test profile. Write the median of each measure of D-SP-10 (the `sqlparser` unit time, the `cetra-query` lib unit time, the start time of the test units of `cetra-query` and `cetra-storage`, the wall time) into a new section "Baseline" at the end of this plan, with the commit and the machine. Commit: `Record the SP compile-time baseline`.
+On `precision-5770-vm`, at the commit before O1 (`git merge-base` with `origin/main`), three cold runs of `cargo build --workspace --all-features --timings` (dev profile) and three of `cargo test --workspace --all-features --no-run --timings` (test profile), each in a target directory that is deleted before the run, with the build cache (`kache`, `sccache`) off. The profiling session's scripts (`compile-time-profile-44ccb9/compile-profile/` in the local worktrees) show how the timings HTML is read. Write the median of each measure of D-SP-10 (the `sqlparser` unit time, the `cetra-query` lib unit time, the start time of the test units of `cetra-query` and `cetra-storage`, the wall time) into a new section "Baseline" at the end of this plan, with the commit and the machine. Commit: `Record the SP compile-time baseline`.
 
 ---
 
