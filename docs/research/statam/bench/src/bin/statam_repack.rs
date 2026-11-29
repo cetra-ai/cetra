@@ -180,7 +180,6 @@ impl LegacyL0P1 {
                 reason: "truncated L0P1 directory",
             });
         }
-        let framed_data = &buf[data_start..];
         let mut frames = Vec::with_capacity(frame_count);
         for fid in 0..frame_count {
             let p = 12 + fid * 16;
@@ -198,12 +197,17 @@ impl LegacyL0P1 {
                 u32::from_le_bytes([buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11]]) as usize;
             let raw_len =
                 u32::from_le_bytes([buf[p + 12], buf[p + 13], buf[p + 14], buf[p + 15]]) as usize;
-            let frame_slice =
-                framed_data
-                    .get(rel_off..rel_off + stored_len)
-                    .ok_or(StatamError::Corrupt {
-                        reason: "L0P1 frame slice out of bounds",
-                    })?;
+            if rel_off < data_start {
+                return Err(StatamError::Corrupt {
+                    reason: "L0P1 frame offset overlaps directory",
+                });
+            }
+            let end = rel_off.checked_add(stored_len).ok_or(StatamError::Corrupt {
+                reason: "L0P1 frame offset overflow",
+            })?;
+            let frame_slice = buf.get(rel_off..end).ok_or(StatamError::Corrupt {
+                reason: "L0P1 frame slice out of bounds",
+            })?;
             let (_, _, decompressed) = read_framed_pack_frame(frame_slice, MAX_FRAME_RAW_BYTES)?;
             if decompressed.len() != raw_len {
                 return Err(StatamError::Corrupt {
