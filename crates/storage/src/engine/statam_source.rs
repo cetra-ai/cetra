@@ -883,9 +883,10 @@ struct CompiledScanSpec {
     time_range: TimeRange,
     id_lookups: Vec<IdLookup>,
     /// Pushdown-safe CNF substring clauses from `spec.substrings` (every disjunct targets `Utf8`
-    /// and every `case_insensitive` needle is ASCII).
+    /// and every `case_insensitive` needle has a sound prefilter substring).
     substrings: Vec<Vec<SubstringQuery>>,
-    /// True when `spec.substrings` had any clause skipped (e.g. non-ASCII `ILIKE` or non-Utf8).
+    /// True when `spec.substrings` had any clause skipped (e.g. non-Utf8 or no sound prefilter
+    /// substring of `>= 2` bytes).
     has_unpushed_substrings: bool,
     /// True only when the query's sort hint matches the single-key descending
     /// time-column fast path on `Traces` / `Scores` (Plan B4).
@@ -896,6 +897,121 @@ struct CompiledScanSpec {
     stream_limit: Option<usize>,
     /// True when opened via [`StatamSource::open_with_row_coords`].
     emit_row_coords: bool,
+}
+
+/// Returns `true` iff every Unicode Simple Case Folding peer of `c` (under `regex (?i)`)
+/// maps to the exact same output under `cetra_statam`'s context-free Unicode lowercasing
+/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3`).
+///
+/// The excluded 66 codepoints are the exhaustive set across `regex-syntax 0.8.12`
+/// `CASE_FOLDING_SIMPLE` (Unicode 16.0.0) and `rustc 1.99.1` (Unicode 17.0.0) where `regex (?i)`
+/// matches a peer that `cetra_statam`'s `UnicodeIlike` does not fold identically (e.g. `s`/`S`/`ſ`,
+/// `µ`/`Μ`/`μ`, Greek alternates `ϐ`/`ϑ`/`ϕ`/`ϖ`/`ϰ`/`ϱ`/`ϵ`, Church Slavonic Cyrillic
+/// `В`/`Д`/`О`/`С`/`Т`/`Ъ`/`Ѣ`/`Ꙋ` <-> `ᲀ`..=`ᲈ`, `Ṡ`/`ṡ`/`ẛ`, `ﬅ`/`ﬆ`).
+#[inline]
+fn is_unicode_ilike_pushdown_safe_char(c: char) -> bool {
+    !matches!(
+        c,
+        'S' | 's'
+            | '\u{00B5}'
+            | '\u{017F}'
+            | '\u{0345}'
+            | '\u{0390}'
+            | '\u{0392}'
+            | '\u{0395}'
+            | '\u{0398}'
+            | '\u{0399}'
+            | '\u{039A}'
+            | '\u{039C}'
+            | '\u{03A0}'
+            | '\u{03A1}'
+            | '\u{03A6}'
+            | '\u{03B0}'
+            | '\u{03B2}'
+            | '\u{03B5}'
+            | '\u{03B8}'
+            | '\u{03B9}'
+            | '\u{03BA}'
+            | '\u{03BC}'
+            | '\u{03C0}'
+            | '\u{03C1}'
+            | '\u{03C6}'
+            | '\u{03D0}'
+            | '\u{03D1}'
+            | '\u{03D5}'
+            | '\u{03D6}'
+            | '\u{03F0}'
+            | '\u{03F1}'
+            | '\u{03F4}'
+            | '\u{03F5}'
+            | '\u{0412}'
+            | '\u{0414}'
+            | '\u{041E}'
+            | '\u{0421}'
+            | '\u{0422}'
+            | '\u{042A}'
+            | '\u{0432}'
+            | '\u{0434}'
+            | '\u{043E}'
+            | '\u{0441}'
+            | '\u{0442}'
+            | '\u{044A}'
+            | '\u{0462}'
+            | '\u{0463}'
+            | '\u{1C80}'
+            ..='\u{1C88}'
+                | '\u{1E60}'
+                | '\u{1E61}'
+                | '\u{1E9B}'
+                | '\u{1FBE}'
+                | '\u{1FD3}'
+                | '\u{1FE3}'
+                | '\u{A64A}'
+                | '\u{A64B}'
+                | '\u{FB05}'
+                | '\u{FB06}'
+    )
+}
+
+/// Extracts the best sound prefilter needle for a `case_insensitive` `SubstringHint` so
+/// `cetra_statam` can prune frames/rows with zero false negatives against `cetra_query`'s
+/// `regex (?i)` residual evaluation:
+/// - Pure ASCII needles are returned verbatim (`cetra_statam`'s `AsciiIlike` folds both `K` and `ſ`).
+/// - Non-ASCII needles where every char satisfies [`is_unicode_ilike_pushdown_safe_char`] are
+///   returned verbatim (e.g. `"programación"`, `"人工智能"`, `"不存在的测试查询词九七"`, `"über"`).
+/// - Non-ASCII needles containing an excluded char (e.g. `'s'` in `"français"` or `'в'`/`'т'` in
+///   `"привет"`) return their longest contiguous safe substring (preferring a substring of `>= 3`
+///   bytes, or any non-empty safe substring of `>= 2` bytes; e.g. `"françai"` for `"français"`,
+///   `"при"` for `"привет"`). Returns `None` if no safe substring of `>= 2` bytes exists.
+fn sound_ilike_prefilter_needle(needle: &str) -> Option<&str> {
+    if needle.is_empty() {
+        return None;
+    }
+    if needle.is_ascii() || needle.chars().all(is_unicode_ilike_pushdown_safe_char) {
+        return Some(needle);
+    }
+    let has_ascii_trigram = |s: &str| s.as_bytes().split(|&b| b >= 0x80).any(|r| r.len() >= 3);
+    let mut best: Option<&str> = None;
+    for cand in needle.split(|c| !is_unicode_ilike_pushdown_safe_char(c)) {
+        if cand.len() < 2 {
+            continue;
+        }
+        best = match best {
+            None => Some(cand),
+            Some(prev) => {
+                if cand.len() > prev.len()
+                    || (cand.len() == prev.len()
+                        && !has_ascii_trigram(prev)
+                        && has_ascii_trigram(cand))
+                {
+                    Some(cand)
+                } else {
+                    Some(prev)
+                }
+            }
+        };
+    }
+    best
 }
 
 impl CompiledScanSpec {
@@ -975,9 +1091,11 @@ impl CompiledScanSpec {
             }
         }
 
-        // M3.5.1: Forward ALL CNF `spec.substrings` clauses whose disjuncts all target
-        // `DataType::Utf8` columns AND whose `case_insensitive` needles are ASCII (non-ASCII
-        // `ILIKE` stays in `residual` so `regex (?i)` simple case folding has zero false negatives).
+        // Forward ALL CNF `spec.substrings` clauses whose disjuncts all target `DataType::Utf8`
+        // columns and yield a sound Statam prefilter needle (for `case_insensitive`, non-ASCII
+        // `ILIKE` pushes the full needle or its longest safe substring via
+        // `sound_ilike_prefilter_needle`, while `extract_exact_substring_clause` keeps non-ASCII
+        // `ILIKE` in `residual` so `regex (?i)` verifies exact semantics with zero false negatives).
         let mut substrings = Vec::new();
         let mut has_unpushed_substrings = false;
         for clause in &spec.substrings {
@@ -991,14 +1109,22 @@ impl CompiledScanSpec {
                 let valid_col = schema
                     .index_of(&hint.column)
                     .is_some_and(|cidx| schema.fields()[cidx].data_type == DataType::Utf8);
-                let safe_case = !hint.case_insensitive || hint.needle.is_ascii();
-                if !valid_col || hint.needle.is_empty() || !safe_case {
+                if !valid_col || hint.needle.is_empty() {
                     clause_ok = false;
                     break;
                 }
+                let pushed_needle: Option<&str> = if hint.case_insensitive {
+                    sound_ilike_prefilter_needle(&hint.needle)
+                } else {
+                    Some(hint.needle.as_str())
+                };
+                let Some(pushed) = pushed_needle else {
+                    clause_ok = false;
+                    break;
+                };
                 translated.push(SubstringQuery {
                     column: hint.column.clone(),
-                    needle: hint.needle.as_bytes().to_vec(),
+                    needle: pushed.as_bytes().to_vec(),
                     case_insensitive: hint.case_insensitive,
                 });
             }
@@ -3971,6 +4097,204 @@ pub(crate) mod tests {
             1,
             "non-ASCII ILIKE must stay in residual and match 'song-of-ascii'"
         );
+    }
+
+    #[test]
+    fn sound_ilike_prefilter_needle_handles_ascii_safe_unicode_and_anomalies() {
+        assert_eq!(
+            sound_ilike_prefilter_needle("photosynthesis"),
+            Some("photosynthesis")
+        );
+        assert_eq!(
+            sound_ilike_prefilter_needle("programación"),
+            Some("programación")
+        );
+        assert_eq!(sound_ilike_prefilter_needle("人工智能"), Some("人工智能"));
+        assert_eq!(sound_ilike_prefilter_needle("français"), Some("françai"));
+        assert_eq!(sound_ilike_prefilter_needle("привет"), Some("при"));
+        assert_eq!(sound_ilike_prefilter_needle("s"), Some("s"));
+        assert_eq!(sound_ilike_prefilter_needle("\u{017f}"), None);
+        assert_eq!(sound_ilike_prefilter_needle(""), None);
+        assert_eq!(sound_ilike_prefilter_needle("a\u{017f}"), None);
+        assert_eq!(sound_ilike_prefilter_needle("ab\u{017f}"), Some("ab"));
+        // Equal-length tie-breaker: prefer candidate with an ASCII >= 3-byte run.
+        assert_eq!(sound_ilike_prefilter_needle("éasabc"), Some("abc"));
+        // Equal-length tie-breaker when both have ASCII >= 3-byte runs: prefer first seen.
+        assert_eq!(sound_ilike_prefilter_needle("abc\u{017f}def"), Some("abc"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn non_ascii_ilike_pushdown_has_zero_false_negatives_and_matches_residual() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let values = [
+            "programación",
+            "PROGRAMACIÓN",
+            "français",
+            "fran\u{00e7}ai\u{017f}", // "françaiſ" (long s U+017F)
+            "привет",
+            "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}", // "приᲀеᲄ" (Cyrillic 'р' U+0440)
+            "人工智能",
+            "\u{0130}zmir", // "İzmir"
+            "i\u{0307}zmir",
+            "unrelated-row",
+        ];
+        let rows: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, val)| {
+                let mut s = span_row(
+                    (i + 1) as u16,
+                    0,
+                    ns(5, 10 + i as i64),
+                    ns(5, 11 + i as i64),
+                );
+                s.name = (*val).to_owned();
+                s.input = Some(format!("{} {val} {}", "x".repeat(700), "y".repeat(700)));
+                s
+            })
+            .collect();
+        let batch = span_rows(&rows);
+        let file = put_l1_spans_with_pack(&store, day(5), &batch).await;
+        assert!(file.pack.is_some());
+
+        let schema = FileTable::Spans.column_schema();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+        let in_idx = schema.index_of(spans::INPUT).unwrap();
+
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let collect_names = |batches: Vec<Batch>| -> Vec<String> {
+            let mut out = Vec::new();
+            for b in batches {
+                let idxs = b.selection().to_indices(b.raw_len()).unwrap();
+                for r in idxs {
+                    let ScalarValue::Utf8(s) = b.column(0).unwrap().get_scalar(r as usize).unwrap()
+                    else {
+                        panic!("expected Utf8 name column");
+                    };
+                    out.push(s);
+                }
+            }
+            out.sort();
+            out
+        };
+
+        let mk_ilike = |idx: usize, col: &str, needle: &str| Expr::Like {
+            expr: Box::new(Expr::Column {
+                index: idx,
+                name: col.to_owned(),
+                data_type: DataType::Utf8,
+            }),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{needle}%")))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        };
+
+        let needles = [
+            "programación",
+            "PROGRAMACIÓN",
+            "français",
+            "fran\u{00e7}ai\u{017f}",
+            "привет",
+            "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}",
+            "人工智能",
+            "\u{0130}zmir",
+            "\u{017f}",
+            "不存在的测试查询词",
+        ];
+
+        for (col_idx, col_name) in [(name_idx, spans::NAME), (in_idx, spans::INPUT)] {
+            for needle in needles {
+                let filter = mk_ilike(col_idx, col_name, needle);
+                let pushed_spec = ScanSpec {
+                    projection: Some(vec![name_idx]),
+                    filters: vec![filter.clone()],
+                    substrings: vec![vec![SubstringHint {
+                        column: col_name.to_owned(),
+                        needle: needle.to_owned(),
+                        case_insensitive: true,
+                    }]],
+                    ..ScanSpec::default()
+                };
+                let unpushed_spec = ScanSpec {
+                    projection: Some(vec![name_idx]),
+                    filters: vec![filter],
+                    substrings: Vec::new(),
+                    ..ScanSpec::default()
+                };
+
+                let pushed = collect_names(drain_source(&source, &pushed_spec, &ctx).unwrap());
+                let unpushed = collect_names(drain_source(&source, &unpushed_spec, &ctx).unwrap());
+                assert_eq!(
+                    pushed, unpushed,
+                    "parity mismatch for column `{col_name}` and needle `{needle}`"
+                );
+
+                // Verify specific cross-folding cases directly.
+                match needle {
+                    "français" | "fran\u{00e7}ai\u{017f}" => assert_eq!(
+                        pushed,
+                        vec!["français".to_owned(), "fran\u{00e7}ai\u{017f}".to_owned()],
+                        "français/françaiſ must match each other on `{col_name}`"
+                    ),
+                    "привет" | "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}" => {
+                        assert_eq!(
+                            pushed,
+                            vec![
+                                "привет".to_owned(),
+                                "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}".to_owned(),
+                            ],
+                            "привет/приᲀеᲄ must match each other on `{col_name}`"
+                        );
+                    }
+                    "\u{0130}zmir" => assert_eq!(
+                        pushed,
+                        vec!["\u{0130}zmir".to_owned()],
+                        "İzmir must match İzmir only (residual filters out i\\u0307zmir)"
+                    ),
+                    "programación" | "PROGRAMACIÓN" => assert_eq!(
+                        pushed,
+                        vec!["PROGRAMACIÓN".to_owned(), "programación".to_owned()]
+                    ),
+                    "人工智能" => assert_eq!(pushed, vec!["人工智能".to_owned()]),
+                    "\u{017f}" => assert_eq!(
+                        pushed,
+                        vec!["français".to_owned(), "fran\u{00e7}ai\u{017f}".to_owned()]
+                    ),
+                    "不存在的测试查询词" => assert!(pushed.is_empty()),
+                    _ => unreachable!(),
+                }
+
+                // Verify CompiledScanSpec pushes sound prefilters and skips only `"ſ"`.
+                let compiled = CompiledScanSpec::compile(
+                    FileTable::Spans,
+                    &schema,
+                    Arc::clone(&schema),
+                    &pushed_spec,
+                    false,
+                )
+                .unwrap();
+                if let Some(expected_sub) = sound_ilike_prefilter_needle(needle) {
+                    assert_eq!(compiled.substrings.len(), 1);
+                    assert_eq!(compiled.substrings[0][0].needle, expected_sub.as_bytes());
+                    assert!(!compiled.has_unpushed_substrings);
+                } else {
+                    assert!(compiled.substrings.is_empty());
+                    assert!(compiled.has_unpushed_substrings);
+                }
+            }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
