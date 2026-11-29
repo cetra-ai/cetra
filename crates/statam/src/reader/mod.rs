@@ -1810,8 +1810,8 @@ impl StatamReader {
                             } else {
                                 decoded_p1.insert(
                                     cidx,
-                                    DecodedPhase1::FlatPayloadRefs(FlatPayloadRefs::all_null(
-                                        mb_row_count,
+                                    DecodedPhase1::FlatPayloadRefs(Arc::new(
+                                        FlatPayloadRefs::all_null(mb_row_count),
                                     )),
                                 );
                             }
@@ -1890,7 +1890,7 @@ impl StatamReader {
                                     mb_row_count,
                                     MAX_BATCH_DECODED_BYTES,
                                 )?;
-                                DecodedPhase1::FlatPayloadRefs(refs)
+                                DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                             };
                             Ok((rg_pos, mb_pos, cidx, item))
                         },
@@ -1919,7 +1919,7 @@ impl StatamReader {
                                 mb_row_count,
                                 MAX_BATCH_DECODED_BYTES,
                             )?;
-                            DecodedPhase1::FlatPayloadRefs(refs)
+                            DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                         };
                         stage[rg_pos].active_mbs[mb_pos].2.insert(cidx, item);
                     }
@@ -2181,7 +2181,7 @@ impl StatamReader {
                                             DecodedPhase1::FlatPayloadRefs(r) => {
                                                 cloned_p1.insert(
                                                     k,
-                                                    DecodedPhase1::FlatPayloadRefs(r.clone()),
+                                                    DecodedPhase1::FlatPayloadRefs(Arc::clone(r)),
                                                 );
                                             }
                                             DecodedPhase1::SelectedPayloadRefs(s) => {

@@ -139,6 +139,9 @@ const PACK_DEFAULT_TAIL_HINT: u32 = 256 * 1024;
 const PACK_REMOTE_ADAPTIVE_TAIL_MAX_FILE_LEN: u64 = 4 * 1024 * 1024;
 /// Adaptive tail prefetch size (`384 KiB`) used on remote readers for small `.stpk` packs (`<= 4 MiB`).
 const PACK_REMOTE_SMALL_TAIL_HINT: u32 = 384 * 1024;
+/// Minimum requested chunk IDs before [`ChunkPackReader::prepare_frame_chunk_groups`] uses
+/// flat frame-indexed buckets instead of a `BTreeMap` (subject to frame-count ratio guard).
+const FLAT_FRAME_GROUP_MIN_CHUNKS: usize = 128;
 
 /// Configuration options for [`ChunkPackBuilder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3071,36 +3074,109 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<PreparedFrameGroups, StatamError> {
-        let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for &cid in chunk_ids {
-            let loc = self
-                .toc
-                .chunks
-                .get(cid as usize)
-                .ok_or(StatamError::Corrupt {
-                    reason: "chunk_id out of bounds",
-                })?;
-            by_frame.entry(loc.frame_id).or_default().push(cid);
-        }
+        let use_flat = !self.toc.frames.is_empty()
+            && chunk_ids.len() >= FLAT_FRAME_GROUP_MIN_CHUNKS
+            && self.toc.frames.len() <= chunk_ids.len().saturating_mul(4);
 
-        let mut frame_groups = Vec::with_capacity(by_frame.len());
-        let mut ranges = Vec::with_capacity(by_frame.len() + 1);
+        let mut frame_groups = Vec::new();
+        let mut ranges = Vec::new();
         let mut needs_dict = false;
-        for (fid, mut cids) in by_frame {
-            cids.sort_unstable();
-            cids.dedup();
-            let entry = &self.toc.frames[fid as usize];
-            if (entry.flags & PACK_FRAME_FLAG_USES_DICT) != 0 {
-                needs_dict = true;
+
+        if use_flat {
+            let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); self.toc.frames.len()];
+            let mut needs_sort: Vec<bool> = vec![false; self.toc.frames.len()];
+            let mut non_empty_frames = 0usize;
+            for &cid in chunk_ids {
+                let loc = self
+                    .toc
+                    .chunks
+                    .get(cid as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "chunk_id out of bounds",
+                    })?;
+                let fid = loc.frame_id as usize;
+                let bucket = buckets.get_mut(fid).ok_or(StatamError::Corrupt {
+                    reason: "frame_id out of bounds",
+                })?;
+                if bucket.is_empty() {
+                    non_empty_frames += 1;
+                } else if cid <= bucket[bucket.len() - 1] {
+                    needs_sort[fid] = true;
+                }
+                bucket.push(cid);
             }
-            ranges.push(frame_byte_range(entry)?);
-            frame_groups.push((fid, cids));
+
+            frame_groups.reserve(non_empty_frames);
+            ranges.reserve(non_empty_frames + 1);
+            for (fid, cids) in buckets.into_iter().enumerate() {
+                if !cids.is_empty() {
+                    Self::push_prepared_frame_group(
+                        &self.toc,
+                        fid as u32,
+                        cids,
+                        needs_sort[fid],
+                        &mut frame_groups,
+                        &mut ranges,
+                        &mut needs_dict,
+                    )?;
+                }
+            }
+        } else {
+            let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for &cid in chunk_ids {
+                let loc = self
+                    .toc
+                    .chunks
+                    .get(cid as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "chunk_id out of bounds",
+                    })?;
+                by_frame.entry(loc.frame_id).or_default().push(cid);
+            }
+
+            frame_groups.reserve(by_frame.len());
+            ranges.reserve(by_frame.len() + 1);
+            for (fid, cids) in by_frame {
+                Self::push_prepared_frame_group(
+                    &self.toc,
+                    fid,
+                    cids,
+                    true,
+                    &mut frame_groups,
+                    &mut ranges,
+                    &mut needs_dict,
+                )?;
+            }
         }
 
         let (dict, has_trailing_dict) =
             self.resolve_or_append_dict_range(needs_dict, &mut ranges)?;
 
         Ok((frame_groups, ranges, dict, has_trailing_dict))
+    }
+
+    fn push_prepared_frame_group(
+        toc: &PackToc,
+        fid: u32,
+        mut cids: Vec<u32>,
+        sort_dedup: bool,
+        frame_groups: &mut Vec<(u32, Vec<u32>)>,
+        ranges: &mut Vec<Range<u64>>,
+        needs_dict: &mut bool,
+    ) -> Result<(), StatamError> {
+        if sort_dedup {
+            cids.sort_unstable();
+            cids.dedup();
+        }
+        let entry = toc.frames.get(fid as usize).ok_or(StatamError::Corrupt {
+            reason: "frame_id out of bounds",
+        })?;
+        if (entry.flags & PACK_FRAME_FLAG_USES_DICT) != 0 {
+            *needs_dict = true;
+        }
+        ranges.push(frame_byte_range(entry)?);
+        frame_groups.push((fid, cids));
+        Ok(())
     }
 
     /// Fetches all frames (and any needed dictionary) required for `chunk_ids` in one coalesced wave.
@@ -8176,5 +8252,125 @@ pub(crate) mod tests {
         for &cid in &sample_ids {
             assert_eq!(got[&cid], chunks[cid as usize]);
         }
+    }
+
+    #[test]
+    fn prepare_frame_chunk_groups_flat_and_btree_parity() {
+        let mut builder = ChunkPackBuilder::new(
+            [0xF4u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                target_frame_raw_bytes: 512,
+                enable_trigram_skip: false,
+                compress_toc_lz4: false,
+                ..PackWriteOptions::default()
+            },
+        );
+        // Create 600 frames (>= 1 chunk per frame) so `frames > 4 * 128` can be tested.
+        let mut all_cids = Vec::with_capacity(600);
+        for i in 0..600u32 {
+            let mut chunk = format!("frame_chunk_{i:04}_").into_bytes();
+            chunk.resize(512, b'a' + (i % 26) as u8);
+            all_cids.push(builder.intern_chunk(&chunk).unwrap());
+        }
+        let mut pack_bytes = Vec::new();
+        builder.finish(&mut pack_bytes).unwrap();
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        assert!(reader.toc().frames.len() >= 600);
+
+        let btree_reference = |chunk_ids: &[u32]| {
+            let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for &cid in chunk_ids {
+                let fid = reader.toc().chunks[cid as usize].frame_id;
+                by_frame.entry(fid).or_default().push(cid);
+            }
+            let mut expected_groups = Vec::with_capacity(by_frame.len());
+            let mut expected_ranges = Vec::with_capacity(by_frame.len());
+            for (fid, mut cids) in by_frame {
+                cids.sort_unstable();
+                cids.dedup();
+                expected_ranges.push(frame_byte_range(&reader.toc().frames[fid as usize]).unwrap());
+                expected_groups.push((fid, cids));
+            }
+            (expected_groups, expected_ranges)
+        };
+
+        // 1. `< 128` chunks (BTreeMap path).
+        let small_unsorted: Vec<u32> = (0..64u32).rev().chain(0..16u32).collect();
+        let (fg1, r1, d1, td1) = reader.prepare_frame_chunk_groups(&small_unsorted).unwrap();
+        let (eg1, er1) = btree_reference(&small_unsorted);
+        assert_eq!(fg1, eg1);
+        assert_eq!(r1, er1);
+        assert!(d1.is_none() && !td1);
+
+        // Build a second reader with fewer frames (<= 32 frames, >= 256 chunks) to exercise flat path.
+        let mut flat_builder = ChunkPackBuilder::new(
+            [0xF5u8; 16],
+            PackWriteOptions {
+                codec: Codec::None,
+                target_frame_raw_bytes: 4096,
+                enable_trigram_skip: false,
+                compress_toc_lz4: false,
+                ..PackWriteOptions::default()
+            },
+        );
+        let mut dense_cids = Vec::with_capacity(300);
+        for i in 0..300u32 {
+            let mut chunk = format!("dense_{i:04}_").into_bytes();
+            chunk.resize(300, b'k' + (i % 10) as u8);
+            dense_cids.push(flat_builder.intern_chunk(&chunk).unwrap());
+        }
+        let mut flat_bytes = Vec::new();
+        flat_builder.finish(&mut flat_bytes).unwrap();
+        let flat_reader = ChunkPackReader::open(Arc::new(SliceReader::new(flat_bytes))).unwrap();
+        assert!(flat_reader.toc().frames.len() <= 128 * 4);
+
+        let flat_btree_ref = |chunk_ids: &[u32]| {
+            let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+            for &cid in chunk_ids {
+                let fid = flat_reader.toc().chunks[cid as usize].frame_id;
+                by_frame.entry(fid).or_default().push(cid);
+            }
+            let mut expected_groups = Vec::with_capacity(by_frame.len());
+            let mut expected_ranges = Vec::with_capacity(by_frame.len());
+            for (fid, mut cids) in by_frame {
+                cids.sort_unstable();
+                cids.dedup();
+                expected_ranges
+                    .push(frame_byte_range(&flat_reader.toc().frames[fid as usize]).unwrap());
+                expected_groups.push((fid, cids));
+            }
+            (expected_groups, expected_ranges)
+        };
+
+        // 2. `>= 128` sorted unique chunks (flat path, no sort/dedup needed).
+        let sorted_unique: Vec<u32> = dense_cids[..200].to_vec();
+        let (fg2, r2, d2, td2) = flat_reader
+            .prepare_frame_chunk_groups(&sorted_unique)
+            .unwrap();
+        let (eg2, er2) = flat_btree_ref(&sorted_unique);
+        assert_eq!(fg2, eg2);
+        assert_eq!(r2, er2);
+        assert!(d2.is_none() && !td2);
+
+        // 3. `>= 128` unsorted + duplicate chunks (flat path, `needs_sort` triggered).
+        let mut unsorted_dup: Vec<u32> = dense_cids.iter().copied().rev().collect();
+        unsorted_dup.extend_from_slice(&dense_cids[..80]);
+        let (fg3, r3, d3, td3) = flat_reader
+            .prepare_frame_chunk_groups(&unsorted_dup)
+            .unwrap();
+        let (eg3, er3) = flat_btree_ref(&unsorted_dup);
+        assert_eq!(fg3, eg3);
+        assert_eq!(r3, er3);
+        assert!(d3.is_none() && !td3);
+
+        // 4. Sparse `>= 128` chunks on many-frame pack (`frames > 4 * chunks`, BTreeMap path).
+        let sparse_many: Vec<u32> = all_cids.iter().copied().step_by(4).take(128).collect();
+        assert!(reader.toc().frames.len() > sparse_many.len() * 4);
+        let (fg4, r4, d4, td4) = reader.prepare_frame_chunk_groups(&sparse_many).unwrap();
+        let (eg4, er4) = btree_reference(&sparse_many);
+        assert_eq!(fg4, eg4);
+        assert_eq!(r4, er4);
+        assert!(d4.is_none() && !td4);
     }
 }

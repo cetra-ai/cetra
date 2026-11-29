@@ -516,7 +516,7 @@ impl StatamReader {
                             for (pos, cidx, refs) in decoded_missing {
                                 active[pos]
                                     .2
-                                    .insert(cidx, DecodedPhase1::FlatPayloadRefs(refs));
+                                    .insert(cidx, DecodedPhase1::FlatPayloadRefs(Arc::new(refs)));
                             }
                         } else {
                             for (pos, cidx, mb_row_count, _) in missing {
@@ -537,7 +537,7 @@ impl StatamReader {
                     }
 
                     let mut entries: Vec<usize> = Vec::with_capacity(batch_pairs.len());
-                    let mut mb_inputs: Vec<(&FlatPayloadRefs, &Bitmap)> =
+                    let mut mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> =
                         Vec::with_capacity(batch_pairs.len());
                     for (pos, cidx) in batch_pairs {
                         if remaining[pos].all_zeros() {
@@ -550,7 +550,7 @@ impl StatamReader {
                             });
                         };
                         entries.push(pos);
-                        mb_inputs.push((refs, &remaining[pos]));
+                        mb_inputs.push((Arc::clone(refs), &remaining[pos]));
                     }
                     if !mb_inputs.is_empty() {
                         let any_projected = group
@@ -757,7 +757,8 @@ impl StatamReader {
                                 },
                             )?;
                             for (cidx, refs) in decoded_missing {
-                                decoded_p1.insert(cidx, DecodedPhase1::FlatPayloadRefs(refs));
+                                decoded_p1
+                                    .insert(cidx, DecodedPhase1::FlatPayloadRefs(Arc::new(refs)));
                             }
                         } else {
                             for (cidx, _) in missing {
@@ -776,7 +777,7 @@ impl StatamReader {
                         }
                     }
 
-                    let mut mb_inputs: Vec<(&FlatPayloadRefs, &Bitmap)> =
+                    let mut mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> =
                         Vec::with_capacity(batch_cols.len());
                     for &cidx in &batch_cols {
                         let DecodedPhase1::FlatPayloadRefs(refs) = &decoded_p1[&cidx] else {
@@ -784,7 +785,7 @@ impl StatamReader {
                                 reason: "unexpected Phase 1 variant for substring query",
                             });
                         };
-                        mb_inputs.push((refs, &remaining));
+                        mb_inputs.push((Arc::clone(refs), &remaining));
                     }
                     let any_projected = group
                         .col_indices
@@ -1854,11 +1855,11 @@ fn ensure_p1_col_with_meta(
         DecodedPhase1::ShreddedSub(sub)
     } else if cd.locality_group == LocalityGroup::ExternalPayload {
         if blk.encoding == Encoding::ConstNull {
-            DecodedPhase1::FlatPayloadRefs(FlatPayloadRefs::all_null(mb_row_count))
+            DecodedPhase1::FlatPayloadRefs(Arc::new(FlatPayloadRefs::all_null(mb_row_count)))
         } else {
             let raw = read_block.read_block(blk)?;
             let refs = decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-            DecodedPhase1::FlatPayloadRefs(refs)
+            DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
         }
     } else if meta
         .schema_meta

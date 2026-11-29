@@ -28,7 +28,8 @@ use crate::parallel::{
 };
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::search::{
-    RetainedPackChunks, pack_short_circuits_all, search_pack_rows_flat_multi_masked_with_threads,
+    MULTI_MB_PARALLEL_MIN_ROWS, RetainedPackChunks, pack_short_circuits_all,
+    search_pack_rows_flat_multi_chunk_rows_with_threads,
 };
 use crate::payload::{
     FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL, FlatPayloadRefs, PayloadRefRow,
@@ -517,8 +518,8 @@ impl StatamReader {
                                 mask.iter_ones().map(|r| (r, PayloadRefRow::Null)).collect();
                             e.insert(DecodedPhase1::SelectedPayloadRefs(selected));
                         } else {
-                            e.insert(DecodedPhase1::FlatPayloadRefs(FlatPayloadRefs::all_null(
-                                mb_row_count,
+                            e.insert(DecodedPhase1::FlatPayloadRefs(Arc::new(
+                                FlatPayloadRefs::all_null(mb_row_count),
                             )));
                         }
                     } else {
@@ -572,7 +573,7 @@ impl StatamReader {
                     } else {
                         let refs =
                             decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-                        DecodedPhase1::FlatPayloadRefs(refs)
+                        DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                     };
                     Ok((active_pos, cidx, item))
                 },
@@ -597,7 +598,7 @@ impl StatamReader {
                 } else {
                     let refs =
                         decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-                    DecodedPhase1::FlatPayloadRefs(refs)
+                    DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                 };
                 active_mbs[active_pos].2.insert(cidx, item);
             }
@@ -3144,7 +3145,7 @@ impl StatamReader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_payload_refs_substring_batch(
         &self,
-        mb_inputs: &[(&FlatPayloadRefs, &Bitmap)],
+        mb_inputs: &[(Arc<FlatPayloadRefs>, &Bitmap)],
         needle: &[u8],
         case_insensitive: bool,
         l0_local: Option<&ParsedL0Payload>,
@@ -3155,15 +3156,18 @@ impl StatamReader {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(StatamError::Cancelled);
         }
-        let mut results: Vec<Bitmap> = mb_inputs
-            .iter()
-            .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
-            .collect();
         if mb_inputs.is_empty() || mb_inputs.iter().all(|(_, mask)| mask.all_zeros()) {
-            return Ok(results);
+            return Ok(mb_inputs
+                .iter()
+                .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
+                .collect());
         }
         if needle.is_empty() {
-            for (m, &(refs, active_mask)) in mb_inputs.iter().enumerate() {
+            let mut results: Vec<Bitmap> = mb_inputs
+                .iter()
+                .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
+                .collect();
+            for (m, (refs, active_mask)) in mb_inputs.iter().enumerate() {
                 for i in active_mask.iter_ones() {
                     if i < refs.len() && refs.row_kind(i) != FLAT_REF_NULL {
                         let _ = results[m].set(i, true);
@@ -3173,41 +3177,77 @@ impl StatamReader {
             return Ok(results);
         }
 
-        // Handle active inline rows + track external pack_idxs + L0 local chunks on active rows only.
-        let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+        // Pass 1: Scan active inline rows + discover external pack_idxs & L0 local chunks.
+        let total_active_rows: usize = mb_inputs.iter().map(|(_, mask)| mask.count_ones()).sum();
+        let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
+        let mut matcher: Option<Utf8Matcher> = None;
         let mut external_pack_idxs = BTreeSet::new();
         let mut has_l0_chunks = false;
-        let mut active_chunk_rows: Vec<Vec<usize>> = vec![Vec::new(); mb_inputs.len()];
 
-        for (m, &(refs, active_mask)) in mb_inputs.iter().enumerate() {
-            for i in active_mask.iter_ones() {
-                if i >= refs.len() {
-                    break;
-                }
-                match refs.row_kind(i) {
-                    FLAT_REF_NULL => {}
-                    FLAT_REF_INLINE => {
-                        if matcher.matches(refs.inline_bytes(i)) {
-                            let _ = results[m].set(i, true);
-                        }
-                    }
-                    FLAT_REF_CHUNKS => {
-                        active_chunk_rows[m].push(i);
-                        let (ps, _) = refs.chunk_refs(i);
-                        for &pidx in ps {
-                            if pidx == L0_LOCAL_PACK_IDX {
-                                has_l0_chunks = true;
-                            } else {
-                                external_pack_idxs.insert(pidx);
+        let (mut results, active_chunk_rows): (Vec<Bitmap>, Vec<Arc<Vec<usize>>>) = if threads > 1
+            && !in_parallel_scope()
+            && mb_inputs.len() >= 2
+            && total_active_rows >= MULTI_MB_PARALLEL_MIN_ROWS
+        {
+            let tasks: Vec<(Arc<FlatPayloadRefs>, Bitmap)> = mb_inputs
+                .iter()
+                .map(|(refs, mask)| (Arc::clone(refs), (*mask).clone()))
+                .collect();
+            let needle_arc: Arc<[u8]> = Arc::from(needle);
+            let cancel_opt = cancel.cloned();
+            let workers = threads.min(tasks.len());
+            let per_mb = parallel_map_in_order_static_with_ctx(
+                (needle_arc, case_insensitive, cancel_opt),
+                tasks,
+                workers,
+                |(needle_ctx, ci, cancel_ctx), worker| {
+                    worker.run_with_init(
+                        || Ok(None::<Utf8Matcher>),
+                        |matcher_opt, (refs, active_mask)| {
+                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
                             }
-                        }
-                    }
-                    _ => {}
+                            Ok(scan_mb_pass1(
+                                &refs,
+                                &active_mask,
+                                needle_ctx,
+                                *ci,
+                                matcher_opt,
+                            ))
+                        },
+                    )
+                },
+            )?;
+            let mut results_vec = Vec::with_capacity(per_mb.len());
+            let mut chunk_rows_vec = Vec::with_capacity(per_mb.len());
+            for (bm, chunk_rows, ext_packs, mb_has_l0) in per_mb {
+                results_vec.push(bm);
+                chunk_rows_vec.push(Arc::new(chunk_rows));
+                for pidx in ext_packs {
+                    external_pack_idxs.insert(pidx);
                 }
+                has_l0_chunks |= mb_has_l0;
             }
-        }
+            (results_vec, chunk_rows_vec)
+        } else {
+            let mut results_vec = Vec::with_capacity(mb_inputs.len());
+            let mut chunk_rows_vec = Vec::with_capacity(mb_inputs.len());
+            for (refs, active_mask) in mb_inputs {
+                let (bm, chunk_rows, ext_packs, mb_has_l0) =
+                    scan_mb_pass1(refs, active_mask, needle, case_insensitive, &mut matcher);
+                results_vec.push(bm);
+                chunk_rows_vec.push(Arc::new(chunk_rows));
+                for pidx in ext_packs {
+                    external_pack_idxs.insert(pidx);
+                }
+                has_l0_chunks |= mb_has_l0;
+            }
+            (results_vec, chunk_rows_vec)
+        };
 
-        let all_mb_refs: Vec<&FlatPayloadRefs> = mb_inputs.iter().map(|&(refs, _)| refs).collect();
+        let all_mb_refs: Vec<Arc<FlatPayloadRefs>> =
+            mb_inputs.iter().map(|(refs, _)| Arc::clone(refs)).collect();
+        let multi_pack = external_pack_idxs.len() > 1;
         for pack_idx in external_pack_idxs {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(StatamError::Cancelled);
@@ -3224,8 +3264,8 @@ impl StatamReader {
             if pack_short_circuits_all(&pack, needle, case_insensitive)? {
                 let pack_chunk_count = pack.toc().chunks.len();
                 let no_edges = pack.postscript().edge_table_len == 0;
-                for (m, &(refs, _)) in mb_inputs.iter().enumerate() {
-                    for &r in &active_chunk_rows[m] {
+                for (m, (refs, _)) in mb_inputs.iter().enumerate() {
+                    for &r in active_chunk_rows[m].iter() {
                         let (ps, cs) = refs.chunk_refs(r);
                         let mut pack_refs = 0usize;
                         for (&p, &cid) in ps.iter().zip(cs.iter()) {
@@ -3248,31 +3288,29 @@ impl StatamReader {
                 continue;
             }
 
-            let mut pack_masks: Vec<Bitmap> = Vec::with_capacity(mb_inputs.len());
-            let mut any_pack_row = false;
-            for (m, &(refs, _)) in mb_inputs.iter().enumerate() {
-                let mut pack_mask = Bitmap::new_zeroed(refs.len());
-                for &r in &active_chunk_rows[m] {
-                    if results[m].get(r) {
-                        continue;
-                    }
-                    let (ps, _) = refs.chunk_refs(r);
-                    if ps.contains(&pack_idx) {
-                        let _ = pack_mask.set(r, true);
-                        any_pack_row = true;
-                    }
-                }
-                pack_masks.push(pack_mask);
-            }
-            if !any_pack_row {
-                continue;
-            }
+            let filtered_rows: Vec<Arc<Vec<usize>>>;
+            let pack_chunk_rows_slice: &[Arc<Vec<usize>>] = if !multi_pack {
+                &active_chunk_rows
+            } else {
+                filtered_rows = active_chunk_rows
+                    .iter()
+                    .enumerate()
+                    .map(|(m, rows)| {
+                        let rem: Vec<usize> = rows
+                            .iter()
+                            .copied()
+                            .filter(|&r| !results[m].get(r))
+                            .collect();
+                        Arc::new(rem)
+                    })
+                    .collect();
+                &filtered_rows
+            };
 
-            let pack_mask_refs: Vec<&Bitmap> = pack_masks.iter().collect();
-            let bms = search_pack_rows_flat_multi_masked_with_threads(
+            let bms = search_pack_rows_flat_multi_chunk_rows_with_threads(
                 &pack,
                 &all_mb_refs,
-                &pack_mask_refs,
+                pack_chunk_rows_slice,
                 pack_idx,
                 needle,
                 case_insensitive,
@@ -3291,13 +3329,15 @@ impl StatamReader {
             let l0 = l0_local.ok_or(StatamError::Corrupt {
                 reason: "missing L0 local payload region for chunked L0 row",
             })?;
+            let matcher_ref =
+                matcher.get_or_insert_with(|| Utf8Matcher::new(needle, case_insensitive));
             eval_l0_local_chunks_substring(
                 l0,
                 &all_mb_refs,
                 &active_chunk_rows,
                 needle,
                 case_insensitive,
-                &mut matcher,
+                matcher_ref,
                 read_threads,
                 cancel,
                 &mut results,
@@ -3306,6 +3346,53 @@ impl StatamReader {
 
         Ok(results)
     }
+}
+
+fn scan_mb_pass1(
+    refs: &FlatPayloadRefs,
+    active_mask: &Bitmap,
+    needle: &[u8],
+    case_insensitive: bool,
+    matcher: &mut Option<Utf8Matcher>,
+) -> (Bitmap, Vec<usize>, Vec<u16>, bool) {
+    let mut bm = Bitmap::new_zeroed(refs.len());
+    let mut chunk_rows = Vec::new();
+    let mut ext_packs: Vec<u16> = Vec::new();
+    let mut last_ext_pack: Option<u16> = None;
+    let mut has_l0 = false;
+
+    for i in active_mask.iter_ones() {
+        if i >= refs.len() {
+            break;
+        }
+        match refs.row_kind(i) {
+            FLAT_REF_NULL => {}
+            FLAT_REF_INLINE => {
+                let m_state =
+                    matcher.get_or_insert_with(|| Utf8Matcher::new(needle, case_insensitive));
+                if m_state.matches(refs.inline_bytes(i)) {
+                    let _ = bm.set(i, true);
+                }
+            }
+            FLAT_REF_CHUNKS => {
+                chunk_rows.push(i);
+                let (ps, _) = refs.chunk_refs(i);
+                for &pidx in ps {
+                    if pidx == L0_LOCAL_PACK_IDX {
+                        has_l0 = true;
+                    } else if last_ext_pack != Some(pidx) {
+                        last_ext_pack = Some(pidx);
+                        if !ext_packs.contains(&pidx) {
+                            ext_packs.push(pidx);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (bm, chunk_rows, ext_packs, has_l0)
 }
 
 const L0_PARALLEL_MIN_FRAMES: usize = 4;
@@ -3398,8 +3485,8 @@ fn scan_l0_single_frame(
 #[allow(clippy::too_many_arguments)]
 fn eval_l0_local_chunks_substring(
     l0: &ParsedL0Payload,
-    mb_refs: &[&FlatPayloadRefs],
-    active_chunk_rows: &[Vec<usize>],
+    mb_refs: &[Arc<FlatPayloadRefs>],
+    active_chunk_rows: &[Arc<Vec<usize>>],
     needle: &[u8],
     case_insensitive: bool,
     matcher: &mut Utf8Matcher,
@@ -3413,7 +3500,7 @@ fn eval_l0_local_chunks_substring(
         });
     }
 
-    let candidate_rows: usize = active_chunk_rows.iter().map(Vec::len).sum();
+    let candidate_rows: usize = active_chunk_rows.iter().map(|v| v.len()).sum();
     let use_flat = !l0.frames.is_empty()
         && candidate_rows >= L0_FLAT_BUCKET_MIN_ENTRIES
         && l0.frames.len() <= candidate_rows.saturating_mul(4);
@@ -3425,7 +3512,7 @@ fn eval_l0_local_chunks_substring(
     let mut multi_chunk_rows: Vec<(usize, usize)> = Vec::new();
 
     for (m, refs) in mb_refs.iter().enumerate() {
-        for &r in &active_chunk_rows[m] {
+        for &r in active_chunk_rows[m].iter() {
             if results[m].get(r) {
                 continue;
             }
@@ -3557,7 +3644,7 @@ pub(super) fn clone_decoded_p1_for_wave(
                 out.insert(k, DecodedPhase1::Col(c.clone()));
             }
             DecodedPhase1::FlatPayloadRefs(r) => {
-                out.insert(k, DecodedPhase1::FlatPayloadRefs(r.clone()));
+                out.insert(k, DecodedPhase1::FlatPayloadRefs(Arc::clone(r)));
             }
             DecodedPhase1::SelectedPayloadRefs(s) => {
                 out.insert(k, DecodedPhase1::SelectedPayloadRefs(s.clone()));
@@ -4429,10 +4516,11 @@ mod tests {
             .collect();
         let mut encoded_refs = Vec::new();
         encode_payload_refs(&ref_rows, &mut encoded_refs).unwrap();
-        let flat_refs =
+        let flat_refs = Arc::new(
             decode_payload_refs_flat(&encoded_refs, ref_rows.len(), MAX_BATCH_DECODED_BYTES)
-                .unwrap();
-        let active_chunk_rows = vec![(0..frame_count as usize).collect::<Vec<usize>>()];
+                .unwrap(),
+        );
+        let active_chunk_rows = vec![Arc::new((0..frame_count as usize).collect::<Vec<usize>>())];
 
         let cancel = CancelToken::new();
         cancel.cancel();
@@ -4442,7 +4530,7 @@ mod tests {
             let mut results = vec![Bitmap::new_zeroed(ref_rows.len())];
             let err = eval_l0_local_chunks_substring(
                 &l0,
-                &[&flat_refs],
+                &[Arc::clone(&flat_refs)],
                 &active_chunk_rows,
                 b"gamma",
                 false,

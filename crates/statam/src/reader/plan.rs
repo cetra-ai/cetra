@@ -198,7 +198,7 @@ impl BlockCacheReader {
 pub(super) enum DecodedPhase1 {
     Col(Column),
     ShreddedSub(ShreddedSubCol),
-    FlatPayloadRefs(FlatPayloadRefs),
+    FlatPayloadRefs(Arc<FlatPayloadRefs>),
     SelectedPayloadRefs(Vec<(usize, PayloadRefRow)>),
 }
 
