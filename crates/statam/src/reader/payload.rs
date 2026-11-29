@@ -28,7 +28,7 @@ use crate::parallel::{
 };
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::search::{
-    MULTI_MB_PARALLEL_MIN_ROWS, RetainedPackChunks, pack_short_circuits_all,
+    MULTI_MB_PARALLEL_MIN_ROWS, NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
     search_pack_rows_flat_multi_chunk_rows_with_threads,
 };
 use crate::payload::{
@@ -37,7 +37,6 @@ use crate::payload::{
 };
 use crate::writer::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 
-use super::eval::Utf8Matcher;
 use super::materialize::{
     DecodedSubCol, build_shredded_map_col_with_meta, decode_uncached_p2_non_payload_col_with_meta,
     mask_from_indices, materialize_cached_p1_col_with_meta,
@@ -3180,7 +3179,7 @@ impl StatamReader {
         // Pass 1: Scan active inline rows + discover external pack_idxs & L0 local chunks.
         let total_active_rows: usize = mb_inputs.iter().map(|(_, mask)| mask.count_ones()).sum();
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
-        let mut matcher: Option<Utf8Matcher> = None;
+        let mut matcher: Option<NeedleMatcher> = None;
         let mut external_pack_idxs = BTreeSet::new();
         let mut has_l0_chunks = false;
 
@@ -3202,7 +3201,7 @@ impl StatamReader {
                 workers,
                 |(needle_ctx, ci, cancel_ctx), worker| {
                     worker.run_with_init(
-                        || Ok(None::<Utf8Matcher>),
+                        || Ok(None::<NeedleMatcher>),
                         |matcher_opt, (refs, active_mask)| {
                             if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
                                 return Err(StatamError::Cancelled);
@@ -3337,7 +3336,7 @@ impl StatamReader {
                 reason: "missing L0 local payload region for chunked L0 row",
             })?;
             let matcher_ref =
-                matcher.get_or_insert_with(|| Utf8Matcher::new(needle, case_insensitive));
+                matcher.get_or_insert_with(|| NeedleMatcher::new(needle, case_insensitive));
             eval_l0_local_chunks_substring(
                 l0,
                 &all_mb_refs,
@@ -3360,7 +3359,7 @@ fn scan_mb_pass1(
     active_mask: &Bitmap,
     needle: &[u8],
     case_insensitive: bool,
-    matcher: &mut Option<Utf8Matcher>,
+    matcher: &mut Option<NeedleMatcher>,
 ) -> (Bitmap, Vec<usize>, Vec<u16>, bool) {
     let mut bm = Bitmap::new_zeroed(refs.len());
     let mut chunk_rows = Vec::new();
@@ -3376,7 +3375,7 @@ fn scan_mb_pass1(
             FLAT_REF_NULL => {}
             FLAT_REF_INLINE => {
                 let m_state =
-                    matcher.get_or_insert_with(|| Utf8Matcher::new(needle, case_insensitive));
+                    matcher.get_or_insert_with(|| NeedleMatcher::new(needle, case_insensitive));
                 if m_state.matches(refs.inline_bytes(i)) {
                     let _ = bm.set(i, true);
                 }
@@ -3463,7 +3462,7 @@ fn scan_l0_single_frame(
     l0: &ParsedL0Payload,
     fid: u32,
     mut cid_rows: Vec<L0ChunkRow>,
-    matcher: &mut Utf8Matcher,
+    matcher: &mut NeedleMatcher,
     decompressor: &mut PackFrameDecompressor<'static>,
 ) -> Result<Vec<(usize, usize)>, StatamError> {
     let decoded = l0.decompress_frame_into(fid, decompressor)?;
@@ -3496,7 +3495,7 @@ fn eval_l0_local_chunks_substring(
     active_chunk_rows: &[Arc<Vec<usize>>],
     needle: &[u8],
     case_insensitive: bool,
-    matcher: &mut Utf8Matcher,
+    matcher: &mut NeedleMatcher,
     read_threads: usize,
     cancel: Option<&CancelToken>,
     results: &mut [Bitmap],
@@ -3567,7 +3566,7 @@ fn eval_l0_local_chunks_substring(
                 worker.run_with_init(
                     || {
                         Ok((
-                            Utf8Matcher::new(needle_ctx, *ci),
+                            NeedleMatcher::new(needle_ctx, *ci),
                             PackFrameDecompressor::new(),
                         ))
                     },
@@ -4536,7 +4535,7 @@ mod tests {
         cancel.cancel();
 
         for read_threads in [1usize, 4usize] {
-            let mut matcher = Utf8Matcher::new(b"gamma", false);
+            let mut matcher = NeedleMatcher::new(b"gamma", false);
             let mut results = vec![Bitmap::new_zeroed(ref_rows.len())];
             let err = eval_l0_local_chunks_substring(
                 &l0,

@@ -368,7 +368,7 @@ fn ascii_prefix_len(bytes: &[u8]) -> usize {
 /// with a trailing `b'i'` at the end of its maximal ASCII run can only arise from matching ASCII
 /// bytes in the haystack (under `ascii_lowercase`). Requiring `memmem::find(needle_raw_lower, cand)`
 /// additionally guarantees zero false negatives on the invalid-UTF-8 raw-ASCII fallback path.
-pub(crate) fn extract_unicode_ilike_ascii_anchor(
+fn extract_unicode_ilike_ascii_anchor(
     uni_lower: &[u8],
     needle_raw_lower: &[u8],
 ) -> Option<Vec<u8>> {
@@ -410,7 +410,7 @@ pub(crate) fn extract_unicode_ilike_ascii_anchor(
 /// only on other non-ASCII codepoints.
 ///
 /// Output is bit-exact with [`unicode_lowercase_context_free_into`] for every UTF-8 input.
-pub(crate) fn unicode_lowercase_context_free_into_bytes(s: &str, out: &mut Vec<u8>) {
+fn unicode_lowercase_context_free_into_bytes(s: &str, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(s.len());
     let bytes = s.as_bytes();
@@ -462,16 +462,303 @@ pub(crate) fn unicode_lowercase_context_free_into_bytes(s: &str, out: &mut Vec<u
     }
 }
 
-enum NeedleMatcher {
+/// Approximate frequency rank for ASCII bytes in English/JSON LLM payloads (lower = rarer).
+/// Used only to choose the anchor and secondary check byte for `AsciiIlikeFinder`;
+/// never affects match semantics.
+const ASCII_BYTE_FREQ_RANK: [u8; 256] = {
+    let mut t = [10u8; 256];
+    // High-frequency JSON / whitespace / punctuation
+    t[b' ' as usize] = 250;
+    t[b'"' as usize] = 245;
+    t[b',' as usize] = 240;
+    t[b':' as usize] = 235;
+    t[b'\n' as usize] = 230;
+    t[b'{' as usize] = 225;
+    t[b'}' as usize] = 224;
+    t[b'[' as usize] = 220;
+    t[b']' as usize] = 219;
+    t[b'.' as usize] = 215;
+    t[b'-' as usize] = 210;
+    t[b'_' as usize] = 205;
+    t[b'/' as usize] = 200;
+    t[b'\\' as usize] = 195;
+    // English letter frequency order (higher = more common)
+    t[b'e' as usize] = 190;
+    t[b't' as usize] = 185;
+    t[b'a' as usize] = 180;
+    t[b'o' as usize] = 175;
+    t[b'i' as usize] = 170;
+    t[b'n' as usize] = 165;
+    t[b's' as usize] = 160;
+    t[b'r' as usize] = 155;
+    t[b'h' as usize] = 150;
+    t[b'l' as usize] = 145;
+    t[b'd' as usize] = 140;
+    t[b'c' as usize] = 135;
+    t[b'u' as usize] = 130;
+    t[b'm' as usize] = 125;
+    t[b'p' as usize] = 120;
+    t[b'f' as usize] = 115;
+    t[b'g' as usize] = 110;
+    t[b'w' as usize] = 105;
+    t[b'y' as usize] = 100;
+    t[b'b' as usize] = 95;
+    t[b'v' as usize] = 90;
+    t[b'k' as usize] = 85;
+    t[b'j' as usize] = 75;
+    t[b'x' as usize] = 70;
+    t[b'q' as usize] = 65;
+    t[b'z' as usize] = 60;
+    // Digits
+    t[b'0' as usize] = 132;
+    t[b'1' as usize] = 128;
+    t[b'2' as usize] = 122;
+    t[b'3' as usize] = 118;
+    t[b'4' as usize] = 114;
+    t[b'5' as usize] = 112;
+    t[b'6' as usize] = 108;
+    t[b'7' as usize] = 106;
+    t[b'8' as usize] = 104;
+    t[b'9' as usize] = 102;
+    t
+};
+
+#[inline]
+fn matches_ascii_icase_byte(hay: u8, needle_lo: u8, is_alpha: bool) -> bool {
+    if is_alpha {
+        (hay | 0x20) == needle_lo
+    } else {
+        hay == needle_lo
+    }
+}
+
+pub(crate) struct AsciiIlikeFinder {
+    lowered: Vec<u8>,
+    anchor_idx: usize,
+    anchor_lo: u8,
+    anchor_hi: Option<u8>,
+    check_idx: Option<usize>,
+    check_lo: u8,
+    check_is_alpha: bool,
+    has_ks: bool,
+    anchor_guards_ks: bool,
+    max_prefix_bytes: usize,
+    max_suffix_bytes: usize,
+}
+
+impl AsciiIlikeFinder {
+    fn new(lowered: Vec<u8>, check_ks: bool) -> Self {
+        let has_ks = check_ks && lowered.iter().any(|&b| b == b'k' || b == b's');
+        if lowered.is_empty() {
+            return Self {
+                lowered,
+                anchor_idx: 0,
+                anchor_lo: 0,
+                anchor_hi: None,
+                check_idx: None,
+                check_lo: 0,
+                check_is_alpha: false,
+                has_ks: false,
+                anchor_guards_ks: false,
+                max_prefix_bytes: 0,
+                max_suffix_bytes: 0,
+            };
+        }
+
+        let mut best_non_ks: Option<(usize, u8)> = None;
+        if has_ks {
+            for (i, &b) in lowered.iter().enumerate() {
+                if b != b'k' && b != b's' {
+                    let rank = ASCII_BYTE_FREQ_RANK[b as usize];
+                    if best_non_ks.is_none_or(|(_, r)| rank < r) {
+                        best_non_ks = Some((i, rank));
+                    }
+                }
+            }
+        }
+        let (anchor_idx, anchor_guards_ks) = if let Some((idx, _)) = best_non_ks {
+            (idx, true)
+        } else {
+            let mut best_idx = 0usize;
+            let mut best_rank = ASCII_BYTE_FREQ_RANK[lowered[0] as usize];
+            for (i, &b) in lowered.iter().enumerate().skip(1) {
+                let rank = ASCII_BYTE_FREQ_RANK[b as usize];
+                if rank < best_rank {
+                    best_rank = rank;
+                    best_idx = i;
+                }
+            }
+            (best_idx, false)
+        };
+
+        let anchor_lo = lowered[anchor_idx];
+        let anchor_hi = anchor_lo
+            .is_ascii_lowercase()
+            .then_some(anchor_lo.to_ascii_uppercase());
+
+        let (check_idx, check_lo, check_is_alpha) = if lowered.len() >= 2 {
+            let mut best_diff: Option<(usize, u8)> = None;
+            let mut best_any: Option<(usize, u8)> = None;
+            for (j, &b) in lowered.iter().enumerate() {
+                if j == anchor_idx {
+                    continue;
+                }
+                let rank = ASCII_BYTE_FREQ_RANK[b as usize];
+                if b != anchor_lo && best_diff.is_none_or(|(_, r)| rank < r) {
+                    best_diff = Some((j, rank));
+                }
+                if best_any.is_none_or(|(_, r)| rank < r) {
+                    best_any = Some((j, rank));
+                }
+            }
+            if let Some((j, _)) = best_diff.or(best_any) {
+                let lo = lowered[j];
+                (Some(j), lo, lo.is_ascii_lowercase())
+            } else {
+                (None, 0, false)
+            }
+        } else {
+            (None, 0, false)
+        };
+
+        let (max_prefix_bytes, max_suffix_bytes) = if anchor_guards_ks {
+            let extra = |b: u8| -> usize {
+                match b {
+                    b'k' => 2,
+                    b's' => 1,
+                    _ => 0,
+                }
+            };
+            let max_prefix_bytes = lowered[..anchor_idx]
+                .iter()
+                .fold(anchor_idx, |acc, &b| acc.saturating_add(extra(b)));
+            let suffix_len = lowered.len() - 1 - anchor_idx;
+            let max_suffix_bytes = lowered[anchor_idx + 1..]
+                .iter()
+                .fold(suffix_len, |acc, &b| acc.saturating_add(extra(b)));
+            (max_prefix_bytes, max_suffix_bytes)
+        } else {
+            (0, 0)
+        };
+
+        Self {
+            lowered,
+            anchor_idx,
+            anchor_lo,
+            anchor_hi,
+            check_idx,
+            check_lo,
+            check_is_alpha,
+            has_ks,
+            anchor_guards_ks,
+            max_prefix_bytes,
+            max_suffix_bytes,
+        }
+    }
+
+    #[inline]
+    fn find_anchor(&self, slice: &[u8]) -> Option<usize> {
+        match self.anchor_hi {
+            Some(hi) => memchr::memchr2(self.anchor_lo, hi, slice),
+            None => memchr::memchr(self.anchor_lo, slice),
+        }
+    }
+
+    fn matches_ascii_only(&self, haystack: &[u8]) -> bool {
+        if self.lowered.is_empty() {
+            return true;
+        }
+        let n = self.lowered.len();
+        if haystack.len() < n {
+            return false;
+        }
+        let suffix_len = n - 1 - self.anchor_idx;
+        let search_end = haystack.len() - suffix_len;
+        let mut pos = self.anchor_idx;
+        while pos < search_end {
+            let Some(rel) = self.find_anchor(&haystack[pos..search_end]) else {
+                break;
+            };
+            let anchor_pos = pos + rel;
+            let start = anchor_pos - self.anchor_idx;
+            if let Some(ci) = self.check_idx
+                && !matches_ascii_icase_byte(
+                    haystack[start + ci],
+                    self.check_lo,
+                    self.check_is_alpha,
+                )
+            {
+                pos = anchor_pos + 1;
+                continue;
+            }
+            if haystack[start..start + n].eq_ignore_ascii_case(&self.lowered) {
+                return true;
+            }
+            pos = anchor_pos + 1;
+        }
+        false
+    }
+
+    fn matches(&self, haystack: &[u8], scratch: &mut Vec<u8>) -> bool {
+        if !self.has_ks {
+            return self.matches_ascii_only(haystack);
+        }
+        if self.lowered.is_empty() {
+            return true;
+        }
+        let n = self.lowered.len();
+        if haystack.len() < n {
+            return false;
+        }
+        if !self.anchor_guards_ks {
+            if contains_kelvin_or_long_s(haystack) {
+                ascii_lowercase_fold_ks_into(haystack, scratch);
+                return memmem::find(scratch, &self.lowered).is_some();
+            }
+            return self.matches_ascii_only(haystack);
+        }
+        let suffix_len = n - 1 - self.anchor_idx;
+        let search_end = haystack.len() - suffix_len;
+        let mut pos = self.anchor_idx;
+        while pos < search_end {
+            let Some(rel) = self.find_anchor(&haystack[pos..search_end]) else {
+                break;
+            };
+            let anchor_pos = pos + rel;
+            let start = anchor_pos - self.anchor_idx;
+            let check_ok = self.check_idx.is_none_or(|ci| {
+                matches_ascii_icase_byte(haystack[start + ci], self.check_lo, self.check_is_alpha)
+            });
+            if check_ok && haystack[start..start + n].eq_ignore_ascii_case(&self.lowered) {
+                return true;
+            }
+            let win_start = anchor_pos.saturating_sub(self.max_prefix_bytes);
+            let win_end = anchor_pos
+                .saturating_add(1)
+                .saturating_add(self.max_suffix_bytes)
+                .min(haystack.len());
+            let win = &haystack[win_start..win_end];
+            if contains_kelvin_or_long_s(win) {
+                ascii_lowercase_fold_ks_into(win, scratch);
+                if memmem::find(scratch, &self.lowered).is_some() {
+                    return true;
+                }
+            }
+            pos = anchor_pos + 1;
+        }
+        false
+    }
+}
+
+pub(crate) enum NeedleMatcher {
     Exact(memmem::Finder<'static>),
     AsciiIlike {
-        finder: memmem::Finder<'static>,
-        has_ks: bool,
+        finder: AsciiIlikeFinder,
         scratch: Vec<u8>,
     },
     UnicodeIlike {
         finder: memmem::Finder<'static>,
-        ascii_anchor: Option<Box<memmem::Finder<'static>>>,
+        ascii_anchor: Option<Box<AsciiIlikeFinder>>,
         needle_has_non_ascii: bool,
         needle_raw_lower: Vec<u8>,
         scratch: Vec<u8>,
@@ -480,17 +767,15 @@ enum NeedleMatcher {
 }
 
 impl NeedleMatcher {
-    fn new(needle: &[u8], case_insensitive: bool) -> Self {
+    pub(crate) fn new(needle: &[u8], case_insensitive: bool) -> Self {
         if !case_insensitive {
             return Self::Exact(memmem::Finder::new(needle).into_owned());
         }
         if needle.is_ascii() {
             let mut lowered = Vec::new();
             ascii_lowercase_into(needle, &mut lowered);
-            let has_ks = lowered.iter().any(|&b| b == b'k' || b == b's');
             return Self::AsciiIlike {
-                finder: memmem::Finder::new(&lowered).into_owned(),
-                has_ks,
+                finder: AsciiIlikeFinder::new(lowered, true),
                 scratch: Vec::new(),
             };
         }
@@ -503,7 +788,7 @@ impl NeedleMatcher {
                 unicode_lowercase_context_free_into_bytes(s, &mut uni_lower);
                 let needle_has_non_ascii = !uni_lower.is_ascii();
                 let ascii_anchor = extract_unicode_ilike_ascii_anchor(&uni_lower, &ascii_lowered)
-                    .map(|anchor| Box::new(memmem::Finder::new(&anchor).into_owned()));
+                    .map(|anchor| Box::new(AsciiIlikeFinder::new(anchor, false)));
                 Self::UnicodeIlike {
                     finder: memmem::Finder::new(&uni_lower).into_owned(),
                     ascii_anchor,
@@ -514,28 +799,16 @@ impl NeedleMatcher {
                 }
             }
             Err(_) => Self::AsciiIlike {
-                finder: memmem::Finder::new(&ascii_lowered).into_owned(),
-                has_ks: false,
+                finder: AsciiIlikeFinder::new(ascii_lowered, false),
                 scratch: Vec::new(),
             },
         }
     }
 
-    fn matches(&mut self, haystack: &[u8]) -> bool {
+    pub(crate) fn matches(&mut self, haystack: &[u8]) -> bool {
         match self {
             Self::Exact(finder) => finder.find(haystack).is_some(),
-            Self::AsciiIlike {
-                finder,
-                has_ks,
-                scratch,
-            } => {
-                if *has_ks && contains_kelvin_or_long_s(haystack) {
-                    ascii_lowercase_fold_ks_into(haystack, scratch);
-                } else {
-                    ascii_lowercase_into(haystack, scratch);
-                }
-                finder.find(scratch).is_some()
-            }
+            Self::AsciiIlike { finder, scratch } => finder.matches(haystack, scratch),
             Self::UnicodeIlike {
                 finder,
                 ascii_anchor,
@@ -547,11 +820,10 @@ impl NeedleMatcher {
                 if *needle_has_non_ascii && haystack.is_ascii() {
                     return false;
                 }
-                if let Some(anchor) = ascii_anchor {
-                    ascii_lowercase_into(haystack, scratch);
-                    if anchor.find(scratch).is_none() {
-                        return false;
-                    }
+                if let Some(anchor) = ascii_anchor
+                    && !anchor.matches_ascii_only(haystack)
+                {
+                    return false;
                 }
                 if let Ok(s) = std::str::from_utf8(haystack) {
                     unicode_lowercase_context_free_into_bytes(s, uni_scratch);
@@ -564,9 +836,7 @@ impl NeedleMatcher {
                     if finder.find(uni_scratch).is_some() {
                         return true;
                     }
-                    if ascii_anchor.is_none() {
-                        ascii_lowercase_into(haystack, scratch);
-                    }
+                    ascii_lowercase_into(haystack, scratch);
                     memmem::find(scratch, needle_raw_lower).is_some()
                 }
             }
@@ -4215,6 +4485,160 @@ mod tests {
             )
             .unwrap_err();
             assert!(matches!(err_cancel, StatamError::Cancelled));
+        }
+    }
+
+    #[test]
+    fn ascii_ilike_finder_edge_cases_and_ks_local_window() {
+        // Empty needle matches any haystack (including empty and invalid UTF-8).
+        let mut empty = NeedleMatcher::new(b"", true);
+        assert!(empty.matches(b""));
+        assert!(empty.matches(b"anything"));
+        assert!(empty.matches(b"\xFF\xFE"));
+
+        // Needle longer than haystack.
+        let mut long_needle = NeedleMatcher::new(b"abcdefgh", true);
+        assert!(!long_needle.matches(b""));
+        assert!(!long_needle.matches(b"abcdefg"));
+        assert!(long_needle.matches(b"AbCdEfGh"));
+
+        // 1-byte alpha and non-alpha needles.
+        let mut one_alpha = NeedleMatcher::new(b"Z", true);
+        assert!(one_alpha.matches(b"z"));
+        assert!(one_alpha.matches(b"abcZdef"));
+        assert!(!one_alpha.matches(b"abcdef"));
+        assert!(!one_alpha.matches(b""));
+
+        let mut one_non_alpha = NeedleMatcher::new(b"!", true);
+        assert!(one_non_alpha.matches(b"hello!"));
+        assert!(!one_non_alpha.matches(b"hello?"));
+        assert!(!one_non_alpha.matches(b""));
+
+        // Needle with 'k'/'s' + rare non-k/s byte.
+        let mut photo = NeedleMatcher::new(b"photosynthesis", true);
+        assert!(photo.matches("photo\u{017F}ynthe\u{017F}is".as_bytes()));
+        assert!(photo.matches(b"PHOTOSYNTHESIS"));
+        assert!(photo.matches("Photo\u{017F}ynthe\u{017F}is".as_bytes()));
+        assert!(!photo.matches("photo\u{017F}ynthe\u{017F}i".as_bytes()));
+        assert!(!photo.matches("photo\u{017F}ynthe\u{017F}i!".as_bytes()));
+
+        // Deterministic Kelvin sign (+2 bytes) and long-s (+1 byte) on both sides of anchor.
+        let mut skaks = NeedleMatcher::new(b"skaks", true);
+        assert!(skaks.matches("\u{017F}\u{212A}A\u{212A}\u{017F}".as_bytes()));
+        assert!(skaks.matches("prefix \u{017F}\u{212A}a\u{212A}\u{017F} suffix".as_bytes()));
+        assert!(!skaks.matches("\u{017F}\u{212A}A\u{212A}".as_bytes()));
+        assert!(!skaks.matches("\u{212A}A\u{212A}\u{017F}".as_bytes()));
+
+        // All-k/s needles with Kelvin sign and long-s.
+        let mut sk = NeedleMatcher::new(b"sk", true);
+        assert!(sk.matches("\u{017F}\u{212A}".as_bytes()));
+        assert!(sk.matches("S\u{212A}".as_bytes()));
+        assert!(sk.matches("\u{017F}K".as_bytes()));
+        assert!(!sk.matches("\u{212A}\u{017F}".as_bytes()));
+
+        let mut kk = NeedleMatcher::new(b"kk", true);
+        assert!(kk.matches("\u{212A}\u{212A}".as_bytes()));
+        assert!(kk.matches("k\u{212A}".as_bytes()));
+        assert!(!kk.matches("\u{212A}x\u{212A}".as_bytes()));
+
+        let mut single_s = NeedleMatcher::new(b"s", true);
+        assert!(single_s.matches("\u{017F}".as_bytes()));
+        assert!(single_s.matches("abcSdef".as_bytes()));
+        assert!(!single_s.matches("abcdef".as_bytes()));
+
+        // Invalid UTF-8 bytes adjacent to Kelvin/long-s matches.
+        let mut adjacent_invalid = Vec::new();
+        adjacent_invalid.extend_from_slice(b"\xFF\xFE\xC5");
+        adjacent_invalid.extend_from_slice("\u{017F}\u{212A}A\u{212A}\u{017F}".as_bytes());
+        adjacent_invalid.extend_from_slice(b"\xE2\x84\x80");
+        assert!(skaks.matches(&adjacent_invalid));
+
+        let mut split_kelvin = Vec::new();
+        split_kelvin.extend_from_slice(b"\xE2\x84");
+        split_kelvin.extend_from_slice("a\u{212A}\u{017F}".as_bytes());
+        assert!(!skaks.matches(&split_kelvin));
+
+        // Invalid UTF-8 needles (check_ks = false).
+        let mut invalid_needle = NeedleMatcher::new(b"Ab\xFFcD", true);
+        assert!(invalid_needle.matches(b"xxaB\xFFCd"));
+        assert!(!invalid_needle.matches(b"xxaB\xFEcd"));
+
+        let mut invalid_k_needle = NeedleMatcher::new(b"k\xFF", true);
+        assert!(!invalid_k_needle.matches(b"\xE2\x84\xAA\xFF"));
+        assert!(invalid_k_needle.matches(b"K\xFF"));
+
+        // UnicodeIlike with invalid UTF-8 haystack + ascii_anchor.
+        let mut uni_anchored = NeedleMatcher::new("Alienación".as_bytes(), true);
+        assert!(!uni_anchored.matches(b"\xFFno_anchor_here\x80"));
+        assert!(!uni_anchored.matches(b"\xFFalienac\x80\xC3no-accent"));
+        let mut valid_in_invalid = vec![0xFF, 0xFE];
+        valid_in_invalid.extend_from_slice("prefix ALIENACIÓN suffix".as_bytes());
+        valid_in_invalid.push(0x80);
+        assert!(uni_anchored.matches(&valid_in_invalid));
+        // Clean valid ASCII match still rejected because needle has non-ASCII.
+        assert!(!uni_anchored.matches(b"alienacion"));
+    }
+
+    use proptest::prelude::Strategy as _;
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_ascii_ilike_finder_matches_reference_fold_ks(
+            needle in proptest::prop_oneof![
+                proptest::collection::vec(0x00u8..=0x7Fu8, 0..=24),
+                proptest::collection::vec(
+                    proptest::sample::select(vec![
+                        b'k', b'K', b's', b'S', b'a', b'Z', b'!', b'0', b'"', b' '
+                    ]),
+                    0..=24,
+                ),
+                proptest::collection::vec(
+                    proptest::sample::select(vec![b'k', b'K', b's', b'S']),
+                    0..=16,
+                ),
+            ],
+            hay_tokens in proptest::collection::vec(
+                proptest::prop_oneof![
+                    4 => (0x00u8..=0x7Fu8).prop_map(|b| vec![b]),
+                    2 => proptest::sample::select(vec![
+                        vec![b'k'],
+                        vec![b'K'],
+                        vec![b's'],
+                        vec![b'S'],
+                        vec![b'a'],
+                        vec![b'A'],
+                        vec![0xE2, 0x84, 0xAA],
+                        vec![0xC5, 0xBF],
+                    ]),
+                    1 => (0x80u8..=0xFFu8).prop_map(|b| vec![b]),
+                ],
+                0..=64,
+            ),
+            hay_tokens_2 in proptest::collection::vec(
+                proptest::prop_oneof![
+                    3 => (0x00u8..=0x7Fu8).prop_map(|b| vec![b]),
+                    1 => proptest::sample::select(vec![
+                        vec![0xE2, 0x84, 0xAA],
+                        vec![0xC5, 0xBF],
+                        vec![0xFF],
+                    ]),
+                ],
+                0..=32,
+            ),
+        ) {
+            let haystack: Vec<u8> = hay_tokens.into_iter().flatten().collect();
+            let haystack2: Vec<u8> = hay_tokens_2.into_iter().flatten().collect();
+
+            let mut ref_needle = Vec::new();
+            ascii_lowercase_into(&needle, &mut ref_needle);
+
+            let mut matcher = NeedleMatcher::new(&needle, true);
+            for hay in [&haystack, &haystack2] {
+                let mut ref_hay = Vec::new();
+                ascii_lowercase_fold_ks_into(hay, &mut ref_hay);
+                let expected = memmem::find(&ref_hay, &ref_needle).is_some();
+                proptest::prop_assert_eq!(matcher.matches(hay), expected);
+            }
         }
     }
 }

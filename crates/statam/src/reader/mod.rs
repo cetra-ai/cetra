@@ -44,7 +44,8 @@ use crate::parallel::{
 };
 use crate::payload::pack::{ChunkPackReader, PackToc};
 use crate::payload::search::{
-    RetainedPackChunks, pack_short_circuits_all, pack_toc_short_circuits_all_if_cached,
+    NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
+    pack_toc_short_circuits_all_if_cached,
 };
 use crate::payload::{
     FlatPayloadRefs, PayloadRefRow, decode_payload_refs_flat, decode_payload_refs_selected,
@@ -53,9 +54,9 @@ use crate::simd::bloom::{BloomIndex, statam_bloom_hash};
 use crate::simd::trigram::TrigramBloom;
 use crate::writer::{concat_column_refs, estimate_column_bytes};
 
-use eval::{Utf8Matcher, is_always_false_pred, is_supported_id_lookup_type};
 #[cfg(test)]
 use eval::{eval_utf8_block_substring_raw, eval_utf8_substring};
+use eval::{is_always_false_pred, is_supported_id_lookup_type};
 use materialize::mask_from_indices;
 pub use meta::StatamFileMeta;
 #[cfg(test)]
@@ -2329,7 +2330,7 @@ impl StatamReader {
                             return None;
                         }
                         let dict = caches.dicts.get(cidx)?;
-                        let mut matcher = Utf8Matcher::new(&sq.needle, sq.case_insensitive);
+                        let mut matcher = NeedleMatcher::new(&sq.needle, sq.case_insensitive);
                         let mut bm = Bitmap::new_zeroed(dict.len());
                         if let FlatData::Utf8(u) = dict.values().data() {
                             for i in 0..u.len() {

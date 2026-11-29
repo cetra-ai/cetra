@@ -2956,7 +2956,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
             ("absent_token_xyz".as_bytes(), true),
         ] {
             let dict_bm = dict.map(|d| {
-                let mut matcher = Utf8Matcher::new(needle, ci);
+                let mut matcher = NeedleMatcher::new(needle, ci);
                 let mut bm = Bitmap::new_zeroed(d.len());
                 if let FlatData::Utf8(u) = d.values().data() {
                     for i in 0..u.len() {

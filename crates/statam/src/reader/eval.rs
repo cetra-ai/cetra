@@ -7,7 +7,6 @@ use std::sync::Arc;
 use cetra_column::{
     Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data,
 };
-use memchr::memmem;
 
 use crate::StatamError;
 use crate::codec::dict::{FileDict, decode_dict_codes_body};
@@ -27,18 +26,14 @@ use crate::format::{
 };
 use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static};
 use crate::payload::search::{
-    RetainedPackChunks, extract_ilike_trigram_hashes, extract_unicode_ilike_ascii_anchor,
-    pack_short_circuits_all, unicode_lowercase_context_free_into_bytes,
+    NeedleMatcher, RetainedPackChunks, extract_ilike_trigram_hashes, pack_short_circuits_all,
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, scan_payload_refs_inline_substring,
 };
 use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
-use crate::simd::trigram::{
-    ascii_lowercase_fold_ks_into, ascii_lowercase_into, contains_kelvin_or_long_s,
-    extract_trigram_hashes,
-};
+use crate::simd::trigram::extract_trigram_hashes;
 
 use super::meta::StatamFileMeta;
 use super::payload::ParsedL0Payload;
@@ -1002,7 +997,7 @@ impl StatamReader {
                     if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
                         return Err(StatamError::Cancelled);
                     }
-                    let mut matcher = Utf8Matcher::new(&needle_arc, case_insensitive);
+                    let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
                     let raw = block_reader.read_block(&blk)?;
                     let bm = scan_payload_refs_inline_substring(
                         &raw,
@@ -1016,7 +1011,7 @@ impl StatamReader {
                 },
             )
         } else {
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Vec::with_capacity(surviving.len());
             for (pos, mb_row_count, blk, mask) in surviving {
                 if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -2605,7 +2600,7 @@ pub(super) fn eval_utf8_block_substring_raw(
                 reason: "invalid UTF-8 in Const Utf8 inline",
             })?;
             let hit = needle.is_empty()
-                || Utf8Matcher::new(needle, case_insensitive).matches(s.as_bytes());
+                || NeedleMatcher::new(needle, case_insensitive).matches(s.as_bytes());
             Ok(if hit {
                 Bitmap::new_ones(mb_row_count)
             } else {
@@ -2619,7 +2614,7 @@ pub(super) fn eval_utf8_block_substring_raw(
                 if needle.is_empty() {
                     return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
-                let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+                let mut matcher = NeedleMatcher::new(needle, case_insensitive);
                 return view
                     .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
             }
@@ -2627,7 +2622,7 @@ pub(super) fn eval_utf8_block_substring_raw(
             if needle.is_empty() {
                 return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Bitmap::new_zeroed(mb_row_count);
             for row in active_mask.iter_ones() {
                 if row >= mb_row_count {
@@ -2650,7 +2645,7 @@ pub(super) fn eval_utf8_block_substring_raw(
                 if needle.is_empty() {
                     return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
-                let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+                let mut matcher = NeedleMatcher::new(needle, case_insensitive);
                 return view
                     .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
             }
@@ -2658,7 +2653,7 @@ pub(super) fn eval_utf8_block_substring_raw(
             if needle.is_empty() {
                 return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut scratch = Vec::new();
             let mut out = Bitmap::new_zeroed(mb_row_count);
             for row in active_mask.iter_ones() {
@@ -2738,7 +2733,7 @@ pub(super) fn eval_utf8_block_substring_raw(
             let inner_body = &after_nulls[1 + re_bytes + 1..];
             let mut out_words = vec![0u64; mb_row_count.div_ceil(64)];
             let active_words = active_mask.words();
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
 
             match inner_enc {
                 Encoding::Plain => {
@@ -2960,7 +2955,7 @@ pub(super) fn eval_utf8_substring(
     }
     match col {
         Column::Const { value, .. } => {
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let hit = match value {
                 ScalarValue::Utf8(s) => matcher.matches(s.as_bytes()),
                 _ => false,
@@ -2978,7 +2973,7 @@ pub(super) fn eval_utf8_substring(
             {
                 bm
             } else {
-                let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+                let mut matcher = NeedleMatcher::new(needle, case_insensitive);
                 let mut vm = Bitmap::new_zeroed(d.values().len());
                 if let FlatData::Utf8(u) = d.values().data() {
                     for i in 0..u.len() {
@@ -3010,7 +3005,7 @@ pub(super) fn eval_utf8_substring(
             Ok(out)
         }
         Column::Rle(r) => {
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut run_match = Bitmap::new_zeroed(r.values().len());
             if let FlatData::Utf8(u) = r.values().data() {
                 for i in 0..u.len() {
@@ -3035,7 +3030,7 @@ pub(super) fn eval_utf8_substring(
             Ok(out)
         }
         Column::Flat(f) => {
-            let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+            let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Bitmap::new_zeroed(n);
             if let FlatData::Utf8(u) = f.data() {
                 let nulls = f.nulls();
@@ -3068,122 +3063,13 @@ pub(super) fn trim_bitmap_mask(mask: &mut Bitmap, keep: usize, trim_tail: bool) 
     *mask = trimmed;
 }
 
-pub(super) enum Utf8Matcher {
-    Exact(memmem::Finder<'static>),
-    AsciiIlike {
-        finder: memmem::Finder<'static>,
-        has_ks: bool,
-        scratch: Vec<u8>,
-    },
-    UnicodeIlike {
-        finder: memmem::Finder<'static>,
-        ascii_anchor: Option<Box<memmem::Finder<'static>>>,
-        needle_has_non_ascii: bool,
-        needle_raw_lower: Vec<u8>,
-        scratch: Vec<u8>,
-        uni_scratch: Vec<u8>,
-    },
-}
-
-impl Utf8Matcher {
-    pub(super) fn new(needle: &[u8], case_insensitive: bool) -> Self {
-        if !case_insensitive {
-            return Self::Exact(memmem::Finder::new(needle).into_owned());
-        }
-        if needle.is_ascii() {
-            let mut lowered = Vec::new();
-            ascii_lowercase_into(needle, &mut lowered);
-            let has_ks = lowered.iter().any(|&b| b == b'k' || b == b's');
-            return Self::AsciiIlike {
-                finder: memmem::Finder::new(&lowered).into_owned(),
-                has_ks,
-                scratch: Vec::new(),
-            };
-        }
-        let mut ascii_lowered = Vec::new();
-        ascii_lowercase_into(needle, &mut ascii_lowered);
-        match std::str::from_utf8(needle) {
-            Ok(s) => {
-                let mut uni_lower = Vec::new();
-                unicode_lowercase_context_free_into_bytes(s, &mut uni_lower);
-                let needle_has_non_ascii = !uni_lower.is_ascii();
-                let ascii_anchor = extract_unicode_ilike_ascii_anchor(&uni_lower, &ascii_lowered)
-                    .map(|anchor| Box::new(memmem::Finder::new(&anchor).into_owned()));
-                Self::UnicodeIlike {
-                    finder: memmem::Finder::new(&uni_lower).into_owned(),
-                    ascii_anchor,
-                    needle_has_non_ascii,
-                    needle_raw_lower: ascii_lowered,
-                    scratch: Vec::new(),
-                    uni_scratch: Vec::new(),
-                }
-            }
-            Err(_) => Self::AsciiIlike {
-                finder: memmem::Finder::new(&ascii_lowered).into_owned(),
-                has_ks: false,
-                scratch: Vec::new(),
-            },
-        }
-    }
-
-    pub(super) fn matches(&mut self, haystack: &[u8]) -> bool {
-        match self {
-            Self::Exact(finder) => finder.find(haystack).is_some(),
-            Self::AsciiIlike {
-                finder,
-                has_ks,
-                scratch,
-            } => {
-                if *has_ks && contains_kelvin_or_long_s(haystack) {
-                    ascii_lowercase_fold_ks_into(haystack, scratch);
-                } else {
-                    ascii_lowercase_into(haystack, scratch);
-                }
-                finder.find(scratch).is_some()
-            }
-            Self::UnicodeIlike {
-                finder,
-                ascii_anchor,
-                needle_has_non_ascii,
-                needle_raw_lower,
-                scratch,
-                uni_scratch,
-            } => {
-                if *needle_has_non_ascii && haystack.is_ascii() {
-                    return false;
-                }
-                if let Some(anchor) = ascii_anchor {
-                    ascii_lowercase_into(haystack, scratch);
-                    if anchor.find(scratch).is_none() {
-                        return false;
-                    }
-                }
-                if let Ok(s) = std::str::from_utf8(haystack) {
-                    unicode_lowercase_context_free_into_bytes(s, uni_scratch);
-                    finder.find(uni_scratch).is_some()
-                } else {
-                    let lossy = String::from_utf8_lossy(haystack);
-                    unicode_lowercase_context_free_into_bytes(&lossy, uni_scratch);
-                    if finder.find(uni_scratch).is_some() {
-                        return true;
-                    }
-                    if ascii_anchor.is_none() {
-                        ascii_lowercase_into(haystack, scratch);
-                    }
-                    memmem::find(scratch, needle_raw_lower).is_some()
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::Utf8Matcher;
+    use super::NeedleMatcher;
 
     #[test]
     fn pass14a_utf8_matcher_unicode_ilike_special_foldings_and_ascii_fast_reject() {
-        let mut kelvin = Utf8Matcher::new("\u{212A}".as_bytes(), true);
+        let mut kelvin = NeedleMatcher::new("\u{212A}".as_bytes(), true);
         assert!(kelvin.matches(b"k"));
         assert!(kelvin.matches(b"K"));
         assert!(kelvin.matches("300 \u{212A}".as_bytes()));
@@ -3191,23 +3077,23 @@ mod tests {
 
         // Long s U+017F stays U+017F under `char::to_lowercase()` (non-ASCII), matching "ſong"
         // and rejecting ASCII "s"/"S" consistently with `unicode_lowercase_context_free_into`.
-        let mut long_s = Utf8Matcher::new("\u{017F}".as_bytes(), true);
+        let mut long_s = NeedleMatcher::new("\u{017F}".as_bytes(), true);
         assert!(long_s.matches("\u{017F}ong".as_bytes()));
         assert!(!long_s.matches(b"s"));
         assert!(!long_s.matches(b"S"));
         assert!(!long_s.matches(b"hello world"));
 
         // Turkish dotted I (U+0130 -> "i\u{0307}") matches decomposed lowercase and uppercase, rejects ASCII.
-        let mut dotted_i = Utf8Matcher::new("\u{0130}".as_bytes(), true);
+        let mut dotted_i = NeedleMatcher::new("\u{0130}".as_bytes(), true);
         assert!(dotted_i.matches("i\u{0307}stanbul".as_bytes()));
         assert!(dotted_i.matches("\u{0130}STANBUL".as_bytes()));
         assert!(!dotted_i.matches(b"istanbul"));
 
-        let mut sigma = Utf8Matcher::new("ς".as_bytes(), true);
+        let mut sigma = NeedleMatcher::new("ς".as_bytes(), true);
         assert!(sigma.matches("ΟΔΥΣΣΕΥΣ".as_bytes()));
         assert!(!sigma.matches(b"pure ascii text without greek"));
 
-        let mut alien = Utf8Matcher::new("Alienación".as_bytes(), true);
+        let mut alien = NeedleMatcher::new("Alienación".as_bytes(), true);
         assert!(!alien.matches(b"Alienacion without accent"));
         assert!(!alien.matches("PURE ASCII ".repeat(20).as_bytes()));
         assert!(alien.matches("la ALIENACIÓN moderna".as_bytes()));
@@ -3216,34 +3102,34 @@ mod tests {
 
     #[test]
     fn pass15a_utf8_matcher_ascii_anchor_prefilter_and_invalid_utf8_invariants() {
-        let mut alien = Utf8Matcher::new("Alienación".as_bytes(), true);
+        let mut alien = NeedleMatcher::new("Alienación".as_bytes(), true);
         assert!(alien.matches("ALIENACIÓN".as_bytes()));
         assert!(!alien.matches("日本語テキスト".as_bytes()));
 
-        let mut cafe = Utf8Matcher::new("café".as_bytes(), true);
+        let mut cafe = NeedleMatcher::new("café".as_bytes(), true);
         assert!(cafe.matches("CAFÉ".as_bytes()));
         assert!(cafe.matches("un café noir".as_bytes()));
         assert!(!cafe.matches("日本語テキスト".as_bytes()));
 
-        let mut istanbul = Utf8Matcher::new("İSTANBUL".as_bytes(), true);
+        let mut istanbul = NeedleMatcher::new("İSTANBUL".as_bytes(), true);
         assert!(istanbul.matches("i\u{0307}stanbul".as_bytes()));
         assert!(istanbul.matches("İSTANBUL".as_bytes()));
         assert!(!istanbul.matches(b"istanbul"));
 
-        let mut istanbul_decomp = Utf8Matcher::new("i\u{0307}stanbul".as_bytes(), true);
+        let mut istanbul_decomp = NeedleMatcher::new("i\u{0307}stanbul".as_bytes(), true);
         assert!(istanbul_decomp.matches("İSTANBUL".as_bytes()));
 
-        let mut kelvin = Utf8Matcher::new("Kelvin".as_bytes(), true);
+        let mut kelvin = NeedleMatcher::new("Kelvin".as_bytes(), true);
         assert!(kelvin.matches(b"kelvin"));
         assert!(kelvin.matches(b"KELVIN"));
         assert!(kelvin.matches("KELVIN".as_bytes()));
         assert!(!kelvin.matches(b"celsius"));
 
-        let mut sigma = Utf8Matcher::new("ς".as_bytes(), true);
+        let mut sigma = NeedleMatcher::new("ς".as_bytes(), true);
         assert!(sigma.matches("ΟΔΥΣΣΕΥΣ".as_bytes()));
         assert!(!sigma.matches("한국어".as_bytes()));
 
-        let mut trailing_i = Utf8Matcher::new("abci\u{0307}".as_bytes(), true);
+        let mut trailing_i = NeedleMatcher::new("abci\u{0307}".as_bytes(), true);
         assert!(trailing_i.matches("xxABC\u{0130}yy".as_bytes()));
 
         // Invalid UTF-8 slices must have zero false negatives on both lossy & raw-ASCII fallbacks.
@@ -3263,7 +3149,7 @@ mod tests {
     fn pass16c_utf8_matcher_invalid_utf8_scratch_reuse_does_not_poison() {
         // UnicodeIlike WITH ascii_anchor: valid match -> invalid non-match hitting anchor ->
         // valid non-match -> valid match.
-        let mut alien = Utf8Matcher::new("Alienación".as_bytes(), true);
+        let mut alien = NeedleMatcher::new("Alienación".as_bytes(), true);
         assert!(alien.matches("prefix ALIENACIÓN suffix".as_bytes()));
         let invalid_non_match = b"\xFF\xFEalienac\x80\xC3no-accent";
         assert!(!alien.matches(invalid_non_match));
@@ -3272,7 +3158,7 @@ mod tests {
 
         // UnicodeIlike WITHOUT ascii_anchor: valid match -> invalid non-match ->
         // invalid match -> valid non-match -> valid match.
-        let mut sigma = Utf8Matcher::new("ς".as_bytes(), true);
+        let mut sigma = NeedleMatcher::new("ς".as_bytes(), true);
         assert!(sigma.matches("ΟΔΥΣΣΕΥΣ".as_bytes()));
         let invalid_no_sigma = b"\xFF\xFEhello\x80world\xC3";
         assert!(!sigma.matches(invalid_no_sigma));
@@ -3284,7 +3170,7 @@ mod tests {
         assert!(sigma.matches("οδυσσευς".as_bytes()));
 
         // AsciiIlike: valid match -> invalid UTF-8 non-match -> invalid UTF-8 match -> valid non-match.
-        let mut ascii = Utf8Matcher::new(b"Needle", true);
+        let mut ascii = NeedleMatcher::new(b"Needle", true);
         assert!(ascii.matches(b"haystack NEEDLE here"));
         assert!(!ascii.matches(b"\xFF\xFEnot_here\x80"));
         assert!(ascii.matches(b"\xFF\xFEhas_NeEdLe\x80"));
