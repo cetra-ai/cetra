@@ -3616,6 +3616,28 @@ impl ChunkPackReader {
         Ok(per_frame.into_iter().flatten().collect())
     }
 
+    fn parallel_frame_scan_workers(
+        &self,
+        frame_groups: &[(u32, Vec<u32>)],
+        read_threads: usize,
+    ) -> Option<usize> {
+        let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
+        let mut compressed_frames = 0usize;
+        let mut total_raw_bytes = 0usize;
+        for &(fid, _) in frame_groups {
+            let entry = &self.toc.frames[fid as usize];
+            if entry.codec != Codec::None {
+                compressed_frames += 1;
+            }
+            total_raw_bytes = total_raw_bytes.saturating_add(entry.raw_len as usize);
+        }
+        let run_parallel = threads > 1
+            && !crate::parallel::in_parallel_scope()
+            && frame_groups.len() > 1
+            && !(compressed_frames < 4 && total_raw_bytes < 2 * 1024 * 1024);
+        run_parallel.then(|| threads.min(frame_groups.len()))
+    }
+
     pub(crate) fn scan_chunks_in_frames_parallel_static_cancellable<S, T, Init, F>(
         &self,
         chunk_ids: &[u32],
@@ -3636,83 +3658,121 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            self.prepare_frame_chunk_groups(chunk_ids)?;
+        let workers_opt = self.parallel_frame_scan_workers(&frame_groups, read_threads);
 
-        let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
-        let mut compressed_frames = 0usize;
-        let mut total_raw_bytes = 0usize;
-        for &(fid, _) in &frame_groups {
-            let entry = &self.toc.frames[fid as usize];
-            if entry.codec != Codec::None {
-                compressed_frames += 1;
-            }
-            total_raw_bytes = total_raw_bytes.saturating_add(entry.raw_len as usize);
-        }
-        if threads <= 1
-            || frame_groups.len() <= 1
-            || (compressed_frames < 4 && total_raw_bytes < 2 * 1024 * 1024)
+        let per_frame = if let Some(workers) = workers_opt
+            && self.reader.supports_parallel_local_reads()
         {
-            let mut state = init()?;
-            let mut dict_decomp = PackFrameDecompressor::new();
-            let mut out = Vec::new();
-            for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    return Err(StatamError::Cancelled);
+            let dict = if has_trailing_dict {
+                self.load_decoder_dict()?
+            } else {
+                dict
+            };
+            parallel_map_in_order_static_with_ctx(
+                (
+                    Arc::clone(&self.reader),
+                    Arc::clone(&self.toc),
+                    dict,
+                    cancel.cloned(),
+                    init,
+                    f,
+                ),
+                frame_groups,
+                workers,
+                |(reader, toc, dict, cancel_opt, init, f), worker| {
+                    worker.run_with_init(
+                        || Ok((init()?, PackFrameDecompressor::new())),
+                        |(state, dict_decomp), (fid, cids)| {
+                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
+                            let range = frame_byte_range(&toc.frames[fid as usize])?;
+                            let raw = reader.read_range(range)?;
+                            let mut frame_out = Vec::new();
+                            decompress_and_visit_frame_with_toc(
+                                toc,
+                                fid,
+                                &raw,
+                                &cids,
+                                dict.as_deref(),
+                                dict_decomp,
+                                |cid, slice| {
+                                    if let Some(item) = f(state, cid, slice) {
+                                        frame_out.push(item);
+                                    }
+                                },
+                            )?;
+                            Ok(frame_out)
+                        },
+                    )
+                },
+            )?
+        } else {
+            let (frame_bytes_list, dict) =
+                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let Some(workers) = workers_opt else {
+                let mut state = init()?;
+                let mut dict_decomp = PackFrameDecompressor::new();
+                let mut out = Vec::new();
+                for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        return Err(StatamError::Cancelled);
+                    }
+                    decompress_and_visit_frame_with_toc(
+                        &self.toc,
+                        *fid,
+                        raw,
+                        cids,
+                        dict.as_deref(),
+                        &mut dict_decomp,
+                        |cid, slice| {
+                            if let Some(item) = f(&mut state, cid, slice) {
+                                out.push(item);
+                            }
+                        },
+                    )?;
                 }
-                decompress_and_visit_frame_with_toc(
-                    &self.toc,
-                    *fid,
-                    raw,
-                    cids,
-                    dict.as_deref(),
-                    &mut dict_decomp,
-                    |cid, slice| {
-                        if let Some(item) = f(&mut state, cid, slice) {
-                            out.push(item);
-                        }
-                    },
-                )?;
-            }
-            return Ok(out);
-        }
+                return Ok(out);
+            };
+            let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
+                .into_iter()
+                .zip(frame_bytes_list)
+                .map(|((fid, cids), raw)| (fid, raw, cids))
+                .collect();
 
-        let workers = threads.min(frame_groups.len());
-        let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
-            .into_iter()
-            .zip(frame_bytes_list)
-            .map(|((fid, cids), raw)| (fid, raw, cids))
-            .collect();
-
-        let per_frame = parallel_map_in_order_static_with_ctx(
-            (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
-            frame_tasks,
-            workers,
-            |(toc, dict, cancel_opt, init, f), worker| {
-                worker.run_with_init(
-                    || Ok((init()?, PackFrameDecompressor::new())),
-                    |(state, dict_decomp), (fid, raw, cids)| {
-                        if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
-                            return Err(StatamError::Cancelled);
-                        }
-                        let mut frame_out = Vec::new();
-                        decompress_and_visit_frame_with_toc(
-                            toc,
-                            fid,
-                            &raw,
-                            &cids,
-                            dict.as_deref(),
-                            dict_decomp,
-                            |cid, slice| {
-                                if let Some(item) = f(state, cid, slice) {
-                                    frame_out.push(item);
-                                }
-                            },
-                        )?;
-                        Ok(frame_out)
-                    },
-                )
-            },
-        )?;
+            parallel_map_in_order_static_with_ctx(
+                (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
+                frame_tasks,
+                workers,
+                |(toc, dict, cancel_opt, init, f), worker| {
+                    worker.run_with_init(
+                        || Ok((init()?, PackFrameDecompressor::new())),
+                        |(state, dict_decomp), (fid, raw, cids)| {
+                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
+                            let mut frame_out = Vec::new();
+                            decompress_and_visit_frame_with_toc(
+                                toc,
+                                fid,
+                                &raw,
+                                &cids,
+                                dict.as_deref(),
+                                dict_decomp,
+                                |cid, slice| {
+                                    if let Some(item) = f(state, cid, slice) {
+                                        frame_out.push(item);
+                                    }
+                                },
+                            )?;
+                            Ok(frame_out)
+                        },
+                    )
+                },
+            )?
+        };
 
         let total: usize = per_frame.iter().map(Vec::len).sum();
         let mut out = Vec::with_capacity(total);
@@ -3742,78 +3802,110 @@ impl ChunkPackReader {
             return Ok(Vec::new());
         }
 
-        let (frame_groups, frame_bytes_list, dict) = self.fetch_frame_chunk_groups(chunk_ids)?;
+        let (frame_groups, ranges, dict, has_trailing_dict) =
+            self.prepare_frame_chunk_groups(chunk_ids)?;
+        let workers_opt = self.parallel_frame_scan_workers(&frame_groups, read_threads);
 
-        let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
-        let mut compressed_frames = 0usize;
-        let mut total_raw_bytes = 0usize;
-        for &(fid, _) in &frame_groups {
-            let entry = &self.toc.frames[fid as usize];
-            if entry.codec != Codec::None {
-                compressed_frames += 1;
-            }
-            total_raw_bytes = total_raw_bytes.saturating_add(entry.raw_len as usize);
-        }
-
-        if threads <= 1
-            || frame_groups.len() <= 1
-            || (compressed_frames < 4 && total_raw_bytes < 2 * 1024 * 1024)
+        let per_frame = if let Some(workers) = workers_opt
+            && self.reader.supports_parallel_local_reads()
         {
-            let mut state = init()?;
-            let mut dict_decomp = PackFrameDecompressor::new();
-            let mut out = Vec::new();
-            for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
-                    return Err(StatamError::Cancelled);
+            let dict = if has_trailing_dict {
+                self.load_decoder_dict()?
+            } else {
+                dict
+            };
+            parallel_map_in_order_static_with_ctx(
+                (
+                    Arc::clone(&self.reader),
+                    Arc::clone(&self.toc),
+                    dict,
+                    cancel.cloned(),
+                    init,
+                    f,
+                ),
+                frame_groups,
+                workers,
+                |(reader, toc, dict, cancel_opt, init, f), worker| {
+                    worker.run_with_init(
+                        || Ok((init()?, PackFrameDecompressor::new())),
+                        |(state, dict_decomp), (fid, cids)| {
+                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
+                            let range = frame_byte_range(&toc.frames[fid as usize])?;
+                            let raw = reader.read_range(range)?;
+                            decompress_and_run_frame_with_toc(
+                                toc,
+                                fid,
+                                &raw,
+                                &cids,
+                                dict.as_deref(),
+                                dict_decomp,
+                                state,
+                                f,
+                            )
+                        },
+                    )
+                },
+            )?
+        } else {
+            let (frame_bytes_list, dict) =
+                self.fetch_frames_and_dict(&ranges, frame_groups.len(), dict, has_trailing_dict)?;
+            let Some(workers) = workers_opt else {
+                let mut state = init()?;
+                let mut dict_decomp = PackFrameDecompressor::new();
+                let mut out = Vec::new();
+                for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
+                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                        return Err(StatamError::Cancelled);
+                    }
+                    if let Some(item) = decompress_and_run_frame_with_toc(
+                        &self.toc,
+                        *fid,
+                        raw,
+                        cids,
+                        dict.as_deref(),
+                        &mut dict_decomp,
+                        &mut state,
+                        &f,
+                    )? {
+                        out.push(item);
+                    }
                 }
-                if let Some(item) = decompress_and_run_frame_with_toc(
-                    &self.toc,
-                    *fid,
-                    raw,
-                    cids,
-                    dict.as_deref(),
-                    &mut dict_decomp,
-                    &mut state,
-                    &f,
-                )? {
-                    out.push(item);
-                }
-            }
-            return Ok(out);
-        }
+                return Ok(out);
+            };
+            let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
+                .into_iter()
+                .zip(frame_bytes_list)
+                .map(|((fid, cids), raw)| (fid, raw, cids))
+                .collect();
 
-        let workers = threads.min(frame_groups.len());
-        let frame_tasks: Vec<(u32, Bytes, Vec<u32>)> = frame_groups
-            .into_iter()
-            .zip(frame_bytes_list)
-            .map(|((fid, cids), raw)| (fid, raw, cids))
-            .collect();
-
-        let per_frame = parallel_map_in_order_static_with_ctx(
-            (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
-            frame_tasks,
-            workers,
-            |(toc, dict, cancel_opt, init, f), worker| {
-                worker.run_with_init(
-                    || Ok((init()?, PackFrameDecompressor::new())),
-                    |(state, dict_decomp), (fid, raw, cids)| {
-                        if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
-                            return Err(StatamError::Cancelled);
-                        }
-                        decompress_and_run_frame_with_toc(
-                            toc,
-                            fid,
-                            &raw,
-                            &cids,
-                            dict.as_deref(),
-                            dict_decomp,
-                            state,
-                            f,
-                        )
-                    },
-                )
-            },
-        )?;
+            parallel_map_in_order_static_with_ctx(
+                (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
+                frame_tasks,
+                workers,
+                |(toc, dict, cancel_opt, init, f), worker| {
+                    worker.run_with_init(
+                        || Ok((init()?, PackFrameDecompressor::new())),
+                        |(state, dict_decomp), (fid, raw, cids)| {
+                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
+                            decompress_and_run_frame_with_toc(
+                                toc,
+                                fid,
+                                &raw,
+                                &cids,
+                                dict.as_deref(),
+                                dict_decomp,
+                                state,
+                                f,
+                            )
+                        },
+                    )
+                },
+            )?
+        };
 
         Ok(per_frame.into_iter().flatten().collect())
     }
@@ -8372,5 +8464,353 @@ pub(crate) mod tests {
         assert_eq!(fg4, eg4);
         assert_eq!(r4, er4);
         assert!(d4.is_none() && !td4);
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn local_parallel_frame_scan_reads_ranges_per_worker_and_preserves_s3_batching() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct RecordingModeReader {
+            data: Bytes,
+            remote: bool,
+            parallel_local: bool,
+            range_calls: Mutex<Vec<Range<u64>>>,
+            ranges_calls: Mutex<Vec<Vec<Range<u64>>>>,
+            cancel_on_range: Option<(Arc<AtomicBool>, CancelToken)>,
+        }
+
+        impl RecordingModeReader {
+            fn new(data: Vec<u8>, remote: bool, parallel_local: bool) -> Self {
+                Self {
+                    data: Bytes::from(data),
+                    remote,
+                    parallel_local,
+                    range_calls: Mutex::new(Vec::new()),
+                    ranges_calls: Mutex::new(Vec::new()),
+                    cancel_on_range: None,
+                }
+            }
+
+            fn with_cancel_on_range(
+                data: Vec<u8>,
+                armed: Arc<AtomicBool>,
+                cancel: CancelToken,
+            ) -> Self {
+                Self {
+                    data: Bytes::from(data),
+                    remote: false,
+                    parallel_local: true,
+                    range_calls: Mutex::new(Vec::new()),
+                    ranges_calls: Mutex::new(Vec::new()),
+                    cancel_on_range: Some((armed, cancel)),
+                }
+            }
+
+            fn take_range_calls(&self) -> Vec<Range<u64>> {
+                std::mem::take(&mut *self.range_calls.lock().unwrap())
+            }
+
+            fn take_ranges_calls(&self) -> Vec<Vec<Range<u64>>> {
+                std::mem::take(&mut *self.ranges_calls.lock().unwrap())
+            }
+        }
+
+        impl RangeReader for RecordingModeReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+
+            fn is_remote(&self) -> bool {
+                self.remote
+            }
+
+            fn supports_parallel_local_reads(&self) -> bool {
+                self.parallel_local
+            }
+
+            fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+                if let Some((armed, cancel)) = &self.cancel_on_range
+                    && armed.load(Ordering::Acquire)
+                {
+                    cancel.cancel();
+                }
+                self.range_calls.lock().unwrap().push(range.clone());
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+
+            fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+                self.ranges_calls.lock().unwrap().push(ranges.to_vec());
+                Ok(ranges
+                    .iter()
+                    .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                    .collect())
+            }
+        }
+
+        let mut pb = ChunkPackBuilder::new_with_dict(
+            [0xA3u8; 16],
+            PackWriteOptions {
+                codec: Codec::Zstd,
+                zstd_level: 1,
+                target_frame_raw_bytes: 128 * 1024,
+                enable_trigram_skip: true,
+                compress_toc_lz4: true,
+                write_threads: 1,
+                emit_hash_table: false,
+            },
+        );
+        let mut cids = Vec::with_capacity(1_200);
+        for i in 0..1_200u32 {
+            let chunk = format!(
+                "{{\"role\":\"assistant\",\"model\":\"claude-3-7-sonnet\",\"span\":\"{i:06}\",\"payload\":\"parallel local read test {}\"}}",
+                "structured_observability_json_segment_".repeat(52)
+            )
+            .into_bytes();
+            cids.push(pb.intern_chunk(&chunk).unwrap());
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let probe = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        let frame_count = probe.toc().frames.len();
+        assert!(frame_count >= 6, "expected >= 6 frames, got {frame_count}");
+        assert_ne!(probe.postscript().flags & PACK_FLAG_HAS_DICT, 0);
+        assert!(
+            probe
+                .toc()
+                .frames
+                .iter()
+                .filter(|f| f.codec == Codec::Zstd)
+                .count()
+                >= 6
+        );
+        assert!(
+            probe
+                .toc()
+                .frames
+                .iter()
+                .any(|f| (f.flags & PACK_FRAME_FLAG_USES_DICT) != 0)
+        );
+        let expected_frame_ranges: Vec<Range<u64>> = probe
+            .toc()
+            .frames
+            .iter()
+            .map(|f| frame_byte_range(f).unwrap())
+            .collect();
+
+        // 1. Local reader (`supports_parallel_local_reads() == true`): issues per-frame `read_range`
+        //    under `read_threads = 4` and matches `read_threads = 1` bit-for-bit.
+        let rec_local = Arc::new(RecordingModeReader::new(pack_bytes.clone(), false, true));
+        let pack_local = ChunkPackReader::open(rec_local.clone()).unwrap();
+        rec_local.take_range_calls();
+        rec_local.take_ranges_calls();
+
+        let seq_chunks = pack_local
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                1,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(rec_local.take_ranges_calls().len(), 1);
+        assert!(rec_local.take_range_calls().is_empty());
+
+        let par_chunks = pack_local
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(par_chunks, seq_chunks);
+        assert!(
+            rec_local.take_ranges_calls().is_empty(),
+            "parallel local chunk scan must not issue batched read_ranges"
+        );
+        let mut got_chunk_ranges = rec_local.take_range_calls();
+        got_chunk_ranges.sort_by_key(|r| r.start);
+        assert_eq!(got_chunk_ranges, expected_frame_ranges);
+
+        let seq_frames = pack_local
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                1,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(rec_local.take_ranges_calls().len(), 1);
+        assert!(rec_local.take_range_calls().is_empty());
+
+        let par_frames = pack_local
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(par_frames, seq_frames);
+        assert!(
+            rec_local.take_ranges_calls().is_empty(),
+            "parallel local frame scan must not issue batched read_ranges"
+        );
+        let mut got_frame_ranges = rec_local.take_range_calls();
+        got_frame_ranges.sort_by_key(|r| r.start);
+        assert_eq!(got_frame_ranges, expected_frame_ranges);
+
+        // 2. `SimulatedS3Reader::from_bytes` (`is_remote() == false`, `supports_parallel_local_reads() == false`):
+        //    identical S3 waves/GETs/bytes under `read_threads = 4` and `read_threads = 1`.
+        let open_sim_s3 = || {
+            let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+                pack_bytes.clone(),
+                SimulatedS3Config::default(),
+            ));
+            assert!(!s3.is_remote());
+            assert!(!s3.supports_parallel_local_reads());
+            let reader = ChunkPackReader::open(s3.clone()).unwrap();
+            s3.reset_counters();
+            s3.evict_all();
+            (s3, reader)
+        };
+        let (s3_c1, p_c1) = open_sim_s3();
+        let out_c1 = p_c1
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                1,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        let (s3_c4, p_c4) = open_sim_s3();
+        let out_c4 = p_c4
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(out_c4, seq_chunks);
+        assert_eq!(out_c4, out_c1);
+        assert_eq!(s3_c4.counters(), s3_c1.counters());
+        assert_eq!(s3_c4.counters().waves, 1);
+
+        let (s3_f1, p_f1) = open_sim_s3();
+        let out_f1 = p_f1
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                1,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        let (s3_f4, p_f4) = open_sim_s3();
+        let out_f4 = p_f4
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(out_f4, seq_frames);
+        assert_eq!(out_f4, out_f1);
+        assert_eq!(s3_f4.counters(), s3_f1.counters());
+        assert_eq!(s3_f4.counters().waves, 1);
+
+        // 3. Remote reader (`is_remote() == true`, `supports_parallel_local_reads() == false`):
+        //    issues a single coalesced `read_ranges` wave and zero `read_range` calls.
+        let rec_remote = Arc::new(RecordingModeReader::new(pack_bytes.clone(), true, false));
+        let pack_remote =
+            ChunkPackReader::open_with_tail_hint(rec_remote.clone(), Some(256)).unwrap();
+        rec_remote.take_range_calls();
+        rec_remote.take_ranges_calls();
+
+        let remote_chunks = pack_remote
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, cid, slice| Some((cid, slice.to_vec())),
+            )
+            .unwrap();
+        assert_eq!(remote_chunks, seq_chunks);
+        assert!(rec_remote.take_range_calls().is_empty());
+        let remote_chunk_waves = rec_remote.take_ranges_calls();
+        assert_eq!(remote_chunk_waves.len(), 1);
+        assert!(remote_chunk_waves[0].len() < frame_count);
+
+        let remote_frames = pack_remote
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                None,
+                || Ok(()),
+                |_, fid, decoded, fcids| Ok(Some((fid, decoded.to_vec(), fcids.to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(remote_frames, seq_frames);
+        assert!(rec_remote.take_range_calls().is_empty());
+        let remote_frame_waves = rec_remote.take_ranges_calls();
+        assert_eq!(remote_frame_waves.len(), 1);
+        assert!(remote_frame_waves[0].len() < frame_count);
+
+        // 4. Mid-scan cancellation (deterministic, race-free): arm after `open` so every
+        //    `read_range` inside workers calls `cancel.cancel()`. With `>= 6` frames and
+        //    `4` workers, at least one frame runs after an earlier `read_range` returns.
+        let armed1 = Arc::new(AtomicBool::new(false));
+        let cancel1 = CancelToken::new();
+        let rec_cancel1 = Arc::new(RecordingModeReader::with_cancel_on_range(
+            pack_bytes.clone(),
+            Arc::clone(&armed1),
+            cancel1.clone(),
+        ));
+        let pack_cancel1 = ChunkPackReader::open(rec_cancel1).unwrap();
+        assert!(pack_cancel1.inline_dict_framed.is_some());
+        armed1.store(true, Ordering::Release);
+        let err1 = pack_cancel1
+            .scan_chunks_in_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                Some(&cancel1),
+                || Ok(()),
+                |_, cid, _| Some(cid),
+            )
+            .unwrap_err();
+        assert!(matches!(err1, StatamError::Cancelled));
+
+        let armed2 = Arc::new(AtomicBool::new(false));
+        let cancel2 = CancelToken::new();
+        let rec_cancel2 = Arc::new(RecordingModeReader::with_cancel_on_range(
+            pack_bytes,
+            Arc::clone(&armed2),
+            cancel2.clone(),
+        ));
+        let pack_cancel2 = ChunkPackReader::open(rec_cancel2).unwrap();
+        assert!(pack_cancel2.inline_dict_framed.is_some());
+        armed2.store(true, Ordering::Release);
+        let err2 = pack_cancel2
+            .scan_frames_parallel_static_cancellable(
+                &cids,
+                4,
+                Some(&cancel2),
+                || Ok(()),
+                |_, fid, _, _| Ok(Some(fid)),
+            )
+            .unwrap_err();
+        assert!(matches!(err2, StatamError::Cancelled));
     }
 }

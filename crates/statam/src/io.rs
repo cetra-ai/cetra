@@ -46,6 +46,17 @@ pub trait RangeReader: Send + Sync {
     fn is_remote(&self) -> bool {
         false
     }
+
+    /// Returns `true` when individual per-frame [`Self::read_range`] calls from concurrent
+    /// worker threads are cheap and lock-free (e.g. in-memory slices or local `pread64` files),
+    /// allowing parallel frame scans to overlap I/O with decompression instead of pre-fetching
+    /// all frames up front via [`Self::read_ranges`].
+    ///
+    /// Defaults to `false` so remote, simulated-S3, and batched object-store readers always
+    /// keep single-wave coalesced `read_ranges` I/O.
+    fn supports_parallel_local_reads(&self) -> bool {
+        false
+    }
 }
 
 /// Wraps a remote [`RangeReader`] with the already-fetched tail buffer `[tail_start..tail_end)`,
@@ -119,6 +130,10 @@ impl RangeReader for TailCachedReader {
 
     fn is_remote(&self) -> bool {
         self.inner.is_remote()
+    }
+
+    fn supports_parallel_local_reads(&self) -> bool {
+        self.inner.supports_parallel_local_reads()
     }
 
     fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
@@ -280,6 +295,10 @@ impl RangeReader for SliceReader {
         self.data.len() as u64
     }
 
+    fn supports_parallel_local_reads(&self) -> bool {
+        true
+    }
+
     fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
         validate_range(&range, self.file_len())?;
         let start = usize::try_from(range.start).map_err(|_| StatamError::BoundsExceeded {
@@ -325,6 +344,10 @@ impl FileReader {
 impl RangeReader for FileReader {
     fn file_len(&self) -> u64 {
         self.len
+    }
+
+    fn supports_parallel_local_reads(&self) -> bool {
+        true
     }
 
     fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
@@ -1258,6 +1281,7 @@ mod tests {
     fn slice_and_file_readers_validate_bounds_and_empty_ranges() {
         let data = b"hello-statam-world".to_vec();
         let slice_reader = SliceReader::new(data.clone());
+        assert!(slice_reader.supports_parallel_local_reads());
         assert_eq!(slice_reader.read_range(5..5).unwrap().len(), 0);
         assert_eq!(slice_reader.read_range(6..12).unwrap().as_ref(), b"statam");
         let reversed_range = Range { start: 10, end: 5 };
@@ -1268,6 +1292,7 @@ mod tests {
         tmp.write_all(&data).unwrap();
         tmp.flush().unwrap();
         let file_reader = FileReader::open(tmp.path()).unwrap();
+        assert!(file_reader.supports_parallel_local_reads());
         assert_eq!(file_reader.file_len(), data.len() as u64);
         assert_eq!(file_reader.read_range(0..0).unwrap().len(), 0);
         assert_eq!(file_reader.read_range(6..12).unwrap().as_ref(), b"statam");
@@ -1395,11 +1420,14 @@ mod tests {
         // Default is_remote() on SliceReader and SimulatedS3Reader is false; with_remote_hint toggles it.
         let data = make_pattern_bytes(1024);
         assert!(!SliceReader::new(data.clone()).is_remote());
+        assert!(SliceReader::new(data.clone()).supports_parallel_local_reads());
         let sim_default = SimulatedS3Reader::from_bytes(data.clone(), SimulatedS3Config::default());
         assert!(!sim_default.is_remote());
+        assert!(!sim_default.supports_parallel_local_reads());
         let sim_remote = SimulatedS3Reader::from_bytes(data.clone(), SimulatedS3Config::default())
             .with_remote_hint(true);
         assert!(sim_remote.is_remote());
+        assert!(!sim_remote.supports_parallel_local_reads());
 
         let inner = Arc::new(RecordingReader::new(data.clone(), true));
         // Tail covers [600..1024).
@@ -1415,6 +1443,14 @@ mod tests {
         let cached = TailCachedReader::new(inner.clone(), tail_start, tail.clone()).unwrap();
         assert_eq!(cached.file_len(), 1024);
         assert!(cached.is_remote());
+        assert!(!cached.supports_parallel_local_reads());
+        let local_cached = TailCachedReader::new(
+            Arc::new(SliceReader::new(data.clone())),
+            tail_start,
+            tail.clone(),
+        )
+        .unwrap();
+        assert!(local_cached.supports_parallel_local_reads());
 
         // 1. Empty range -> 0 inner calls.
         assert!(cached.read_range(100..100).unwrap().is_empty());

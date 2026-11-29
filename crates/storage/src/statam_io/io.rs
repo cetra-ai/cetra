@@ -113,6 +113,10 @@ impl RangeReader for LocalRangeReader {
     fn is_remote(&self) -> bool {
         false
     }
+
+    fn supports_parallel_local_reads(&self) -> bool {
+        self.inner.supports_parallel_local_reads()
+    }
 }
 
 /// Cancellation-aware [`RangeReader`] backed by an async [`ObjectStore`].
@@ -324,5 +328,52 @@ async fn fetch_ranges_async(
                 reason: "object store read failed",
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use object_store::memory::InMemory;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn parallel_local_reads_opt_in_matches_reader_kind() {
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        tmp.write_all(b"statam-local-pack-bytes").unwrap();
+        tmp.flush().unwrap();
+
+        let local = LocalRangeReader {
+            inner: FileReader::open(tmp.path()).unwrap(),
+            cancel: CancelToken::new(),
+        };
+        assert!(local.supports_parallel_local_reads());
+        assert!(!local.is_remote());
+
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let handle = tokio::runtime::Handle::current();
+
+        let obj_local = ObjectStoreRangeReader {
+            store: Arc::clone(&store),
+            path: ObjectPath::from("pack.stpk"),
+            file_len: 128,
+            runtime: handle.clone(),
+            is_remote: false,
+            cancel: CancelToken::new(),
+        };
+        assert!(!obj_local.supports_parallel_local_reads());
+
+        let obj_remote = ObjectStoreRangeReader {
+            store,
+            path: ObjectPath::from("pack.stpk"),
+            file_len: 128,
+            runtime: handle,
+            is_remote: true,
+            cancel: CancelToken::new(),
+        };
+        assert!(!obj_remote.supports_parallel_local_reads());
+        assert!(obj_remote.is_remote());
     }
 }
