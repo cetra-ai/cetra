@@ -64,6 +64,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Fixed
 
+- Trace list, sessions and dashboard queries use about 40% less CPU and run 2–3× faster: merging traces no longer takes the query's memory-pool lock once per trace.
 - A dashboard table names its group column after a map field's key (`repository`, not `metadata['repository']`) and gives long group names the room the value columns leave, instead of cutting them at two fifths of the width.
 - Dashboard charts draw a count or a sum at 0 in a bucket with no rows instead of leaving a gap, so a stacked chart of sparse data no longer breaks apart.
 - A dashboard's horizontal bar chart sizes its label column to the longest label, so repository names such as `github.com/acme/data-pipelines` are no longer cut, and the last value on its axis is no longer clipped; time charts keep their last time label whole too.
