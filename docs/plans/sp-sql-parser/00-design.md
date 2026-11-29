@@ -177,7 +177,7 @@ Recursive descent for statements, queries and clauses; precedence climbing for e
 | 24 | | `XOR` |
 | 23 | | `&` |
 | 22 | | `^`, `<<`, `>>` |
-| 21 | `->`, `->>`, `@>`, `:` (JSON access) | `\|`, `<@`, `#>`, `#>>`, `@@`, `@?`, `#-`, the `?` family as tokenized today |
+| 21 | `->`, `->>`, `@>`, `:` (JSON access) | `\|`, `<@`, `#>`, `#>>`, `@@`, `@?`, `#-` (`?` is a placeholder token, refused by the parameter stage) |
 | 20 | `=`, `==`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `[NOT] BETWEEN`, `[NOT] IN` | `<=>`, `~`, `~*`, `!~`, `!~*`, the `~~` family |
 | 19 | `[NOT] LIKE`, `[NOT] ILIKE` | |
 | 17 | `IS …`, `x NOT NULL` (the same as `IS NOT NULL`) | |
@@ -202,14 +202,14 @@ All binary operators are left-associative. The rules below decide what a text me
 
 **Types.** A type is written in `CAST`, `TRY_CAST`, `SAFE_CAST` and `::`, and before a literal (`DATE '2026-01-01'`).
 
-- **Tier 1 is exactly the set of type texts that `bind_sql_type` accepts today**, with sqlparser's `Display`. Its families: `BOOLEAN`, `BOOL`; `BIGINT`, `INT`, `INTEGER`, `SMALLINT`, `TINYINT`, `INT2`, `INT4`, `INT8`, `INT64`; `DOUBLE`, `DOUBLE PRECISION`, `FLOAT`, `FLOAT4`, `FLOAT8`, `FLOAT32`, `FLOAT64`, `REAL`; `DECIMAL`, `NUMERIC`, `DEC`, with `(p)` or `(p, s)`; `VARCHAR`, `CHAR`, `CHARACTER`, `CHARACTER VARYING`, `STRING`, `TEXT`, with a length; `BYTEA`, `BINARY`, `VARBINARY`, `BLOB`, with a length; `DATE`; `TIMESTAMP` and `TIMESTAMPTZ`, with `(9)`, and `WITH` or `WITHOUT TIME ZONE`. sqlparser accepts more spellings inside these families than this list shows (`VARCHAR(MAX)`, `VARCHAR(10 CHARACTERS)`, `INT SIGNED`, …); M1 enumerates the forms sqlparser's type grammar allows for each of these names, records which ones bind, and that list is tier 1.
+- **Tier 1 is exactly the set of type texts that `bind_sql_type` accepts today**, with sqlparser's `Display` (`FLOAT32` prints `Float32`, `INT SIGNED` prints `INT`, `MAP(…)` prints `Map(…)`). Its families: `BOOLEAN`, `BOOL`; `BIGINT`, `INT`, `INTEGER`, `SMALLINT`, `TINYINT`, `INT2`, `INT4`, `INT8`, `INT64`; `DOUBLE`, `DOUBLE PRECISION`, `FLOAT`, `FLOAT4`, `FLOAT8`, `FLOAT32`, `FLOAT64`, `REAL`; `DECIMAL`, `NUMERIC`, `DEC`, with `(p)` or `(p, s)`; `VARCHAR`, `CHAR`, `CHARACTER`, `CHARACTER VARYING`, `STRING`, `TEXT`, with a length; `BYTEA`, `BINARY`, `VARBINARY`, `BLOB`, with a length; `DATE`; `TIMESTAMP` and `TIMESTAMPTZ`, with `(9)`, and `WITH` or `WITHOUT TIME ZONE`. M1's record (`design-types`) gives the spellings that bind beyond the plain names: `VARCHAR(MAX)`, `VARCHAR(n CHARACTERS)`, `VARCHAR(n OCTETS)`, `CHAR(n)`, `CHARACTER(n)`, `CHARACTER VARYING(n)`, `STRING(n)`, `BINARY(n)`, `VARBINARY(n)`, `BLOB(n)`, `DECIMAL(p)`, `DECIMAL(p,s)` with any spacing and a negative scale, `TIMESTAMP(9)`, `TIMESTAMPTZ(9)`, `INT SIGNED`. These are refused with `unsupported type`: `INT(n)`, `BIGINT(n)`, `INT UNSIGNED`, `DOUBLE(p,s)`, `FLOAT(n)`, `TIMESTAMP(3)`, `TIME`, `JSON`, `UUID`, `DATETIME`, `INTERVAL`, `UNSIGNED`, an unknown word. `DECIMAL(40,2)` is refused by the column type check (`decimal precision out of range (1..=38)`).
 - **Tier 2** (`unsupported type `X``, `casts to `X` are not allowed`): the same names with parameters the binder refuses (`INT(5)`, `TIMESTAMP(3)`), any other type name sqlparser knows that is one or two words with optional `(` unsigned integers `)` (`TIME`, `JSON`, `UUID`, `DATETIME`, …; printed as sqlparser prints it), and in a cast an unknown single word (a custom type, printed as written).
 - **Tier 3** (C6): `ARRAY<T>`, `T[]`, `STRUCT<…>`, `MAP(…)`, `ENUM(…)`, quoted or qualified type names, and free-form modifiers.
 - **A typed literal** is a type name sqlparser knows, of tier 1 or 2, followed by a literal (sqlparser has special cases here, such as `XML '…'`; M1 checks each). A value that is not a string is tier 2 (`typed literal value must be a single-quoted string`, which `TIMESTAMP {since:String}` gets today). An unknown word before a string is not a typed literal: `SELECT name 'n'` is a column with an alias, as today.
 
 ### D-SP-6 — Nesting depth
 
-Today's limit is sqlparser's recursion counter set to 50. It counts the active calls of six of its functions: statement, sub-expression, query, table factor, interval and type. Every operand also costs one more, transiently, for a type lookup sqlparser tries first, and an overflow inside `NOT`, `CASE` or `CAST` is caught and the word retried as an identifier. Measured: 46 nested parentheses or function calls pass and 47 fail; 23 nested subqueries pass and 24 fail.
+Today's limit is sqlparser's recursion counter set to 50. It counts the active calls of six of its functions: statement, sub-expression, query, table factor, interval and type. Every operand also costs one more, transiently, for a type lookup sqlparser tries first, and an overflow inside `NOT`, `CASE` or `CAST` is caught and the word retried as an identifier. Measured (M1, `design-limits`): 46 nested parentheses, function calls, `CAST`s, unary minuses, `IN` lists or arrays pass and 47 fail; 47 parenthesised joins pass and 48 fail; a filter takes 49 parentheses and refuses 50; 47 nested `CASE`s hit the retry accident (`unexpected text after the expression`); 23 nested scalar subqueries pass the parser (the binder refuses them as `unsupported SQL expression`) and 24 fail; 23 nested derived tables are refused by the binder (`the query is nested too deeply`) and 24 by the parser.
 
 **Our rule: the same six counting points, with a limit of 50 active levels, without the speculative type lookup and without the retry.** The parser has one function for each of the six, called at the same places of the grammar as sqlparser's (a parenthesised expression, an argument, an `IN` list element, a `CASE` branch, a `CAST` operand, a parenthesised join, a CTE body, an `OVER` or `FILTER` expression, … all enter "sub-expression", "query" or "table factor"), and each call counts one level. The 51st is refused with today's message (`the expression is nested too deeply`) at the token where it is refused; today's position for this error depends on how sqlparser unwinds, so it may change (C5). A parenthesised query costs a query level only, and an `INTERVAL`'s value is an operand, not a sub-expression, as in sqlparser.
 
@@ -337,7 +337,7 @@ This session coordinates. It writes the plans. A Haiku agent implements each pha
 
 ## Accepted with no effect (A5: kept)
 
-These forms are accepted today because sqlparser parses them and nothing reads the field, or because `GenericDialect` enables a variant. Each one that binds stays in tier 1; M1's golden record settles the rows marked "to be checked", and a row that never binds becomes tier 3.
+These forms are accepted today because sqlparser parses them and nothing reads the field, or because `GenericDialect` enables a variant. Each one that binds stays in tier 1. M1's record settled the rows that were to be checked: `count(*) FILTER (x > 1)` without `WHERE` is refused today (`unexpected text after the expression`), so it is not in the grammar.
 
 | Form | Effect today |
 |---|---|
@@ -355,9 +355,11 @@ These forms are accepted today because sqlparser parses them and nothing reads t
 | `1L` (a number with an `L` suffix), `0xFF` (hex bytes) | bound |
 | `SAFE_CAST(x AS t)` | bound as `TRY_CAST` |
 | `count(ALL x)` | bound as `count(x)` |
-| `WITH x (SELECT 1) …` (a CTE without `AS`) | to be checked |
-| `count(*) FILTER (x > 1)` (without `WHERE`) | to be checked |
-| `FROM t SELECT a`, `FROM t` alone (from-first, empty select list) | to be checked |
+| `WITH x (SELECT 1) …` (a CTE without `AS`) | bound |
+| `FROM t SELECT a` (from-first) | bound |
+| `FROM t` alone, `SELECT FROM t` (an empty select list) | bound, with no output column |
+| `INTERVAL '1' SECOND(3)` | bound; its column name is `… SECOND (3)`, with a space |
+| `SELECT 1, values` and the other select-list terminators | see the keyword record |
 
 ## Accidents (A6: dropped)
 
@@ -366,12 +368,12 @@ Accepted or misread today through behaviour that looks like a bug in sqlparser. 
 | Accident | Today | New |
 |---|---|---|
 | A nesting overflow inside `NOT`, `CASE`, `CAST`, `EXTRACT` is retried as an identifier (`NOT` × 47 then `a` parses as a column `NOT` aliased `a`) | parses; binds only if a column of that name exists | refused as too deeply nested |
-| `/*! text */` is spliced in as code (`SELECT 1 /*! hint */` gets the alias `hint`) | bound | a comment |
+| `/*! text */` is spliced in as code (`SELECT 1 /*! hint */` gets the alias `hint`; the filter `name = 'a' /*! OR 1 = 1 */` matches every row) | bound | a comment |
 | `1abc`, `1_000`, `0b101`, `1e` read as a number and a bare alias | bound, with a surprising column name | syntax error |
-| `END` after a complete statement stops the parser | to be checked: the trailing-text check probably refuses the rest already | syntax error |
-| `INTERVAL DAY '1'` drops the `DAY` | bound as one second | syntax error |
-| `SELECT interval FROM t` reads `FROM` as the interval's value | refused later | syntax error |
-| `1 && 1`, `a := 1` build an operator chain that the operator limit does not count | refused by the binder as an unsupported operator; a long chain may overflow the stack when the tree is dropped (to be checked) | syntax error at the first one |
+| `END` after a complete statement stops the parser | refused already by the trailing-text check | syntax error (C1) |
+| `INTERVAL DAY '1'` drops the `DAY` | bound as one second, column `now() - INTERVAL '1'` | syntax error |
+| `SELECT interval FROM t` reads `FROM` as the interval's value | `interval values must be string literals` | syntax error |
+| `1 && 1`, `a := 1` build an operator chain that the operator limit does not count | `unsupported binary operator `&&``; `a := 1` reaches the binder (`unknown column `a``) | syntax error at the first one |
 | `EXPLAIN` with a syntax error in its query: sqlparser discards the error, reads the first word as a table name, and the rest becomes trailing text | `unexpected text after the expression` at the second token, or `only SELECT queries are allowed` when nothing follows the first word | the query's own syntax error (see § `EXPLAIN` below) |
 | A text sqlparser refuses only because it caches a failed attempt at a token | refused | found by the differential fuzz target, if any exist; each goes to the user |
 
@@ -383,11 +385,11 @@ sqlparser parses `EXPLAIN [options] <statement>`, and when the statement fails t
 2. Options: right after `EXPLAIN` only, a `(` opens an option list, never a query (`EXPLAIN (SELECT 1)` is a syntax error today and stays one); after `DESCRIBE`, `DESC` or a keyword option, a `(` starts a parenthesised query. The keyword options are the ones sqlparser reads for this dialect (`ANALYZE`, `VERBOSE`, `QUERY PLAN`, `ESTIMATE`, `FORMAT …`). `EXTENDED` and `FORMATTED` are read only right before a table name, after any of the three words.
 3. Then, by the next word:
    - a word that starts a query (`SELECT`, `WITH`, `VALUES`, `(` where step 2 allows it, and `FROM` if M1 finds that from-first queries bind): a query, parsed as anywhere else, so its syntax errors are its own. Accepted when the leading word is `EXPLAIN` and there is no option; otherwise `only plain EXPLAIN of a query is allowed`.
-   - `EXPLAIN`, `DESCRIBE` or `DESC` again: a syntax error. (Today that holds when the inner statement parses; `EXPLAIN EXPLAIN` alone reads the second word as a table name. C4.)
+   - `EXPLAIN`, `DESCRIBE` or `DESC` again: a syntax error. (Today: `Explain must be root of the plan`, at the end of the text, when the inner statement parses; `EXPLAIN EXPLAIN` alone reads the second word as a table name. C1 and C4.)
    - a word that starts another statement: `only plain EXPLAIN of a query is allowed`, and the rest is not parsed (C7).
    - anything else is a table name, with or without options: `only SELECT queries are allowed`. The checks for a second statement and for trailing text still run after the name, so `EXPLAIN spans x` keeps today's message.
 
-M1 records the whole cross product (each leading word, each option form, each kind of body, complete and broken), and the list is corrected there like the other tables.
+M1's record (`design-explain`) confirms this list: options followed by a query give `only plain EXPLAIN of a query is allowed` at 1:1; a table name gives `only SELECT queries are allowed` at 1:1; `EXTENDED` or `FORMATTED` before a query make sqlparser read the query's first word as a table name, so today the query part is trailing text. M1 records the whole cross product (each leading word, each option form, each kind of body, complete and broken), and the list is corrected there like the other tables.
 
 ## Milestones
 
@@ -430,7 +432,8 @@ In order. Each depends on the one before, and a milestone's plan is written when
 | A keyword fallback behaves differently (`date`, `left`, `position` as names) | Listed case by case in the M2 plan from sqlparser's source; each has corpus cases. |
 | M3's statement step is one large change of `binder.rs` that compiles only at its end | The AST has sqlparser's names, so it is imports and a list of exact rewrite rules that the M3 plan carries; `validate.rs` and the deletions are separate phases. If the agent stops on a case the rules do not cover, the coordinator extends the plan. |
 | `lower` shares our misunderstanding of sqlparser | In M2 its verdicts are checked against the real `validate` and binder; the golden record was written by the real pipeline. |
-| Today's code overflows the stack on a long `&&` chain | M1 tests it. If it does, it is reported to the user at once as a bug on `main`; the new tokenizer removes it. |
+| Today's code overflows the stack on a long `&&` chain | M1 (K7) tests it. If it does, it is reported to the user at once as a bug on `main`; the new tokenizer removes it. |
+| Today's binder and optimiser overflow a 2 MiB stack in a debug build on 24 chained `INTERSECT` or `EXCEPT` terms (found by M1; a release build passes at 32, the table cap) | Outside this track: the oracle replays on a 64 MiB stack, and the bug is reported to the user as a follow-up on `main`. |
 
 ## Open questions
 
@@ -445,6 +448,8 @@ None. A1–A11 settle the questions this design raised. These decisions were tak
 
 Semantic refusals (unknown column, type errors, arity) are not listed: they do not depend on the parser. "T" marks a test that pins the message today and changes with tier 3.
 
+Rows that M1 found to be syntax errors today were deleted (they stay syntax errors): `ORDER BY … USING`, `TABLE t` as a query, `SELECT AS VALUE`, time travel (`FOR SYSTEM_TIME AS OF`), index hints (`USE INDEX`), `(expr).*`, `ASOF JOIN` (it needs `MATCH_CONDITION`), `CROSS JOIN … ON` (trailing text), `GLOBAL IN`, `count(SELECT 1)`, `name(+)`, prefix `!!`, `|/`, `||/`, postfix `!`, `DIV` and `#`. Three were not what they seemed: `PRIOR name` and `@x` are identifiers, and `x -> x + 1` is the JSON arrow, not a lambda; they are tier 1 syntax.
+
 **Statements and queries**
 
 | Construct | Today's message | Tier |
@@ -458,7 +463,7 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 | `SETTINGS`, `FORMAT`, `FOR XML` / `JSON`, `LIMIT … BY` | `unsupported query clause`, `LIMIT ... BY is not supported` | 3 |
 | `ORDER BY … WITH FILL`, `INTERPOLATE` | their own | 3 |
 | `INTERSECT ALL`, `EXCEPT ALL` | `INTERSECT ALL and EXCEPT ALL are not supported` | 2 |
-| `UNION BY NAME`, `TABLE t` as a query | their own | 3 |
+| `UNION BY NAME` | its own | 3 |
 | `SELECT … INTO` | `SELECT INTO is not allowed` | 2 |
 | `SELECT DISTINCT ON (…)` | `SELECT DISTINCT ON is not supported` | 2 |
 | `QUALIFY` | `unsupported SELECT clause` | 2 |
@@ -466,7 +471,7 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 | `GROUP BY ALL` | `GROUP BY ALL is not supported` | 2 |
 | `ROLLUP(…)`, `CUBE(…)`, `GROUPING SETS(…)`, `WITH ROLLUP` / `CUBE` / `TOTALS` | `ROLLUP, CUBE, and GROUPING SETS are not supported` | 2 |
 | `* EXCLUDE` / `EXCEPT` / `REPLACE` / `RENAME` / `ILIKE` | `wildcard modifiers (…) are not supported` | 2 |
-| `a.b.*`; `(expr).*` | `qualified wildcard must be `alias.*``; `expression wildcards are not supported` | 2; 3 |
+| `a.b.*` | `qualified wildcard must be `alias.*`` | 2 |
 | `expr AS (a, b)` | `multi-alias SELECT items are not supported` | 3 |
 
 **`FROM` and joins**
@@ -478,12 +483,13 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 | `LATERAL (…)` | `LATERAL subqueries are not supported` | 2 |
 | `TABLESAMPLE` | `TABLESAMPLE is not supported` | 2 |
 | `WITH ORDINALITY`; `UNNEST … WITH OFFSET` | their own | 2 |
-| Table hints, time travel, `PARTITION (…)`, JSON path, index hints, `ONLY t` (T: `validate.rs` "table inheritance") | their own | 3 |
+| Table hints (`WITH (NOLOCK)`), `PARTITION (…)`, `ONLY t` (T: `validate.rs` "table inheritance") | their own | 3 |
 | `TABLE(…)`, `JSON_TABLE`, `OPENJSON`, `XMLTABLE`, `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE`, `SEMANTIC_VIEW` (T: `validate.rs`) | `` `X` is not allowed in FROM `` | 3 |
 | `NATURAL JOIN` | `NATURAL JOIN is not supported; use ON or USING` | 2 |
 | `[LEFT\|RIGHT] SEMI JOIN`, `ANTI JOIN` | `unsupported JOIN type` | 2 |
-| `ASOF JOIN`, `CROSS APPLY`, `OUTER APPLY`, `STRAIGHT_JOIN`, `ARRAY JOIN` | `unsupported JOIN type` | 3 |
-| `CROSS JOIN … ON`; a join without `ON` or `USING` | their own | 2 |
+| `CROSS APPLY`, `OUTER APPLY`, `STRAIGHT_JOIN` | `unsupported JOIN type` | 3 |
+| `a ARRAY JOIN b` | parsed as a join; `unknown table` | 3 |
+| A join without `ON` or `USING` | `JOIN requires an ON or USING clause` | 2 |
 | `JOIN … USING (…) AS a` | its own | 3 |
 
 **Expressions**
@@ -492,9 +498,9 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 |---|---|---|
 | A subquery in an expression, `EXISTS`, `IN (SELECT …)` outside the allowed places | their own | 2 |
 | `(a, b)` (a tuple), `x AT TIME ZONE z`, `x = ANY (…)` / `ALL (…)` | `unsupported SQL expression` | 2 |
-| `COLLATE`, `SIMILAR TO`, `RLIKE` / `REGEXP`, `OVERLAY`, `CONVERT`, `MATCH … AGAINST`, `IS JSON` (T: `validate.rs`, with a denied function), `IS NORMALIZED`, `MEMBER OF`, struct, map and dictionary literals, `PRIOR` | `unsupported SQL expression` | 3 |
+| `COLLATE`, `SIMILAR TO`, `RLIKE` / `REGEXP`, `OVERLAY`, `CONVERT`, `MATCH … AGAINST`, `IS JSON` (T: `validate.rs`, with a denied function), `IS NORMALIZED`, `MEMBER OF`, struct, map and dictionary literals (a filter's `{p:String}` is one: `this expression is not allowed in a filter`, no position) | `unsupported SQL expression` | 3 |
 | The counted binary operators that do not bind (the table of D-SP-5) | `unsupported binary operator `X`` | 2 |
-| `&&`, `:=`, `OVERLAPS`, `OPERATOR(…)`; prefix `~` | `unsupported binary` / `unary operator` | 3 |
+| `&&`, `:=`, `OVERLAPS`, `OPERATOR(…)`; prefix `~` | `unsupported binary` / `unary operator`; `a := 1` reaches the binder as a column | 3 |
 | `LIKE ANY (…)`, `ILIKE ANY (…)` | their own | 2 |
 | `x IN UNNEST(…)`, `x IN t` | their own | 3 |
 | `a[1:2]` (a slice), `a[i].f` | `only single-index subscript access is supported` | 2 |
@@ -502,7 +508,7 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 | `CAST(x AS t FORMAT f)`; `CEIL(x TO DAY)`, `FLOOR(x, 2)` | their own | 3 |
 | `INTERVAL '1-2' YEAR TO MONTH` | `compound interval qualifiers (TO ...) are not supported` | 2 |
 | `E'…'`, `N'…'`, `B'…'`, `R'…'`, `U&'…'`, `Q'…'`; `$$…$$` | `unsupported literal`; `dollar-quoted strings are not allowed` | 2 |
-| `$1`, `$name`, `?`; `:name` | `write parameters as {name:Type}`; `invalid placeholder `:name`` | 2 |
+| `$1`, `$name`, `$`, `?` (also between two operands: `'a' ? 'b'`); `:name` | `write parameters as {name:Type}`; `invalid placeholder `:name`` | 2 |
 | A type outside tier 1, of the simple shape (D-SP-5); a typed literal whose value is not a string | `unsupported type `X``, `unsupported typed literal `X``, `casts to `X` are not allowed`, `typed literal value must be a single-quoted string` | 2 |
 | Exotic type syntax (D-SP-5) | the same | 3 (C6) |
 
@@ -517,6 +523,6 @@ Semantic refusals (unknown column, type errors, arity) are not listed: they do n
 | `f(x) IGNORE NULLS` / `RESPECT NULLS` | their own | 2 |
 | `current_date`, `current_timestamp`, `current_time`, `localtime`, `localtimestamp`, `user`, `current_user`, `session_user`, `current_catalog` without parentheses | `function calls require parentheses` | 2 |
 | `f(t.*)` | `wildcard arguments are not supported` | 2 |
-| `f(a)(b)` (parameters), `f(SELECT 1)`, `{fn f()}` (ODBC), `count(x WHERE y)` (T: `validate.rs`, with a denied function), other clauses inside arguments (`HAVING`, `SEPARATOR`, `ON OVERFLOW`) | their own | 3 |
+| `f(a)(b)` (parameters), `{fn f()}` (ODBC, `only plain scalar function calls are supported`), `count(x WHERE y)` (T: `validate.rs`, with a denied function), other clauses inside arguments (`HAVING`, `SEPARATOR`, `ON OVERFLOW`) | their own | 3 |
 | `GROUPS` frames; `RANGE` frames with an offset | their own | 2 |
 | Denied, unknown and score functions; `FILTER` or `DISTINCT` where not allowed | their own | not syntax: unchanged |
