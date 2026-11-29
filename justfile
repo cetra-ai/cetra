@@ -127,6 +127,14 @@ resources-memory-min profile="defaults":
 model-s3 cases="200":
     CETRA_MODEL_S3_CASES={{cases}} CETRA_MODEL_S3_STATS=1 cargo test --release --workspace --all-features -- model_tests::storage_matches_the_model_on_s3
 
+# Rewrite the SQL oracle's golden record from the current build (track SP, D-SP-9)
+sql-oracle-bless:
+    CETRA_SQL_ORACLE_BLESS=1 CETRA_SQL_ORACLE_GENERATED=20000 cargo test --release -p cetra-sql-oracle --test replay --test generated
+
+# Replay the SQL oracle's whole generated set, in release mode (track SP, D-SP-9)
+sql-oracle-full:
+    CETRA_SQL_ORACLE_GENERATED=20000 cargo test --release -p cetra-sql-oracle --test replay --test generated
+
 # S3 chaos through toxiproxy in front of an S3 endpoint (R M4). Needs
 # CETRA_TEST_S3_ENDPOINT, CETRA_TEST_S3_BUCKET, AWS_ACCESS_KEY_ID,
 # AWS_SECRET_ACCESS_KEY and CETRA_TEST_TOXIPROXY; see crates/storage/tests/s3_chaos.rs.
