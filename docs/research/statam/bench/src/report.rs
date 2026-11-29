@@ -57,6 +57,11 @@ pub fn render_markdown_report(
     let _ = writeln!(out, "\n- **Host:** {machine_info}");
     let _ = writeln!(out, "- **Statam Write Threads:** `{statam_write_threads}`");
     let _ = writeln!(out, "- **Statam Read Threads:** `{statam_read_threads}`");
+    let _ = writeln!(
+        out,
+        "- **Statam Pack Posting Mode:** `{}`",
+        cetra_statam::PackPostingGranularity::env_mode_label()
+    );
     let _ = writeln!(out, "- **Formats:** `{}`", enabled_formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {
