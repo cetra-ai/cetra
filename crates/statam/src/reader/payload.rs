@@ -3233,6 +3233,9 @@ impl StatamReader {
             let mut results_vec = Vec::with_capacity(mb_inputs.len());
             let mut chunk_rows_vec = Vec::with_capacity(mb_inputs.len());
             for (refs, active_mask) in mb_inputs {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(StatamError::Cancelled);
+                }
                 let (bm, chunk_rows, ext_packs, mb_has_l0) =
                     scan_mb_pass1(refs, active_mask, needle, case_insensitive, &mut matcher);
                 results_vec.push(bm);
@@ -3245,10 +3248,14 @@ impl StatamReader {
             (results_vec, chunk_rows_vec)
         };
 
+        if external_pack_idxs.is_empty() && !has_l0_chunks {
+            return Ok(results);
+        }
+
         let all_mb_refs: Vec<Arc<FlatPayloadRefs>> =
             mb_inputs.iter().map(|(refs, _)| Arc::clone(refs)).collect();
         let multi_pack = external_pack_idxs.len() > 1;
-        for pack_idx in external_pack_idxs {
+        for (pack_pos, pack_idx) in external_pack_idxs.into_iter().enumerate() {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(StatamError::Cancelled);
             }
@@ -3289,7 +3296,7 @@ impl StatamReader {
             }
 
             let filtered_rows: Vec<Arc<Vec<usize>>>;
-            let pack_chunk_rows_slice: &[Arc<Vec<usize>>] = if !multi_pack {
+            let pack_chunk_rows_slice: &[Arc<Vec<usize>>] = if !multi_pack || pack_pos == 0 {
                 &active_chunk_rows
             } else {
                 filtered_rows = active_chunk_rows
@@ -3513,6 +3520,9 @@ fn eval_l0_local_chunks_substring(
 
     for (m, refs) in mb_refs.iter().enumerate() {
         for &r in active_chunk_rows[m].iter() {
+            if r >= refs.len() {
+                continue;
+            }
             if results[m].get(r) {
                 continue;
             }

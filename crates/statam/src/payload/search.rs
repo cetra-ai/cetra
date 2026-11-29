@@ -261,6 +261,7 @@ impl SameFrameSiblings {
     fn build_multi_flat(
         mb_refs: &[Arc<FlatPayloadRefs>],
         mb_chunk_rows: &[Arc<Vec<usize>>],
+        slice_has_multi_chunk: &[bool],
         pack_idx: u16,
         toc_chunks: &[ChunkLoc],
     ) -> Self {
@@ -268,7 +269,10 @@ impl SameFrameSiblings {
         let mut cid_to_groups: HashMap<u32, Vec<usize>> = HashMap::new();
         let mut by_frame: Vec<(u32, u32)> = Vec::new();
 
-        for (refs, chunk_rows) in mb_refs.iter().zip(mb_chunk_rows.iter()) {
+        for (m, (refs, chunk_rows)) in mb_refs.iter().zip(mb_chunk_rows.iter()).enumerate() {
+            if !slice_has_multi_chunk[m] {
+                continue;
+            }
             for &row_idx in chunk_rows.iter() {
                 if row_idx >= refs.len() {
                     continue;
@@ -811,7 +815,9 @@ fn scan_short_needle_step_a(
                 any_matched = true;
             }
         }
-    } else if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1 {
+    } else if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1
+        && !crate::parallel::in_parallel_scope()
+    {
         let needle_owned: Arc<[u8]> = Arc::from(needle);
         let matched = pack.scan_chunks_in_frames_parallel_static_cancellable(
             surviving_chunks,
@@ -847,7 +853,9 @@ fn fetch_chunks_for_long_needle(
     let mut total_chunk_bytes = 0usize;
     let mut total_frame_bytes = 0usize;
     pack.check_chunks_budget(&all_needed, &mut total_chunk_bytes, &mut total_frame_bytes)?;
-    if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1 {
+    if read_threads.clamp(1, crate::parallel::MAX_PARALLEL_THREADS) > 1
+        && !crate::parallel::in_parallel_scope()
+    {
         Ok(pack
             .scan_chunks_in_frames_parallel_static_cancellable(
                 &all_needed,
@@ -1103,6 +1111,9 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                         let mut local_any_pack_row = false;
                         let mut slice_flags = Vec::with_capacity(m_group.len());
                         for m in m_group {
+                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
+                            }
                             let has_multi = collect_slice_step0(
                                 &refs_ctx[m],
                                 &rows_ctx[m],
@@ -1121,16 +1132,24 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
             },
         )?;
 
-        needed_bits = vec![0u64; bitset_words];
+        let mut needed_bits_opt: Option<Vec<u64>> = None;
         for (local_needed, local_any, slice_flags) in worker_results {
             any_pack_row |= local_any;
-            for (dst, src) in needed_bits.iter_mut().zip(local_needed.iter()) {
-                *dst |= *src;
+            match &mut needed_bits_opt {
+                None => {
+                    needed_bits_opt = Some(local_needed);
+                }
+                Some(dst_bits) => {
+                    for (dst, src) in dst_bits.iter_mut().zip(local_needed.iter()) {
+                        *dst |= *src;
+                    }
+                }
             }
             for (m, has_multi) in slice_flags {
                 slice_has_multi_chunk[m] = has_multi;
             }
         }
+        needed_bits = needed_bits_opt.unwrap_or_else(|| vec![0u64; bitset_words]);
     } else {
         needed_bits = vec![0u64; bitset_words];
         for m in 0..mb_refs.len() {
@@ -1206,6 +1225,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                     SameFrameSiblings::build_multi_flat(
                         mb_refs,
                         mb_chunk_rows,
+                        &slice_has_multi_chunk,
                         pack_idx,
                         toc_chunks,
                     )

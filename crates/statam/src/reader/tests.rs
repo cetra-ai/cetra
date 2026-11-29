@@ -13767,17 +13767,27 @@ fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
     let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
 
     // Two mini-blocks:
-    // MB0: row 0 -> cid 0 (aliased hit), row 1 -> cid 2 (miss), row 2 -> multi-chunk [cid 3, cid 4] (boundary hit)
-    // MB1: row 0 -> cid 1 (aliased hit), row 1 -> multi-chunk [cid 5, cid 6] (boundary miss), row 2 -> multi-chunk [cid 3, cid 4] (boundary hit)
+    // MB0: row 0 -> cid 0 (aliased hit, frame 0), row 1 -> cid 2 (miss, frame 0),
+    //      row 2 -> multi-chunk [cid 3, cid 4] (boundary hit, frames 1+2),
+    //      row 3 -> cid 3 (single-chunk, frame 1), row 4 -> cid 4 (single-chunk, frame 2)
+    // MB1: row 0 -> cid 1 (aliased hit, frame 0), row 1 -> multi-chunk [cid 5, cid 6] (boundary miss, frames 3+4),
+    //      row 2 -> multi-chunk [cid 3, cid 4] (boundary hit, frames 1+2),
+    //      row 3 -> cid 5 (single-chunk, frame 3), row 4 -> cid 6 (single-chunk, frame 4)
+    // Single-chunk rows cover frames 0..=4 (5 distinct frames >= L0_PARALLEL_MIN_FRAMES),
+    // so `read_threads = 4` exercises the parallel L0 frame path.
     let mb0_rows = vec![
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 0)]),
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 2)]),
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 4)]),
     ];
     let mb1_rows = vec![
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 1)]),
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 5), (L0_LOCAL_PACK_IDX, 6)]),
         PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 5)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 6)]),
     ];
     let mut enc0 = Vec::new();
     encode_payload_refs(&mb0_rows, &mut enc0).unwrap();
@@ -13791,31 +13801,43 @@ fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
     let mask1 = Bitmap::new_ones(mb1_rows.len());
     let inputs = vec![(Arc::clone(&flat0), &mask0), (Arc::clone(&flat1), &mask1)];
 
-    // Test aliased single-chunk hits across both MBs + cross-frame boundary hits.
+    // Test aliased single-chunk hits across both MBs, parallel single-chunk frame hits, and cross-frame boundary hits.
     for (needle, ci, exp0, exp1) in [
         (
             b"ALIASED_HIT".as_slice(),
             false,
-            vec![true, false, false],
-            vec![true, false, false],
+            vec![true, false, false, false, false],
+            vec![true, false, false, false, false],
         ),
         (
             b"BOUNDARY_MATCH".as_slice(),
             false,
-            vec![false, false, true],
-            vec![false, false, true],
+            vec![false, false, true, false, false],
+            vec![false, false, true, false, false],
         ),
         (
             b"boundary_match".as_slice(),
             true,
-            vec![false, false, true],
-            vec![false, false, true],
+            vec![false, false, true, false, false],
+            vec![false, false, true, false, false],
         ),
         (
             b"BOUNDARY_MISS".as_slice(),
             false,
-            vec![false, false, false],
-            vec![false, false, false],
+            vec![false, false, false, false, false],
+            vec![false, false, false, false, false],
+        ),
+        (
+            b"ARY_MATCH".as_slice(),
+            false,
+            vec![false, false, true, false, true],
+            vec![false, false, true, false, false],
+        ),
+        (
+            b"ND_MISS_end".as_slice(),
+            false,
+            vec![false, false, false, false, false],
+            vec![false, true, false, false, true],
         ),
     ] {
         let out_t1 = reader
@@ -13825,8 +13847,8 @@ fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
             .eval_payload_refs_substring_batch(&inputs, needle, ci, Some(&l0), 4, None, None)
             .unwrap();
         assert_eq!(out_t1, out_t4);
-        let got0: Vec<bool> = (0..3).map(|i| out_t4[0].get(i)).collect();
-        let got1: Vec<bool> = (0..3).map(|i| out_t4[1].get(i)).collect();
+        let got0: Vec<bool> = (0..mb0_rows.len()).map(|i| out_t4[0].get(i)).collect();
+        let got1: Vec<bool> = (0..mb1_rows.len()).map(|i| out_t4[1].get(i)).collect();
         assert_eq!(
             got0,
             exp0,
