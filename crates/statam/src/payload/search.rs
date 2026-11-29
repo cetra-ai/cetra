@@ -14,8 +14,9 @@ use crate::StatamError;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackPostscript};
 use crate::payload::pack::{ChunkPackReader, FlatEdgeTable, PackToc, TrigramSectionData};
 use crate::payload::posting::{
-    BLOCK16_SHIFT, PackPostingGranularity, PostingBucket, PostingEntryRef, PostingIndexMeta,
-    PostingIntersection, entry_contains_any_id, intersect_posting_probes, posting_bucket_for_key,
+    BLOCK16_SHIFT, DecodedDisjointEntry, PackPostingGranularity, PostingBucket, PostingEntryRef,
+    PostingIndexMeta, PostingIntersection, decode_disjoint_entry, intersect_posting_probes,
+    posting_bucket_for_key,
 };
 #[cfg(test)]
 use crate::payload::{FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL};
@@ -34,7 +35,7 @@ pub(crate) const PHASE1_RETAINED_CHUNKS_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum posting probes issued per query on local packs (R2).
 const MAX_LOCAL_POSTING_PROBES: usize = 64;
 /// Maximum posting probes issued per query on remote/S3 packs (R2: bounded to 1 coalesced wave).
-const MAX_REMOTE_POSTING_PROBES: usize = 12;
+const MAX_REMOTE_POSTING_PROBES: usize = 8;
 /// Maximum disjoint pigeonhole probes issued for long needles on local packs.
 const MAX_DISJOINT_LOCAL_PROBES: usize = 32;
 /// Maximum disjoint pigeonhole probes issued for long needles on remote/S3 packs.
@@ -2649,7 +2650,6 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
     if let Some(ref disjoint_probe) = disjoint_probe {
         let ts = pack.trigram_section_cached()?;
         let toc_chunks = &pack.toc().chunks;
-        let frame_count = pack.postscript().frame_count;
         let mut kept = Vec::with_capacity(multi_rows.len());
         for &(m, r) in &multi_rows {
             let (ps, cs) = mb_refs[m].chunk_refs(r);
@@ -2658,7 +2658,6 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                     ts,
                     disjoint_probe,
                     toc_chunks,
-                    frame_count,
                     cs.iter().copied(),
                 )?
             } else {
@@ -3411,23 +3410,59 @@ fn extract_disjoint_trigram_probes(needle: &[u8], case_insensitive: bool) -> Vec
 }
 
 struct DisjointPostingProbe {
-    meta: PostingIndexMeta,
-    bucket_ids: Vec<u16>,
-    buckets: Vec<Arc<PostingBucket>>,
-    probes: Vec<TrigramAlt>,
+    granularity: PackPostingGranularity,
+    probes: Vec<Vec<DecodedDisjointEntry>>,
 }
 
 impl DisjointPostingProbe {
-    #[inline]
-    fn lookup_key(&self, key: u32) -> Result<Option<PostingEntryRef<'_>>, StatamError> {
-        let bid = posting_bucket_for_key(key, self.meta.num_buckets);
-        let idx = self
-            .bucket_ids
-            .binary_search(&bid)
-            .map_err(|_| StatamError::Corrupt {
-                reason: "disjoint posting bucket missing from prefetch batch",
-            })?;
-        self.buckets[idx].lookup(key, self.meta.granularity)
+    fn from_trigram_alts(
+        meta: &PostingIndexMeta,
+        frame_count: u32,
+        bucket_ids: &[u16],
+        buckets: &[Arc<PostingBucket>],
+        alts: &[TrigramAlt],
+    ) -> Result<Option<Self>, StatamError> {
+        let mut probes = Vec::with_capacity(alts.len());
+        for alt in alts {
+            let slice = alt.as_slice();
+            if slice.is_empty() {
+                continue;
+            }
+            let mut decoded_variants = Vec::with_capacity(slice.len());
+            let mut has_all = false;
+            for &key in slice {
+                let bid = posting_bucket_for_key(key, meta.num_buckets);
+                let idx = bucket_ids
+                    .binary_search(&bid)
+                    .map_err(|_| StatamError::Corrupt {
+                        reason: "disjoint posting bucket missing from prefetch batch",
+                    })?;
+                if let Some(entry) = buckets[idx].lookup(key, meta.granularity)? {
+                    let decoded = decode_disjoint_entry(
+                        entry,
+                        meta.unit_count,
+                        frame_count,
+                        meta.granularity,
+                    )?;
+                    if matches!(decoded, DecodedDisjointEntry::All) {
+                        has_all = true;
+                        break;
+                    }
+                    decoded_variants.push(decoded);
+                }
+            }
+            if !has_all {
+                probes.push(decoded_variants);
+            }
+        }
+        if probes.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(Self {
+                granularity: meta.granularity,
+                probes,
+            }))
+        }
     }
 }
 
@@ -3555,12 +3590,13 @@ fn prepare_long_needle_posting_pruning(
     let disjoint_probe = if disjoint_probes.is_empty() {
         None
     } else {
-        Some(DisjointPostingProbe {
-            meta: meta.clone(),
-            bucket_ids: prefetch_bids,
-            buckets: prefetched_buckets,
-            probes: disjoint_probes,
-        })
+        DisjointPostingProbe::from_trigram_alts(
+            meta,
+            pack.postscript().frame_count,
+            &prefetch_bids,
+            &prefetched_buckets,
+            &disjoint_probes,
+        )?
     };
 
     Ok((surviving_single_cids, disjoint_probe))
@@ -3570,7 +3606,6 @@ fn multi_chunk_row_survives_disjoint_postings(
     ts: &TrigramSectionData,
     probe: &DisjointPostingProbe,
     toc_chunks: &[ChunkLoc],
-    frame_count: u32,
     cids: impl ExactSizeIterator<Item = u32>,
 ) -> Result<bool, StatamError> {
     // `k` must count total chunk refs (including duplicate `cid`s from chunk dedup), not
@@ -3585,7 +3620,7 @@ fn multi_chunk_row_survives_disjoint_postings(
         return Ok(true);
     }
 
-    let granularity = probe.meta.granularity;
+    let granularity = probe.granularity;
     let mut row_unit_ids: Vec<u32> = Vec::with_capacity(k);
     let mut row_frame_ids: Vec<u32> = if granularity == PackPostingGranularity::Hybrid {
         Vec::with_capacity(k)
@@ -3622,25 +3657,9 @@ fn multi_chunk_row_survives_disjoint_postings(
     let max_misses = k - 1;
     let mut misses = 0usize;
     for alt in &probe.probes {
-        let slice = alt.as_slice();
-        let mut hit = slice.is_empty();
-        if !hit {
-            for &key in slice {
-                if let Some(entry) = probe.lookup_key(key)?
-                    && entry_contains_any_id(
-                        entry,
-                        &row_unit_ids,
-                        &row_frame_ids,
-                        probe.meta.unit_count,
-                        frame_count,
-                        granularity,
-                    )?
-                {
-                    hit = true;
-                    break;
-                }
-            }
-        }
+        let hit = alt
+            .iter()
+            .any(|entry| entry.contains_any(&row_unit_ids, &row_frame_ids));
         if !hit {
             misses += 1;
             if misses > max_misses {
@@ -3904,7 +3923,6 @@ fn search_long_needle_rows(
     if let Some(ref disjoint_probe) = disjoint_probe {
         let ts = pack.trigram_section_cached()?;
         let toc_chunks = &pack.toc().chunks;
-        let frame_count = pack.postscript().frame_count;
         let mut kept = Vec::with_capacity(multi_rows.len());
         for &row_idx in &multi_rows {
             let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] else {
@@ -3915,7 +3933,6 @@ fn search_long_needle_rows(
                     ts,
                     disjoint_probe,
                     toc_chunks,
-                    frame_count,
                     refs.iter().map(|&(_, cid)| cid),
                 )?
             } else {
@@ -8297,6 +8314,7 @@ mod tests {
                 b"abcdefghi",
                 &[(0, 9)],
                 PackPostingGranularity::Frame,
+                true,
             ),
         );
         pb.push_frame(
@@ -8306,6 +8324,7 @@ mod tests {
                 b"zzz",
                 &[(0, 3)],
                 PackPostingGranularity::Frame,
+                true,
             ),
         );
         let (p_bytes, meta, _) = pb.finish(3, 3, &[], 0, 1).unwrap();
@@ -8340,7 +8359,7 @@ mod tests {
                 .collect();
             bids.sort_unstable();
             bids.dedup();
-            let buckets = bids
+            let buckets: Vec<Arc<PostingBucket>> = bids
                 .iter()
                 .map(|&b| {
                     let s = meta.bucket_offsets[usize::from(b)] as usize;
@@ -8348,12 +8367,9 @@ mod tests {
                     Arc::new(PostingBucket::decode(&p_bytes[s..e]).unwrap())
                 })
                 .collect();
-            DisjointPostingProbe {
-                meta: meta.clone(),
-                bucket_ids: bids,
-                buckets,
-                probes,
-            }
+            DisjointPostingProbe::from_trigram_alts(&meta, 3, &bids, &buckets, &probes)
+                .unwrap()
+                .unwrap()
         };
 
         // Needle has 3 disjoint trigrams ("abc", "def", "mno"): "abc"+"def" in frame 0, "mno" misses (1 miss).
@@ -8366,7 +8382,6 @@ mod tests {
                 &ts,
                 &probe_1miss,
                 &toc_chunks,
-                3,
                 [0u32, 0u32].into_iter(),
             )
             .unwrap()
@@ -8379,7 +8394,6 @@ mod tests {
                 &ts,
                 &probe_2miss,
                 &toc_chunks,
-                3,
                 [0u32, 1u32].into_iter(),
             )
             .unwrap()
@@ -8390,7 +8404,6 @@ mod tests {
                 &ts,
                 &probe_2miss,
                 &toc_chunks,
-                3,
                 [0u32, 1u32, 1u32].into_iter(),
             )
             .unwrap()
@@ -8401,10 +8414,67 @@ mod tests {
                 &ts,
                 &probe_2miss,
                 &toc_chunks,
-                3,
                 [1u32, 2u32].into_iter(),
             )
             .unwrap()
+        );
+
+        // If every trigram in the needle hits `All` (`PB02_TAG_ALL`), `from_trigram_alts` returns `None`.
+        let mut pb_all =
+            crate::payload::posting::PostingBuilder::new(PackPostingGranularity::Frame);
+        for fid in 0..10u32 {
+            pb_all.push_frame(
+                fid,
+                fid,
+                crate::payload::posting::extract_frame_trigram_keys(
+                    if fid == 0 { b"abcdefghi" } else { b"abcdef" },
+                    &[(0, if fid == 0 { 9 } else { 6 })],
+                    PackPostingGranularity::Frame,
+                    true,
+                ),
+            );
+        }
+        let (all_bytes, all_meta, _) = pb_all.finish(10, 10, &[], 0, 1).unwrap();
+        let all_alts = extract_disjoint_trigram_probes(b"abcdefmno", false);
+        let mut all_bids: Vec<u16> = all_alts
+            .iter()
+            .flat_map(|a| a.as_slice().iter().copied())
+            .map(|k| posting_bucket_for_key(k, all_meta.num_buckets))
+            .collect();
+        all_bids.sort_unstable();
+        all_bids.dedup();
+        let all_buckets: Vec<Arc<PostingBucket>> = all_bids
+            .iter()
+            .map(|&b| {
+                let s = all_meta.bucket_offsets[usize::from(b)] as usize;
+                let e = all_meta.bucket_offsets[usize::from(b) + 1] as usize;
+                Arc::new(PostingBucket::decode(&all_bytes[s..e]).unwrap())
+            })
+            .collect();
+        // "abc" and "def" are in 10/10 frames (`All`), so they are skipped; only missing "mno" remains.
+        let pruned_probe = DisjointPostingProbe::from_trigram_alts(
+            &all_meta,
+            10,
+            &all_bids,
+            &all_buckets,
+            &all_alts,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(pruned_probe.probes.len(), 1);
+        assert!(pruned_probe.probes[0].is_empty());
+
+        let only_all_alts = extract_disjoint_trigram_probes(b"abcdef", false);
+        assert!(
+            DisjointPostingProbe::from_trigram_alts(
+                &all_meta,
+                10,
+                &all_bids,
+                &all_buckets,
+                &only_all_alts,
+            )
+            .unwrap()
+            .is_none()
         );
     }
 

@@ -1207,14 +1207,16 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                 } else {
                     Vec::new()
                 };
-            let pack_bloom_bytes = if self.unindexed_frames.is_empty() {
-                if self.stored_frame_bytes >= 2 * 1024 * 1024 {
-                    32_768
-                } else {
-                    16_384
-                }
-            } else {
+            let pack_bloom_bytes = if !self.unindexed_frames.is_empty() {
                 0
+            } else if self.stored_frame_bytes >= 2 * 1024 * 1024 {
+                32_768
+            } else if self.stored_frame_bytes >= 512 * 1024 {
+                16_384
+            } else if self.stored_frame_bytes >= 64 * 1024 {
+                4_096
+            } else {
+                1_024
             };
             let (p_bytes, posting_meta, pack_bloom) = builder.finish(
                 unit_count,
@@ -1830,11 +1832,14 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
 
         let options = self.options;
         let encoder_dict = self.encoder_dict.clone();
+        // `frame_size_decided` is fixed across `batch` because `maybe_decide_adaptive_frame_size`
+        // flushes `pending_frames` synchronously before setting `frame_size_decided = true`.
+        let need_frame_distinct = !self.frame_size_decided;
         let encoded = parallel_map_in_order_static_with_ctx(
-            (options, encoder_dict),
+            (options, encoder_dict, need_frame_distinct),
             batch,
             options.write_threads,
-            |(options, encoder_dict), worker| {
+            |(options, encoder_dict, need_frame_distinct), worker| {
                 worker.run_with_init(
                     || Ok(None::<PackDictCompressor>),
                     |worker_comp, (raw, chunks, is_bypass, min_savings_pct)| {
@@ -1872,8 +1877,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                             && chunks.len() > 1
                             && options.enable_trigram_skip
                             && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM;
-                        let (posting_input, high_density) =
-                            extract_posting_for_frame(&raw, &chunks, *options, is_bypass);
+                        let (posting_input, high_density) = extract_posting_for_frame(
+                            &raw,
+                            &chunks,
+                            *options,
+                            is_bypass,
+                            *need_frame_distinct,
+                        );
                         drop(raw);
                         Ok(Some((
                             framed,
@@ -1956,8 +1966,13 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             && chunks.len() > 1
             && self.options.enable_trigram_skip
             && (info.stored_len as usize) >= MIN_FRAME_FOR_TRIGRAM;
-        let (posting_input, high_density) =
-            extract_posting_for_frame(raw, &chunks, self.options, is_bypass);
+        let (posting_input, high_density) = extract_posting_for_frame(
+            raw,
+            &chunks,
+            self.options,
+            is_bypass,
+            !self.frame_size_decided,
+        );
         self.commit_encoded_frame(
             &framed,
             info,
@@ -2056,6 +2071,7 @@ fn extract_posting_for_frame(
     chunks: &[PendingChunk],
     options: PackWriteOptions,
     is_bypass: bool,
+    need_frame_distinct: bool,
 ) -> (Option<FramePostingInput>, bool) {
     if is_bypass || !options.enable_trigram_skip {
         return (None, false);
@@ -2064,15 +2080,24 @@ fn extract_posting_for_frame(
         .iter()
         .map(|c| (c.offset_in_frame, c.raw_len))
         .collect();
-    let input = extract_frame_trigram_keys(raw, &spans, options.posting_granularity);
-    let distinct_keys = input.frame_distinct_keys();
-    let eff_density_thresh = match options.max_frame_raw_bytes_cap {
-        Some(cap) if cap < DEFAULT_TARGET_FRAME_RAW_BYTES => {
-            ((HIGH_DENSITY_FRAME_TRIGRAMS * cap) / DEFAULT_TARGET_FRAME_RAW_BYTES).max(1_500)
-        }
-        _ => HIGH_DENSITY_FRAME_TRIGRAMS,
+    let input = extract_frame_trigram_keys(
+        raw,
+        &spans,
+        options.posting_granularity,
+        need_frame_distinct,
+    );
+    let high_density = if need_frame_distinct {
+        let distinct_keys = input.frame_distinct_keys();
+        let eff_density_thresh = match options.max_frame_raw_bytes_cap {
+            Some(cap) if cap < DEFAULT_TARGET_FRAME_RAW_BYTES => {
+                ((HIGH_DENSITY_FRAME_TRIGRAMS * cap) / DEFAULT_TARGET_FRAME_RAW_BYTES).max(1_500)
+            }
+            _ => HIGH_DENSITY_FRAME_TRIGRAMS,
+        };
+        distinct_keys >= eff_density_thresh
+    } else {
+        false
     };
-    let high_density = distinct_keys >= eff_density_thresh;
     (Some(input), high_density)
 }
 
@@ -5350,7 +5375,14 @@ pub(crate) mod tests {
 
     #[test]
     fn ts03_trigram_section_uses_8kib_edge_blooms_and_reads_4kib_edge_blooms_dynamically() {
-        let mut b = ChunkPackBuilder::new([12u8; 16], PackWriteOptions::default());
+        let mut b = ChunkPackBuilder::new(
+            [12u8; 16],
+            PackWriteOptions {
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
+                ..PackWriteOptions::default()
+            },
+        );
         assert_eq!(
             b.options.target_frame_raw_bytes,
             DEFAULT_TARGET_FRAME_RAW_BYTES
@@ -8322,6 +8354,8 @@ pub(crate) mod tests {
                 codec: test_codec(),
                 zstd_level: 1,
                 write_threads: threads,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 ..PackWriteOptions::default()
             };
             let mut pb = ChunkPackBuilder::new([0x27u8; 16], opts);
@@ -8369,7 +8403,7 @@ pub(crate) mod tests {
         );
 
         let meta = reader.read_posting_meta().unwrap().expect("PB02 meta");
-        assert_eq!(meta.granularity, PackPostingGranularity::from_env());
+        assert_eq!(meta.granularity, PackPostingGranularity::Frame);
         let pack_bloom = reader
             .read_pack_trigram_bloom()
             .unwrap()

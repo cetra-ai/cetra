@@ -609,71 +609,44 @@ pub(crate) fn validate_bitset(bits: &[u8], max_id: u32) -> Result<(), StatamErro
     Ok(())
 }
 
-fn delta_entry_contains_any_id(
-    slice: &[u8],
-    sorted_ids: &[u32],
-    max_id: u32,
-) -> Result<bool, StatamError> {
-    let mut pos = 0usize;
-    let count = read_leb128_u32(slice, &mut pos)?;
-    if count == 0 || count > max_id || (count as usize) > slice.len().saturating_sub(pos) {
-        return Err(StatamError::Corrupt {
-            reason: "invalid pb02 delta entry count",
-        });
-    }
-    let mut target_idx = 0usize;
-    let mut cur = read_leb128_u32(slice, &mut pos)?;
-    if cur >= max_id {
-        return Err(StatamError::Corrupt {
-            reason: "pb02 delta id out of range",
-        });
-    }
-    for idx in 0..count {
-        if idx > 0 {
-            let delta_minus_1 = read_leb128_u32(slice, &mut pos)?;
-            cur = cur
-                .checked_add(1)
-                .and_then(|c| c.checked_add(delta_minus_1))
-                .ok_or(StatamError::Corrupt {
-                    reason: "pb02 delta id overflow",
-                })?;
-            if cur >= max_id {
-                return Err(StatamError::Corrupt {
-                    reason: "pb02 delta id out of range",
-                });
-            }
-        }
-        while target_idx < sorted_ids.len() && sorted_ids[target_idx] < cur {
-            target_idx += 1;
-        }
-        if target_idx < sorted_ids.len() && sorted_ids[target_idx] == cur {
-            return Ok(true);
-        }
-    }
-    if pos != slice.len() {
-        return Err(StatamError::Corrupt {
-            reason: "trailing bytes in pb02 delta entry",
-        });
-    }
-    Ok(false)
+/// Pre-decoded `PB02` posting entry used for repeated `DisjointPostingProbe` membership tests.
+///
+/// Do NOT derive `Debug` on variants holding bitsets/IDs if sizes are preferred, or keep it
+/// private/minimal without payload content.
+pub(crate) enum DecodedDisjointEntry {
+    All,
+    UnitIds(Vec<u32>),
+    UnitBitset(Vec<u8>),
+    FrameIds(Vec<u32>),
+    FrameBitset(Vec<u8>),
 }
 
-/// Zero-allocation membership test for a sorted slice of unit/frame IDs against a posting entry.
-pub(crate) fn entry_contains_any_id(
+/// Decodes and validates a [`PostingEntryRef`] once per pack for [`DecodedDisjointEntry::contains_any`].
+pub(crate) fn decode_disjoint_entry(
     entry: PostingEntryRef<'_>,
-    sorted_unit_ids: &[u32],
-    sorted_frame_ids: &[u32],
     unit_count: u32,
     frame_count: u32,
     granularity: PackPostingGranularity,
-) -> Result<bool, StatamError> {
+) -> Result<DecodedDisjointEntry, StatamError> {
     match entry {
-        PostingEntryRef::All => Ok(true),
+        PostingEntryRef::All => Ok(DecodedDisjointEntry::All),
+        PostingEntryRef::UnitDelta(slice) => Ok(DecodedDisjointEntry::UnitIds(decode_delta_list(
+            slice, unit_count,
+        )?)),
         PostingEntryRef::UnitBitset(bits) => {
             validate_bitset(bits, unit_count)?;
-            Ok(sorted_unit_ids
-                .iter()
-                .any(|&id| id < unit_count && bitset_get_bytes(bits, id as usize)))
+            Ok(DecodedDisjointEntry::UnitBitset(bits.to_vec()))
+        }
+        PostingEntryRef::FrameDelta(slice) => {
+            if granularity != PackPostingGranularity::Hybrid {
+                return Err(StatamError::Corrupt {
+                    reason: "frame-level posting tag in non-hybrid pack",
+                });
+            }
+            Ok(DecodedDisjointEntry::FrameIds(decode_delta_list(
+                slice,
+                frame_count,
+            )?))
         }
         PostingEntryRef::FrameBitset(bits) => {
             if granularity != PackPostingGranularity::Hybrid {
@@ -682,20 +655,29 @@ pub(crate) fn entry_contains_any_id(
                 });
             }
             validate_bitset(bits, frame_count)?;
-            Ok(sorted_frame_ids
+            Ok(DecodedDisjointEntry::FrameBitset(bits.to_vec()))
+        }
+    }
+}
+
+impl DecodedDisjointEntry {
+    /// Returns `true` if this entry contains any ID from `sorted_unit_ids` / `sorted_frame_ids`.
+    #[inline]
+    pub(crate) fn contains_any(&self, sorted_unit_ids: &[u32], sorted_frame_ids: &[u32]) -> bool {
+        match self {
+            Self::All => true,
+            Self::UnitIds(ids) => sorted_unit_ids
                 .iter()
-                .any(|&id| id < frame_count && bitset_get_bytes(bits, id as usize)))
-        }
-        PostingEntryRef::UnitDelta(slice) => {
-            delta_entry_contains_any_id(slice, sorted_unit_ids, unit_count)
-        }
-        PostingEntryRef::FrameDelta(slice) => {
-            if granularity != PackPostingGranularity::Hybrid {
-                return Err(StatamError::Corrupt {
-                    reason: "frame-level posting tag in non-hybrid pack",
-                });
-            }
-            delta_entry_contains_any_id(slice, sorted_frame_ids, frame_count)
+                .any(|id| ids.binary_search(id).is_ok()),
+            Self::UnitBitset(bits) => sorted_unit_ids
+                .iter()
+                .any(|&id| bitset_get_bytes(bits, id as usize)),
+            Self::FrameIds(ids) => sorted_frame_ids
+                .iter()
+                .any(|id| ids.binary_search(id).is_ok()),
+            Self::FrameBitset(bits) => sorted_frame_ids
+                .iter()
+                .any(|&id| bitset_get_bytes(bits, id as usize)),
         }
     }
 }
@@ -805,12 +787,20 @@ fn union_acc(acc: &mut Option<Acc>, next: Acc) {
     }
 }
 
-fn promote_unit_bitset_to_frame<F>(
+fn union_bitset_slice(acc: &mut Option<Acc>, bits: &[u8]) {
+    match acc.as_mut() {
+        Some(Acc::Bits(dst)) => bitset_or_in_place(dst, bits),
+        _ => union_acc(acc, Acc::Bits(bits.to_vec())),
+    }
+}
+
+fn promote_unit_bitset_into_frame<F>(
     bits: &[u8],
     unit_count: u32,
     frame_count: u32,
     chunk_frame_of: &F,
-) -> Result<Vec<u8>, StatamError>
+    fbits: &mut [u8],
+) -> Result<(), StatamError>
 where
     F: Fn(u32) -> Option<u32>,
 {
@@ -820,7 +810,6 @@ where
             reason: "frame_count is zero during hybrid frame promotion",
         });
     }
-    let mut fbits = vec![0u8; (frame_count as usize).div_ceil(8)];
     let mut byte_idx = 0usize;
     while byte_idx + 8 <= bits.len() {
         let mut word = u64::from_le_bytes([
@@ -846,7 +835,7 @@ where
                     reason: "frame id exceeds frame_count during posting union",
                 });
             }
-            bitset_set_bytes(&mut fbits, fid as usize);
+            bitset_set_bytes(fbits, fid as usize);
         }
         byte_idx += 8;
     }
@@ -865,11 +854,11 @@ where
                     reason: "frame id exceeds frame_count during posting union",
                 });
             }
-            bitset_set_bytes(&mut fbits, fid as usize);
+            bitset_set_bytes(fbits, fid as usize);
         }
         byte_idx += 1;
     }
-    Ok(fbits)
+    Ok(())
 }
 
 fn filter_unit_acc_by_frame<F>(
@@ -1102,7 +1091,7 @@ where
                 match entry {
                     PostingEntryRef::UnitBitset(bits) => {
                         validate_bitset(bits, unit_count)?;
-                        union_acc(&mut group_acc, Acc::Bits(bits.to_vec()));
+                        union_bitset_slice(&mut group_acc, bits);
                     }
                     PostingEntryRef::UnitDelta(slice) => {
                         let ids = decode_delta_list(slice, unit_count)?;
@@ -1132,20 +1121,32 @@ where
                 match entry {
                     PostingEntryRef::FrameBitset(bits) => {
                         validate_bitset(bits, frame_count)?;
-                        union_acc(&mut group_acc, Acc::Bits(bits.to_vec()));
+                        union_bitset_slice(&mut group_acc, bits);
                     }
                     PostingEntryRef::FrameDelta(slice) => {
                         let ids = decode_delta_list(slice, frame_count)?;
                         union_acc(&mut group_acc, Acc::Ids(ids));
                     }
                     PostingEntryRef::UnitBitset(bits) => {
-                        let fbits = promote_unit_bitset_to_frame(
-                            bits,
-                            unit_count,
-                            frame_count,
-                            &chunk_frame_of,
-                        )?;
-                        union_acc(&mut group_acc, Acc::Bits(fbits));
+                        if let Some(Acc::Bits(dst)) = group_acc.as_mut() {
+                            promote_unit_bitset_into_frame(
+                                bits,
+                                unit_count,
+                                frame_count,
+                                &chunk_frame_of,
+                                dst,
+                            )?;
+                        } else {
+                            let mut fbits = vec![0u8; (frame_count as usize).div_ceil(8)];
+                            promote_unit_bitset_into_frame(
+                                bits,
+                                unit_count,
+                                frame_count,
+                                &chunk_frame_of,
+                                &mut fbits,
+                            )?;
+                            union_acc(&mut group_acc, Acc::Bits(fbits));
+                        }
                     }
                     PostingEntryRef::UnitDelta(slice) => {
                         let cids = decode_delta_list(slice, unit_count)?;
@@ -1227,6 +1228,97 @@ impl FramePostingInput {
     }
 }
 
+/// Linear-probing open-addressed `u32` hash set for 24-bit trigram keys (`< 1 << 24`).
+struct U24Set {
+    slots: Vec<u32>,
+    len: usize,
+    grow_at: usize,
+    mask: usize,
+    shift: u32,
+}
+
+impl U24Set {
+    const EMPTY: u32 = u32::MAX;
+
+    fn with_estimated_keys(est_keys: usize) -> Self {
+        let cap = (est_keys.saturating_mul(2))
+            .next_power_of_two()
+            .clamp(256, 16_384);
+        let bits = cap.trailing_zeros();
+        Self {
+            slots: vec![Self::EMPTY; cap],
+            len: 0,
+            grow_at: (cap * 65) / 100,
+            mask: cap - 1,
+            shift: 32 - bits,
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, key: u32) {
+        if self.len >= self.grow_at {
+            self.grow();
+        }
+        let mut idx = ((key.wrapping_mul(0x9E37_79B1)) >> self.shift) as usize;
+        loop {
+            let cur = self.slots[idx];
+            if cur == Self::EMPTY {
+                self.slots[idx] = key;
+                self.len += 1;
+                return;
+            }
+            if cur == key {
+                return;
+            }
+            idx = (idx + 1) & self.mask;
+        }
+    }
+
+    #[inline]
+    fn insert_trigrams(&mut self, bytes: &[u8]) {
+        for w in bytes.windows(3) {
+            self.insert(trigram_key_u24(w[0], w[1], w[2]));
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self) {
+        let new_cap = self.slots.len() * 2;
+        let bits = new_cap.trailing_zeros();
+        let new_mask = new_cap - 1;
+        let new_shift = 32 - bits;
+        let mut new_slots = vec![Self::EMPTY; new_cap];
+        for &k in &self.slots {
+            if k != Self::EMPTY {
+                let mut idx = ((k.wrapping_mul(0x9E37_79B1)) >> new_shift) as usize;
+                while new_slots[idx] != Self::EMPTY {
+                    idx = (idx + 1) & new_mask;
+                }
+                new_slots[idx] = k;
+            }
+        }
+        self.slots = new_slots;
+        self.grow_at = (new_cap * 65) / 100;
+        self.mask = new_mask;
+        self.shift = new_shift;
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn into_keys(self) -> Vec<u32> {
+        let mut out = Vec::with_capacity(self.len);
+        for k in self.slots {
+            if k != Self::EMPTY {
+                out.push(k);
+            }
+        }
+        out
+    }
+}
+
 #[inline]
 fn push_trigram_keys(bytes: &[u8], out: &mut Vec<u32>) {
     if bytes.len() < 3 {
@@ -1238,19 +1330,27 @@ fn push_trigram_keys(bytes: &[u8], out: &mut Vec<u32>) {
     }
 }
 
-/// Extracts deduplicated 24-bit trigram keys from a pack frame's chunk slices without crossing
-/// chunk boundaries, using SIMD ASCII lowercasing and folding `K`/`ſ` only when present.
+/// Extracts 24-bit trigram keys from a pack frame's chunk slices without crossing chunk
+/// boundaries, using SIMD ASCII lowercasing and folding `K`/`ſ` only when present.
 pub(crate) fn extract_frame_trigram_keys(
     raw: &[u8],
     chunks: &[(u32, u32)],
     granularity: PackPostingGranularity,
+    need_frame_distinct: bool,
 ) -> FramePostingInput {
+    let est_trigrams: usize = chunks
+        .iter()
+        .map(|&(_, len)| (len as usize).saturating_sub(2))
+        .sum();
     let mut lowered = Vec::new();
     let mut folded = Vec::new();
 
     match granularity {
         PackPostingGranularity::Frame => {
-            let mut frame_keys = Vec::new();
+            if est_trigrams == 0 {
+                return FramePostingInput::Frame(Vec::new());
+            }
+            let mut set = U24Set::with_estimated_keys(est_trigrams);
             for &(off, len) in chunks {
                 let start = off as usize;
                 let end = start.saturating_add(len as usize);
@@ -1261,22 +1361,27 @@ pub(crate) fn extract_frame_trigram_keys(
                     continue;
                 }
                 ascii_lowercase_into(slice, &mut lowered);
-                push_trigram_keys(&lowered, &mut frame_keys);
+                set.insert_trigrams(&lowered);
                 if contains_kelvin_or_long_s(slice) {
                     ascii_lowercase_fold_ks_into(slice, &mut folded);
-                    push_trigram_keys(&folded, &mut frame_keys);
+                    set.insert_trigrams(&folded);
                 }
             }
-            frame_keys.sort_unstable();
-            frame_keys.dedup();
-            FramePostingInput::Frame(frame_keys)
+            FramePostingInput::Frame(set.into_keys())
         }
         PackPostingGranularity::Chunk
         | PackPostingGranularity::Block16
         | PackPostingGranularity::Hybrid => {
+            if est_trigrams == 0 {
+                return FramePostingInput::Chunk {
+                    frame_distinct_keys: 0,
+                    chunk_keys: Vec::new(),
+                };
+            }
             let mut chunk_keys = Vec::new();
             let mut per_chunk = Vec::new();
-            let mut frame_all_keys = Vec::new();
+            let mut frame_set =
+                need_frame_distinct.then(|| U24Set::with_estimated_keys(est_trigrams));
             for (local_idx, &(off, len)) in chunks.iter().enumerate() {
                 let start = off as usize;
                 let end = start.saturating_add(len as usize);
@@ -1286,25 +1391,49 @@ pub(crate) fn extract_frame_trigram_keys(
                 if slice.len() < 3 {
                     continue;
                 }
-                per_chunk.clear();
-                ascii_lowercase_into(slice, &mut lowered);
-                push_trigram_keys(&lowered, &mut per_chunk);
-                if contains_kelvin_or_long_s(slice) {
-                    ascii_lowercase_fold_ks_into(slice, &mut folded);
-                    push_trigram_keys(&folded, &mut per_chunk);
-                }
-                per_chunk.sort_unstable();
-                per_chunk.dedup();
                 let lid = local_idx as u32;
-                for &k in &per_chunk {
-                    chunk_keys.push((lid, k));
+                if slice.len() <= 2048 {
+                    ascii_lowercase_into(slice, &mut lowered);
+                    chunk_keys.reserve(lowered.len().saturating_sub(2));
+                    for w in lowered.windows(3) {
+                        let k = trigram_key_u24(w[0], w[1], w[2]);
+                        chunk_keys.push((lid, k));
+                        if let Some(set) = frame_set.as_mut() {
+                            set.insert(k);
+                        }
+                    }
+                    if contains_kelvin_or_long_s(slice) {
+                        ascii_lowercase_fold_ks_into(slice, &mut folded);
+                        chunk_keys.reserve(folded.len().saturating_sub(2));
+                        for w in folded.windows(3) {
+                            let k = trigram_key_u24(w[0], w[1], w[2]);
+                            chunk_keys.push((lid, k));
+                            if let Some(set) = frame_set.as_mut() {
+                                set.insert(k);
+                            }
+                        }
+                    }
+                } else {
+                    per_chunk.clear();
+                    ascii_lowercase_into(slice, &mut lowered);
+                    push_trigram_keys(&lowered, &mut per_chunk);
+                    if contains_kelvin_or_long_s(slice) {
+                        ascii_lowercase_fold_ks_into(slice, &mut folded);
+                        push_trigram_keys(&folded, &mut per_chunk);
+                    }
+                    per_chunk.sort_unstable();
+                    per_chunk.dedup();
+                    chunk_keys.reserve(per_chunk.len());
+                    for &k in &per_chunk {
+                        chunk_keys.push((lid, k));
+                        if let Some(set) = frame_set.as_mut() {
+                            set.insert(k);
+                        }
+                    }
                 }
-                frame_all_keys.extend_from_slice(&per_chunk);
             }
-            frame_all_keys.sort_unstable();
-            frame_all_keys.dedup();
             FramePostingInput::Chunk {
-                frame_distinct_keys: frame_all_keys.len(),
+                frame_distinct_keys: frame_set.map_or(0, |s| s.len()),
                 chunk_keys,
             }
         }
@@ -1676,7 +1805,7 @@ impl PostingBuilder {
             PackPostingGranularity::Chunk => ((unit_count as usize) * 35 / 100).max(64),
             PackPostingGranularity::Hybrid => 0,
         };
-        let hybrid_chunk_limit = (unit_count as usize / 32).clamp(128, 4_096);
+        let hybrid_chunk_limit = (unit_count as usize / 100).clamp(64, 2_048);
         let frame_dense_threshold = ((frame_count as usize) * 90 / 100).max(64);
         let c2f = if self.granularity == PackPostingGranularity::Hybrid {
             Arc::new(chunk_to_frame.to_vec())
@@ -1813,7 +1942,7 @@ mod tests {
             let mut chunk_to_frame = Vec::new();
             for (fid, payload) in frames.iter().enumerate() {
                 let chunks = [(0u32, payload.len() as u32)];
-                let input = extract_frame_trigram_keys(payload, &chunks, granularity);
+                let input = extract_frame_trigram_keys(payload, &chunks, granularity, true);
                 builder.push_frame(fid as u32, fid as u32, input);
                 chunk_to_frame.push(fid as u32);
             }
@@ -1867,28 +1996,10 @@ mod tests {
                 }
                 other => panic!("unexpected intersection variant: {other:?}"),
             }
-            assert!(
-                entry_contains_any_id(
-                    entry,
-                    &[expected_units[1]],
-                    &[],
-                    unit_count,
-                    frames.len() as u32,
-                    granularity,
-                )
-                .unwrap()
-            );
-            assert!(
-                !entry_contains_any_id(
-                    entry,
-                    &[2],
-                    &[],
-                    unit_count,
-                    frames.len() as u32,
-                    granularity,
-                )
-                .unwrap()
-            );
+            let decoded =
+                decode_disjoint_entry(entry, unit_count, frames.len() as u32, granularity).unwrap();
+            assert!(decoded.contains_any(&[expected_units[1]], &[]));
+            assert!(!decoded.contains_any(&[2], &[]));
         }
     }
 
@@ -1930,7 +2041,7 @@ mod tests {
 
     #[test]
     fn pb02_hybrid_downgrades_hot_key_to_frame_bitset_and_small_pack_all() {
-        // 4_096 chunks across 512 frames (8 chunks/frame): hybrid_chunk_limit = (4096/32).clamp(128,4096) = 128.
+        // 4_096 chunks across 512 frames (8 chunks/frame): hybrid_chunk_limit = (4096/100).clamp(64,2048) = 64.
         let num_frames = 512u32;
         let chunks_per_frame = 8u32;
         let num_chunks = num_frames * chunks_per_frame;
@@ -2350,12 +2461,17 @@ mod tests {
         let bytes = text.as_bytes();
         let chunks = [(0u32, bytes.len() as u32)];
 
-        let frame_in = extract_frame_trigram_keys(bytes, &chunks, PackPostingGranularity::Frame);
-        let chunk_in = extract_frame_trigram_keys(bytes, &chunks, PackPostingGranularity::Chunk);
+        let frame_in =
+            extract_frame_trigram_keys(bytes, &chunks, PackPostingGranularity::Frame, true);
+        let chunk_in =
+            extract_frame_trigram_keys(bytes, &chunks, PackPostingGranularity::Chunk, true);
+        let chunk_in_skip_distinct =
+            extract_frame_trigram_keys(bytes, &chunks, PackPostingGranularity::Chunk, false);
         assert_eq!(
             frame_in.frame_distinct_keys(),
             chunk_in.frame_distinct_keys()
         );
+        assert_eq!(chunk_in_skip_distinct.frame_distinct_keys(), 0);
 
         let FramePostingInput::Frame(keys) = frame_in else {
             panic!("expected Frame input");
@@ -2369,7 +2485,12 @@ mod tests {
         builder.push_frame(
             1,
             1,
-            extract_frame_trigram_keys(b"another frame", &[(0, 13)], PackPostingGranularity::Frame),
+            extract_frame_trigram_keys(
+                b"another frame",
+                &[(0, 13)],
+                PackPostingGranularity::Frame,
+                false,
+            ),
         );
         let (p_bytes, p_meta, _) = builder.finish(2, 2, &[], 0, 1).unwrap();
         for needle_tri in [
@@ -2382,11 +2503,118 @@ mod tests {
                 .lookup(needle_tri, PackPostingGranularity::Frame)
                 .unwrap()
                 .unwrap();
-            assert!(
-                entry_contains_any_id(entry, &[0], &[], 2, 2, PackPostingGranularity::Frame)
-                    .unwrap()
-            );
+            let decoded =
+                decode_disjoint_entry(entry, 2, 2, PackPostingGranularity::Frame).unwrap();
+            assert!(decoded.contains_any(&[0], &[]));
         }
+    }
+
+    #[test]
+    fn decoded_disjoint_entry_covers_all_variants_and_validates_hybrid() {
+        let mut unit_delta = Vec::new();
+        encode_delta_payload(&[1, 5, 9], PB02_TAG_UNIT_DELTA, &mut unit_delta).unwrap();
+        let mut unit_bitset = Vec::new();
+        encode_bitset_payload(&[2, 7], 16, PB02_TAG_UNIT_BITSET, &mut unit_bitset);
+        let mut frame_delta = Vec::new();
+        encode_delta_payload(&[0, 3], PB02_TAG_FRAME_DELTA, &mut frame_delta).unwrap();
+        let mut frame_bitset = Vec::new();
+        encode_bitset_payload(&[1, 2], 4, PB02_TAG_FRAME_BITSET, &mut frame_bitset);
+
+        let all = decode_disjoint_entry(PostingEntryRef::All, 16, 4, PackPostingGranularity::Chunk)
+            .unwrap();
+        assert!(all.contains_any(&[], &[]));
+
+        let ud = decode_disjoint_entry(
+            PostingEntryRef::UnitDelta(&unit_delta[1..]),
+            16,
+            4,
+            PackPostingGranularity::Chunk,
+        )
+        .unwrap();
+        assert!(ud.contains_any(&[0, 5], &[]));
+        assert!(!ud.contains_any(&[0, 2, 8], &[]));
+
+        let ub = decode_disjoint_entry(
+            PostingEntryRef::UnitBitset(&unit_bitset[1..]),
+            16,
+            4,
+            PackPostingGranularity::Chunk,
+        )
+        .unwrap();
+        assert!(ub.contains_any(&[3, 7], &[]));
+        assert!(!ub.contains_any(&[1, 5], &[]));
+
+        let fd = decode_disjoint_entry(
+            PostingEntryRef::FrameDelta(&frame_delta[1..]),
+            16,
+            4,
+            PackPostingGranularity::Hybrid,
+        )
+        .unwrap();
+        assert!(fd.contains_any(&[], &[2, 3]));
+        assert!(!fd.contains_any(&[], &[1, 2]));
+
+        let fb = decode_disjoint_entry(
+            PostingEntryRef::FrameBitset(&frame_bitset[1..]),
+            16,
+            4,
+            PackPostingGranularity::Hybrid,
+        )
+        .unwrap();
+        assert!(fb.contains_any(&[], &[0, 2]));
+        assert!(!fb.contains_any(&[], &[0, 3]));
+
+        assert!(matches!(
+            decode_disjoint_entry(
+                PostingEntryRef::FrameDelta(&frame_delta[1..]),
+                16,
+                4,
+                PackPostingGranularity::Chunk,
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            decode_disjoint_entry(
+                PostingEntryRef::FrameBitset(&frame_bitset[1..]),
+                16,
+                4,
+                PackPostingGranularity::Frame,
+            ),
+            Err(StatamError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn extract_frame_trigram_keys_handles_long_chunks_and_u24set_growth() {
+        // Large repetitive chunk (> 2048 B) + many small chunks (<= 2048 B) + enough unique
+        // trigrams to trigger U24Set growth across Frame and Chunk modes.
+        let mut raw = vec![b'a'; 3_000];
+        let mut chunks = vec![(0u32, 3_000u32)];
+        for block in 0..18u32 {
+            let start = raw.len() as u32;
+            for j in 0..250u32 {
+                let i = block * 250 + j;
+                raw.push(b'a' + ((i % 26) as u8));
+                raw.push(b'0' + (((i / 26) % 10) as u8));
+                raw.push(b'A' + (((i / 260) % 26) as u8));
+                raw.push(b'_');
+            }
+            chunks.push((start, raw.len() as u32 - start));
+        }
+
+        let frame_in =
+            extract_frame_trigram_keys(&raw, &chunks, PackPostingGranularity::Frame, true);
+        let chunk_in =
+            extract_frame_trigram_keys(&raw, &chunks, PackPostingGranularity::Chunk, true);
+        assert_eq!(
+            frame_in.frame_distinct_keys(),
+            chunk_in.frame_distinct_keys()
+        );
+        assert!(frame_in.frame_distinct_keys() > 1_000);
+
+        let chunk_no_distinct =
+            extract_frame_trigram_keys(&raw, &chunks, PackPostingGranularity::Chunk, false);
+        assert_eq!(chunk_no_distinct.frame_distinct_keys(), 0);
     }
 
     #[test]
