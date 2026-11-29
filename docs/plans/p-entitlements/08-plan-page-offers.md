@@ -345,8 +345,16 @@ Rules for every phase:
    /// `ingest_burst` nor `audit_retention_days` (deliberately: the cards do not show them).
    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
    pub struct OfferLimits {
-       // the ten fields of WireLimits, each:
-       // #[serde(default, skip_serializing_if = "Option::is_none")] pub <name>: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub units_included: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub units_cap: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub ingest_spans_per_sec: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub data_access_days: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_seats: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_projects: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_alert_rules: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_active_online_rules: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_active_issue_sources: Option<u64>,
+       #[serde(default, skip_serializing_if = "Option::is_none")] pub max_annotation_queues: Option<u64>,
    }
    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
    pub struct AddOnOffer {
@@ -413,11 +421,11 @@ Rules for every phase:
    - `billing_url = format!("{base}/orgs/{org_id}/billing")`;
    - `can_buy = owner`.
 
-8. Route in `routes/entitlements.rs`, `GET /api/v1/orgs/{org}/offers`, `Access::Org { perm: OrgPerm::View, session_only: false }`, `documented: true`. Handler: `let Some(base) = state.offers.base() else { return Err(ApiError::NotFound) };` then `state.offers.get(now)`; `None` → `ApiError::Unavailable { detail: "The plan list is not available right now." }`; else `org_offers(&list, base, &state.config.public_url, &access.org, access.role == OrgRole::Owner)`.
+8. Route in `routes/entitlements.rs`, `GET /api/v1/orgs/{org}/offers`, `Access::Org { perm: OrgPerm::View, session_only: false }`, `documented: true`. Handler: `let now = state.clock.now_ns();` then `let Some(base) = state.offers.base() else { return Err(ApiError::NotFound) };` then `state.offers.get(now)`; `None` → `ApiError::Unavailable { detail: "The plan list is not available right now." }`; else `org_offers(&list, base, &state.config.public_url, &access.org, access.role == OrgRole::Owner)`.
 
-9. OpenAPI: operation `get_org_offers`, tag `orgs`, summary "Read the plans the org can buy", description "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.", path param `org` "Org UUID or slug.", 200 `OrgOffers`, errors `AUTH_ERRORS` plus 503. Register the new schemas next to `OrgEntitlements`.
+9. OpenAPI: operation `get_org_offers`, tag `orgs`, summary "Read the plans the org can buy", description "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.", path param `org` "Org UUID or slug.", 200 `OrgOffers`, errors the literal slice `&[401, 403, 404, 429, 503]` (check `AUTH_ERRORS`'s value and use it plus 503, written out). Register the new schemas next to `OrgEntitlements`.
 
-10. Fixture `fixtures/api/static/org-offers.json`: an owner's answer for `acme` (id `01900000-0000-7000-8000-000000000010`, base `https://app.example.com`, public URL as the other fixtures), with cetra-control's real catalog: Free (100,000 units, cap 100,000, 200 spans/s, 30 days, 1 seat, 1 project, 1 of each rule), Starter ($30: 200,000 units, 2,000 spans/s, 120 days, unlimited seats and projects, 20 alert rules, 10 online rules, 3 issue sources, 3 queues), Pro ($150: 400,000 units, 20,000 spans/s, 1,825 days, everything unlimited, `retention_management`), `recommended_plan: "pro"`, Teams ($300, plans `["pro"]`, features `["project_roles"]`, points `["Project roles", "Single sign-on"]`), credits (tiers 10,000,000 @ 4, 50,000,000 @ 3, none @ 2; rows "Up to 10M" / "$0.04 per 1,000", "10M to 50M" / "$0.03 per 1,000", "Above 50M" / "$0.02 per 1,000"; $50 to $10,000), and the comparison rows Price, Units included, Data access, Ingest rate, Seats, Projects, Alert rules, Online evaluation rules, Issue sources, Annotation queues, Retention management, Teams. Points as app.cetra.sh's `planPoints` writes them today. The example is static (no handler runs): add `example("get_org_offers", params(&[("org", "acme")]), BTreeMap::new(), "static/org-offers.json", "application/json")` next to `get_org_entitlements` in `api_examples.rs`. The round-trip test deserializes the file as `OrgOffers` and compares it re-serialized, so field names and omitted fields must match the types exactly (omit `None`s; write no `null`).
+10. Fixture `fixtures/api/static/org-offers.json`: an owner's answer for `acme` (id `01900000-0000-7000-8000-000000000010`, base `https://app.example.com`, public URL as the other fixtures), with cetra-control's real catalog: Free (100,000 units, cap 100,000, 200 spans/s, 30 days, 1 seat, 1 project, 1 of each rule), Starter ($30: 200,000 units, 2,000 spans/s, 120 days, unlimited seats and projects, 20 alert rules, 10 online rules, 3 issue sources, 3 queues), Pro ($150: 400,000 units, 20,000 spans/s, 1,825 days, everything unlimited, `retention_management`), `recommended_plan: "pro"`, Teams ($300, plans `["pro"]`, features `["project_roles"]`, points `["Project roles", "Single sign-on"]`), credits (tiers 10,000,000 @ 4, 50,000,000 @ 3, none @ 2; rows "Up to 10M" / "$0.04 per 1,000", "10M to 50M" / "$0.03 per 1,000", "Above 50M" / "$0.02 per 1,000"; $50 to $10,000), and the comparison rows Price, Units included, Data access, Ingest rate, Seats, Projects, Alert rules, Online evaluation rules, Issue sources, Annotation queues, Retention management, Teams. Points as app.cetra.sh's `planPoints` writes them today. The example is static (no handler runs): add `example("get_org_offers", params(&[("org", "acme")]), BTreeMap::new(), "static/org-offers.json", "application/json")` next to `get_org_entitlements` in `api_examples.rs`. The round-trip test (`tests/api_examples.rs`, `roundtrip`) deserializes the file as `OrgOffers` and requires it byte-canonical: `serde_json::to_string_pretty` of the value, fields in struct order, f64 written `4.0`, no `null`s (omit `None`s), and a trailing newline. Write it by hand, then make it canonical by running the round-trip test once and copying the expected text it prints, or with a throwaway test that prints `to_string_pretty` (not committed); `just api-examples` does not rewrite static files.
 
 11. `just openapi`, then `just api-examples` (rewrites `fixtures/api/manifest.json`).
 
@@ -462,6 +470,8 @@ Rules for every phase:
 - `web/src/routes/$org/$project/settings/general.tsx`, `web/src/routes/$org/$project/settings/members.tsx`
 - `web/src/ee/org-sso/org-sso-settings.tsx`, `web/src/ee/org-sso/provider-section.tsx`, `web/src/ee/project-roles/member-access-panel.tsx`, `web/src/ee/scim/provisioning-settings.tsx`
 - `web/src/routes/$org/settings/audit-log.tsx`
+- `web/src/routes/$org/settings/plan.tsx`: replace its `UpgradeButton` use by a local `OutboundUpgradeButton({ url, label })` holding the pre-P3 markup verbatim (`url === undefined` → `null`; `<Button asChild size="sm" variant="outline"><a href={url} target="_blank" rel="noopener noreferrer">{label}<ExternalLink aria-hidden="true" /></a></Button>`), called as before with `upgradeUrl` and `upgradeLabel(plan)`; P4 keeps it for the fallback
+- `web/src/components/annotation-queues/queue-dialog.test.tsx` and any other test that renders a `PlanLimitPrompt`, `LockedFeature` or `UpgradeButton` without `renderApp` (find them: `rg -l "render\(" $(rg -l "Upgrade for more|Upgrade" web/src --glob '*.test.tsx')` and check each for `renderApp`)
 - tests that assert the Upgrade link's `href` or `target`: find them with `rg -l "upgrade_url|Upgrade" web/src --glob '*.test.tsx'`, and edit only those whose assertions on the link change (most assert `entitlementsFixture.upgrade_url` as the `href`)
 
 **Steps:**
@@ -477,7 +487,7 @@ Rules for every phase:
 2. `LockedFeature({ feature, org })`: drop `upgradeUrl`, pass `org` to `UpgradeButton`.
 3. `PlanLimitPrompt`, `UsageBanner`, `WindowNote` in `time-range-picker.tsx`, `general.tsx`: pass `org` instead of `url`; remove the `upgradeUrl` props and variables that no longer have a use (`members.tsx` → `member-access-panel.tsx`, `org-sso-settings.tsx` → `provider-section.tsx` thread `upgradeUrl` only for `LockedFeature`: replace with `org`, which they have or receive).
 4. Every test asserting `href` = the fixture's `upgrade_url` now asserts `href` = `/acme/settings/plan` (or the test's org) and no `target`.
-5. `locked-feature.test.tsx` and `plan-limit-prompt.test.tsx` render the component alone, so they now need a router and a query client: render inside a `RouterProvider` whose router has one root route rendering the component, with `createMemoryHistory({ initialEntries: ["/"] })`, inside a `QueryClientProvider` (retry off), as `web/src/components/home/project-card.test.tsx` does (its `createRootRoute` / `createRouter` setup); `await router.load()` before asserting. The entitlements come from the default MSW handlers (the `acme` fixture, `upgrade_url` set); the no-URL case overrides `GET /api/v1/orgs/:org/entitlements` with `server.use`.
+5. `locked-feature.test.tsx`, `plan-limit-prompt.test.tsx`, `queue-dialog.test.tsx` and every other test found by the Edit list's search render without `renderApp`, so they now need a router and a query client: render inside a `RouterProvider` whose router has one root route rendering the component, with `createMemoryHistory({ initialEntries: ["/"] })`, inside a `QueryClientProvider` (retry off), as `web/src/components/home/project-card.test.tsx` does (its `createRootRoute` / `createRouter` setup); `await router.load()` before asserting. A `Link` to `/$org/settings/plan` needs no matching route to render its `href` (TanStack builds it from the path); verify the `href` in the first test, and if it renders without one, add a second route with path `/$org/settings/plan` to the test router. The entitlements come from the default MSW handlers (the `acme` fixture, `upgrade_url` set); the no-URL case overrides `GET /api/v1/orgs/:org/entitlements` with `server.use`.
 
 **Tests:**
 - `upgrade-button` behaviour through `locked-feature.test.tsx`: the link goes to `/acme/settings/plan`, same tab; no link when `upgrade_url` is absent;
@@ -553,7 +563,7 @@ Rules for every phase:
       - `const initial = useRef<string | undefined>(undefined)`: set to `planKey(data)` the first time data is present;
       - `const [startedAt] = useState(() => Date.now())`;
       - `refetchInterval: (q) => checkout === "done" && q.state.data !== undefined && planKey(q.state.data) === initial.current && Date.now() - startedAt < 60_000 ? 2000 : false`.
-      When `planKey` changes, the notice reads "Your plan is now <name and add-ons, as the plan card's title>."; after 60 s unchanged it reads "Your plan will update in a moment. Reload this page if it does not."; a credits purchase changes neither, so it ends on that text. `checkout=cancelled`: "Checkout was cancelled. Nothing changed." The notice stays until the user leaves the page.
+      When `planKey` changes, the notice reads "Your plan is now <name and add-ons, as the plan card's title>."; after 60 s unchanged it reads "Payment received. If the plan above has not changed yet, reload this page in a minute."; a credits purchase changes neither, so it ends on that text. `checkout=cancelled`: "Checkout was cancelled. Nothing changed." The notice stays until the user leaves the page.
 5. `plan-scenario.ts`: the offers need no handler (the static fixture is served through `fixtures/api/manifest.json` for `acme`; `handlers.ts` is unchanged). Set `LIMITS` to Q's catalog so the gains read right: free `{units_included: 100000, units_cap: 100000, ingest_spans_per_sec: 200, ingest_burst: 5000, data_access_days: 30, max_seats: 1, max_projects: 1, max_alert_rules: 1, max_active_online_rules: 1, max_annotation_queues: 1, max_active_issue_sources: 1}`; starter `{units_included: 200000, ingest_spans_per_sec: 2000, ingest_burst: 20000, data_access_days: 120, max_alert_rules: 20, max_active_online_rules: 10, max_annotation_queues: 3, max_active_issue_sources: 3}`; pro `{units_included: 400000, ingest_spans_per_sec: 20000, ingest_burst: 100000, data_access_days: 1825}` and `features: ["retention_management"]` for pro; capped = starter plus `units_cap: 200000`. Fix any `plan-scenario.test.ts` assertion on the old values.
 
 **Tests:**
@@ -570,7 +580,8 @@ Rules for every phase:
 - `formatPrice(3000)` "$30", `formatPrice(0)` "$0", `formatPrice(2550)` "$25.50".
 
 `plan.test.tsx`. The default handlers now answer the offers, so today's tests split:
-- add a helper `withoutOffers(status = 404)` = `server.use(http.get("/api/v1/orgs/:org/offers", () => problemResponse(status)))` (`problemResponse` from `@/test/problem`; check its signature);
+- add a helper `withoutOffers(status: 404 | 503 = 404)` = `server.use(http.get("/api/v1/orgs/:org/offers", () => problemResponse(status, status === 404 ? "not_found" : "busy")))` (`problemResponse(status, code, options?)` from `@/test/problem`; the codes are the server's `ProblemCode` names for `NotFound` and `Unavailable`; check them in `crates/server/src/http/error.rs`);
+- tests that read the Limits or Features region right after awaiting the heading (the audit retention and audit log ones) use `await screen.findByRole("region", { name: "Limits" })` (the regions appear only once the offers settle);
 - every existing test that asserts an Upgrade or "Manage plan" link, or counts `"unlimited"`, calls `withoutOffers()` first and keeps its assertions (they describe the fallback);
 - the usage, chart, totals, grace and Features/Limits tests run with the offers as they are, and must still pass (the "Features" and "Limits" regions keep their names);
 - if an existing test fails for another reason, stop and report instead of changing its assertion.
@@ -615,8 +626,8 @@ Add:
 **Steps:**
 1. D-P-77: the text above.
 2. Spec 11, Plans bullet: replace "Every … Upgrade button to `entitlements.upgrade_url`" wording for prompts with "lead to the Plan page" and add the cloud Plan page (sections in order, owner-only buttons, gains, unlock links, checkout return notice, live usage, fallback), citing D-P-77.
-2b. Spec 12, `restore_mode` row: add "the plan-list fetch (D-P-77)" to what is off.
-3. Spec 09: next to the entitlements row: `GET /api/v1/orgs/{org}/offers` (any member): cetra-control's plan list cached 10 minutes, with the org's checkout links for owners; 404 without a control plane, 503 while the list cannot be read (D-P-77).
+3. Spec 12, `restore_mode` row: add "the plan-list fetch (D-P-77)" to what is off.
+4. Spec 09: next to the entitlements row: `GET /api/v1/orgs/{org}/offers` (any member): cetra-control's plan list cached 10 minutes, with the org's checkout links for owners; 404 without a control plane, 503 while the list cannot be read (D-P-77).
 4. Docs § Usage: the banner, errors and locked features lead to the Plan page; on cetra Cloud the Plan page lists the plans and buys them through Stripe Checkout; self-hosted keeps its upgrade link. Keep `website/STYLE.md`; `just check-docs` terms.
 5. CHANGELOG: Added "On cetra Cloud, the Plan page lists the plans, the Teams add-on and usage credits, and starts Checkout." Added "`entitlements.control_plane_url`." Changed "Upgrade buttons lead to the Plan page in the same tab instead of opening the upgrade URL."
 
