@@ -1,13 +1,12 @@
-//! Offline `.statam` repacker for bench/experiment datasets (`L1Compact` -> `CR01`, `L0Fast` -> `L0P2`).
+//! Offline `.statam` repacker for B1/B2 benchmark datasets.
 //!
-//! Walks `--in-dir` recursively for `*.statam`:
-//! - For L1 files (`l0_payload_len == 0` on all RGs and `FLAG_L1_COMPACT` set), calls
-//!   `repack_l1_statam_preserving_packs` (preserving `.stpk` `pack_ids` & chunk refs verbatim
-//!   while emitting `CR01` lazy indexes).
-//! - For L0 files, inspects each non-empty RG's `l0_payload_offset` magic:
-//!   - `L0P1` (legacy snapshot): decodes `L0P1` frames via `read_framed_pack_frame` and
-//!     re-encodes via `StatamWriter::write_batch` (emitting `L0P2` with per-frame blooms).
-//!   - `L0P2` / inline-only: scans via `StatamReader::scan` and writes via `StatamWriter::write_batch`.
+//! Recursively walks `--in-dir` for `*.statam` files and writes repacked files atomically
+//! to `--out-dir`:
+//! - L1 files (`l0_payload_len == 0` for all Row Groups) use
+//!   `repack_l1_statam_preserving_packs`, preserving `.stpk` `pack_ids` and chunk refs verbatim.
+//! - Legacy `L0P1` L0 files decompress `PF` frames via `read_framed_pack_frame`, reconstruct
+//!   full `Batch`es, and write `L0P2` via `StatamWriter::write_batch`.
+//! - Current `L0P2` L0 files read via `StatamReader::scan` and write via `StatamWriter::write_batch`.
 
 #![allow(
     clippy::cast_precision_loss,
@@ -18,20 +17,23 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cetra_column::{Batch, BinaryData, Bitmap, Column, DataType, FlatColumn, FlatData, Utf8Data};
+use cetra_column::{
+    Batch, BinaryData, Bitmap, Column, DataType, FlatColumn, FlatData, Selection, Utf8Data,
+};
 use cetra_statam::format::{
-    CHUNK_LOC_LEN, COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_HAS_TRIGRAM_INDEX, ChunkLoc,
-    FLAG_L1_COMPACT, LocalityGroup, MAX_FRAME_RAW_BYTES, read_framed_pack_frame,
+    COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_HAS_TRIGRAM_INDEX, ChunkLoc, FLAG_L1_COMPACT,
+    LocalityGroup, MAX_FRAME_RAW_BYTES, PACK_FRAME_HEADER_LEN, POSTSCRIPT_LEN,
+    read_framed_pack_frame,
 };
 use cetra_statam::{
     FileReader, L0_LOCAL_PACK_IDX, PayloadRefRow, RangeReader, ScanRequest, StatamError,
-    StatamFileMeta, StatamReader, StatamWriter, WriteOptions, WriteProfile,
+    StatamFileMeta, StatamReader, StatamWriter, WriteOptions, WriteProfile, WriteStats,
     extract_rg_non_payload_and_refs, repack_l1_statam_preserving_packs,
 };
 
@@ -99,20 +101,20 @@ fn collect_statam_files_recursive(
     dir: &Path,
     out: &mut Vec<(PathBuf, PathBuf)>,
 ) -> DynResult<()> {
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry_res in fs::read_dir(dir)? {
+        let entry = entry_res?;
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
+        if path.is_dir() {
             collect_statam_files_recursive(root, &path, out)?;
-        } else if path.extension().and_then(|s| s.to_str()) == Some("statam") {
-            let rel = path.strip_prefix(root)?.to_path_buf();
-            out.push((rel, path));
+        } else if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("statam") {
+            let rel_path = path.strip_prefix(root)?.to_path_buf();
+            out.push((rel_path, path));
         }
     }
     Ok(())
 }
 
-fn derive_write_options(meta: &StatamFileMeta, threads: usize) -> WriteOptions {
+fn derive_write_options_from_meta(meta: &StatamFileMeta, threads: usize) -> WriteOptions {
     let profile = if (meta.postscript.flags & FLAG_L1_COMPACT) != 0 {
         WriteProfile::L1Compact
     } else {
@@ -158,136 +160,222 @@ fn derive_write_options(meta: &StatamFileMeta, threads: usize) -> WriteOptions {
     opts
 }
 
-struct LegacyL0P1 {
-    frames: Vec<Vec<u8>>,
+struct LegacyL0Payload {
     chunks: Vec<ChunkLoc>,
+    frames: Vec<Vec<u8>>,
 }
 
-impl LegacyL0P1 {
+impl LegacyL0Payload {
     fn parse(buf: &[u8]) -> Result<Self, StatamError> {
-        if buf.len() < 12 || &buf[0..4] != b"L0P1" {
+        if buf.len() < 12 {
             return Err(StatamError::Corrupt {
-                reason: "invalid L0P1 header",
+                reason: "truncated L0 payload header",
             });
         }
+        let magic = &buf[0..4];
+        let (hdr_len, bloom_bytes_per_frame) = if magic == b"L0P1" {
+            (12usize, 0usize)
+        } else if magic == b"L0P2" {
+            if buf.len() < 16 {
+                return Err(StatamError::Corrupt {
+                    reason: "truncated L0P2 payload header",
+                });
+            }
+            let b = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+            (16usize, b)
+        } else {
+            return Err(StatamError::Corrupt {
+                reason: "unknown L0 payload directory magic",
+            });
+        };
+
         let frame_count = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
         let chunk_count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
-        let frames_bytes = frame_count * 16;
-        let chunks_bytes = chunk_count * CHUNK_LOC_LEN;
-        let data_start = 12 + frames_bytes + chunks_bytes;
-        if data_start > buf.len() {
+        let frames_bytes = frame_count
+            .checked_mul(16)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 payload frame table overflow",
+            })?;
+        let chunks_bytes = chunk_count
+            .checked_mul(12)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 payload chunk table overflow",
+            })?;
+        let blooms_bytes =
+            frame_count
+                .checked_mul(bloom_bytes_per_frame)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload bloom table overflow",
+                })?;
+        let dir_bytes = hdr_len
+            .checked_add(frames_bytes)
+            .and_then(|v| v.checked_add(chunks_bytes))
+            .and_then(|v| v.checked_add(blooms_bytes))
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 payload directory size overflow",
+            })?;
+        if dir_bytes > buf.len() {
             return Err(StatamError::Corrupt {
-                reason: "truncated L0P1 directory",
+                reason: "truncated L0 payload directory",
             });
         }
-        let mut frames = Vec::with_capacity(frame_count);
-        for fid in 0..frame_count {
-            let p = 12 + fid * 16;
+
+        let mut frame_metas = Vec::with_capacity(frame_count);
+        let mut pos = hdr_len;
+        for _ in 0..frame_count {
             let rel_off = u64::from_le_bytes([
-                buf[p],
-                buf[p + 1],
-                buf[p + 2],
-                buf[p + 3],
-                buf[p + 4],
-                buf[p + 5],
-                buf[p + 6],
-                buf[p + 7],
-            ]) as usize;
+                buf[pos],
+                buf[pos + 1],
+                buf[pos + 2],
+                buf[pos + 3],
+                buf[pos + 4],
+                buf[pos + 5],
+                buf[pos + 6],
+                buf[pos + 7],
+            ]);
             let stored_len =
-                u32::from_le_bytes([buf[p + 8], buf[p + 9], buf[p + 10], buf[p + 11]]) as usize;
+                u32::from_le_bytes([buf[pos + 8], buf[pos + 9], buf[pos + 10], buf[pos + 11]]);
             let raw_len =
-                u32::from_le_bytes([buf[p + 12], buf[p + 13], buf[p + 14], buf[p + 15]]) as usize;
-            if rel_off < data_start {
-                return Err(StatamError::Corrupt {
-                    reason: "L0P1 frame offset overlaps directory",
-                });
-            }
-            let end = rel_off.checked_add(stored_len).ok_or(StatamError::Corrupt {
-                reason: "L0P1 frame offset overflow",
-            })?;
-            let frame_slice = buf.get(rel_off..end).ok_or(StatamError::Corrupt {
-                reason: "L0P1 frame slice out of bounds",
-            })?;
-            let (_, _, decompressed) = read_framed_pack_frame(frame_slice, MAX_FRAME_RAW_BYTES)?;
-            if decompressed.len() != raw_len {
-                return Err(StatamError::Corrupt {
-                    reason: "L0P1 frame raw_len mismatch",
-                });
-            }
-            frames.push(decompressed);
+                u32::from_le_bytes([buf[pos + 12], buf[pos + 13], buf[pos + 14], buf[pos + 15]]);
+            frame_metas.push((rel_off, stored_len, raw_len));
+            pos += 16;
         }
 
         let mut chunks = Vec::with_capacity(chunk_count);
-        for cid in 0..chunk_count {
-            let p = 12 + frames_bytes + cid * CHUNK_LOC_LEN;
-            chunks.push(ChunkLoc::decode(&buf[p..p + CHUNK_LOC_LEN])?);
+        for _ in 0..chunk_count {
+            chunks.push(ChunkLoc::decode(&buf[pos..pos + 12])?);
+            pos += 12;
         }
-        Ok(Self { frames, chunks })
+
+        let mut frames = Vec::with_capacity(frame_count);
+        for (rel_off, stored_len, raw_len) in frame_metas {
+            let start = usize::try_from(rel_off).map_err(|_| StatamError::BoundsExceeded {
+                reason: "L0 frame offset overflow",
+            })?;
+            let total = PACK_FRAME_HEADER_LEN
+                .checked_add(stored_len as usize)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 frame size overflow",
+                })?;
+            let end = start
+                .checked_add(total)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 frame end overflow",
+                })?;
+            let slice = buf.get(start..end).ok_or(StatamError::Corrupt {
+                reason: "L0 frame out of bounds",
+            })?;
+            let (_codec, _flags, decoded) = read_framed_pack_frame(slice, MAX_FRAME_RAW_BYTES)?;
+            if decoded.len() != raw_len as usize {
+                return Err(StatamError::Corrupt {
+                    reason: "L0 frame decompressed raw_len mismatch",
+                });
+            }
+            frames.push(decoded);
+        }
+
+        Ok(Self { chunks, frames })
     }
 
-    fn read_chunk(&self, cid: u32) -> Result<&[u8], StatamError> {
+    fn chunk_slice(&self, cid: u32) -> Result<&[u8], StatamError> {
         let loc = self.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
-            reason: "L0P1 chunk_id out of bounds",
+            reason: "L0 chunk_id out of bounds",
         })?;
         let frame = self
             .frames
             .get(loc.frame_id as usize)
             .ok_or(StatamError::Corrupt {
-                reason: "L0P1 frame_id out of bounds",
+                reason: "L0 frame_id out of bounds",
             })?;
-        let s = loc.offset_in_frame as usize;
-        let e = s + loc.raw_len as usize;
-        frame.get(s..e).ok_or(StatamError::Corrupt {
-            reason: "L0P1 chunk slice out of frame bounds",
+        let start = loc.offset_in_frame as usize;
+        let end = start
+            .checked_add(loc.raw_len as usize)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 chunk slice overflow",
+            })?;
+        frame.get(start..end).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk slice out of frame bounds",
         })
     }
 }
 
-fn rebuild_payload_column(
-    dt: &DataType,
-    rows: &[PayloadRefRow],
-    l0p1: Option<&LegacyL0P1>,
-) -> DynResult<Column> {
-    let mut nulls = Bitmap::new_ones(rows.len());
-    let mut offsets: Vec<u32> = Vec::with_capacity(rows.len() + 1);
-    offsets.push(0);
-    let mut data = Vec::new();
-    let mut any_null = false;
+fn materialize_legacy_l0_batch(
+    batch: &Batch,
+    refs_map: &HashMap<usize, Vec<PayloadRefRow>>,
+    l0: Option<&LegacyL0Payload>,
+) -> DynResult<Batch> {
+    let schema = batch.schema();
+    let row_count = batch.raw_len();
+    let mut cols = Vec::with_capacity(schema.len());
 
-    for (idx, row) in rows.iter().enumerate() {
-        match row {
-            PayloadRefRow::Null => {
-                any_null = true;
-                let _ = nulls.set(idx, false);
-                offsets.push(u32::try_from(data.len())?);
-            }
-            PayloadRefRow::Inline(bytes) => {
-                data.extend_from_slice(bytes);
-                offsets.push(u32::try_from(data.len())?);
-            }
-            PayloadRefRow::Chunks(refs) => {
-                let l0 = l0p1.ok_or("missing L0P1 region for L0_LOCAL_PACK_IDX chunk ref")?;
-                for &(pidx, cid) in refs {
-                    if pidx != L0_LOCAL_PACK_IDX {
-                        return Err(format!(
-                            "unexpected external pack_idx {pidx} in L0 payload column"
-                        )
-                        .into());
-                    }
-                    data.extend_from_slice(l0.read_chunk(cid)?);
-                }
-                offsets.push(u32::try_from(data.len())?);
-            }
+    for (cidx, field) in schema.fields().iter().enumerate() {
+        let Some(rows) = refs_map.get(&cidx) else {
+            cols.push(Arc::clone(&batch.columns()[cidx]));
+            continue;
+        };
+        if rows.len() != row_count {
+            return Err(format!(
+                "column {} row count {} != batch row count {row_count}",
+                field.name,
+                rows.len()
+            )
+            .into());
         }
+
+        let mut offsets = Vec::with_capacity(row_count + 1);
+        offsets.push(0u32);
+        let mut bytes = Vec::new();
+        let mut nulls: Option<Bitmap> = None;
+
+        for (r, row) in rows.iter().enumerate() {
+            match row {
+                PayloadRefRow::Null => {
+                    let bm = nulls.get_or_insert_with(|| Bitmap::new_ones(row_count));
+                    let _ = bm.set(r, false);
+                }
+                PayloadRefRow::Inline(b) => {
+                    bytes.extend_from_slice(b);
+                }
+                PayloadRefRow::Chunks(refs) => {
+                    for &(pidx, cid) in refs {
+                        if pidx != L0_LOCAL_PACK_IDX {
+                            return Err(format!(
+                                "unexpected external pack_idx {pidx} in L0P1 file"
+                            )
+                            .into());
+                        }
+                        let l0_ref =
+                            l0.ok_or("missing L0 payload region for L0 chunk reference")?;
+                        bytes.extend_from_slice(l0_ref.chunk_slice(cid)?);
+                    }
+                }
+            }
+            let next_off = u32::try_from(bytes.len())
+                .map_err(|_| "reconstructed L0 column bytes overflow u32 offsets")?;
+            offsets.push(next_off);
+        }
+
+        let data = match field.data_type {
+            DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?),
+            DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, bytes)?),
+            _ => {
+                return Err(format!(
+                    "unsupported ExternalPayload column type {:?}",
+                    field.data_type
+                )
+                .into());
+            }
+        };
+        let flat = FlatColumn::try_new(data, nulls)?;
+        cols.push(Arc::new(Column::Flat(flat)));
     }
 
-    let flat_data = match dt {
-        DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, data)?),
-        DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, data)?),
-        other => return Err(format!("unsupported ExternalPayload data type: {other:?}").into()),
-    };
-    let null_bm = any_null.then_some(nulls);
-    Ok(Column::Flat(FlatColumn::try_new(flat_data, null_bm)?))
+    Ok(Batch::try_new_shared(
+        Arc::clone(schema),
+        cols,
+        row_count,
+        Selection::All,
+    )?)
 }
 
 fn repack_one_file(
@@ -298,85 +386,102 @@ fn repack_one_file(
 ) -> DynResult<()> {
     let t0 = Instant::now();
     let old_bytes = fs::metadata(in_path)?.len();
+    let file_reader = Arc::new(FileReader::open(in_path)?);
+    let statam = StatamReader::open(Arc::clone(&file_reader) as Arc<dyn RangeReader>, None)?;
+    let meta = statam.meta();
+    let old_rows = meta.row_count();
+
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp_path = out_path.with_extension("statam.tmp");
+    let file_name = out_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("invalid output filename")?;
+    let tmp_path = out_path.with_file_name(format!(".{file_name}.repack.tmp"));
+    let tmp_file = File::create(&tmp_path)?;
 
-    let file_reader: Arc<dyn RangeReader> = Arc::new(FileReader::open(in_path)?);
-    let statam = StatamReader::open(Arc::clone(&file_reader), None)?;
-    let meta = statam.meta();
-    let is_l1 = (meta.postscript.flags & FLAG_L1_COMPACT) != 0
-        && meta.rg_dir.iter().all(|rg| rg.l0_payload_len == 0);
-
-    let write_stats = if is_l1 {
-        let out_file = BufWriter::new(File::create(&tmp_path)?);
-        let stats = repack_l1_statam_preserving_packs(Arc::clone(&file_reader), out_file, threads)?;
-        stats
+    let is_l1 = meta.rg_dir.iter().all(|rg| rg.l0_payload_len == 0);
+    let stats: WriteStats = if is_l1 {
+        drop(statam);
+        repack_l1_statam_preserving_packs(file_reader, BufWriter::new(tmp_file), threads)?
     } else {
-        let mut has_l0p1 = false;
-        for rg in &meta.rg_dir {
-            if rg.l0_payload_len >= 4 {
-                let magic =
-                    file_reader.read_range(rg.l0_payload_offset..rg.l0_payload_offset + 4)?;
-                if &magic[..] == b"L0P1" {
-                    has_l0p1 = true;
-                    break;
-                }
-            }
+        let first_l0_rg = meta
+            .rg_dir
+            .iter()
+            .find(|rg| rg.l0_payload_len > 0)
+            .ok_or("expected non-empty L0 payload RG")?;
+        if first_l0_rg.l0_payload_len < 4 {
+            return Err("L0 payload region smaller than 4-byte magic".into());
         }
-
-        let write_opts = derive_write_options(meta, threads);
-        let schema = Arc::clone(meta.schema());
-        let out_file = BufWriter::new(File::create(&tmp_path)?);
-        let mut writer = StatamWriter::new(out_file, Arc::clone(&schema), write_opts, None)?;
-
-        if has_l0p1 {
+        let magic = file_reader
+            .read_range(first_l0_rg.l0_payload_offset..first_l0_rg.l0_payload_offset + 4)?;
+        let write_opts = derive_write_options_from_meta(meta, threads);
+        let mut writer = StatamWriter::new(
+            BufWriter::new(tmp_file),
+            Arc::clone(meta.schema()),
+            write_opts,
+            None,
+        )?;
+        if magic.as_ref() == b"L0P2" {
+            let batches = statam.scan(&ScanRequest {
+                read_threads: threads,
+                ..ScanRequest::default()
+            })?;
+            for batch in &batches {
+                writer.write_batch(batch)?;
+            }
+        } else if magic.as_ref() == b"L0P1" {
             for rg_idx in 0..meta.num_row_groups() {
                 let rg = &meta.rg_dir[rg_idx];
-                let l0p1 = if rg.l0_payload_len > 0 {
+                if rg.row_count == 0 {
+                    continue;
+                }
+                let (non_payload_batch, refs_map) =
+                    extract_rg_non_payload_and_refs(&statam, rg_idx)?;
+                let l0 = if rg.l0_payload_len > 0 {
                     let end = rg.l0_payload_offset + u64::from(rg.l0_payload_len);
-                    let raw_l0 = file_reader.read_range(rg.l0_payload_offset..end)?;
-                    Some(LegacyL0P1::parse(&raw_l0)?)
+                    let bytes = file_reader.read_range(rg.l0_payload_offset..end)?;
+                    Some(LegacyL0Payload::parse(&bytes)?)
                 } else {
                     None
                 };
-                let (batch, refs_map): (Batch, HashMap<usize, Vec<PayloadRefRow>>) =
-                    extract_rg_non_payload_and_refs(&statam, rg_idx)?;
-                let mut cols: Vec<Column> = batch.columns().iter().map(|c| (**c).clone()).collect();
-                for (cidx, rows) in refs_map {
-                    cols[cidx] = rebuild_payload_column(
-                        &schema.fields()[cidx].data_type,
-                        &rows,
-                        l0p1.as_ref(),
-                    )?;
-                }
-                let full_batch = Batch::try_new_all(Arc::clone(&schema), cols, batch.raw_len())?;
+                let full_batch =
+                    materialize_legacy_l0_batch(&non_payload_batch, &refs_map, l0.as_ref())?;
                 writer.write_batch(&full_batch)?;
             }
         } else {
-            let batches = statam.scan(&ScanRequest {
-                read_threads: threads.max(1),
-                ..ScanRequest::default()
-            })?;
-            for batch in batches {
-                writer.write_batch(&batch)?;
-            }
+            return Err(format!(
+                "{}: unsupported L0 payload magic {:?}",
+                rel_path.display(),
+                magic.as_ref()
+            )
+            .into());
         }
-        let (mut out_w, stats, _) = writer.finish_into_inner()?;
-        out_w.flush()?;
-        stats
+        writer.finish()?
     };
+
+    if stats.row_count != old_rows {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "{}: repacked row count {} != original {}",
+            rel_path.display(),
+            stats.row_count,
+            old_rows
+        )
+        .into());
+    }
 
     fs::rename(&tmp_path, out_path)?;
     let new_bytes = fs::metadata(out_path)?.len();
+    let new_footer_bytes = u64::from(stats.hot_tail_bytes) + POSTSCRIPT_LEN as u64;
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     let line = serde_json::json!({
         "rel_path": rel_path.to_string_lossy(),
         "old_bytes": old_bytes,
         "new_bytes": new_bytes,
-        "new_footer_bytes": write_stats.hot_tail_bytes,
+        "new_footer_bytes": new_footer_bytes,
         "total_ms": total_ms,
     });
     println!("{line}");
