@@ -45,6 +45,7 @@ const CANCEL_CHECK_MASK: usize = 1023;
 const HEADROOM_CHECK_STRIDE_MASK: usize = 63;
 const MIN_SPILL_FRAME_BYTES: usize = 4096;
 const RESERVATION_QUANTUM: usize = 64 * 1024;
+const MAX_DICT_CACHE_LEN: usize = 16_384;
 
 fn try_grow_chunked(
     res: &mut Reservation,
@@ -74,7 +75,6 @@ fn ln_gamma() -> f64 {
 /// Strict upper bound on `DdSketch::heap_bytes()` across both `pos` and `neg` stores:
 /// each `Dense` side caps `capacity <= DDSKETCH_MAX_BUCKETS` (`16 KiB`), and each `Sparse` side
 /// caps `capacity <= DDSKETCH_MAX_BUCKETS` (`32 KiB`, or `<= 32 KiB + 16 B` transiently before collapse).
-#[cfg_attr(not(test), allow(dead_code))]
 const MAX_DDSKETCH_HEAP_BYTES: usize = 2 * (DDSKETCH_MAX_BUCKETS + 1) * size_of::<(i32, u64)>();
 
 /// Hybrid bucket store for one sign (`pos` or `neg`) of [`DdSketch`].
@@ -681,7 +681,6 @@ impl DdSketch {
 
     /// Inserts one value and returns the exact `heap_bytes()` delta (`isize`),
     /// avoiding `collapse_if_needed()` on occupied `Dense` buckets where `non_zero` cannot grow.
-    #[cfg_attr(not(test), allow(dead_code))]
     fn add_returning_delta(&mut self, value: f64) -> isize {
         if !value.is_finite() {
             return 0;
@@ -1647,6 +1646,32 @@ fn hash_atoms(atoms: &[KeyAtom], mix_round: u64) -> u64 {
         }
     }
     mix64(h.finish() ^ mix_round.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
+#[inline]
+fn hash_single_null() -> u64 {
+    let mut h = FastHasher::with_seed(mix64(0x9E37_79B9_7F4A_7C15));
+    0u64.hash(&mut h);
+    0u8.hash(&mut h);
+    mix64(h.finish())
+}
+
+#[inline]
+fn hash_single_i64(v: i64) -> u64 {
+    let mut h = FastHasher::with_seed(mix64(0x9E37_79B9_7F4A_7C15));
+    0u64.hash(&mut h);
+    1u8.hash(&mut h);
+    v.hash(&mut h);
+    mix64(h.finish())
+}
+
+#[inline]
+fn hash_single_utf8(s: &str) -> u64 {
+    let mut h = FastHasher::with_seed(mix64(0x9E37_79B9_7F4A_7C15));
+    0u64.hash(&mut h);
+    1u8.hash(&mut h);
+    s.hash(&mut h);
+    mix64(h.finish())
 }
 
 fn compare_non_null_atoms(a: &KeyAtom, b: &KeyAtom, dt: &DataType) -> Result<Ordering, QueryError> {
@@ -4113,6 +4138,27 @@ impl GroupTable {
         }
     }
 
+    fn lookup_single_utf8(&self, hash: u64, s: &str) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut idx = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot == EMPTY_SLOT {
+                return None;
+            }
+            let gi = slot as usize;
+            if self.hashes[gi] == hash
+                && matches!(self.keys[gi].as_slice(), [KeyAtom::Utf8(k)] if k == s)
+            {
+                return Some(gi);
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
     fn new_group_overhead(&self, extra_key_heap: usize) -> usize {
         let mut bytes = 8
             + size_of::<Vec<KeyAtom>>()
@@ -4611,6 +4657,8 @@ pub struct HashAgg {
     max_batch_bytes: usize,
     res: Reservation,
     unspillable_res: Reservation,
+    scratch_rows: Vec<usize>,
+    scratch_group_ids: Vec<u32>,
 }
 
 impl fmt::Debug for HashAgg {
@@ -4697,6 +4745,8 @@ impl HashAgg {
             max_batch_bytes: 0,
             res,
             unspillable_res,
+            scratch_rows: Vec::new(),
+            scratch_group_ids: Vec::new(),
         })
     }
 
@@ -6513,7 +6563,7 @@ impl PushSink for HashAgg {
             }
         };
 
-        let active_rows = collect_active_rows(&batch);
+        let active_rows = fill_active_rows(&batch, &mut self.scratch_rows);
         let group_cols: Vec<&Column> = evaled
             .group_cols
             .iter()
@@ -6525,6 +6575,13 @@ impl PushSink for HashAgg {
             .map(|cols| cols.iter().map(|c| resolve_eval_col(&batch, c)).collect())
             .collect();
         let filter_masks = &evaled.filter_masks;
+        let fast_eligible = can_use_batch_fast_path(
+            self.spilled,
+            self.global_states.is_some(),
+            &group_cols,
+            &self.acc_kinds,
+            filter_masks,
+        );
 
         if let Some(states) = self.global_states.as_mut() {
             let workers = self
@@ -6533,37 +6590,35 @@ impl PushSink for HashAgg {
                 .num_workers()
                 .min(self.ctx.target_partitions.max(1))
                 .max(1);
-            for (idx, &row) in active_rows.iter().enumerate() {
-                if (idx & CANCEL_CHECK_MASK) == 0 && self.ctx.eval.cancel.is_cancelled() {
+            let mut used_fast = false;
+            if fast_eligible {
+                if self.ctx.eval.cancel.is_cancelled() {
                     eval_res.free();
                     return Err(QueryError::Cancelled);
                 }
-                // Pre-reserve worst-case growth for this row across all aggregates.
-                let mut need_sp = 0usize;
-                let mut need_unsp = 0usize;
-                for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
-                    if let Some(mask) = &filter_masks[agg_idx]
-                        && !mask.get(row)
-                    {
-                        continue;
-                    }
-                    let (ds, du) =
-                        states[agg_idx].estimate_fold_growth(kind, &agg_inputs[agg_idx], row);
-                    need_sp = need_sp.saturating_add(ds);
-                    need_unsp = need_unsp.saturating_add(du);
-                }
-                let cur_sp: usize = states.iter().map(AccState::spillable_heap_bytes).sum();
-                let cur_unsp: usize = states.iter().map(AccState::unspillable_heap_bytes).sum();
-                let target_sp = cur_sp.saturating_add(need_sp);
-                let grow_res = if target_sp > self.res.size() {
-                    let delta = target_sp - self.res.size();
-                    try_grow_chunked(&mut self.res, delta, &self.ctx.pool)
-                } else {
-                    Ok(())
-                };
-                let check_headroom = need_sp > 0 || (idx & HEADROOM_CHECK_STRIDE_MASK) == 0;
-                let headroom_exceeded = if check_headroom && grow_res.is_ok() && workers > 1 {
-                    let other_workers_headroom = if self.res.size() >= 4096 {
+                let mut can_fold_fast = true;
+                if self
+                    .acc_kinds
+                    .iter()
+                    .any(|k| matches!(k, AccKind::ApproxPercentile { .. }))
+                {
+                    let cur_sp: usize = states.iter().map(AccState::spillable_heap_bytes).sum();
+                    let max_sketch_headroom: usize = states
+                        .iter()
+                        .map(|st| match st {
+                            AccState::ApproxPercentile(sk) => {
+                                MAX_DDSKETCH_HEAP_BYTES.saturating_sub(sk.heap_bytes())
+                            }
+                            _ => 0,
+                        })
+                        .sum();
+                    let target_sp = cur_sp.saturating_add(max_sketch_headroom);
+                    let mut sp_ok = if target_sp > self.res.size() {
+                        self.res.try_grow(target_sp - self.res.size())
+                    } else {
+                        Ok(())
+                    };
+                    let other_workers_headroom = if workers > 1 && self.res.size() >= 4096 {
                         self.max_batch_bytes
                             .saturating_mul(workers - 1)
                             .saturating_add(4096)
@@ -6571,61 +6626,115 @@ impl PushSink for HashAgg {
                     } else {
                         0
                     };
-                    other_workers_headroom > 0
+                    if sp_ok.is_ok()
+                        && other_workers_headroom > 0
                         && self
                             .ctx
                             .pool
                             .reserved()
                             .saturating_add(other_workers_headroom)
                             > self.ctx.pool.cap()
-                } else {
-                    false
-                };
-                if grow_res.is_err() || headroom_exceeded {
-                    let soft_only = grow_res.is_ok();
-                    let err = grow_res.err();
-                    let can_flush =
-                        soft_only || matches!(err, Some(ColumnError::MemoryLimit { .. }));
-                    if can_flush
-                        && flush_global_distinct_sets_inner(
-                            states,
-                            &mut self.distinct_spills,
-                            &mut self.res,
-                            &self.ctx,
-                        )?
                     {
-                        let cur_sp2: usize =
-                            states.iter().map(AccState::spillable_heap_bytes).sum();
-                        let mut need_sp2 = 0usize;
-                        for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
-                            if let Some(mask) = &filter_masks[agg_idx]
-                                && !mask.get(row)
-                            {
-                                continue;
-                            }
-                            let (ds, _) = states[agg_idx].estimate_fold_growth(
-                                kind,
-                                &agg_inputs[agg_idx],
-                                row,
-                            );
-                            need_sp2 = need_sp2.saturating_add(ds);
+                        let keep = target_sp.max(cur_sp);
+                        if self.res.size() > keep {
+                            self.res.shrink(self.res.size() - keep);
                         }
-                        if cur_sp2.saturating_add(need_sp2) > self.res.size() {
-                            let add2 = cur_sp2.saturating_add(need_sp2) - self.res.size();
-                            if let Err(err2) = self.res.try_grow(add2) {
-                                eval_res.free();
-                                return Err(err2.into());
-                            }
+                        if self
+                            .ctx
+                            .pool
+                            .reserved()
+                            .saturating_add(other_workers_headroom)
+                            > self.ctx.pool.cap()
+                        {
+                            sp_ok = Err(ColumnError::MemoryLimit {
+                                kind: cetra_column::MemoryLimitKind::QueryCap,
+                                requested: self
+                                    .ctx
+                                    .pool
+                                    .reserved()
+                                    .saturating_add(other_workers_headroom),
+                                limit: self.ctx.pool.cap(),
+                            });
                         }
-                    } else if let Some(err) = err {
-                        eval_res.free();
-                        return Err(err.into());
+                    }
+                    match sp_ok {
+                        Ok(()) => {}
+                        Err(ColumnError::MemoryLimit { .. }) => {
+                            let _ = self.res.resize(cur_sp);
+                            can_fold_fast = false;
+                        }
+                        Err(other) => {
+                            eval_res.free();
+                            return Err(other.into());
+                        }
                     }
                 }
-                if cur_unsp.saturating_add(need_unsp) > self.unspillable_res.size() {
-                    let add = cur_unsp.saturating_add(need_unsp) - self.unspillable_res.size();
-                    if let Err(err) = self.unspillable_res.try_grow(add) {
-                        if matches!(err, ColumnError::MemoryLimit { .. })
+                if can_fold_fast {
+                    if let Err(err) =
+                        fold_batch_aggs_global(active_rows, &self.acc_kinds, &agg_inputs, states)
+                    {
+                        eval_res.free();
+                        return Err(err);
+                    }
+                    used_fast = true;
+                }
+            }
+            if !used_fast {
+                for idx in 0..active_rows.len() {
+                    let row = active_rows.get(idx);
+                    if (idx & CANCEL_CHECK_MASK) == 0 && self.ctx.eval.cancel.is_cancelled() {
+                        eval_res.free();
+                        return Err(QueryError::Cancelled);
+                    }
+                    // Pre-reserve worst-case growth for this row across all aggregates.
+                    let mut need_sp = 0usize;
+                    let mut need_unsp = 0usize;
+                    for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
+                        if let Some(mask) = &filter_masks[agg_idx]
+                            && !mask.get(row)
+                        {
+                            continue;
+                        }
+                        let (ds, du) =
+                            states[agg_idx].estimate_fold_growth(kind, &agg_inputs[agg_idx], row);
+                        need_sp = need_sp.saturating_add(ds);
+                        need_unsp = need_unsp.saturating_add(du);
+                    }
+                    let cur_sp: usize = states.iter().map(AccState::spillable_heap_bytes).sum();
+                    let cur_unsp: usize = states.iter().map(AccState::unspillable_heap_bytes).sum();
+                    let target_sp = cur_sp.saturating_add(need_sp);
+                    let grow_res = if target_sp > self.res.size() {
+                        let delta = target_sp - self.res.size();
+                        try_grow_chunked(&mut self.res, delta, &self.ctx.pool)
+                    } else {
+                        Ok(())
+                    };
+                    let check_headroom = need_sp > 0 || (idx & HEADROOM_CHECK_STRIDE_MASK) == 0;
+                    let headroom_exceeded = if check_headroom && grow_res.is_ok() && workers > 1 {
+                        let other_workers_headroom = if self.res.size() >= 4096 {
+                            self.max_batch_bytes
+                                .saturating_mul(workers - 1)
+                                .saturating_add(4096)
+                                .min(self.ctx.pool.cap() / 2)
+                        } else {
+                            0
+                        };
+                        other_workers_headroom > 0
+                            && self
+                                .ctx
+                                .pool
+                                .reserved()
+                                .saturating_add(other_workers_headroom)
+                                > self.ctx.pool.cap()
+                    } else {
+                        false
+                    };
+                    if grow_res.is_err() || headroom_exceeded {
+                        let soft_only = grow_res.is_ok();
+                        let err = grow_res.err();
+                        let can_flush =
+                            soft_only || matches!(err, Some(ColumnError::MemoryLimit { .. }));
+                        if can_flush
                             && flush_global_distinct_sets_inner(
                                 states,
                                 &mut self.distinct_spills,
@@ -6633,24 +6742,68 @@ impl PushSink for HashAgg {
                                 &self.ctx,
                             )?
                         {
-                            if let Err(err2) = self.unspillable_res.try_grow(add) {
-                                eval_res.free();
-                                return Err(err2.into());
+                            let cur_sp2: usize =
+                                states.iter().map(AccState::spillable_heap_bytes).sum();
+                            let mut need_sp2 = 0usize;
+                            for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
+                                if let Some(mask) = &filter_masks[agg_idx]
+                                    && !mask.get(row)
+                                {
+                                    continue;
+                                }
+                                let (ds, _) = states[agg_idx].estimate_fold_growth(
+                                    kind,
+                                    &agg_inputs[agg_idx],
+                                    row,
+                                );
+                                need_sp2 = need_sp2.saturating_add(ds);
                             }
-                        } else {
+                            if cur_sp2.saturating_add(need_sp2) > self.res.size() {
+                                let add2 = cur_sp2.saturating_add(need_sp2) - self.res.size();
+                                if let Err(err2) = self.res.try_grow(add2) {
+                                    eval_res.free();
+                                    return Err(err2.into());
+                                }
+                            }
+                        } else if let Some(err) = err {
                             eval_res.free();
                             return Err(err.into());
                         }
                     }
-                }
-
-                for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
-                    if let Some(mask) = &filter_masks[agg_idx]
-                        && !mask.get(row)
-                    {
-                        continue;
+                    if cur_unsp.saturating_add(need_unsp) > self.unspillable_res.size() {
+                        let add = cur_unsp.saturating_add(need_unsp) - self.unspillable_res.size();
+                        if let Err(err) = self.unspillable_res.try_grow(add) {
+                            if matches!(err, ColumnError::MemoryLimit { .. })
+                                && flush_global_distinct_sets_inner(
+                                    states,
+                                    &mut self.distinct_spills,
+                                    &mut self.res,
+                                    &self.ctx,
+                                )?
+                            {
+                                if let Err(err2) = self.unspillable_res.try_grow(add) {
+                                    eval_res.free();
+                                    return Err(err2.into());
+                                }
+                            } else {
+                                eval_res.free();
+                                return Err(err.into());
+                            }
+                        }
                     }
-                    states[agg_idx].fold_row(kind, &agg_inputs[agg_idx], row)?;
+
+                    for (agg_idx, kind) in self.acc_kinds.iter().enumerate() {
+                        if let Some(mask) = &filter_masks[agg_idx]
+                            && !mask.get(row)
+                        {
+                            continue;
+                        }
+                        if let Err(err) = states[agg_idx].fold_row(kind, &agg_inputs[agg_idx], row)
+                        {
+                            eval_res.free();
+                            return Err(err);
+                        }
+                    }
                 }
             }
             let cur_sp: usize = states.iter().map(AccState::spillable_heap_bytes).sum();
@@ -6728,8 +6881,89 @@ impl PushSink for HashAgg {
             .num_workers()
             .min(self.ctx.target_partitions.max(1))
             .max(1);
-        for (idx, &row) in active_rows.iter().enumerate() {
-            if (idx & CANCEL_CHECK_MASK) == 0 && self.ctx.eval.cancel.is_cancelled() {
+        let active_len = active_rows.len();
+        let mut fallback_start = 0usize;
+        if fast_eligible {
+            if self.ctx.eval.cancel.is_cancelled() {
+                eval_res.free();
+                return Err(QueryError::Cancelled);
+            }
+            let resolved_len = match resolve_single_group_batch(
+                active_rows,
+                group_cols[0],
+                &mut self.table,
+                &mut self.res,
+                &mut self.scratch_group_ids,
+                self.max_batch_bytes,
+                workers,
+                &self.ctx,
+            ) {
+                Ok(n) => n,
+                Err(err) => {
+                    eval_res.free();
+                    return Err(err);
+                }
+            };
+            if resolved_len > 0 {
+                let mut can_fold_fast = true;
+                if self
+                    .acc_kinds
+                    .iter()
+                    .any(|k| matches!(k, AccKind::ApproxPercentile { .. }))
+                {
+                    let mut max_sketch_headroom = 0usize;
+                    for row_states in &self.table.states {
+                        for st in row_states {
+                            if let AccState::ApproxPercentile(sk) = st {
+                                max_sketch_headroom = max_sketch_headroom.saturating_add(
+                                    MAX_DDSKETCH_HEAP_BYTES.saturating_sub(sk.heap_bytes()),
+                                );
+                            }
+                        }
+                    }
+                    let target_sp = self
+                        .table
+                        .spillable_bytes
+                        .saturating_add(max_sketch_headroom);
+                    match reserve_with_headroom(
+                        &self.table,
+                        &mut self.res,
+                        target_sp,
+                        false,
+                        self.max_batch_bytes,
+                        workers,
+                        &self.ctx,
+                    ) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            can_fold_fast = false;
+                        }
+                        Err(err) => {
+                            eval_res.free();
+                            return Err(err);
+                        }
+                    }
+                }
+                if can_fold_fast {
+                    if let Err(err) = fold_batch_aggs_grouped(
+                        active_rows,
+                        resolved_len,
+                        &self.scratch_group_ids,
+                        &self.acc_kinds,
+                        &agg_inputs,
+                        &mut self.table.states,
+                        &mut self.table.spillable_bytes,
+                    ) {
+                        eval_res.free();
+                        return Err(err);
+                    }
+                    fallback_start = resolved_len;
+                }
+            }
+        }
+        for pos in fallback_start..active_len {
+            let row = active_rows.get(pos);
+            if (pos & CANCEL_CHECK_MASK) == 0 && self.ctx.eval.cancel.is_cancelled() {
                 eval_res.free();
                 return Err(QueryError::Cancelled);
             }
@@ -6752,7 +6986,7 @@ impl PushSink for HashAgg {
                 FoldHeadroom {
                     max_batch_bytes: self.max_batch_bytes,
                     workers,
-                    check_soft_headroom: (idx & HEADROOM_CHECK_STRIDE_MASK) == 0,
+                    check_soft_headroom: (pos & HEADROOM_CHECK_STRIDE_MASK) == 0,
                 },
                 &self.ctx,
             );
@@ -6843,6 +7077,8 @@ impl PushSink for HashAgg {
     }
 
     fn finish(&mut self) -> Result<(), QueryError> {
+        self.scratch_rows = Vec::new();
+        self.scratch_group_ids = Vec::new();
         if self.any_distinct_spilled() {
             for i in 0..self.distinct_spills.len() {
                 if self.distinct_spills[i]
@@ -7033,13 +7269,1359 @@ fn evaluate_batch_inputs(
     })
 }
 
-fn collect_active_rows(batch: &Batch) -> Vec<usize> {
+#[derive(Clone, Copy)]
+enum ActiveRows<'a> {
+    All(usize),
+    Slice(&'a [usize]),
+}
+
+impl<'a> ActiveRows<'a> {
+    #[inline]
+    fn len(&self) -> usize {
+        match *self {
+            Self::All(n) => n,
+            Self::Slice(s) => s.len(),
+        }
+    }
+
+    #[inline]
+    fn get(&self, pos: usize) -> usize {
+        match *self {
+            Self::All(_) => pos,
+            Self::Slice(s) => s[pos],
+        }
+    }
+}
+
+fn fill_active_rows<'a>(batch: &Batch, scratch_rows: &'a mut Vec<usize>) -> ActiveRows<'a> {
     let raw_len = batch.raw_len();
     match batch.selection() {
-        Selection::All => (0..raw_len).collect(),
-        Selection::Mask(bm) => bm.iter_ones().collect(),
-        Selection::Indices(idx) => idx.iter().map(|&i| i as usize).collect(),
+        Selection::All => ActiveRows::All(raw_len),
+        Selection::Mask(bm) => {
+            scratch_rows.clear();
+            scratch_rows.extend(bm.iter_ones());
+            ActiveRows::Slice(scratch_rows)
+        }
+        Selection::Indices(idx) => {
+            scratch_rows.clear();
+            scratch_rows.extend(idx.iter().map(|&i| i as usize));
+            ActiveRows::Slice(scratch_rows)
+        }
     }
+}
+
+struct RleCursor<'a> {
+    ends: &'a [u32],
+    run_idx: usize,
+    prev_row: usize,
+}
+
+impl<'a> RleCursor<'a> {
+    #[inline]
+    fn new(ends: &'a [u32]) -> Self {
+        Self {
+            ends,
+            run_idx: 0,
+            prev_row: 0,
+        }
+    }
+
+    #[inline]
+    fn advance_to(&mut self, row: usize) -> Result<usize, QueryError> {
+        if row < self.prev_row {
+            self.run_idx = self.ends.partition_point(|&e| (e as usize) <= row);
+        }
+        while self.run_idx < self.ends.len() && row >= self.ends[self.run_idx] as usize {
+            self.run_idx += 1;
+        }
+        self.prev_row = row;
+        if self.run_idx >= self.ends.len() {
+            return Err(QueryError::internal("rle row index out of bounds"));
+        }
+        Ok(self.run_idx)
+    }
+}
+
+fn can_use_batch_fast_path(
+    spilled: bool,
+    is_global: bool,
+    group_cols: &[&Column],
+    acc_kinds: &[AccKind],
+    filter_masks: &[Option<Bitmap>],
+) -> bool {
+    if spilled || filter_masks.iter().any(Option::is_some) {
+        return false;
+    }
+    let accs_ok = acc_kinds.iter().all(|k| {
+        matches!(
+            k,
+            AccKind::CountStar
+                | AccKind::Count
+                | AccKind::SumI64
+                | AccKind::SumF64
+                | AccKind::SumCostDecimal(DataType::F64 | DataType::I64)
+                | AccKind::AvgFloat(DataType::F64 | DataType::I64)
+                | AccKind::ApproxPercentile {
+                    input_type: DataType::F64 | DataType::I64,
+                    ..
+                }
+        )
+    });
+    if !accs_ok {
+        return false;
+    }
+    if is_global {
+        return true;
+    }
+    if group_cols.len() != 1 {
+        return false;
+    }
+    match group_cols[0] {
+        Column::Dict(d) => {
+            matches!(d.values().data(), FlatData::Utf8(_)) && d.values().len() <= MAX_DICT_CACHE_LEN
+        }
+        Column::Flat(f) => {
+            matches!(f.data(), FlatData::TimestampNs { .. } | FlatData::I64(_))
+        }
+        Column::Rle(r) => {
+            matches!(
+                r.values().data(),
+                FlatData::TimestampNs { .. } | FlatData::I64(_) | FlatData::Utf8(_)
+            )
+        }
+        Column::Const { value, .. } => matches!(
+            value.data_type(),
+            DataType::TimestampNs { .. } | DataType::I64 | DataType::Utf8 | DataType::Null
+        ),
+    }
+}
+
+fn reserve_with_headroom(
+    table: &GroupTable,
+    res: &mut Reservation,
+    target_sp: usize,
+    chunked: bool,
+    max_batch_bytes: usize,
+    workers: usize,
+    ctx: &ExecContext,
+) -> Result<bool, QueryError> {
+    let mut sp_ok = if target_sp > res.size() {
+        let delta = target_sp - res.size();
+        if chunked {
+            try_grow_chunked(res, delta, &ctx.pool)
+        } else {
+            res.try_grow(delta)
+        }
+    } else {
+        Ok(())
+    };
+    let spill_headroom = if workers > 1 && table.num_groups() >= 16 {
+        (ctx.pool.spill_share() / 8).min(4096)
+    } else {
+        0
+    };
+    if sp_ok.is_ok() && spill_headroom > 0 {
+        if let Err(err) = res.try_grow(spill_headroom) {
+            let keep = target_sp.max(table.spillable_bytes);
+            if res.size() > keep {
+                res.shrink(res.size() - keep);
+                sp_ok = match res.try_grow(spill_headroom) {
+                    Ok(()) => {
+                        res.shrink(spill_headroom);
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                };
+            } else {
+                sp_ok = Err(err);
+            }
+        } else {
+            res.shrink(spill_headroom);
+        }
+    }
+    let other_workers_headroom = if workers > 1 && res.size() >= 4096 && table.num_groups() > 0 {
+        max_batch_bytes
+            .saturating_mul(workers - 1)
+            .saturating_add(4096)
+            .min(ctx.pool.cap() / 2)
+    } else {
+        0
+    };
+    if sp_ok.is_ok()
+        && other_workers_headroom > 0
+        && ctx.pool.reserved().saturating_add(other_workers_headroom) > ctx.pool.cap()
+    {
+        let keep = target_sp.max(table.spillable_bytes);
+        if res.size() > keep {
+            res.shrink(res.size() - keep);
+        }
+        if ctx.pool.reserved().saturating_add(other_workers_headroom) > ctx.pool.cap() {
+            sp_ok = Err(ColumnError::MemoryLimit {
+                kind: cetra_column::MemoryLimitKind::QueryCap,
+                requested: ctx.pool.reserved().saturating_add(other_workers_headroom),
+                limit: ctx.pool.cap(),
+            });
+        }
+    }
+    match sp_ok {
+        Ok(()) => Ok(true),
+        Err(ColumnError::MemoryLimit { .. }) => {
+            let _ = res.resize(table.spillable_bytes);
+            Ok(false)
+        }
+        Err(other) => Err(other.into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_null_group(
+    table: &mut GroupTable,
+    res: &mut Reservation,
+    null_gi: &mut Option<u32>,
+    max_batch_bytes: usize,
+    workers: usize,
+    ctx: &ExecContext,
+) -> Result<Option<u32>, QueryError> {
+    if let Some(gi) = *null_gi {
+        return Ok(Some(gi));
+    }
+    let h = hash_single_null();
+    let gi = match table.lookup_by_atoms(h, &[KeyAtom::Null]) {
+        Some(gi) => gi,
+        None => {
+            let target_sp = table
+                .spillable_bytes
+                .saturating_add(table.new_group_overhead(size_of::<KeyAtom>()));
+            if !reserve_with_headroom(table, res, target_sp, true, max_batch_bytes, workers, ctx)? {
+                return Ok(None);
+            }
+            table.insert_group(h, vec![KeyAtom::Null])
+        }
+    };
+    let gi_u32 = gi as u32;
+    *null_gi = Some(gi_u32);
+    Ok(Some(gi_u32))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_single_group_batch(
+    active_rows: ActiveRows<'_>,
+    group_col: &Column,
+    table: &mut GroupTable,
+    res: &mut Reservation,
+    group_ids: &mut Vec<u32>,
+    max_batch_bytes: usize,
+    workers: usize,
+    ctx: &ExecContext,
+) -> Result<usize, QueryError> {
+    group_ids.clear();
+    let active_len = active_rows.len();
+    if active_len == 0 {
+        return Ok(0);
+    }
+    group_ids.reserve(active_len);
+
+    match group_col {
+        Column::Dict(d) => {
+            let values_col = d.values();
+            let FlatData::Utf8(u) = values_col.data() else {
+                return Ok(0);
+            };
+            let mut dict_to_gi = vec![EMPTY_SLOT; values_col.len()];
+            let mut null_gi: Option<u32> = None;
+            let codes = d.codes();
+            let code_nulls = d.nulls();
+            let val_nulls = values_col.nulls();
+            for pos in 0..active_len {
+                let row = active_rows.get(pos);
+                if code_nulls.is_some_and(|bm| !bm.get(row)) {
+                    let Some(gi) = resolve_null_group(
+                        table,
+                        res,
+                        &mut null_gi,
+                        max_batch_bytes,
+                        workers,
+                        ctx,
+                    )?
+                    else {
+                        return Ok(pos);
+                    };
+                    group_ids.push(gi);
+                    continue;
+                }
+                let Some(&code_u32) = codes.get(row) else {
+                    return Err(QueryError::internal("dict row index out of bounds"));
+                };
+                let code = code_u32 as usize;
+                let Some(&cached) = dict_to_gi.get(code) else {
+                    return Err(QueryError::internal("dict code out of bounds"));
+                };
+                if cached != EMPTY_SLOT {
+                    group_ids.push(cached);
+                    continue;
+                }
+                if val_nulls.is_some_and(|bm| !bm.get(code)) {
+                    let Some(gi) = resolve_null_group(
+                        table,
+                        res,
+                        &mut null_gi,
+                        max_batch_bytes,
+                        workers,
+                        ctx,
+                    )?
+                    else {
+                        return Ok(pos);
+                    };
+                    dict_to_gi[code] = gi;
+                    group_ids.push(gi);
+                    continue;
+                }
+                let s = u
+                    .get(code)
+                    .ok_or_else(|| QueryError::internal("dict utf8 code out of bounds"))?;
+                let h = hash_single_utf8(s);
+                let gi = match table.lookup_single_utf8(h, s) {
+                    Some(gi) => gi,
+                    None => {
+                        let extra_key_heap = size_of::<KeyAtom>() + s.len();
+                        let target_sp = table
+                            .spillable_bytes
+                            .saturating_add(table.new_group_overhead(extra_key_heap));
+                        if !reserve_with_headroom(
+                            table,
+                            res,
+                            target_sp,
+                            true,
+                            max_batch_bytes,
+                            workers,
+                            ctx,
+                        )? {
+                            return Ok(pos);
+                        }
+                        table.insert_group(h, vec![KeyAtom::Utf8(s.to_owned())])
+                    }
+                };
+                let gi_u32 = gi as u32;
+                dict_to_gi[code] = gi_u32;
+                group_ids.push(gi_u32);
+            }
+            Ok(active_len)
+        }
+        Column::Flat(f) => {
+            let (values, is_ts) = match f.data() {
+                FlatData::TimestampNs { values, .. } => (values.as_slice(), true),
+                FlatData::I64(values) => (values.as_slice(), false),
+                _ => return Ok(0),
+            };
+            let nulls = f.nulls();
+            let mut null_gi: Option<u32> = None;
+            let mut last_val: Option<(i64, u32)> = None;
+            for pos in 0..active_len {
+                let row = active_rows.get(pos);
+                if nulls.is_some_and(|bm| !bm.get(row)) {
+                    let Some(gi) = resolve_null_group(
+                        table,
+                        res,
+                        &mut null_gi,
+                        max_batch_bytes,
+                        workers,
+                        ctx,
+                    )?
+                    else {
+                        return Ok(pos);
+                    };
+                    group_ids.push(gi);
+                    continue;
+                }
+                let Some(&v) = values.get(row) else {
+                    return Err(QueryError::internal("flat row index out of bounds"));
+                };
+                if let Some((lv, lgi)) = last_val
+                    && lv == v
+                {
+                    group_ids.push(lgi);
+                    continue;
+                }
+                let h = hash_single_i64(v);
+                let atom = if is_ts {
+                    KeyAtom::TimestampNs(v)
+                } else {
+                    KeyAtom::I64(v)
+                };
+                let gi = match table.lookup_by_atoms(h, std::slice::from_ref(&atom)) {
+                    Some(gi) => gi,
+                    None => {
+                        let target_sp = table
+                            .spillable_bytes
+                            .saturating_add(table.new_group_overhead(size_of::<KeyAtom>()));
+                        if !reserve_with_headroom(
+                            table,
+                            res,
+                            target_sp,
+                            true,
+                            max_batch_bytes,
+                            workers,
+                            ctx,
+                        )? {
+                            return Ok(pos);
+                        }
+                        table.insert_group(h, vec![atom])
+                    }
+                };
+                let gi_u32 = gi as u32;
+                last_val = Some((v, gi_u32));
+                group_ids.push(gi_u32);
+            }
+            Ok(active_len)
+        }
+        Column::Rle(r) => {
+            let val_col = r.values();
+            let val_nulls = val_col.nulls();
+            let mut cursor = RleCursor::new(r.run_ends());
+            let mut run_gi: Option<(usize, u32)> = None;
+            let mut null_gi: Option<u32> = None;
+            for pos in 0..active_len {
+                let row = active_rows.get(pos);
+                let run_idx = cursor.advance_to(row)?;
+                if let Some((cached_run, gi)) = run_gi
+                    && cached_run == run_idx
+                {
+                    group_ids.push(gi);
+                    continue;
+                }
+                if val_nulls.is_some_and(|bm| !bm.get(run_idx)) {
+                    let Some(gi) = resolve_null_group(
+                        table,
+                        res,
+                        &mut null_gi,
+                        max_batch_bytes,
+                        workers,
+                        ctx,
+                    )?
+                    else {
+                        return Ok(pos);
+                    };
+                    run_gi = Some((run_idx, gi));
+                    group_ids.push(gi);
+                    continue;
+                }
+                let gi = match val_col.data() {
+                    FlatData::TimestampNs { values, .. } | FlatData::I64(values) => {
+                        let is_ts = matches!(val_col.data(), FlatData::TimestampNs { .. });
+                        let Some(&v) = values.get(run_idx) else {
+                            return Err(QueryError::internal("rle run index out of bounds"));
+                        };
+                        let h = hash_single_i64(v);
+                        let atom = if is_ts {
+                            KeyAtom::TimestampNs(v)
+                        } else {
+                            KeyAtom::I64(v)
+                        };
+                        match table.lookup_by_atoms(h, std::slice::from_ref(&atom)) {
+                            Some(gi) => gi,
+                            None => {
+                                let target_sp = table
+                                    .spillable_bytes
+                                    .saturating_add(table.new_group_overhead(size_of::<KeyAtom>()));
+                                if !reserve_with_headroom(
+                                    table,
+                                    res,
+                                    target_sp,
+                                    true,
+                                    max_batch_bytes,
+                                    workers,
+                                    ctx,
+                                )? {
+                                    return Ok(pos);
+                                }
+                                table.insert_group(h, vec![atom])
+                            }
+                        }
+                    }
+                    FlatData::Utf8(u) => {
+                        let s = u
+                            .get(run_idx)
+                            .ok_or_else(|| QueryError::internal("rle utf8 run out of bounds"))?;
+                        let h = hash_single_utf8(s);
+                        match table.lookup_single_utf8(h, s) {
+                            Some(gi) => gi,
+                            None => {
+                                let extra_key_heap = size_of::<KeyAtom>() + s.len();
+                                let target_sp = table
+                                    .spillable_bytes
+                                    .saturating_add(table.new_group_overhead(extra_key_heap));
+                                if !reserve_with_headroom(
+                                    table,
+                                    res,
+                                    target_sp,
+                                    true,
+                                    max_batch_bytes,
+                                    workers,
+                                    ctx,
+                                )? {
+                                    return Ok(pos);
+                                }
+                                table.insert_group(h, vec![KeyAtom::Utf8(s.to_owned())])
+                            }
+                        }
+                    }
+                    _ => return Ok(0),
+                };
+                let gi_u32 = gi as u32;
+                run_gi = Some((run_idx, gi_u32));
+                group_ids.push(gi_u32);
+            }
+            Ok(active_len)
+        }
+        Column::Const { value, .. } => {
+            let gi = match value {
+                ScalarValue::Null(_) => {
+                    let mut null_gi = None;
+                    let Some(gi) = resolve_null_group(
+                        table,
+                        res,
+                        &mut null_gi,
+                        max_batch_bytes,
+                        workers,
+                        ctx,
+                    )?
+                    else {
+                        return Ok(0);
+                    };
+                    gi
+                }
+                ScalarValue::I64(v) => {
+                    let h = hash_single_i64(*v);
+                    let atom = KeyAtom::I64(*v);
+                    match table.lookup_by_atoms(h, std::slice::from_ref(&atom)) {
+                        Some(gi) => gi as u32,
+                        None => {
+                            let target_sp = table
+                                .spillable_bytes
+                                .saturating_add(table.new_group_overhead(size_of::<KeyAtom>()));
+                            if !reserve_with_headroom(
+                                table,
+                                res,
+                                target_sp,
+                                true,
+                                max_batch_bytes,
+                                workers,
+                                ctx,
+                            )? {
+                                return Ok(0);
+                            }
+                            table.insert_group(h, vec![atom]) as u32
+                        }
+                    }
+                }
+                ScalarValue::TimestampNs { value: v, .. } => {
+                    let h = hash_single_i64(*v);
+                    let atom = KeyAtom::TimestampNs(*v);
+                    match table.lookup_by_atoms(h, std::slice::from_ref(&atom)) {
+                        Some(gi) => gi as u32,
+                        None => {
+                            let target_sp = table
+                                .spillable_bytes
+                                .saturating_add(table.new_group_overhead(size_of::<KeyAtom>()));
+                            if !reserve_with_headroom(
+                                table,
+                                res,
+                                target_sp,
+                                true,
+                                max_batch_bytes,
+                                workers,
+                                ctx,
+                            )? {
+                                return Ok(0);
+                            }
+                            table.insert_group(h, vec![atom]) as u32
+                        }
+                    }
+                }
+                ScalarValue::Utf8(s) => {
+                    let h = hash_single_utf8(s);
+                    match table.lookup_single_utf8(h, s) {
+                        Some(gi) => gi as u32,
+                        None => {
+                            let extra_key_heap = size_of::<KeyAtom>() + s.len();
+                            let target_sp = table
+                                .spillable_bytes
+                                .saturating_add(table.new_group_overhead(extra_key_heap));
+                            if !reserve_with_headroom(
+                                table,
+                                res,
+                                target_sp,
+                                true,
+                                max_batch_bytes,
+                                workers,
+                                ctx,
+                            )? {
+                                return Ok(0);
+                            }
+                            table.insert_group(h, vec![KeyAtom::Utf8(s.clone())]) as u32
+                        }
+                    }
+                }
+                _ => return Ok(0),
+            };
+            group_ids.resize(active_len, gi);
+            Ok(active_len)
+        }
+    }
+}
+
+#[inline]
+fn extract_i64_slice(data: &FlatData) -> Option<&[i64]> {
+    match data {
+        FlatData::I64(v) => Some(v),
+        _ => None,
+    }
+}
+
+#[inline]
+fn extract_i64_scalar(sv: &ScalarValue) -> Option<i64> {
+    match sv {
+        ScalarValue::I64(v) => Some(*v),
+        _ => None,
+    }
+}
+
+#[inline]
+fn extract_f64_slice(data: &FlatData) -> Option<&[f64]> {
+    match data {
+        FlatData::F64(v) => Some(v),
+        _ => None,
+    }
+}
+
+#[inline]
+fn extract_f64_scalar(sv: &ScalarValue) -> Option<f64> {
+    match sv {
+        ScalarValue::F64(v) => Some(*v),
+        _ => None,
+    }
+}
+
+fn visit_active_non_null(
+    col: &Column,
+    active_rows: ActiveRows<'_>,
+    limit: usize,
+    mut on_non_null_pos: impl FnMut(usize) -> Result<(), QueryError>,
+) -> Result<bool, QueryError> {
+    if limit == 0 {
+        return Ok(false);
+    }
+    match col {
+        Column::Flat(f) => {
+            if matches!(f.data(), FlatData::Null(_)) {
+                return Ok(false);
+            }
+            match (f.nulls(), active_rows) {
+                (None, _) => return Ok(true),
+                (Some(bm), ActiveRows::All(_)) => {
+                    for pos in 0..limit {
+                        if bm.get(pos) {
+                            on_non_null_pos(pos)?;
+                        }
+                    }
+                }
+                (Some(bm), ActiveRows::Slice(rows)) => {
+                    for (pos, &row) in rows[..limit].iter().enumerate() {
+                        if bm.get(row) {
+                            on_non_null_pos(pos)?;
+                        }
+                    }
+                }
+            }
+        }
+        Column::Const { value, .. } => {
+            if !matches!(value, ScalarValue::Null(_)) {
+                return Ok(true);
+            }
+        }
+        Column::Dict(d) => {
+            if matches!(d.values().data(), FlatData::Null(_)) {
+                return Ok(false);
+            }
+            let code_nulls = d.nulls();
+            let val_nulls = d.values().nulls();
+            if code_nulls.is_none() && val_nulls.is_none() {
+                return Ok(true);
+            }
+            let codes = d.codes();
+            for pos in 0..limit {
+                let row = active_rows.get(pos);
+                if code_nulls.is_some_and(|bm| !bm.get(row)) {
+                    continue;
+                }
+                if let Some(vbm) = val_nulls {
+                    let Some(&code_u32) = codes.get(row) else {
+                        return Err(QueryError::internal("dict row index out of bounds"));
+                    };
+                    if !vbm.get(code_u32 as usize) {
+                        continue;
+                    }
+                }
+                on_non_null_pos(pos)?;
+            }
+        }
+        Column::Rle(r) => {
+            if matches!(r.values().data(), FlatData::Null(_)) {
+                return Ok(false);
+            }
+            let Some(vbm) = r.values().nulls() else {
+                return Ok(true);
+            };
+            let mut cursor = RleCursor::new(r.run_ends());
+            for pos in 0..limit {
+                let row = active_rows.get(pos);
+                let run_idx = cursor.advance_to(row)?;
+                if vbm.get(run_idx) {
+                    on_non_null_pos(pos)?;
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn visit_active_num<T: Copy>(
+    col: &Column,
+    active_rows: ActiveRows<'_>,
+    limit: usize,
+    extract_slice: fn(&FlatData) -> Option<&[T]>,
+    extract_scalar: fn(&ScalarValue) -> Option<T>,
+    mut on_val: impl FnMut(usize, T, Option<usize>) -> Result<(), QueryError>,
+) -> Result<bool, QueryError> {
+    if limit == 0 {
+        return Ok(true);
+    }
+    match col {
+        Column::Flat(f) => {
+            if matches!(f.data(), FlatData::Null(_)) {
+                return Ok(true);
+            }
+            let Some(vals) = extract_slice(f.data()) else {
+                return Ok(false);
+            };
+            match (f.nulls(), active_rows) {
+                (None, ActiveRows::All(_)) => {
+                    let Some(slice) = vals.get(..limit) else {
+                        return Err(QueryError::internal("flat column length mismatch"));
+                    };
+                    for (pos, &v) in slice.iter().enumerate() {
+                        on_val(pos, v, None)?;
+                    }
+                }
+                (None, ActiveRows::Slice(rows)) => {
+                    for (pos, &row) in rows[..limit].iter().enumerate() {
+                        let Some(&v) = vals.get(row) else {
+                            return Err(QueryError::internal("flat row index out of bounds"));
+                        };
+                        on_val(pos, v, None)?;
+                    }
+                }
+                (Some(bm), ActiveRows::All(_)) => {
+                    let Some(slice) = vals.get(..limit) else {
+                        return Err(QueryError::internal("flat column length mismatch"));
+                    };
+                    for (pos, &v) in slice.iter().enumerate() {
+                        if bm.get(pos) {
+                            on_val(pos, v, None)?;
+                        }
+                    }
+                }
+                (Some(bm), ActiveRows::Slice(rows)) => {
+                    for (pos, &row) in rows[..limit].iter().enumerate() {
+                        if bm.get(row) {
+                            let Some(&v) = vals.get(row) else {
+                                return Err(QueryError::internal("flat row index out of bounds"));
+                            };
+                            on_val(pos, v, None)?;
+                        }
+                    }
+                }
+            }
+            Ok(true)
+        }
+        Column::Const { value, .. } => {
+            if matches!(value, ScalarValue::Null(_)) {
+                return Ok(true);
+            }
+            let Some(v) = extract_scalar(value) else {
+                return Ok(false);
+            };
+            for pos in 0..limit {
+                on_val(pos, v, Some(0))?;
+            }
+            Ok(true)
+        }
+        Column::Dict(d) => {
+            if matches!(d.values().data(), FlatData::Null(_)) {
+                return Ok(true);
+            }
+            let Some(vals) = extract_slice(d.values().data()) else {
+                return Ok(false);
+            };
+            let codes = d.codes();
+            let code_nulls = d.nulls();
+            let val_nulls = d.values().nulls();
+            for pos in 0..limit {
+                let row = active_rows.get(pos);
+                if code_nulls.is_some_and(|bm| !bm.get(row)) {
+                    continue;
+                }
+                let Some(&code_u32) = codes.get(row) else {
+                    return Err(QueryError::internal("dict row index out of bounds"));
+                };
+                let code = code_u32 as usize;
+                if val_nulls.is_some_and(|bm| !bm.get(code)) {
+                    continue;
+                }
+                let Some(&v) = vals.get(code) else {
+                    return Err(QueryError::internal("dict code out of bounds"));
+                };
+                on_val(pos, v, None)?;
+            }
+            Ok(true)
+        }
+        Column::Rle(r) => {
+            if matches!(r.values().data(), FlatData::Null(_)) {
+                return Ok(true);
+            }
+            let Some(vals) = extract_slice(r.values().data()) else {
+                return Ok(false);
+            };
+            let val_nulls = r.values().nulls();
+            let mut cursor = RleCursor::new(r.run_ends());
+            for pos in 0..limit {
+                let row = active_rows.get(pos);
+                let run_idx = cursor.advance_to(row)?;
+                if val_nulls.is_some_and(|bm| !bm.get(run_idx)) {
+                    continue;
+                }
+                let Some(&v) = vals.get(run_idx) else {
+                    return Err(QueryError::internal("rle run index out of bounds"));
+                };
+                on_val(pos, v, Some(run_idx))?;
+            }
+            Ok(true)
+        }
+    }
+}
+
+#[inline]
+fn increment_grouped_count(
+    states: &mut [Vec<AccState>],
+    gi: usize,
+    agg_idx: usize,
+) -> Result<(), QueryError> {
+    let AccState::Count(cnt) = &mut states[gi][agg_idx] else {
+        return Err(QueryError::internal("accumulator kind mismatch"));
+    };
+    *cnt = cnt
+        .checked_add(1)
+        .ok_or_else(|| QueryError::failed("count overflow"))?;
+    Ok(())
+}
+
+#[inline]
+fn add_cost_decimal_acc(acc: &mut Option<i128>, scaled: i128) -> Result<(), QueryError> {
+    let next = match *acc {
+        Some(cur) => cur
+            .checked_add(scaled)
+            .ok_or_else(|| QueryError::failed("cost decimal sum overflow"))?,
+        None => scaled,
+    };
+    *acc = Some(check_decimal_bounds(next, COST_DECIMAL_PRECISION)?);
+    Ok(())
+}
+
+fn fold_batch_aggs_grouped(
+    active_rows: ActiveRows<'_>,
+    resolved_len: usize,
+    group_ids: &[u32],
+    acc_kinds: &[AccKind],
+    agg_inputs: &[Vec<&Column>],
+    states: &mut [Vec<AccState>],
+    spillable_bytes: &mut usize,
+) -> Result<(), QueryError> {
+    for (agg_idx, kind) in acc_kinds.iter().enumerate() {
+        let mut handled = true;
+        match kind {
+            AccKind::CountStar => {
+                for &gi in &group_ids[..resolved_len] {
+                    increment_grouped_count(states, gi as usize, agg_idx)?;
+                }
+            }
+            AccKind::Count => {
+                let col = agg_inputs[agg_idx][0];
+                let all_non_null = visit_active_non_null(col, active_rows, resolved_len, |pos| {
+                    increment_grouped_count(states, group_ids[pos] as usize, agg_idx)
+                })?;
+                if all_non_null {
+                    for &gi in &group_ids[..resolved_len] {
+                        increment_grouped_count(states, gi as usize, agg_idx)?;
+                    }
+                }
+            }
+            AccKind::SumI64 => {
+                let col = agg_inputs[agg_idx][0];
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::SumI64(acc) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        *acc = Some(match *acc {
+                            Some(cur) => cur
+                                .checked_add(v)
+                                .ok_or_else(|| QueryError::failed("integer sum overflow"))?,
+                            None => v,
+                        });
+                        Ok(())
+                    },
+                )?;
+            }
+            AccKind::SumF64 => {
+                let col = agg_inputs[agg_idx][0];
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::SumF64(acc) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        *acc = Some(match *acc {
+                            Some(cur) => cur + v,
+                            None => v,
+                        });
+                        Ok(())
+                    },
+                )?;
+            }
+            AccKind::SumCostDecimal(DataType::F64) => {
+                let col = agg_inputs[agg_idx][0];
+                let mut last_run: Option<(usize, i128)> = None;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |pos, v, run_id| {
+                        let scaled = if let Some(rid) = run_id {
+                            if let Some((cached_rid, cached_val)) = last_run
+                                && cached_rid == rid
+                            {
+                                cached_val
+                            } else {
+                                let s = eval::f64_to_decimal(
+                                    v,
+                                    COST_DECIMAL_PRECISION,
+                                    COST_DECIMAL_SCALE,
+                                )?;
+                                last_run = Some((rid, s));
+                                s
+                            }
+                        } else {
+                            eval::f64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?
+                        };
+                        let gi = group_ids[pos] as usize;
+                        let AccState::SumCostDecimal(acc) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        add_cost_decimal_acc(acc, scaled)
+                    },
+                )?;
+            }
+            AccKind::SumCostDecimal(DataType::I64) => {
+                let col = agg_inputs[agg_idx][0];
+                let mut last_run: Option<(usize, i128)> = None;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |pos, v, run_id| {
+                        let scaled = if let Some(rid) = run_id {
+                            if let Some((cached_rid, cached_val)) = last_run
+                                && cached_rid == rid
+                            {
+                                cached_val
+                            } else {
+                                let s =
+                                    i64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?;
+                                last_run = Some((rid, s));
+                                s
+                            }
+                        } else {
+                            i64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?
+                        };
+                        let gi = group_ids[pos] as usize;
+                        let AccState::SumCostDecimal(acc) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        add_cost_decimal_acc(acc, scaled)
+                    },
+                )?;
+            }
+            AccKind::AvgFloat(DataType::F64) => {
+                let col = agg_inputs[agg_idx][0];
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::AvgFloat { sum, count } = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        *sum += v;
+                        *count += 1;
+                        Ok(())
+                    },
+                )?;
+            }
+            AccKind::AvgFloat(DataType::I64) => {
+                let col = agg_inputs[agg_idx][0];
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::AvgFloat { sum, count } = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        *sum += v as f64;
+                        *count += 1;
+                        Ok(())
+                    },
+                )?;
+            }
+            AccKind::ApproxPercentile {
+                input_type: DataType::F64,
+                ..
+            } => {
+                let col = agg_inputs[agg_idx][0];
+                let mut total_delta: isize = 0;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::ApproxPercentile(sk) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        total_delta += sk.add_returning_delta(v);
+                        Ok(())
+                    },
+                )?;
+                *spillable_bytes = spillable_bytes.saturating_add_signed(total_delta);
+            }
+            AccKind::ApproxPercentile {
+                input_type: DataType::I64,
+                ..
+            } => {
+                let col = agg_inputs[agg_idx][0];
+                let mut total_delta: isize = 0;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    resolved_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |pos, v, _| {
+                        let gi = group_ids[pos] as usize;
+                        let AccState::ApproxPercentile(sk) = &mut states[gi][agg_idx] else {
+                            return Err(QueryError::internal("accumulator kind mismatch"));
+                        };
+                        total_delta += sk.add_returning_delta(v as f64);
+                        Ok(())
+                    },
+                )?;
+                *spillable_bytes = spillable_bytes.saturating_add_signed(total_delta);
+            }
+            _ => {
+                handled = false;
+            }
+        }
+        if !handled {
+            for (pos, &gi) in group_ids[..resolved_len].iter().enumerate() {
+                let row = active_rows.get(pos);
+                states[gi as usize][agg_idx].fold_row(kind, &agg_inputs[agg_idx], row)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fold_batch_aggs_global(
+    active_rows: ActiveRows<'_>,
+    acc_kinds: &[AccKind],
+    agg_inputs: &[Vec<&Column>],
+    states: &mut [AccState],
+) -> Result<(), QueryError> {
+    let active_len = active_rows.len();
+    for (agg_idx, kind) in acc_kinds.iter().enumerate() {
+        let mut handled = true;
+        match kind {
+            AccKind::CountStar => {
+                let AccState::Count(cnt) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let delta =
+                    i64::try_from(active_len).map_err(|_| QueryError::failed("count overflow"))?;
+                *cnt = cnt
+                    .checked_add(delta)
+                    .ok_or_else(|| QueryError::failed("count overflow"))?;
+            }
+            AccKind::Count => {
+                let col = agg_inputs[agg_idx][0];
+                let mut valid = 0usize;
+                let all_non_null = visit_active_non_null(col, active_rows, active_len, |_| {
+                    valid += 1;
+                    Ok(())
+                })?;
+                if all_non_null {
+                    valid = active_len;
+                }
+                let AccState::Count(cnt) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let delta =
+                    i64::try_from(valid).map_err(|_| QueryError::failed("count overflow"))?;
+                *cnt = cnt
+                    .checked_add(delta)
+                    .ok_or_else(|| QueryError::failed("count overflow"))?;
+            }
+            AccKind::SumI64 => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::SumI64(acc) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let mut cur_acc = *acc;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |_, v, _| {
+                        cur_acc = Some(match cur_acc {
+                            Some(cur) => cur
+                                .checked_add(v)
+                                .ok_or_else(|| QueryError::failed("integer sum overflow"))?,
+                            None => v,
+                        });
+                        Ok(())
+                    },
+                )?;
+                *acc = cur_acc;
+            }
+            AccKind::SumF64 => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::SumF64(acc) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let mut cur_acc = *acc;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |_, v, _| {
+                        cur_acc = Some(match cur_acc {
+                            Some(cur) => cur + v,
+                            None => v,
+                        });
+                        Ok(())
+                    },
+                )?;
+                *acc = cur_acc;
+            }
+            AccKind::SumCostDecimal(DataType::F64) => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::SumCostDecimal(acc) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let mut cur_acc = *acc;
+                let mut last_run: Option<(usize, i128)> = None;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |_, v, run_id| {
+                        let scaled = if let Some(rid) = run_id {
+                            if let Some((cached_rid, cached_val)) = last_run
+                                && cached_rid == rid
+                            {
+                                cached_val
+                            } else {
+                                let s = eval::f64_to_decimal(
+                                    v,
+                                    COST_DECIMAL_PRECISION,
+                                    COST_DECIMAL_SCALE,
+                                )?;
+                                last_run = Some((rid, s));
+                                s
+                            }
+                        } else {
+                            eval::f64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?
+                        };
+                        add_cost_decimal_acc(&mut cur_acc, scaled)
+                    },
+                )?;
+                *acc = cur_acc;
+            }
+            AccKind::SumCostDecimal(DataType::I64) => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::SumCostDecimal(acc) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let mut cur_acc = *acc;
+                let mut last_run: Option<(usize, i128)> = None;
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |_, v, run_id| {
+                        let scaled = if let Some(rid) = run_id {
+                            if let Some((cached_rid, cached_val)) = last_run
+                                && cached_rid == rid
+                            {
+                                cached_val
+                            } else {
+                                let s =
+                                    i64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?;
+                                last_run = Some((rid, s));
+                                s
+                            }
+                        } else {
+                            i64_to_decimal(v, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE)?
+                        };
+                        add_cost_decimal_acc(&mut cur_acc, scaled)
+                    },
+                )?;
+                *acc = cur_acc;
+            }
+            AccKind::AvgFloat(DataType::F64) => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::AvgFloat { sum, count } = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let (mut s, mut c) = (*sum, *count);
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |_, v, _| {
+                        s += v;
+                        c += 1;
+                        Ok(())
+                    },
+                )?;
+                *sum = s;
+                *count = c;
+            }
+            AccKind::AvgFloat(DataType::I64) => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::AvgFloat { sum, count } = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                let (mut s, mut c) = (*sum, *count);
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |_, v, _| {
+                        s += v as f64;
+                        c += 1;
+                        Ok(())
+                    },
+                )?;
+                *sum = s;
+                *count = c;
+            }
+            AccKind::ApproxPercentile {
+                input_type: DataType::F64,
+                ..
+            } => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::ApproxPercentile(sk) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_f64_slice,
+                    extract_f64_scalar,
+                    |_, v, _| {
+                        let _ = sk.add_returning_delta(v);
+                        Ok(())
+                    },
+                )?;
+            }
+            AccKind::ApproxPercentile {
+                input_type: DataType::I64,
+                ..
+            } => {
+                let col = agg_inputs[agg_idx][0];
+                let AccState::ApproxPercentile(sk) = &mut states[agg_idx] else {
+                    return Err(QueryError::internal("accumulator kind mismatch"));
+                };
+                handled = visit_active_num(
+                    col,
+                    active_rows,
+                    active_len,
+                    extract_i64_slice,
+                    extract_i64_scalar,
+                    |_, v, _| {
+                        let _ = sk.add_returning_delta(v as f64);
+                        Ok(())
+                    },
+                )?;
+            }
+            _ => {
+                handled = false;
+            }
+        }
+        if !handled {
+            for pos in 0..active_len {
+                let row = active_rows.get(pos);
+                states[agg_idx].fold_row(kind, &agg_inputs[agg_idx], row)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 struct AggLayout<'a> {
@@ -13149,12 +14731,31 @@ mod tests {
         };
         let mut g_sink = HashAgg::new(g_spec, Arc::clone(&schema), ctx.clone()).unwrap();
         let mut bres = ctx.pool.register("in", false);
-        g_sink.consume(batch, &mut bres).unwrap();
+        g_sink.consume(batch.clone(), &mut bres).unwrap();
         bres.free();
-        assert!(g_sink.res.size() > g_sink.table.spillable_bytes);
+        assert!(g_sink.res.size() >= g_sink.table.spillable_bytes);
         g_sink.finish().unwrap();
         assert_eq!(g_sink.res.size(), g_sink.table.spillable_bytes);
         let _ = g_sink.into_batches().unwrap();
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        // Grouped sink with CountDistinct so `try_grow_chunked` leaves quantum slack until finish()
+        let gcd_spec = HashAggSpec {
+            group_by: vec![("g".to_owned(), col_ref(0, "g", DataType::I64))],
+            aggs: vec![AggExpr {
+                func: AggFunc::CountDistinct(col_ref(1, "v", DataType::F64)),
+                filter: None,
+                output_name: "cd".to_owned(),
+            }],
+        };
+        let mut gcd_sink = HashAgg::new(gcd_spec, Arc::clone(&schema), ctx.clone()).unwrap();
+        let mut bres_cd = ctx.pool.register("in_cd", false);
+        gcd_sink.consume(batch, &mut bres_cd).unwrap();
+        bres_cd.free();
+        assert!(gcd_sink.res.size() > gcd_sink.table.spillable_bytes);
+        gcd_sink.finish().unwrap();
+        assert_eq!(gcd_sink.res.size(), gcd_sink.table.spillable_bytes);
+        let _ = gcd_sink.into_batches().unwrap();
         assert_eq!(ctx.pool.reserved(), 0);
 
         // Global sink with CountDistinct so `can_spill = true`
@@ -13533,6 +15134,889 @@ mod tests {
         for r in 0..800 {
             assert_eq!(map.get(&format!("c_{r:04}")), Some(&0));
         }
+        assert_eq!(ctx.pool.reserved(), 0);
+    }
+
+    fn run_hash_agg_batches(
+        spec: &HashAggSpec,
+        schema: &Arc<Schema>,
+        batches: &[Batch],
+        ctx: &ExecContext,
+    ) -> Result<Vec<Batch>, QueryError> {
+        let mut sink = HashAgg::new(spec.clone(), Arc::clone(schema), ctx.clone())?;
+        for batch in batches {
+            let mut bres = ctx.pool.register("test_in", false);
+            let res = sink.consume(batch.clone(), &mut bres);
+            bres.free();
+            res?;
+        }
+        sink.finish()?;
+        sink.into_batches()
+    }
+
+    fn scalar_test_sort_key(sv: &ScalarValue) -> String {
+        match sv {
+            ScalarValue::Null(_) => "0:null".to_owned(),
+            ScalarValue::Bool(b) => format!("1:{b}"),
+            ScalarValue::I64(v) => format!("2:{v:020}"),
+            ScalarValue::F64(v) => format!("3:{:016x}", f64_canonical_bits(*v)),
+            ScalarValue::Decimal128 { value, scale, .. } => format!("4:{value}:{scale}"),
+            ScalarValue::TimestampNs { value, utc } => format!("5:{value}:{utc}"),
+            ScalarValue::Utf8(s) => format!("6:{s}"),
+            other => format!("9:{other:?}"),
+        }
+    }
+
+    fn collect_agg_rows(batches: &[Batch]) -> Vec<Vec<ScalarValue>> {
+        let mut rows = Vec::new();
+        for b in batches {
+            for r in 0..b.num_rows() {
+                let row: Vec<ScalarValue> = (0..b.columns().len())
+                    .map(|c| b.column(c).unwrap().get_scalar(r).unwrap())
+                    .collect();
+                rows.push(row);
+            }
+        }
+        rows.sort_by_key(|r| r.iter().map(scalar_test_sort_key).collect::<Vec<_>>());
+        rows
+    }
+
+    fn with_forced_row_fallback(spec: &HashAggSpec) -> HashAggSpec {
+        let mut fallback = spec.clone();
+        if let Some(first) = fallback.aggs.first_mut() {
+            first.filter = Some(Expr::Literal(ScalarValue::Bool(true)));
+        }
+        fallback
+    }
+
+    #[test]
+    fn hash_single_helpers_match_hash_cols_row_and_hash_atoms() {
+        use cetra_column::{DictColumn, RleColumn};
+
+        // Null
+        let null_col = Column::Flat(FlatColumn::try_new(FlatData::Null(2), None).unwrap());
+        assert_eq!(hash_single_null(), hash_cols_row(&[&null_col], 0, 0));
+        assert_eq!(hash_single_null(), hash_atoms(&[KeyAtom::Null], 0));
+
+        // I64 (Flat + Rle + Const + nullable)
+        let i64_vals = [0i64, -1, 42, i64::MIN, i64::MAX];
+        let i64_col = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::I64(i64_vals.to_vec()),
+                Some(Bitmap::from_bools(&[true, false, true, true, true])),
+            )
+            .unwrap(),
+        );
+        for (row, &v) in i64_vals.iter().enumerate() {
+            if row == 1 {
+                assert_eq!(hash_single_null(), hash_cols_row(&[&i64_col], row, 0));
+            } else {
+                assert_eq!(hash_single_i64(v), hash_cols_row(&[&i64_col], row, 0));
+                assert_eq!(hash_single_i64(v), hash_atoms(&[KeyAtom::I64(v)], 0));
+            }
+        }
+
+        // TimestampNs
+        let ts_vals = [0i64, 1_700_000_000_000_000_000, i64::MIN, i64::MAX];
+        let ts_col = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::TimestampNs {
+                    values: ts_vals.to_vec(),
+                    utc: true,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        for (row, &v) in ts_vals.iter().enumerate() {
+            assert_eq!(hash_single_i64(v), hash_cols_row(&[&ts_col], row, 0));
+            assert_eq!(
+                hash_single_i64(v),
+                hash_atoms(&[KeyAtom::TimestampNs(v)], 0)
+            );
+        }
+
+        // Utf8 (empty, ASCII, multi-byte UTF-8, embedded NUL) across Flat/Dict/Rle
+        let strs = ["", "gpt-4o", "claude-3-5-sonnet", "🚀 café 日本語", "a\0b"];
+        let utf8_dict = Column::Dict(
+            DictColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(strs).unwrap()),
+                    Some(Bitmap::from_bools(&[true, true, true, true, false])),
+                )
+                .unwrap(),
+                vec![0, 1, 2, 3, 4, 1],
+                Some(Bitmap::from_bools(&[true, false, true, true, true, true])),
+            )
+            .unwrap(),
+        );
+        for row in 0..6 {
+            let expected = hash_cols_row(&[&utf8_dict], row, 0);
+            if row == 1 || row == 4 {
+                assert_eq!(hash_single_null(), expected);
+            } else {
+                let code = match row {
+                    0 => 0,
+                    2 => 2,
+                    3 => 3,
+                    5 => 1,
+                    _ => unreachable!(),
+                };
+                assert_eq!(hash_single_utf8(strs[code]), expected);
+                assert_eq!(
+                    hash_single_utf8(strs[code]),
+                    hash_atoms(&[KeyAtom::Utf8(strs[code].to_owned())], 0)
+                );
+            }
+        }
+
+        let rle_utf8 = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "🚀 café"]).unwrap()),
+                    None,
+                )
+                .unwrap(),
+                vec![2, 4],
+            )
+            .unwrap(),
+        );
+        assert_eq!(hash_single_utf8("alpha"), hash_cols_row(&[&rle_utf8], 0, 0));
+        assert_eq!(
+            hash_single_utf8("🚀 café"),
+            hash_cols_row(&[&rle_utf8], 3, 0)
+        );
+    }
+
+    #[test]
+    fn hash_agg_vectorized_batch_matches_row_fallback_all_encodings() {
+        use cetra_column::{DictColumn, RleColumn};
+
+        let (ctx, _dir) = test_ctx(16 * 1024 * 1024);
+
+        // 8 raw rows exercising nulls, floats, integers, Dict/Rle/Flat/Const/FlatData::Null
+        let dict_grp = Column::Dict(
+            DictColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(["gpt-4o", "claude", "ignored"]).unwrap(),
+                    ),
+                    Some(Bitmap::from_bools(&[true, true, false])),
+                )
+                .unwrap(),
+                vec![0, 1, 0, 2, 1, 0, 2, 1],
+                Some(Bitmap::from_bools(&[
+                    true, true, false, true, true, true, true, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let flat_ts_grp = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::TimestampNs {
+                    values: vec![100, 200, 100, 300, 200, 100, 300, 200],
+                    utc: true,
+                },
+                Some(Bitmap::from_bools(&[
+                    true, true, false, true, true, true, true, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let flat_i64_grp = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::I64(vec![10, 20, 10, 30, 20, 10, 30, 20]),
+                Some(Bitmap::from_bools(&[
+                    true, true, false, true, true, true, true, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let rle_ts_grp = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::TimestampNs {
+                        values: vec![1000, 2000, 3000],
+                        utc: false,
+                    },
+                    Some(Bitmap::from_bools(&[true, false, true])),
+                )
+                .unwrap(),
+                vec![3, 5, 8],
+            )
+            .unwrap(),
+        );
+        let rle_i64_grp = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::I64(vec![7, 8, 9]),
+                    Some(Bitmap::from_bools(&[true, false, true])),
+                )
+                .unwrap(),
+                vec![2, 5, 8],
+            )
+            .unwrap(),
+        );
+        let rle_utf8_grp = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(["", "prod", "eval"]).unwrap()),
+                    Some(Bitmap::from_bools(&[true, false, true])),
+                )
+                .unwrap(),
+                vec![3, 6, 8],
+            )
+            .unwrap(),
+        );
+        let const_utf8_grp = Column::try_new_const(ScalarValue::Utf8("shared".into()), 8).unwrap();
+        let const_null_grp = Column::try_new_const(ScalarValue::Null(DataType::Utf8), 8).unwrap();
+
+        let grp_variants: Vec<(&str, DataType, Column)> = vec![
+            ("dict_utf8", DataType::Utf8, dict_grp),
+            ("flat_ts", DataType::TimestampNs { utc: true }, flat_ts_grp),
+            ("flat_i64", DataType::I64, flat_i64_grp),
+            ("rle_ts", DataType::TimestampNs { utc: false }, rle_ts_grp),
+            ("rle_i64", DataType::I64, rle_i64_grp),
+            ("rle_utf8", DataType::Utf8, rle_utf8_grp),
+            ("const_utf8", DataType::Utf8, const_utf8_grp),
+            ("const_null", DataType::Utf8, const_null_grp),
+        ];
+
+        // Value columns covering Flat, Dict, Rle, Const, and FlatData::Null
+        let flat_i64_val = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::I64(vec![10, 20, 30, 40, 50, 60, 70, 80]),
+                Some(Bitmap::from_bools(&[
+                    true, false, true, true, true, false, true, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let rle_i64_val = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::I64(vec![5, 99, 15]),
+                    Some(Bitmap::from_bools(&[true, false, true])),
+                )
+                .unwrap(),
+                vec![3, 5, 8],
+            )
+            .unwrap(),
+        );
+        let flat_f64_val = Column::Flat(
+            FlatColumn::try_new(
+                FlatData::F64(vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+                Some(Bitmap::from_bools(&[
+                    true, true, false, true, true, true, false, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let rle_f64_val = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::F64(vec![0.25, 0.0, 1.5]),
+                    Some(Bitmap::from_bools(&[true, false, true])),
+                )
+                .unwrap(),
+                vec![3, 5, 8],
+            )
+            .unwrap(),
+        );
+        let dict_f64_val = Column::Dict(
+            DictColumn::try_new(
+                FlatColumn::try_new(
+                    FlatData::F64(vec![1.25, 2.5, 9.9]),
+                    Some(Bitmap::from_bools(&[true, true, false])),
+                )
+                .unwrap(),
+                vec![0, 1, 2, 0, 1, 0, 2, 1],
+                Some(Bitmap::from_bools(&[
+                    true, true, true, false, true, true, true, true,
+                ])),
+            )
+            .unwrap(),
+        );
+        let const_i64_val = Column::try_new_const(ScalarValue::I64(12), 8).unwrap();
+        let const_null_val = Column::try_new_const(ScalarValue::Null(DataType::F64), 8).unwrap();
+        let flat_null_val = Column::Flat(FlatColumn::try_new(FlatData::Null(8), None).unwrap());
+
+        let selections = [
+            Selection::All,
+            Selection::Mask(Bitmap::from_bools(&[
+                true, false, true, true, false, true, true, false,
+            ])),
+            // Non-monotonic Selection::Indices
+            Selection::Indices(vec![5, 1, 4, 0, 2, 7]),
+        ];
+
+        for (grp_name, grp_dt, grp_col) in &grp_variants {
+            let schema = Schema::try_new_arc(vec![
+                Field::new(*grp_name, grp_dt.clone(), true),
+                Field::new("flat_i64", DataType::I64, true),
+                Field::new("rle_i64", DataType::I64, true),
+                Field::new("flat_f64", DataType::F64, true),
+                Field::new("rle_f64", DataType::F64, true),
+                Field::new("dict_f64", DataType::F64, true),
+                Field::new("const_i64", DataType::I64, false),
+                Field::new("const_null", DataType::F64, true),
+                Field::new("flat_null", DataType::Null, true),
+            ])
+            .unwrap();
+
+            let aggs = vec![
+                AggExpr {
+                    func: AggFunc::CountStar,
+                    filter: None,
+                    output_name: "c_star".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Count(col_ref(8, "flat_null", DataType::Null)),
+                    filter: None,
+                    output_name: "c_flat_null".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Count(col_ref(7, "const_null", DataType::F64)),
+                    filter: None,
+                    output_name: "c_const_null".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Count(col_ref(4, "rle_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "c_rle".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Count(col_ref(5, "dict_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "c_dict".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Sum(col_ref(1, "flat_i64", DataType::I64)),
+                    filter: None,
+                    output_name: "sum_i64_flat".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Sum(col_ref(2, "rle_i64", DataType::I64)),
+                    filter: None,
+                    output_name: "sum_i64_rle".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Sum(col_ref(3, "flat_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "sum_f64_flat".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::SumCostDecimal(col_ref(4, "rle_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "cost_rle_f64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::SumCostDecimal(col_ref(5, "dict_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "cost_dict_f64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::SumCostDecimal(col_ref(6, "const_i64", DataType::I64)),
+                    filter: None,
+                    output_name: "cost_const_i64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Avg(col_ref(3, "flat_f64", DataType::F64)),
+                    filter: None,
+                    output_name: "avg_f64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Avg(col_ref(2, "rle_i64", DataType::I64)),
+                    filter: None,
+                    output_name: "avg_i64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::ApproxPercentileCont {
+                        expr: col_ref(5, "dict_f64", DataType::F64),
+                        quantile: 0.9,
+                    },
+                    filter: None,
+                    output_name: "p90_f64".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::ApproxPercentileCont {
+                        expr: col_ref(1, "flat_i64", DataType::I64),
+                        quantile: 0.5,
+                    },
+                    filter: None,
+                    output_name: "p50_i64".to_owned(),
+                },
+            ];
+
+            for sel in &selections {
+                let batch = Batch::try_new(
+                    Arc::clone(&schema),
+                    vec![
+                        grp_col.clone(),
+                        flat_i64_val.clone(),
+                        rle_i64_val.clone(),
+                        flat_f64_val.clone(),
+                        rle_f64_val.clone(),
+                        dict_f64_val.clone(),
+                        const_i64_val.clone(),
+                        const_null_val.clone(),
+                        flat_null_val.clone(),
+                    ],
+                    8,
+                    sel.clone(),
+                )
+                .unwrap();
+
+                // Grouped mode parity
+                let grouped_spec = HashAggSpec {
+                    group_by: vec![((*grp_name).to_owned(), col_ref(0, grp_name, grp_dt.clone()))],
+                    aggs: aggs.clone(),
+                };
+                let fast_grouped = run_hash_agg_batches(
+                    &grouped_spec,
+                    &schema,
+                    &[batch.clone(), batch.clone()],
+                    &ctx,
+                )
+                .unwrap();
+                let slow_grouped = run_hash_agg_batches(
+                    &with_forced_row_fallback(&grouped_spec),
+                    &schema,
+                    &[batch.clone(), batch.clone()],
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(
+                    collect_agg_rows(&fast_grouped),
+                    collect_agg_rows(&slow_grouped),
+                    "grouped mismatch for {grp_name} with {sel:?}"
+                );
+
+                // Global mode parity
+                let global_spec = HashAggSpec {
+                    group_by: vec![],
+                    aggs: aggs.clone(),
+                };
+                let fast_global = run_hash_agg_batches(
+                    &global_spec,
+                    &schema,
+                    &[batch.clone(), batch.clone()],
+                    &ctx,
+                )
+                .unwrap();
+                let slow_global = run_hash_agg_batches(
+                    &with_forced_row_fallback(&global_spec),
+                    &schema,
+                    &[batch.clone(), batch],
+                    &ctx,
+                )
+                .unwrap();
+                assert_eq!(
+                    collect_agg_rows(&fast_global),
+                    collect_agg_rows(&slow_global),
+                    "global mismatch for {grp_name} with {sel:?}"
+                );
+            }
+        }
+        assert_eq!(ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_vectorized_rle_lazy_cost_decimal_ignores_filtered_out_nan() {
+        use cetra_column::RleColumn;
+        let (ctx, _dir) = test_ctx(4 * 1024 * 1024);
+        let schema = Schema::try_new_arc(vec![
+            Field::new("g", DataType::I64, false),
+            Field::new("cost", DataType::F64, false),
+        ])
+        .unwrap();
+        let grp = Column::Flat(
+            FlatColumn::try_new(FlatData::I64(vec![1, 1, 1, 1, 1, 1, 1, 1]), None).unwrap(),
+        );
+        // Run 0 (rows 0..3) is NaN, Run 1 (rows 3..6) is 0.25, Run 2 (rows 6..8) is +inf.
+        let cost = Column::Rle(
+            RleColumn::try_new(
+                FlatColumn::try_new(FlatData::F64(vec![f64::NAN, 0.25, f64::INFINITY]), None)
+                    .unwrap(),
+                vec![3, 6, 8],
+            )
+            .unwrap(),
+        );
+        let mask_batch = Batch::try_new(
+            Arc::clone(&schema),
+            vec![grp.clone(), cost.clone()],
+            8,
+            Selection::Mask(Bitmap::from_bools(&[
+                false, false, false, true, false, false, false, false,
+            ])),
+        )
+        .unwrap();
+        let non_mono_batch = Batch::try_new(
+            Arc::clone(&schema),
+            vec![grp, cost],
+            8,
+            Selection::Indices(vec![5, 3, 4]),
+        )
+        .unwrap();
+
+        let grouped_spec = HashAggSpec {
+            group_by: vec![("g".to_owned(), col_ref(0, "g", DataType::I64))],
+            aggs: vec![AggExpr {
+                func: AggFunc::SumCostDecimal(col_ref(1, "cost", DataType::F64)),
+                filter: None,
+                output_name: "total".to_owned(),
+            }],
+        };
+        let global_spec = HashAggSpec {
+            group_by: vec![],
+            aggs: grouped_spec.aggs.clone(),
+        };
+
+        for spec in [&grouped_spec, &global_spec] {
+            let out_mask =
+                run_hash_agg_batches(spec, &schema, std::slice::from_ref(&mask_batch), &ctx)
+                    .unwrap();
+            let col_idx = usize::from(!spec.group_by.is_empty());
+            assert_eq!(
+                out_mask[0].column(col_idx).unwrap().get_scalar(0).unwrap(),
+                ScalarValue::Decimal128 {
+                    value: 250_000_000_000_000_000,
+                    precision: COST_DECIMAL_PRECISION,
+                    scale: COST_DECIMAL_SCALE,
+                }
+            );
+            let out_nm =
+                run_hash_agg_batches(spec, &schema, std::slice::from_ref(&non_mono_batch), &ctx)
+                    .unwrap();
+            assert_eq!(
+                out_nm[0].column(col_idx).unwrap().get_scalar(0).unwrap(),
+                ScalarValue::Decimal128 {
+                    value: 750_000_000_000_000_000,
+                    precision: COST_DECIMAL_PRECISION,
+                    scale: COST_DECIMAL_SCALE,
+                }
+            );
+        }
+        assert_eq!(ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_vectorized_batch_preserves_spill_and_oom_under_tight_pool() {
+        // 1. Mid-batch group resolution fallback + spill under tight pool (64 KiB)
+        let (tight_ctx, _dir1) = test_ctx(64 * 1024);
+        let (big_ctx, _dir2) = test_ctx(16 * 1024 * 1024);
+        let schema = Schema::try_new_arc(vec![
+            Field::new("model", DataType::Utf8, false),
+            Field::new("lat", DataType::F64, false),
+        ])
+        .unwrap();
+        let names: Vec<String> = (0..600)
+            .map(|i| format!("model_{i:04}_padding_key"))
+            .collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(names.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::F64((0..600).map(|i| (i % 50) as f64 + 1.0).collect()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            600,
+        )
+        .unwrap();
+        // Force Dict(Utf8) via DictColumn over the 600 unique names so fast path resolves groups.
+        let dict_batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Dict(
+                    cetra_column::DictColumn::try_new(
+                        FlatColumn::try_new(
+                            FlatData::Utf8(
+                                Utf8Data::try_from_slices(names.iter().map(String::as_str))
+                                    .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                        (0..600).map(|i| i as u32).collect(),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                batch.columns()[1].as_ref().clone(),
+            ],
+            600,
+        )
+        .unwrap();
+
+        let grouped_spec = HashAggSpec {
+            group_by: vec![("model".to_owned(), col_ref(0, "model", DataType::Utf8))],
+            aggs: vec![
+                AggExpr {
+                    func: AggFunc::CountStar,
+                    filter: None,
+                    output_name: "cnt".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::ApproxPercentileCont {
+                        expr: col_ref(1, "lat", DataType::F64),
+                        quantile: 0.5,
+                    },
+                    filter: None,
+                    output_name: "p50".to_owned(),
+                },
+            ],
+        };
+        let tight_out = run_hash_agg_batches(
+            &grouped_spec,
+            &schema,
+            std::slice::from_ref(&dict_batch),
+            &tight_ctx,
+        )
+        .unwrap();
+        let big_out =
+            run_hash_agg_batches(&grouped_spec, &schema, &[dict_batch], &big_ctx).unwrap();
+        assert_eq!(collect_agg_rows(&tight_out), collect_agg_rows(&big_out));
+        assert_eq!(tight_ctx.pool.reserved(), 0);
+        assert_eq!(big_ctx.pool.reserved(), 0);
+
+        // 2. Grouped ApproxPercentile pre-reservation fallback with 2 groups in 96 KiB pool
+        // (2 * MAX_DDSKETCH_HEAP_BYTES = ~131 KiB > 96 KiB cap, while actual 2-bucket sketches fit easily)
+        let (tight_p_ctx, _dir3) = test_ctx(96 * 1024);
+        let small_batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Dict(
+                    cetra_column::DictColumn::try_new(
+                        FlatColumn::try_new(
+                            FlatData::Utf8(Utf8Data::try_from_slices(["g1", "g2"]).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                        vec![0, 1, 0, 1],
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::F64(vec![10.0, 20.0, 10.0, 20.0]), None).unwrap(),
+                ),
+            ],
+            4,
+        )
+        .unwrap();
+        let tight_p_out = run_hash_agg_batches(
+            &grouped_spec,
+            &schema,
+            std::slice::from_ref(&small_batch),
+            &tight_p_ctx,
+        )
+        .unwrap();
+        let big_p_out = run_hash_agg_batches(
+            &grouped_spec,
+            &schema,
+            std::slice::from_ref(&small_batch),
+            &big_ctx,
+        )
+        .unwrap();
+        assert_eq!(collect_agg_rows(&tight_p_out), collect_agg_rows(&big_p_out));
+        assert_eq!(tight_p_ctx.pool.reserved(), 0);
+
+        // 3. Global ApproxPercentile pre-reservation fallback in 16 KiB pool (< MAX_DDSKETCH_HEAP_BYTES)
+        let (tiny_g_ctx, _dir4) = test_ctx(16 * 1024);
+        let global_spec = HashAggSpec {
+            group_by: vec![],
+            aggs: grouped_spec.aggs,
+        };
+        let tiny_g_out = run_hash_agg_batches(
+            &global_spec,
+            &schema,
+            std::slice::from_ref(&small_batch),
+            &tiny_g_ctx,
+        )
+        .unwrap();
+        let big_g_out =
+            run_hash_agg_batches(&global_spec, &schema, &[small_batch], &big_ctx).unwrap();
+        assert_eq!(collect_agg_rows(&tiny_g_out), collect_agg_rows(&big_g_out));
+        assert_eq!(tiny_g_ctx.pool.reserved(), 0);
+        assert_eq!(big_ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_vectorized_sum_cost_decimal_rejects_nan_inf_and_overflow() {
+        use cetra_column::{DictColumn, RleColumn};
+        let (ctx, _dir) = test_ctx(4 * 1024 * 1024);
+        let schema = Schema::try_new_arc(vec![
+            Field::new("g", DataType::I64, false),
+            Field::new("v", DataType::F64, false),
+        ])
+        .unwrap();
+        let grp = Column::Flat(FlatColumn::try_new(FlatData::I64(vec![1, 1]), None).unwrap());
+
+        let bad_cols = vec![
+            Column::Flat(FlatColumn::try_new(FlatData::F64(vec![0.1, f64::NAN]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(FlatData::F64(vec![0.1, f64::INFINITY]), None).unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(FlatData::F64(vec![0.1, f64::NEG_INFINITY]), None).unwrap(),
+            ),
+            Column::Flat(FlatColumn::try_new(FlatData::F64(vec![6e19, 6e19]), None).unwrap()),
+            Column::Rle(
+                RleColumn::try_new(
+                    FlatColumn::try_new(FlatData::F64(vec![f64::NAN]), None).unwrap(),
+                    vec![2],
+                )
+                .unwrap(),
+            ),
+            Column::Dict(
+                DictColumn::try_new(
+                    FlatColumn::try_new(FlatData::F64(vec![f64::INFINITY]), None).unwrap(),
+                    vec![0, 0],
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::try_new_const(ScalarValue::F64(f64::NAN), 2).unwrap(),
+        ];
+
+        let grouped_spec = HashAggSpec {
+            group_by: vec![("g".to_owned(), col_ref(0, "g", DataType::I64))],
+            aggs: vec![AggExpr {
+                func: AggFunc::SumCostDecimal(col_ref(1, "v", DataType::F64)),
+                filter: None,
+                output_name: "sum_cost".to_owned(),
+            }],
+        };
+        let global_spec = HashAggSpec {
+            group_by: vec![],
+            aggs: grouped_spec.aggs.clone(),
+        };
+
+        for bad_col in bad_cols {
+            let batch =
+                Batch::try_new_all(Arc::clone(&schema), vec![grp.clone(), bad_col], 2).unwrap();
+            for spec in [&grouped_spec, &global_spec] {
+                let fast_err =
+                    run_hash_agg_batches(spec, &schema, std::slice::from_ref(&batch), &ctx)
+                        .unwrap_err()
+                        .to_string();
+                let slow_err = run_hash_agg_batches(
+                    &with_forced_row_fallback(spec),
+                    &schema,
+                    std::slice::from_ref(&batch),
+                    &ctx,
+                )
+                .unwrap_err()
+                .to_string();
+                assert_eq!(fast_err, slow_err);
+            }
+        }
+
+        // Integer sum overflow parity
+        let i_schema = Schema::try_new_arc(vec![
+            Field::new("g", DataType::I64, false),
+            Field::new("n", DataType::I64, false),
+        ])
+        .unwrap();
+        let i_batch = Batch::try_new_all(
+            Arc::clone(&i_schema),
+            vec![
+                grp,
+                Column::Flat(FlatColumn::try_new(FlatData::I64(vec![i64::MAX, 1]), None).unwrap()),
+            ],
+            2,
+        )
+        .unwrap();
+        let i_spec = HashAggSpec {
+            group_by: vec![("g".to_owned(), col_ref(0, "g", DataType::I64))],
+            aggs: vec![AggExpr {
+                func: AggFunc::Sum(col_ref(1, "n", DataType::I64)),
+                filter: None,
+                output_name: "s".to_owned(),
+            }],
+        };
+        let fast_i_err =
+            run_hash_agg_batches(&i_spec, &i_schema, std::slice::from_ref(&i_batch), &ctx)
+                .unwrap_err()
+                .to_string();
+        let slow_i_err = run_hash_agg_batches(
+            &with_forced_row_fallback(&i_spec),
+            &i_schema,
+            &[i_batch],
+            &ctx,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(fast_i_err, slow_i_err);
+        assert!(fast_i_err.contains("integer sum overflow"));
+        assert_eq!(ctx.pool.reserved(), 0);
+    }
+
+    #[test]
+    fn hash_agg_vectorized_large_shared_dict_skips_dense_cache() {
+        use cetra_column::DictColumn;
+        let (ctx, _dir) = test_ctx(8 * 1024 * 1024);
+        let dict_len = MAX_DICT_CACHE_LEN + 1;
+        let dict_strs: Vec<String> = (0..dict_len).map(|i| format!("m_{i:05}")).collect();
+        let dict_values = Arc::new(
+            FlatColumn::try_new(
+                FlatData::Utf8(
+                    Utf8Data::try_from_slices(dict_strs.iter().map(String::as_str)).unwrap(),
+                ),
+                None,
+            )
+            .unwrap(),
+        );
+        let codes = vec![0u32, 1, 0, (dict_len - 1) as u32, 1];
+        let schema = Schema::try_new_arc(vec![
+            Field::new("model", DataType::Utf8, false),
+            Field::new("tok", DataType::I64, false),
+        ])
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Dict(DictColumn::try_new_shared(dict_values, codes, None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64(vec![10, 20, 30, 40, 50]), None).unwrap(),
+                ),
+            ],
+            5,
+        )
+        .unwrap();
+        let spec = HashAggSpec {
+            group_by: vec![("model".to_owned(), col_ref(0, "model", DataType::Utf8))],
+            aggs: vec![
+                AggExpr {
+                    func: AggFunc::CountStar,
+                    filter: None,
+                    output_name: "cnt".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Sum(col_ref(1, "tok", DataType::I64)),
+                    filter: None,
+                    output_name: "sum_tok".to_owned(),
+                },
+            ],
+        };
+        let out = run_hash_agg_batches(&spec, &schema, std::slice::from_ref(&batch), &ctx).unwrap();
+        let fallback_out =
+            run_hash_agg_batches(&with_forced_row_fallback(&spec), &schema, &[batch], &ctx)
+                .unwrap();
+        assert_eq!(collect_agg_rows(&out), collect_agg_rows(&fallback_out));
         assert_eq!(ctx.pool.reserved(), 0);
     }
 }
