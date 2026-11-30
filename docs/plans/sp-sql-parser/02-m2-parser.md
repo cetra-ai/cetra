@@ -16,9 +16,11 @@ When M2 is done:
 - `cetra_query::syntax::parse_sql_text` and `parse_filter_text` turn a text into our AST, or into an `InvalidQuery`, running the stages of D-SP-4 in today's order;
 - `cetra_query::syntax::lower` turns a sqlparser tree into ours, or says that it holds a tier 3 construct;
 - `cargo nextest run -p cetra-sql-oracle` runs the differential test over every corpus text and passes;
-- the fuzz target `sql_differential` exists and has run 8 CPU-hours without a finding;
+- the fuzz target `sql_differential` exists and has run 8 CPU-hours without an unfixed finding;
 - the property tests and the stack tests of D-SP-9 layer 3 pass;
 - a parse-speed report compares both parsers.
+
+The code is split by grammar region: P6 expressions, P7 functions and types, P8 statements and `SELECT`, P9 `FROM`; P11–P12 `lower`; P13 the differential test, then K1 (its findings), P14 the fuzz target, P15 the property and stack tests.
 
 Out of scope (M3): any change to `bind.rs`, `binder.rs`, `filter.rs`, `validate.rs`, `params.rs`, `text.rs`, `fuzz_entry.rs`; production still parses with sqlparser. Out of scope (M4): removing sqlparser.
 
@@ -34,6 +36,7 @@ Out of scope (M3): any change to `bind.rs`, `binder.rs`, `filter.rs`, `validate.
 | D-SP-6 | Depth: the same six counting points as sqlparser, limit 50, no speculative type lookup, no retry. |
 | D-SP-7 | Error shape and categories C1–C7. |
 | D-SP-8 | `lower` is one copy, in `cetra-query` until M3's last phase. |
+| AST names | The AST mirrors sqlparser 0.64's names where the binder reads them; it differs where a node was simplified (`InList`/`InSubquery` for `In { target }`, `JsonAccess.path` as a list, `Ceil(Box<Expr>)`, `OrderBy { exprs }`, `OrderByExpr { asc, nulls_first }`, `Explain { plain, … }`, `GroupByExpr::Expressions(_, bool)`, `WildcardAdditionalOptions`, `TableFactor` flags). M3's plan carries the rewrite rule of each. |
 | D-SP-9 | Differential test and fuzz target; property tests. |
 | A5, A6, A7 | Keep the no-effect syntax that binds; drop the accidents; our own depth count. |
 
@@ -51,12 +54,12 @@ crates/query/src/syntax/
   pos.rs        Pos (P1)
   error.rs      SyntaxError, SyntaxErrorKind (P1)
   token.rs      Token, TokenKind, tokenize, is_operator (P1, P2)
-  ast.rs        the AST, equality, pos() (P3)
-  types.rs      DataType parsing and Display (P4)
+  ast.rs        the AST, equality, pos(), the node walk (P3)
+  types.rs      DataType, its printing and word tables (P3, P4, P7)
   display.rs    Display of expressions (P5)
-  parser.rs     the parser: cursor, depth, expressions (P6), queries and statements (P7)
-  text.rs       the stages: parse_sql_text, parse_filter_text, placeholders (P8)
-  lower.rs      sqlparser tree -> ours (P9)
+  parser.rs     the parser: expressions (P6), functions and types (P7), queries (P8), FROM (P9)
+  text.rs       the stages: parse_sql_text, parse_filter_text, placeholders (P10)
+  lower.rs      sqlparser tree -> ours (P11, P12)
 ```
 
 `crates/query/src/lib.rs` gains `pub mod syntax;` in P1.
@@ -123,19 +126,19 @@ pub enum SyntaxErrorKind {
 }
 ```
 
-`found` is built by one function, `pub(crate) fn found_text(token: Option<&Token>) -> String`, in `error.rs`:
-- end of the text: `the end of the query` (SQL) or `the end of the filter` (filter); the caller passes which (`SyntaxContext::Sql | Filter`, an enum in `error.rs`);
+`found` is built by one function, `pub(crate) fn found_text(token: Option<&Token>, ctx: SyntaxContext) -> String`, in `error.rs` (`pub enum SyntaxContext { Sql, Filter }`, also in `error.rs`):
+- end of the text (`token` is `None`): `the end of the query` for `Sql`, `the end of the filter` for `Filter`;
 - a word: the word as written, quoted words with their quotes, cut to 64 characters with `…` appended when cut;
 - a number: `a number`; a string or any prefixed string, dollar string or hex literal: `a string`; a placeholder: `a parameter`;
 - any other token: its text as written (`)`, `::`, `@>`).
 
-So no literal text enters a message (AGENTS.md § Privacy). `SyntaxError` converts to `crate::error::InvalidQuery` with `InvalidQuery::new(kind.to_string(), pos.map(Pos::to_position))`; for `Stage`, the message is today's message and the position today's (P8 says which).
+So no literal text enters a message (AGENTS.md § Privacy). `SyntaxError` converts to `crate::error::InvalidQuery` with `InvalidQuery::new(kind.to_string(), pos.map(Pos::to_position))`. An error at the end of the text has `pos: None` in the parser; the stage functions of `text.rs` (P10), which have the text, replace `None` by `crate::text::end_of(text)` for `Expected` errors, as today's `parse_failure` does (`text.rs:126-147`). For `Stage`, the message and the position are today's (P10 says which).
 
 ### Tokens (`token.rs`)
 
 ```rust
 /// One token. Whitespace and comments are not tokens.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Token {
     /// What it is.
     pub kind: TokenKind,
@@ -186,6 +189,8 @@ pub enum TokenKind {
 }
 ```
 
+`Token` and `TokenKind` have hand-written `Debug`: a kind that holds text (`Word`, `Number`, every string, `HexString`, `Placeholder`) prints its variant name and the text's length, never the text (AGENTS.md § Privacy); the others print their variant name; `Token` prints its kind, `pos` and `range`.
+
 `Question`, `QuestionAnd` and `QuestionPipe` exist for `is_operator` parity with today's list; GenericDialect's tokenizer never produces them (`?` is a placeholder, `reference/grammar.md` § 1.7), and the tokenizer here never does either.
 
 ```rust
@@ -218,7 +223,7 @@ pub enum Statement {
     /// `EXPLAIN t` and the like: refused as "only SELECT queries are allowed".
     ExplainTable,
     /// A statement that starts with a non-query word (C7): refused as "only SELECT queries are allowed".
-    NotAQuery { pos: Pos },
+    NotAQuery { pos: Option<Pos> },
 }
 
 pub struct Query {
@@ -242,7 +247,7 @@ pub enum SetExpr {
     SetOperation { op: SetOperator, set_quantifier: SetQuantifier, left: Box<SetExpr>, right: Box<SetExpr> },
     Values(Values),
     /// A non-query statement as a query body (C7): refused as "only SELECT queries are allowed".
-    NotAQuery { pos: Pos },
+    NotAQuery { pos: Option<Pos> },
 }
 
 pub enum SetOperator { Union, Except, Intersect, Minus }
@@ -465,7 +470,7 @@ pub enum DataType {
     Decimal(ExactNumberInfo), Numeric(ExactNumberInfo), Dec(ExactNumberInfo),
     Varchar(Option<CharacterLength>), Char(Option<CharacterLength>), Character(Option<CharacterLength>),
     CharacterVarying(Option<CharacterLength>), String(Option<u64>), Text,
-    Bytea, Binary(Option<u64>), Varbinary(Option<u64>), Blob(Option<u64>),
+    Bytea, Binary(Option<u64>), Varbinary(Option<BinaryLength>), Blob(Option<u64>),
     Date,
     Timestamp(Option<u64>, TimezoneInfo),   // precision `None` or `Some(9)` binds; any other is refused by the binder
     // tier 2: every other type the grammar accepts, kept as its exact sqlparser Display
@@ -474,10 +479,11 @@ pub enum DataType {
 pub enum ExactNumberInfo { None, Precision(u64), PrecisionAndScale(u64, i64) }
 pub enum CharacterLength { IntegerLength { length: u64, unit: Option<CharLengthUnits> }, Max }
 pub enum CharLengthUnits { Characters, Octets }
+pub enum BinaryLength { IntegerLength { length: u64 }, Max }
 pub enum TimezoneInfo { None, WithTimeZone, WithoutTimeZone, Tz }
 ```
 
-`TIMESTAMPTZ` is `Timestamp(p, TimezoneInfo::Tz)`; `INT SIGNED` is `Int`; `BIGINT(5)`, `INT(5)`, `FLOAT(24)`, `DOUBLE(10,2)`, `INT UNSIGNED` and the other refused forms are `Other("<Display>")`, where `<Display>` is exactly what sqlparser prints (`reference/display.md` § DataType). The binder's `bind_sql_type` refuses `Other` with today's message (M3).
+`TIMESTAMPTZ` is `Timestamp(p, TimezoneInfo::Tz)`; `INT SIGNED` is `Int`; `BIGINT(5)`, `INT(5)`, `FLOAT(24)`, `DOUBLE(10,2)`, `INT UNSIGNED`, `TIME`, `JSON` and every other tier 2 type are `Other(text)`, where `text` is our spelling (design C8): the type's words in ASCII upper case joined by one space, then the parameters as written with no space (`(10,2)`). `DataType`'s `PartialEq` is hand-written: two `Other` values are equal whatever their text (`lower` cannot reproduce our spelling from sqlparser's tree); every other variant compares as derived. The binder's `bind_sql_type` refuses `Other` with `unsupported type` and that text (M3).
 
 `Value`'s `Debug` prints the variant name and, for `Number`, the strings and `DollarQuotedString`, the length of the text only (`Number(len=3)`), never the text.
 
@@ -495,6 +501,8 @@ pub enum TimezoneInfo { None, WithTimeZone, WithoutTimeZone, Tz }
 | `Expr::GroupingSet` | `pos` |
 | `Expr::Internal` | none (`None`) |
 | `TableFactor::Table` | `name`, `alias` |
+| `Cte` | `alias`, `query`, `closing_paren_pos` |
+| `Join` | `relation`, then the constraint's `ON` expression or `USING` names |
 | `Statement::Explain`, `ExplainTable` | none |
 | `Statement::NotAQuery`, `SetExpr::NotAQuery` | `pos` |
 
@@ -508,25 +516,35 @@ pub use error::{SyntaxError, SyntaxErrorKind};
 pub use pos::Pos;
 pub use token::{Token, TokenKind, is_operator, tokenize};
 pub use types::*;
-pub use text::{ParsedSql, parse_filter_text, parse_sql_text, Placeholder as SyntaxPlaceholder};
+pub use text::{ParsedSql, TextError, parse_expr_text, parse_filter_text, parse_sql_text, parse_sql_text_classified};
 
-/// Parses one SQL statement from tokens that passed the stages (P7).
+/// Parses one SQL statement from tokens that passed the stages (P8).
 pub fn parse_statement(tokens: &[Token]) -> Result<Statement, SyntaxError>;
 /// Parses one expression (the filter DSL, and `bind_expr`'s tests) from tokens (P6).
 pub fn parse_expr(tokens: &[Token], ctx: SyntaxContext) -> Result<Expr, SyntaxError>;
 ```
 
-`text.rs` (P8):
+`text.rs` (P10):
 
 ```rust
 /// What `parse_sql_text` returns: the statement, its placeholders in `$k` order, and the
 /// position of its first token (validate's statement position).
 pub struct ParsedSql { pub statement: Statement, pub placeholders: Vec<crate::sql::Placeholder>, pub start: Option<Pos> }
 
+/// A stage refusal (today's message and position) or a syntax error, kept apart for the differential test.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TextError { Stage(crate::error::InvalidQuery), Syntax(SyntaxError) }
+impl From<TextError> for crate::error::InvalidQuery { /* Stage as is; Syntax through From<SyntaxError> */ }
+
 /// Stages 1–6 of D-SP-4 for SQL, with today's messages and positions for every stage error.
+pub fn parse_sql_text_classified(text: &str) -> Result<ParsedSql, TextError>;
+/// `parse_sql_text_classified` with the error as `InvalidQuery`.
 pub fn parse_sql_text(text: &str) -> Result<ParsedSql, crate::error::InvalidQuery>;
 /// The same for a filter: empty check, byte limit, tokenize, operator count, expression, trailing text.
-pub fn parse_filter_text(text: &str) -> Result<Expr, crate::error::InvalidQuery>;
+pub fn parse_filter_text(text: &str) -> Result<Expr, TextError>;
+/// One expression under the given limits and context, with the filter's checks but without its
+/// empty check (the shape cases of the oracle, and the tests of `bind_expr`).
+pub fn parse_expr_text(text: &str, limits: &crate::TextLimits, ctx: SyntaxContext) -> Result<Expr, TextError>;
 ```
 
 `ParsedSql` reuses `crate::sql::Placeholder` and `crate::sql::ParamKind`, so M3 can switch callers without a conversion.
@@ -548,31 +566,28 @@ pub fn parse_filter_text(text: &str) -> Result<Expr, crate::error::InvalidQuery>
 **Queries (§ 5.3–5.5).**
 - O-Q1. Tier 2, held: `WITH RECURSIVE` (`With.recursive`), `FETCH …` (`Query.fetch`, quantity kept), `FOR UPDATE` / `FOR SHARE` (`Query.for_update`), `INTERSECT ALL` / `EXCEPT ALL` (`SetQuantifier::All` with `Intersect`/`Except`/`Minus`), `SELECT … INTO`, `SELECT DISTINCT ON (…)`, `QUALIFY`, `GROUP BY ALL`, `ROLLUP` / `CUBE` / `GROUPING SETS` (as `Expr::GroupingSet`), `WITH ROLLUP | CUBE | TOTALS` (`GroupByExpr::Expressions(_, true)`), wildcard modifiers (`has_modifier`, `REPLACE` expressions kept), `a.b.*`.
 - O-Q2. Tier 3, syntax errors: `SETTINGS`, `FORMAT`, `FOR XML` / `FOR JSON`, `LIMIT … BY`, `ORDER BY … WITH FILL`, `INTERPOLATE`, `UNION BY NAME` (and `DISTINCT BY NAME`, `ALL BY NAME`), `TABLE t` as a set operand, `VALUE (…)` (singular), `TOP`, `LATERAL VIEW`, `PREWHERE`, `CONNECT BY`, `START WITH`, `CLUSTER BY`, `DISTRIBUTE BY`, `SORT BY`, `SELECT … AS (a, b)`, the pipe operator after a query (stage 5 refuses `|>` before parsing anyway), `WITH x AS MATERIALIZED` (already an error).
-- O-Q3. Kept as accepted (§ Accepted with no effect): `VALUES ROW(…)`, `OFFSET n ROW[S]`, `OFFSET` before `LIMIT`, `LIMIT ALL`, `LIMIT a, b`, a trailing comma in the select list, a CTE without `AS`, from-first `FROM t [SELECT …]`, an empty select list, `UNION DISTINCT`, `MINUS`, `/*+ … */` hints (comments), `FROM a, b ON …` (the comma-join constraint). `count(*) FILTER (x)` without `WHERE` stays an error (as today).
-- O-Q4. Table factors: tier 2 held: `schema.t` (a multi-part `ObjectName`), table functions `f(…)` (`has_args`), `LATERAL (…)` (`Derived.lateral`), `TABLESAMPLE` / `SAMPLE` (`sample`), `WITH ORDINALITY`, `UNNEST … WITH OFFSET`. Tier 3: `WITH (hints)`, `PARTITION (…)`, `ONLY t`, `TABLE(…)`, `LATERAL f()`, `JSON_TABLE`, `OPENJSON`, `XMLTABLE`, `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE`, `FROM VALUES …` as a bare factor (§ 5.5; `FROM (VALUES …) AS v` stays accepted as a derived table).
+- O-Q3. Kept as accepted (§ Accepted with no effect): `VALUES ROW(…)`, `OFFSET n ROW[S]`, `OFFSET` before `LIMIT`, `LIMIT ALL`, `LIMIT a, b`, a trailing comma in the select list, a CTE without `AS`, from-first `FROM t [SELECT …]`, an empty select list, `UNION DISTINCT`, `MINUS`, `/*+ … */` hints (comments), `FROM a, b ON …` (the comma-join constraint: an inner join, P9 step 1). `count(*) FILTER (x)` without `WHERE` stays an error (as today).
+- O-Q4. Table factors: tier 2 held: `schema.t` (a multi-part `ObjectName`), table functions `f(…)` (`has_args`), `LATERAL (…)` (`Derived.lateral`), `WITH ORDINALITY`, `UNNEST … WITH OFFSET`. Tier 3: `TABLESAMPLE`, `SAMPLE` (moved to tier 3 by the design when this plan was written; the `sample` fields stay `false`), `WITH (hints)`, `PARTITION (…)`, `ONLY t`, `TABLE(…)`, `LATERAL f()`, `JSON_TABLE`, `OPENJSON`, `XMLTABLE`, `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE`, `FROM VALUES …` as a bare factor (§ 5.5; `FROM (VALUES …) AS v` stays accepted as a derived table).
 - O-Q5. Joins: tier 2 held: `NATURAL` (`JoinConstraint::Natural`), `SEMI`, `ANTI` and their `LEFT`/`RIGHT` forms, a join with no constraint (`JoinConstraint::None`). Kept as accepted with no effect: `GLOBAL` before a join (dropped from the tree). Tier 3: `CROSS APPLY`, `OUTER APPLY`, `STRAIGHT_JOIN`, `ASOF JOIN`, `ARRAY JOIN`, `USING (…) AS alias`.
 
 **Expressions (§ 2, 3, 4).**
-- O-E1. Tier 2 held: tuples `(a, b)`, `AT TIME ZONE`, `op ANY | ALL | SOME (…)`, the tier 2 binary operators of D-SP-5's table, `LIKE ANY` / `ILIKE ANY`, `INTERVAL … TO …`, the prefixed and dollar strings, `$1` / `?` / `:name` placeholders (`:name` is `Value::Placeholder(":name")`), named arguments with `=>`, the tier 2 function clauses (`ORDER BY`, `LIMIT`, `IGNORE NULLS`, `RESPECT NULLS` inside the parentheses and `IGNORE | RESPECT NULLS` after them), slices and `[i].f` (as `Subscript::Slice` and `AccessExpr::Dot` after a subscript), three-part names (`CompoundIdentifier` of any length), `GROUPS` frames and offset `RANGE` frames, the tier 2 types (`DataType::Other`), typed literals whose value is not a string.
-- O-E2. Tier 3, syntax errors: `COLLATE`, `SIMILAR TO`, `RLIKE`, `REGEXP`, `OVERLAY`, `CONVERT`, `TRY_CONVERT`, `MATCH … AGAINST`, `IS JSON`, `IS NORMALIZED`, `MEMBER OF`, `STRUCT`, `MAP {…}`, `{…}` dictionaries and ODBC forms, `&&`, `:=` (as an operator and as a named-argument operator), `OVERLAPS`, `OPERATOR(…)`, prefix `~`, `IN UNNEST(…)`, `IN t` (the table form), `CAST(… FORMAT …)`, `CEIL(… TO …)`, `FLOOR(x, n)`, `f(a)(b)` (parameters), `f(SELECT …)`, the function clauses `WHERE`, `HAVING`, `SEPARATOR`, `ON OVERFLOW` and the JSON clauses, the exotic types (`ARRAY<T>`, `T[]`, `T ARRAY`, `STRUCT<…>`, `MAP(…)`, `ENUM(…)`, `SET(…)`, quoted or qualified type names, free-form modifiers).
+- O-E1. Tier 2 held: tuples `(a, b)` and `GROUP BY ()` (an empty `Tuple`), `AT TIME ZONE`, `op ANY | ALL | SOME (…)`, the tier 2 binary operators of D-SP-5's table, `LIKE ANY` / `ILIKE ANY`, `INTERVAL … TO …`, the prefixed and dollar strings, `$1` / `?` / `:name` placeholders (`:name` is `Value::Placeholder(":name")`), named arguments with `=>`, the tier 2 function clauses (`ORDER BY`, `LIMIT`, `IGNORE NULLS`, `RESPECT NULLS` inside the parentheses and `IGNORE | RESPECT NULLS` after them), slices and `[i].f` (as `Subscript::Slice` and `AccessExpr::Dot` after a subscript), three-part names (`CompoundIdentifier` of any length), `GROUPS` frames and offset `RANGE` frames, the tier 2 types (`DataType::Other`), typed literals whose value is not a string.
+- O-E2. Tier 3, syntax errors: an introducer before a string (`_utf8'x'`), `f(x AS y)`, `ARRAY(SELECT …)`, `SELECT (*)`, `'x'.*`, `COLLATE`, `SIMILAR TO`, `RLIKE`, `REGEXP`, `OVERLAY`, `CONVERT`, `TRY_CONVERT`, `MATCH … AGAINST`, `IS JSON`, `IS NORMALIZED`, `MEMBER OF`, `STRUCT`, `MAP {…}`, `{…}` dictionaries and ODBC forms, `&&`, `:=` (as an operator and as a named-argument operator), `OVERLAPS`, `OPERATOR(…)`, prefix `~`, `IN UNNEST(…)`, `IN t` (the table form), `CAST(… FORMAT …)`, `CEIL(… TO …)`, `FLOOR(x, n)`, `f(a)(b)` (parameters), `f(SELECT …)`, the function clauses `WHERE`, `HAVING`, `SEPARATOR`, `ON OVERFLOW` and the JSON clauses, the exotic types (`ARRAY<T>`, `T[]`, `T ARRAY`, `STRUCT<…>`, `MAP(…)`, `ENUM(…)`, `SET(…)`, quoted or qualified type names, free-form modifiers).
 - O-E3. Kept: the precedence table and rules of D-SP-5; `x NOT NULL`; `IS [NOT] UNKNOWN`; `SAFE_CAST`; `count(ALL x)`; `user`, `current_user`, `session_user`, `current_catalog`, `current_date`, `current_time`, `current_timestamp`, `localtime`, `localtimestamp` without parentheses (a `Function` with `FunctionArguments::None`); `CAST(a, INT)` as an ordinary call named `CAST` (the fallback of § 2.4).
-- O-E4. Dropped accidents (A6): the retry of a keyword form after a depth overflow (D-SP-6: the overflow is `TooDeep`); `SELECT interval FROM t` (`INTERVAL` followed by a word that cannot start an expression value is a syntax error); `INTERVAL DAY '1'` (the data-type route of § 4.1: the value must follow `INTERVAL` directly); numbers glued to a word (`1abc`, `1_000`, `0b101`, `1e`, `0X1F`, `5.x`): a `Number` token directly followed, with no whitespace, by a `Word` token is a syntax error at the word (`expected an operator or the end of the expression`).
+- O-E4. Dropped accidents (A6): the retry of a keyword form after a depth overflow (D-SP-6: the overflow is `TooDeep`, which `attempt` never catches); `INTERVAL` followed by a word of § 4.1's field set (`INTERVAL DAY '1'`) or of `RESERVED_FOR_COLUMN_ALIAS` (`SELECT interval FROM t`) is a syntax error at that word; numbers glued to a word (`1abc`, `1_000`, `0b101`, `1e`, `0X1F`, `5.x`): a `Number` token directly followed, with no whitespace, by a `Word` token is a syntax error at the word (`expected an operator or the end of the expression`).
 - O-E5. Depth (D-SP-6): each of the six counting points (statement, sub-expression, query, table factor, interval, data type) costs one level when entered and gives it back when it returns; the 51st open level is `TooDeep` at the token where it is entered. Nothing else counts; in particular no speculative type lookup.
 
 ## Phases
 
 ```
-P1 tokens ──► P2 strings ──► P3 AST ──► P4 types ──► P5 display ──► P6 expressions ──► P7 queries ──► P8 stages
-                                                                                                        │
-                                              P9 lower (needs P3–P5) ◄──────────────────────────────────┘
-                                                   │
-                                                   ▼
-                                      P10 differential test ──► P11 fuzz target ──► P12 properties, stacks, bench
+P1 tokens ─► P2 strings ─► P3 AST ─► P4 types ─► P5 display ─► P6 expressions ─► P7 functions, types
+   ─► P8 statements, SELECT ─► P9 FROM, subqueries ─► P10 stages ─► P11 lower: expressions
+   ─► P12 lower: queries ─► P13 differential ─► K1 findings ─► P14 fuzz target ─► P15 properties, bench
 ```
 
-The phases run in order: each one needs the one before, and P1–P8 all edit `crates/query/src/syntax/`. P9 could start after P5, but it shares `mod.rs` with P6–P8, so it waits. A Sonnet code review runs after P5, after P8 and after P12 (§ After the phases).
+The phases run in order: each needs the one before, and P1–P12 all edit `crates/query/src/syntax/`. Sonnet code reviews run after P5, after P10 and after P15 (K3).
 
-**Checks for every phase** (machine load, `~/.claude/CLAUDE.md`): `cargo fmt --all -- --check`; `cargo clippy -p cetra-query --all-targets -- -D warnings` (P10–P12: also `-p cetra-sql-oracle`); the phase's own tests by name filter, `cargo nextest run -p cetra-query -E 'test(/^syntax::/)'` (P10–P12: `cargo nextest run -p cetra-sql-oracle`). Never the workspace suite.
+**Checks for every phase** (machine load, `~/.claude/CLAUDE.md`): `cargo fmt --all -- --check`; `cargo clippy -p cetra-query --all-targets -- -D warnings` (P13–P15: also `-p cetra-sql-oracle`); the phase's own tests by name filter, `cargo nextest run -p cetra-query -E 'test(/^syntax::/)'` (P13–P15: also `cargo nextest run -p cetra-sql-oracle`). Never the workspace suite.
 
 | Phase | Files |
 |---|---|
@@ -582,12 +597,15 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 | P4 | `crates/query/src/syntax/{mod,types}.rs` |
 | P5 | `crates/query/src/syntax/{mod,display}.rs` |
 | P6 | `crates/query/src/syntax/{mod,parser}.rs` |
-| P7 | `crates/query/src/syntax/{mod,parser}.rs` |
-| P8 | `crates/query/src/syntax/{mod,text}.rs` |
-| P9 | `crates/query/src/syntax/{mod,lower}.rs` |
-| P10 | `tools/sql-oracle/Cargo.toml`, `Cargo.lock`, `tools/sql-oracle/src/{lib,differential}.rs`, `tools/sql-oracle/tests/differential.rs` |
-| P11 | `fuzz/Cargo.toml`, `fuzz/fuzz_targets/sql_differential.rs`, `fuzz/sql_differential.dict`, `fuzz/corpus/sql_differential/*`, `justfile`, `tools/sql-oracle/src/differential.rs` |
-| P12 | `crates/query/src/syntax/{tests_property,tests_stack}.rs`, `crates/query/src/syntax/mod.rs`, `tools/sql-oracle/benches/parse.rs`, `tools/sql-oracle/Cargo.toml` |
+| P7 | `crates/query/src/syntax/{parser,types}.rs` |
+| P8 | `crates/query/src/syntax/{mod,parser}.rs` |
+| P9 | `crates/query/src/syntax/parser.rs` |
+| P10 | `crates/query/src/syntax/{mod,text}.rs` |
+| P11 | `crates/query/src/syntax/{mod,lower}.rs` |
+| P12 | `crates/query/src/syntax/lower.rs` |
+| P13 | `tools/sql-oracle/Cargo.toml`, `Cargo.lock`, `tools/sql-oracle/src/{lib,differential}.rs`, `tools/sql-oracle/tests/differential.rs` |
+| P14 | `fuzz/Cargo.toml`, `fuzz/fuzz_targets/sql_differential.rs`, `fuzz/sql_differential.dict`, `fuzz/corpus/sql_differential/*`, `justfile`, `tools/sql-oracle/src/differential.rs`, `tools/sql-oracle/tests/differential.rs` |
+| P15 | `crates/query/src/syntax/{mod,tests_property,tests_stack}.rs`, `tools/sql-oracle/benches/parse.rs`, `tools/sql-oracle/Cargo.toml` |
 
 ---
 
@@ -606,7 +624,8 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 5. Whitespace is § 1.2's: space, tab, `\n`, `\r`, and any other `char::is_whitespace()`.
 6. The `.` rule of § 1.3 item 1 (a `.` right after a `Period` token, followed by an ASCII letter, starts a word) and § 1.6 step 1 (`._`) are kept.
 7. `is_operator`: exactly these kinds return `true`: `Eq DoubleEq Neq Lt Gt LtEq GtEq Spaceship Plus Minus Mul Div Mod DuckIntDiv StringConcat AtArrow ArrowAt Arrow LongArrow HashArrow HashLongArrow AtAt Question QuestionAnd QuestionPipe Ampersand Pipe Caret ShiftLeft ShiftRight Tilde TildeAsterisk ExclamationMarkTilde ExclamationMarkTildeAsterisk DoubleColon LBracket Colon Sharp DoubleTilde DoubleTildeAsterisk ExclamationMarkDoubleTilde ExclamationMarkDoubleTildeAsterisk HashMinus AtQuestion CaretAt` (45), and an unquoted `Word` that is, ignoring ASCII case, one of `AND OR NOT IS IN BETWEEN LIKE ILIKE SIMILAR XOR DIV UNION INTERSECT EXCEPT MINUS AT COLLATE RLIKE REGEXP MATCH MEMBER OVERLAPS OPERATOR` (23). This is `crate::text::is_operator` (`text.rs:227-298`) on our kinds; check the two lists against that function and stop if they differ.
-8. `mod.rs` in P1: `pub mod error; pub mod pos; pub mod token;` and the `pub use` lines for what exists (`SyntaxError`, `SyntaxErrorKind`, `Pos`, `Token`, `TokenKind`, `is_operator`, `tokenize`); later phases add theirs.
+8. `mod.rs` in P1: `pub mod error; pub mod pos; pub mod token;` and the `pub use` lines for what exists (`SyntaxError`, `SyntaxErrorKind`, `SyntaxContext`, `Pos`, `Token`, `TokenKind`, `is_operator`, `tokenize`); later phases add theirs.
+9. `found_text` is used by the parser from P6 on: until then put `#[allow(dead_code)] // used from P6` on it; P6 removes the `allow`. The same rule holds for any `pub(crate)` item of any phase that only a later phase calls.
 
 **Tests** (`token.rs`, module `tests`; each case asserts the kinds and, where written, the positions):
 - `words_and_quoted_identifiers`: `a`, `a$b`, `a@b`, `#x`, `@x`, `_a`, `é`, `"a""b"` (one word, value `a"b`, quote `"`), `` `c` ``, `""` (empty quoted word), `select` (a word; `is_word("SELECT")` is true), `"select"` (`is_word` false).
@@ -616,7 +635,7 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 - `positions_count_characters`: in `é\n\tx`, `x` is at 2:2; in `a\rb`, `b` is at 1:3; byte ranges of `é` and `x`.
 - `errors`: `'abc` → `UnterminatedString` at 1:1; `"abc` → `UnterminatedQuotedIdentifier` at 1:1; `/* x` → `UnterminatedComment` at the end position; `._` at the start → `Expected` with `found` `_`.
 - `unknown_characters_are_tokens`: `a ¤ b` gives `Char('¤')` between two words.
-- `operator_count_matches_today`: for 40 texts written in the test (cover every one of the 68 operator kinds at least once, quoted `"union"`, `{n:Int}`), `tokenize(text)?.iter().filter(|t| is_operator(&t.kind)).count()` equals the count of `crate::text::tokenize` tokens for which `crate::text::is_operator` holds (today's function; use `crate::text::tokenize(text, &crate::SQL_LIMITS, crate::TextKind::Sql)`).
+- `operator_count_matches_today`: for 40 texts written in the test (cover each of the 65 operator kinds the tokenizer can produce at least once: the 68 of step 7 but `Question`, `QuestionAnd`, `QuestionPipe`; and quoted `"union"`, `{n:Int}`), `tokenize(text)?.iter().filter(|t| is_operator(&t.kind)).count()` equals the count of `crate::text::tokenize` tokens for which `crate::text::is_operator` holds (today's function; use `crate::text::tokenize(text, &crate::SQL_LIMITS, crate::TextKind::Sql)`).
 
 **Done when:** the checks for every phase pass.
 
@@ -656,23 +675,39 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 
 **Steps**
 
-1. Write every type of § Contracts "The AST" exactly as given (`DataType` and its helper types are written in P4; in P3, `ast.rs` imports `super::types::DataType`, so P3 also creates `types.rs` with **only** the `DataType`, `ExactNumberInfo`, `CharacterLength`, `CharLengthUnits` and `TimezoneInfo` definitions of § Contracts; P4 adds its functions). Add `types.rs` to this phase's files.
-2. Derives: `Debug, Clone` on every type; `PartialEq` derived on every type that holds no `Pos`, directly or in a field type (`ExactNumberInfo`, `CharacterLength`, `TimezoneInfo`, `SetOperator`, `SetQuantifier`, `CastKind`, `UnaryOperator`, `BinaryOperator`, `ExtractSyntax`, `TrimWhereField`, `DuplicateTreatment`, `NullTreatment`, `WindowFrameUnits`, `OtherStringKind`, `ScorePart`, `InternalRef`, `CharLengthUnits`, `DataType`); hand-written `PartialEq` on the others, comparing every field but the `Pos` and `Option<Pos>` fields and `Vec<Pos>` fields (`Values.row_pos`). `Ident`'s equality compares `value` and `quote_style`. `Value`'s `Debug` per § Contracts.
+1. Write every type of § Contracts "The AST" exactly as given (`DataType` and its helper types are written in P4; in P3, `ast.rs` imports `super::types::DataType`, so P3 also creates `types.rs` with **only** the `DataType`, `ExactNumberInfo`, `CharacterLength`, `CharLengthUnits`, `BinaryLength` and `TimezoneInfo` definitions of § Contracts; P4 adds its functions). Add `types.rs` to this phase's files.
+2. Derives: `Debug, Clone` on every type; `PartialEq` derived on every type that holds no `Pos`, directly or in a field type (`ExactNumberInfo`, `CharacterLength`, `CharLengthUnits`, `BinaryLength`, `TimezoneInfo`, `SetOperator`, `SetQuantifier`, `CastKind`, `UnaryOperator`, `BinaryOperator`, `ExtractSyntax`, `TrimWhereField`, `DuplicateTreatment`, `NullTreatment`, `WindowFrameUnits`, `OtherStringKind`, `ScorePart`, `InternalRef`); `DataType`'s by hand (§ Contracts); hand-written `PartialEq` on the others, comparing every field but the `Pos` and `Option<Pos>` fields and `Vec<Pos>` fields (`Values.row_pos`). `Ident`'s equality compares `value` and `quote_style`. `Value`'s `Debug` per § Contracts.
 3. `pos()` per § Contracts "Positions", for each listed type, reading `reference/positions.md` row by row. Write a comment above each `pos()` arm naming the reference row it implements.
 4. The walk:
 
    ```rust
-   /// Calls `f` on every expression of the statement, a parent before its children, children in the
-   /// declaration order of the fields of § Contracts, list elements in order.
-   pub fn for_each_expr(statement: &Statement, f: &mut dyn FnMut(&Expr));
+   /// The kinds of node the walk reports (every type that has `pos()` in the differential's sense).
+   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+   pub enum NodeKind { Query, SetExpr, Select, SelectItem, TableFactor, Join, Cte, Values, OrderByExpr, Expr }
+
+   /// One node of the walk.
+   pub enum NodeRef<'a> { Query(&'a Query), SetExpr(&'a SetExpr), Select(&'a Select), SelectItem(&'a SelectItem),
+                          TableFactor(&'a TableFactor), Join(&'a Join), Cte(&'a Cte), Values(&'a Values),
+                          OrderByExpr(&'a OrderByExpr), Expr(&'a Expr) }
+   impl NodeRef<'_> { pub fn kind(&self) -> NodeKind; pub fn pos(&self) -> Option<Pos>; }
+
+   /// Calls `f` on every node of these kinds in the statement, a parent before its children, children
+   /// in the declaration order of the fields of § Contracts, list elements in order.
+   pub fn for_each_node(statement: &Statement, f: &mut dyn FnMut(NodeRef<'_>));
+   /// The same from one expression.
+   pub fn for_each_node_in_expr(expr: &Expr, f: &mut dyn FnMut(NodeRef<'_>));
+   /// True when no node of the expression's subtree is a tier 2 construct (§ Contracts' `// tier 2`
+   /// comments) or `Internal`: only such an expression is compared by `Display` (design D-SP-9).
+   pub fn is_tier1(expr: &Expr) -> bool;
    ```
 
-   It visits the expressions reachable through every field: query parts (CTE queries, body, order by, limit, offset, fetch quantity), select parts (distinct `ON` list, projection, `REPLACE` expressions, from: table factors and their subqueries, `UNNEST` expressions, join constraints `ON`; selection, group by, having, named window specs, qualify), values rows, set operation sides, and inside expressions every child expression, subquery, function argument, filter, within-group and window spec (partition, order, frame offsets). `Expr::Internal` and `Expr::GroupingSet` have no children.
+   The walk goes through every field: a query's CTEs (each `Cte`, then its query), body, order by, limit and offset expressions, fetch quantity; a select's `DISTINCT ON` list, items (each `SelectItem`, then its expression or `REPLACE` expressions), `FROM` (each `TableFactor`, its subquery or `UNNEST` expressions, each `Join`, its relation and `ON` expression), selection, group by, having, named window specs, qualify; values rows; both sides of a set operation; and inside expressions every child expression, subquery, function argument and clause, filter, window spec (partition, order, frame offsets), within-group. `Expr::Internal` and `Expr::GroupingSet` have no children. The walk recurses; the tree's height is bounded (D-SP-3).
 
 **Tests** (`ast.rs`, module `tests`; trees built by hand):
 - `equality_ignores_positions`: two `Ident`s with different `pos` are equal; with different `quote_style` they are not; the same for a `BinaryOp` of two `Value`s.
 - `positions_follow_the_parts`: `pos()` of a hand-built `UnaryOp { Minus, Value at 1:2 }` is 1:2; `Cast` of an identifier at 1:6 is 1:6; `Case` with `case_pos` 1:1 is 1:1; `Function` named at 1:8 with an `OVER` spec is 1:8; `Array` with no element is `None`; `Select` whose projection starts at 1:8 and `select_pos` 1:1 is 1:1; `Internal` is `None`.
-- `the_walk_visits_parent_first`: a hand-built `SELECT a + b FROM t WHERE c` tree yields the order `a + b`, `a`, `b`, `c`.
+- `the_walk_visits_parent_first`: a hand-built `SELECT a + b FROM t WHERE c` tree yields, in order, `Query`, `SetExpr`, `Select`, `SelectItem`, `a + b`, `a`, `b`, `TableFactor`, `c`.
+- `tier_one_detection`: `is_tier1` is true for `a + 1`, false for `(a, b)`, `a ^ b` and `x AT TIME ZONE 'UTC'`.
 - `value_debug_hides_text`: `format!("{:?}", Value::SingleQuotedString("secret".into()))` does not contain `secret`.
 
 **Done when:** the checks for every phase pass.
@@ -690,11 +725,11 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 **Steps**
 
 1. `impl fmt::Display for DataType` and its helper types, exactly as `reference/display.md` § DataType prints the corresponding sqlparser variant: `BOOLEAN`, `BOOL`, `BIGINT`, `INT`, `INTEGER`, `SMALLINT`, `TINYINT`, `INT2`, `INT4`, `INT8`, `INT64`, `DOUBLE`, `DOUBLE PRECISION`, `FLOAT`, `FLOAT4`, `FLOAT8`, `Float32`, `FLOAT64`, `REAL`, `DECIMAL`, `NUMERIC`, `DEC` with `(p)` or `(p,s)` (no space), `VARCHAR`, `CHAR`, `CHARACTER`, `CHARACTER VARYING`, each with `(n)`, `(MAX)`, `(n CHARACTERS)`, `(n OCTETS)`, `STRING(n)`, `TEXT`, `BYTEA`, `BINARY(n)`, `VARBINARY(n)`, `BLOB(n)`, `DATE`, `TIMESTAMP`, `TIMESTAMP(p)`, ` WITH TIME ZONE`, ` WITHOUT TIME ZONE`, `TIMESTAMPTZ`, `TIMESTAMPTZ(p)`; `Other(s)` prints `s`.
-2. Write the table `pub(crate) const KNOWN_TYPE_WORDS: &[&str]`: every word that starts a type sqlparser knows (`reference/grammar.md` § 4.4: `BOOLEAN BOOL FLOAT REAL FLOAT4 FLOAT8 FLOAT32 FLOAT64 DOUBLE TINYINT SMALLINT MEDIUMINT INT INTEGER BIGINT INT2 INT4 INT8 INT16 INT32 INT64 INT128 INT256 UINT8 UINT16 UINT32 UINT64 UINT128 UINT256 HUGEINT UBIGINT USMALLINT UTINYINT UHUGEINT VARCHAR NVARCHAR CHAR CHARACTER CLOB BINARY VARBINARY BLOB BYTES BIT VARBIT STRING TEXT TINYTEXT MEDIUMTEXT LONGTEXT BYTEA UUID JSON JSONB REGCLASS NUMERIC DECIMAL DEC BIGNUMERIC BIGDECIMAL DATE DATE32 DATETIME DATETIME64 TIMESTAMP TIMESTAMPTZ TIMESTAMP_NTZ TIME TIMETZ INTERVAL ENUM SET ARRAY OBJECT STRUCT MAP UNION NULLABLE LOWCARDINALITY NESTED TUPLE TABLE SIGNED UNSIGNED TSVECTOR TSQUERY ANY FIXEDSTRING`), in this order, upper case. A word compares to it ignoring ASCII case.
+2. Write the table `pub(crate) const KNOWN_TYPE_WORDS: &[&str]`: the keywords on which sqlparser 0.64's `parse_data_type_helper` (`src/parser/mod.rs` of the crate under `~/.cargo/registry/src/*/sqlparser-0.64.0/`) recognises a type, read from its first `match` in order, keeping every keyword arm whose guard is true for `GenericDialect`, in upper case; a comment names the function it was read from. A word compares to it ignoring ASCII case. Put `#[allow(dead_code)] // used from P7` on it.
 
 **Tests** (`types.rs`):
 - `tier_one_types_print_as_sqlparser`: one assertion per `Display` form of step 1, e.g. `Decimal(PrecisionAndScale(10, 2))` → `DECIMAL(10,2)`, `Float32` → `Float32`, `Timestamp(Some(9), WithTimeZone)` → `TIMESTAMP(9) WITH TIME ZONE`, `Timestamp(Some(9), Tz)` → `TIMESTAMPTZ(9)`, `Varchar(Some(Max))` → `VARCHAR(MAX)`, `Varchar(Some(IntegerLength { length: 10, unit: Some(Characters) }))` → `VARCHAR(10 CHARACTERS)`.
-- `known_type_words_are_sorted_as_written_and_unique`: the table has no duplicate.
+- `known_type_words_are_unique`: the table has no duplicate, and holds `DOUBLE`, `TIMESTAMP`, `XML`, `ENUM` and `TINYBLOB` (M2's review found these in sqlparser's list).
 
 **Done when:** the checks for every phase pass.
 
@@ -712,7 +747,7 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 
 1. `impl fmt::Display` for `Ident`, `ObjectName`, `Value`, `Expr`, `Function`, `FunctionArg`, `FunctionArgExpr`, `WindowType`, `WindowSpec`, `WindowFrame`, `WindowFrameBound`, `OrderByExpr`, `DateTimeField`, `UnaryOperator`, `BinaryOperator`, `Interval`, following `reference/display.md` section by section. The sections give the format and examples; reproduce them exactly, including: `escape_quoted_string` (§ Ident) for identifiers and `'…'` strings; `true`/`false` lower case; `Number` text plus `L`; `<>` for `NotEq`; the space rule after unary `-` (§ UnaryOp); function names as written; the `DISTINCT `/`ALL ` prefix; ` FILTER (WHERE …)`, ` WITHIN GROUP (ORDER BY …)`, ` IGNORE NULLS`, ` OVER …`; `CAST(x AS T)`, `TRY_CAST`, `SAFE_CAST`, `x::T`; `CASE … END`; `EXTRACT(F FROM e)` / `EXTRACT(F, e)`; `SUBSTRING` / `SUBSTR` with `FROM`/`FOR` or commas; `TRIM(…)`; `POSITION(a IN b)`; `CEIL(e)`, `FLOOR(e)`; `INTERVAL v F (p) TO L (s)` with the `SECOND (p, s)` form; `ARRAY[…]` / `[…]`; field access and subscripts; JSON paths; `IS` forms; `[NOT ]IN (…)`; `[NOT ]BETWEEN … AND …`; `[NOT ]LIKE … [ESCAPE …]` and `ILIKE` (with `ANY` forms as § Like says, including the `ILIKE … ANY` spacing); tier 2 forms (`AT TIME ZONE`, `ANY(…)`/`ALL(…)`, tuples, tier 2 operators, `OtherString` kinds, `$…$` strings) as sqlparser prints them.
 2. `Expr::Internal` prints exactly what the binder's identifiers print today: `GroupKey(i)` → `"\0__cetra_gb_{i}"`, `Aggregate(i)` → `"\0__cetra_agg_{i}"`, `Window(i)` → `"\0__cetra_win_{i}"`, `Unnest(i)` → `"\0__cetra_unnest_{i}"` (the quotes and the NUL byte included, as `Ident::with_quote('"', "\0…")` prints); `Score { index, part }` → `__score_{index}_{num|str|present}` without quotes. Check these spellings against `crates/query/src/sql/binder.rs` (`internal_ident` and its callers) and `crates/query/src/filter.rs` (`rewrite_score`); stop if they differ.
-3. `Expr::GroupingSet` prints `ROLLUP(…)` is not needed (it never reaches a column name: `validate` refuses it first); print `<grouping set>`.
+3. Tier 2 nodes never reach a column name (the binder or `validate` refuses them first), and the differential compares `Display` only for all-tier-1 expressions (`is_tier1`). Print them as close to sqlparser as the AST allows (`reference/display.md`), and `Expr::GroupingSet` as `GROUPING SETS (…)`; their exact text is not tested.
 
 **Tests** (`display.rs`, built from hand-made trees): for each section of `reference/display.md`, the examples it marks as verified, at least 80 assertions in all, grouped in tests named `display_identifiers_and_values`, `display_operators`, `display_special_forms`, `display_functions_and_windows`, `display_types_in_casts`, `display_intervals`, `display_access_and_json`, `display_internal_refs`.
 
@@ -722,9 +757,40 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 
 ---
 
-### P6 — The parser: expressions and types
+### Speculative parsing and keyword fallback (P6–P9)
 
-**Goal:** `parse_expr`: every tier 1 and tier 2 expression, the type grammar, the depth count; subqueries come in P7.
+sqlparser tries one reading, and on failure rewinds and tries another, at a few places. We keep the same readings and the same outcomes, without its exponential cost and without its retry after a depth overflow (A6).
+
+```rust
+/// Where the cursor was: the token index and the depth.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark { index: usize, depth: usize }
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Attempt { KeywordForm, TypedLiteral, QueryInParens, DerivedTable }
+
+impl Parser<'_> {
+    pub(crate) fn mark(&self) -> Mark;
+    /// Back to `mark`: index and depth restored.
+    pub(crate) fn reset(&mut self, mark: Mark);
+    /// Tries `f`; on an `Expected` error, records `(start index, attempt)` as failed, resets, and returns
+    /// `Ok(None)`. `TooDeep` and the `Stage` errors pass through unchanged. An attempt already recorded
+    /// as failed at this index is not tried again (returns `Ok(None)` at once).
+    pub(crate) fn attempt<T>(&mut self, attempt: Attempt, f: impl FnOnce(&mut Self) -> Result<T, SyntaxError>) -> Result<Option<T>, SyntaxError>;
+}
+```
+
+The failed set is a `HashSet<(usize, Attempt)>` in `Parser`. Each attempt kind runs at most once per token index, so a text costs at most four tries per token: no input can make the parser take exponential time.
+
+The places, and what follows a failed attempt (the fallback's error is the one reported):
+- **Keyword forms** (`Attempt::KeywordForm`): an unquoted word that starts a keyword form of P6 step 4 or P7 (`CASE`, `CAST`, `TRY_CAST`, `SAFE_CAST`, `EXTRACT`, `CEIL`, `FLOOR`, `POSITION`, `SUBSTRING`, `SUBSTR`, `ARRAY`, `NOT`, and the parenless functions): the form is attempted; on failure the word is an identifier, or a function call when `(` follows. `EXISTS`, `INTERVAL` and `TRIM` never fall back (`reference/grammar.md` § 2.1): their failure is the error. M1's record confirms the fallback: `golden/design-keywords.golden` has `case`, `cast`, `extract`, `substring`, `ceil`, `floor`, `position` as columns, and `extract(name)` as a call.
+- **Typed literals** (`Attempt::TypedLiteral`): an unquoted word of `KNOWN_TYPE_WORDS`: `parse_data_type` is attempted (it opens no counting point here, D-SP-6) and must be followed by a literal token (a string of any kind, a number, `TRUE`, `FALSE`, `NULL`, a placeholder, `:name`); then `TypedString`; else reset and go on with the word.
+- **A query in parentheses** (`Attempt::QueryInParens`): after `IN (`, `= ANY (` and the other places where sqlparser tries `parse_query` before a list (`reference/grammar.md` § 3.4): when the token after `(` is `SELECT`, `WITH`, `VALUES`, `FROM`, `(` or a word of `INSERT UPDATE DELETE MERGE`, `parse_query` then `)` is attempted; else, or on failure, the list.
+- **Derived tables** (`Attempt::DerivedTable`): a `(` in `FROM`: `( query ) [alias]` is attempted; on failure a nested join or a parenthesised factor (§ 5.5).
+
+### P6 — The parser: cursor, precedence, expressions
+
+**Goal:** the parser's cursor, the depth count, the speculative-parsing helpers, the precedence climbing and every expression that is not a function call or a special form.
 
 **Edit:** `crates/query/src/syntax/parser.rs` (new), `mod.rs`.
 
@@ -734,142 +800,185 @@ The phases run in order: each one needs the one before, and P1–P8 all edit `cr
 pub(crate) struct Parser<'t> {
     tokens: &'t [Token],
     index: usize,
-    depth: usize,          // open counting points (O-E5)
+    depth: usize,                                  // open counting points (O-E5)
     ctx: SyntaxContext,
+    failed: std::collections::HashSet<(usize, Attempt)>,
 }
 
 pub(crate) const MAX_DEPTH: usize = 50;
 
 impl<'t> Parser<'t> {
     pub(crate) fn new(tokens: &'t [Token], ctx: SyntaxContext) -> Self;
-    /// The current token, `None` at the end.
-    pub(crate) fn peek(&self) -> Option<&'t Token>;
+    pub(crate) fn peek(&self) -> Option<&'t Token>;               // `None` at the end
     pub(crate) fn peek_nth(&self, n: usize) -> Option<&'t Token>;
     pub(crate) fn next(&mut self) -> Option<&'t Token>;
     /// Consumes the token if it is the unquoted word `upper` (ASCII case-insensitive).
     pub(crate) fn eat_word(&mut self, upper: &str) -> bool;
     pub(crate) fn eat(&mut self, kind: &TokenKind) -> bool;
-    /// `SyntaxError::Expected { expected, found: found_text(peek) }` at the current token, or at the
-    /// end (position `None`).
+    /// `SyntaxError::Expected { expected, found: found_text(self.peek(), self.ctx) }` at the current
+    /// token's position (`None` at the end).
     pub(crate) fn expected<T>(&self, expected: &'static str) -> Result<T, SyntaxError>;
     pub(crate) fn expect_word(&mut self, upper: &'static str) -> Result<(), SyntaxError>;
     pub(crate) fn expect(&mut self, kind: &TokenKind, expected: &'static str) -> Result<(), SyntaxError>;
-    /// Opens one counting point (O-E5): `TooDeep` at the current token when `depth == MAX_DEPTH`.
+    /// Opens one counting point: `TooDeep` at the current token when `depth == MAX_DEPTH`.
     pub(crate) fn enter(&mut self) -> Result<(), SyntaxError>;
     pub(crate) fn leave(&mut self);
+    // § Speculative parsing: mark, reset, attempt.
 
     pub(crate) fn parse_expr(&mut self) -> Result<Expr, SyntaxError>;          // parse_subexpr(0)
     pub(crate) fn parse_subexpr(&mut self, min_prec: u8) -> Result<Expr, SyntaxError>;
-    pub(crate) fn parse_data_type(&mut self) -> Result<DataType, SyntaxError>;
     pub(crate) fn parse_identifier(&mut self) -> Result<Ident, SyntaxError>;
     pub(crate) fn parse_object_name(&mut self) -> Result<ObjectName, SyntaxError>;
-    pub(crate) fn parse_order_by_expr(&mut self) -> Result<OrderByExpr, SyntaxError>;
-    pub(crate) fn parse_window_spec(&mut self) -> Result<WindowSpec, SyntaxError>;
-    /// Implemented in P7; in P6 it returns `self.expected("a query")` (no other P6 code depends on it).
-    pub(crate) fn parse_query(&mut self) -> Result<Query, SyntaxError>;
+    pub(crate) fn continues_infix(kind: &TokenKind) -> bool;
+    pub(crate) fn continues_compound(kind: &TokenKind) -> bool;
 }
 ```
 
-`enter` and `leave` are always paired: a function that calls `enter` calls `leave` on every return path, including errors (write it as `self.enter()?; let r = self.body(); self.leave(); r`).
+`enter` and `leave` are paired on every path, errors included: write each counting function as `self.enter()?; let result = self.inner(); self.leave(); result`.
 
-**The `expected` phrases** (the only values `expected` may take, so messages stay fixed): `"an expression"`, `"an identifier"`, `"a data type"`, `")"`, `"]"`, `"("`, `","`, `"AS"`, `"AND"`, `"THEN"`, `"WHEN, ELSE or END"`, `"END"`, `"FROM"`, `"FROM or ','"`, `"IN"`, `"IN or BETWEEN after NOT"`, `"TIME ZONE"`, `"an operator or the end of the expression"`, `"a number"`, `"a string"`, `"a window frame bound"`, `"PRECEDING or FOLLOWING"`, `"ROW"`, `"BY"`, `"a query"`, `"WHERE"`, `"OVER, FILTER, WITHIN GROUP or the end of the call"`; P7 adds its own (listed there). Each grammar point below names its phrase.
+**`expected` phrases** (the only values `expected` takes in P6–P9, so messages stay fixed): `"an expression"`, `"an identifier"`, `"a data type"`, `")"`, `"]"`, `"("`, `","`, `"AS"`, `"AND"`, `"THEN"`, `"WHEN, ELSE or END"`, `"END"`, `"FROM"`, `"FROM or ','"`, `"IN"`, `"IN or BETWEEN after NOT"`, `"NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"`, `"TIME ZONE"`, `"an operator or the end of the expression"`, `"a number"`, `"a string"`, `"a window frame bound"`, `"PRECEDING or FOLLOWING"`, `"ROW"`, `"BY"`, `"a query"`, `"WHERE"`, `"a statement"`, `"SELECT, WITH, VALUES or FROM"`, `"a select item"`, `"a table name"`, `"a table"`, `"JOIN"`, `"ON or USING"`, `"a window name"`, `"FIRST or LAST"`, `"ROW or ROWS"`, `"ONLY or WITH TIES"`, `"UPDATE or SHARE"`, `"the end of the statement"`.
 
 **Steps**
 
-1. **Precedence** (D-SP-5's table and `reference/grammar.md` § 3.2, with the overlay): `next_precedence()` looks at the current token (and the next one or two where § 3.2 says) and returns the power: `OR` 5, `AND` 10, `NOT` followed by `NULL` 17 (`x NOT NULL`), `NOT` followed by `IN`/`BETWEEN`/`LIKE`/`ILIKE` the power of that operator, `IS` 17, `LIKE` `ILIKE` 19, `=` `==` `!=` `<>` `<` `<=` `>` `>=` `<=>` `IN` `BETWEEN` and the tier 2 comparison family (`~` `~*` `!~` `!~*` `~~` `~~*` `!~~` `!~~*`) 20, `|` `->` `->>` `#>` `#>>` `@>` `<@` `#-` `@?` `@@` 21, `:` 21 unless the next token is a string or a number (then 0), `^` `<<` `>>` 22, `&` 23, `XOR` 24, `+` `-` 30, `*` `/` `//` `%` `||` 40, `AT` followed by `TIME ZONE` 41, `::` `^@` 50; anything else 0. The overlay's tier 3 tokens (`COLLATE`, `SIMILAR`, `RLIKE`, `REGEXP`, `MEMBER`, `MATCH`, `GLOB`, `OVERLAPS`, `OPERATOR`, `DIV`, `&&`, `:=`, `#`, `!`, `@`) get 0, so the expression ends before them and the caller reports `an operator or the end of the expression` (or its own phrase).
-2. **`parse_subexpr(p)`** (§ 3.1): `enter`; `prefix = parse_prefix()`; `parse_compound` (step 6) on it; then loop while `next_precedence() > p` (and the token is not `.`): `expr = parse_infix(expr, np)`; `leave`. No `COLLATE` (O-E2).
-3. **`parse_infix(left, prec)`** (§ 3.3–3.5): binary operators of tier 1 and tier 2 → `BinaryOp` with the right side `parse_subexpr(prec)`; after a comparison operator, `ANY`/`SOME`/`ALL` followed by `(` → `AnyAllOp` (tier 2; the right side is the parenthesised expression or subquery as § 3.3 says; `all` is true for `ALL`); `IS` forms (§ 3.3: `NULL`, `NOT NULL`, `TRUE`, `NOT TRUE`, `FALSE`, `NOT FALSE`, `UNKNOWN`, `NOT UNKNOWN`, `[NOT] DISTINCT FROM e` with `e = parse_subexpr(17)`; anything else after `IS` is the phrase `"NULL, TRUE, FALSE, UNKNOWN or DISTINCT FROM"`, added to the list); `[NOT] IN` (§ 3.4: a `(` then, in P7, a subquery if `SELECT`/`WITH` follows, else a non-empty comma list; `IN UNNEST` and the table form are tier 3); `[NOT] BETWEEN` (§ 3.5, including the one comparison allowed in the low bound); `[NOT] LIKE` / `ILIKE` (pattern and escape at 19, `ANY` form); `x NOT NULL`; `AT TIME ZONE` (right side at 41); `::` + `parse_data_type` → `Cast { DoubleColon }`; `:` JSON path (§ 3.3 and § 3.7) → `JsonAccess`; `^@` → `BinaryOp { PGStartsWith }`.
-4. **`parse_prefix`** (§ 2.4, 3.6, 3.8, 3.9, 4.1–4.3), in this order:
-   1. a `Word`: if unquoted and its upper-case text starts a keyword form, try that form as the overlay allows: `TRUE`, `FALSE`, `NULL`; `CASE`; `CAST`, `TRY_CAST`, `SAFE_CAST`; `EXISTS` (P7: `(` + query); `EXTRACT`; `CEIL`, `FLOOR`; `POSITION` (only when `(` follows; on failure of the `a IN b` form, rewind to the word and parse an ordinary call); `SUBSTRING`, `SUBSTR`; `TRIM`; `INTERVAL`; `ARRAY` followed by `[`; `NOT` (`NOT EXISTS` → negated `Exists`; else `UnaryOp { Not, parse_subexpr(15) }`); the parenless functions of O-E3 (`user`, `current_user`, … : a `Function` with `FunctionArguments::None`, unless `(` follows, in which case `current_date`, `current_time`, `current_timestamp`, `localtime` and `localtimestamp` take a normal argument list and `user`, `current_user`, `session_user`, `current_catalog` are a syntax error `"an operator or the end of the expression"` at the `(`); a known type word (P4's table) followed by a literal token (string, number, `TRUE`/`FALSE`/`NULL`, placeholder) → `TypedString` (`parse_data_type` then the literal; a type word followed by `(` is an ordinary call, § 4.2). A keyword form that fails **does not** rewind and retry as an identifier, except the cases § 2.4 lists as "retry as ordinary calls when the special syntax fails" and that are reachable by a valid text (`CAST(a, INT)`, `POSITION(a, b)`, `EXTRACT(…)` is never retried); the other failures are syntax errors at the failing token.
-   2. otherwise a word is an identifier, and then: `(` → function call (step 5); `.` → compound name or qualified function (step 6).
-   3. a `Number` → `Value::Number`; if the next token is a `Word` that starts at `range.end` of the number (no gap), syntax error at the word (O-E4).
-   4. a string token → `Value::SingleQuotedString` or `Value::OtherString { kind }` or `DollarQuotedString`; `HexString` → `HexStringLiteral`; `Placeholder` → `Value::Placeholder`; `Colon` immediately followed (no gap) by an unquoted word or a number → `Value::Placeholder(":" + text)`.
-   5. `(`: `SELECT`/`WITH` next → `Subquery` (P7); else one expression → `Nested`, several → `Tuple` (tier 2); `()` → syntax error `"an expression"`.
-   6. `[` → `Array { named: false }` with `parse_comma_separated0` (empty allowed, no trailing comma).
-   7. `-` / `+` → `UnaryOp { Minus | Plus, parse_subexpr(40) }`.
-   8. anything else → `self.expected("an expression")`.
-5. **Function calls** (§ 5.6): after the name and `(`: empty `)` → no argument; else optional `ALL` / `DISTINCT` (`f(DISTINCT)` alone is an error), then a comma list of arguments, each `*`, `name.*` (a `QualifiedWildcard`), `name => e` (`Named`, tier 2; `name := e` and `name VALUE e` are tier 3), or `e`; then the tier 2 clauses `ORDER BY …` (empty arguments allowed before it), `LIMIT e`, `IGNORE NULLS`, `RESPECT NULLS`, in sqlparser's order (§ 5.6); then `)`. After `)`: `WITHIN GROUP ( ORDER BY … )`; `FILTER ( WHERE e )` (`FILTER` not followed by `(` is consumed with no effect, as § 5.6's quirk says; `FILTER (` not followed by `WHERE` is a syntax error `"WHERE"`); `IGNORE NULLS` / `RESPECT NULLS` (`null_treatment`); `OVER name` or `OVER ( spec )` (§ 5.6, window spec with its frame).
-6. **`parse_compound`** (§ 3.7): after a prefix, any number of `.field` and `[subscript]`; a `CompoundIdentifier` collects a run of `.ident` after an identifier; after a non-identifier root (or after a subscript) `.field` is `AccessExpr::Dot`; subscript bounds at precedence 21; `[lo:hi]`, `[:hi]`, `[lo:]`, `[:]`, `[lo:hi:stride]` → `Slice`; `a.*` stops (left for P7's select items); `a.b(…)` → a function with a qualified name.
-7. **Special forms** (§ 4.1, 4.3, 5.6): `CAST(e AS T)` (`FORMAT` is tier 3); `EXTRACT(F FROM e)` / `EXTRACT(F, e)` with the field grammar of `reference/grammar.md` § 5.6 (a known field word → its `DateTimeField`; `WEEK(ident)`; any other identifier or `'string'` → `Custom`); `CEIL(e)` / `FLOOR(e)` (the `TO` and `,` forms tier 3); `SUBSTRING|SUBSTR(e [FROM a | , a] [FOR b | , b])` with `special` (commas) and `shorthand` (`SUBSTR`); `TRIM([BOTH|LEADING|TRAILING] [what FROM] e [, chars])`; `POSITION(a IN b)` (`a` at 20); `CASE [operand] WHEN … THEN … [ELSE …] END`; `INTERVAL`: `enter`, value = `parse_prefix` only (no compound, no infix), then the leading field from the word set of § 4.1, the precisions, `TO` and its field (tier 2), `leave`.
-8. **`parse_data_type`**: `enter`; the tier 1 and tier 2 forms of 00-design.md § Types (M1-corrected list); a tier 2 form becomes `Other(<sqlparser Display>)`; tier 3 forms are a syntax error `"a data type"`; `leave`.
-9. **Window spec** (§ 5.6): optional window name (any word but `PARTITION ORDER ROWS RANGE GROUPS`), `PARTITION BY` list, `ORDER BY` list, frame `ROWS|RANGE|GROUPS` with `BETWEEN … AND …` or one bound; bounds `CURRENT ROW`, `UNBOUNDED PRECEDING|FOLLOWING`, `e PRECEDING|FOLLOWING` (a leading string bound is an interval, § 5.6); `EXCLUDE` is a syntax error.
-10. **`mod.rs`**: `pub fn parse_expr(tokens: &[Token], ctx: SyntaxContext) -> Result<Expr, SyntaxError>`: a `Parser`, `parse_expr`, then the end of the tokens or `self.expected("an operator or the end of the expression")`.
+1. Cursor, `expected`, `enter`/`leave`, `mark`/`reset`/`attempt` (§ Speculative parsing).
+2. **Precedence** (D-SP-5's table, `reference/grammar.md` § 3.2, the overlay): `next_precedence()` looks at the current token (and the next one or two where § 3.2 says) and returns: `OR` 5; `AND` 10; `NOT` followed by `NULL` 17; `NOT` followed by `IN`/`BETWEEN` 20, by `LIKE`/`ILIKE` 19; `IS` 17; `LIKE` `ILIKE` 19; `=` `==` `!=` `<>` `<` `<=` `>` `>=` `<=>` `IN` `BETWEEN` and `~` `~*` `!~` `!~*` `~~` `~~*` `!~~` `!~~*` 20; `|` `->` `->>` `#>` `#>>` `@>` `<@` `#-` `@?` `@@` 21; `:` 21 unless the next token is a string or a number (then 0); `^` `<<` `>>` 22; `&` 23; `XOR` 24; `+` `-` 30; `*` `/` `//` `%` `||` 40; `AT` followed by `TIME ZONE` 41; `::` `^@` 50; anything else 0. `continues_infix(kind)` is true exactly for the kinds and words that get a power above 0 here.
+3. **`parse_subexpr(p)`** (§ 3.1): `enter`; `prefix = parse_prefix()`; `parse_compound` on it (step 6); loop while `next_precedence() > p` and the token is not `.`: `expr = parse_infix(expr, np)`; `leave`. After the loop, if the current token is an unquoted word of `NOT_ALIAS_WORDS` (`COLLATE SIMILAR RLIKE REGEXP GLOB MATCH MEMBER OVERLAPS OPERATOR DIV`), that word is a syntax error `"an operator or the end of the expression"` (design: words that end an expression are not aliases); the same for a `Number` token followed by a `Word` with no gap (O-E4).
+4. **`parse_infix(left, prec)`** (§ 3.3–3.5): the binary operators of tier 1 and tier 2 → `BinaryOp`, the right side `parse_subexpr(prec)`; after a comparison operator, `ANY`/`SOME`/`ALL` then `(` → `AnyAllOp` (tier 2; the inside is a query attempt then an expression, § 3.3); the `IS` forms with `DISTINCT FROM`'s right side at 17; `[NOT] IN (` → a query attempt (§ Speculative parsing; `InSubquery`) else a non-empty comma list (`InList`); `[NOT] BETWEEN` with the one comparison allowed in the low bound; `[NOT] LIKE` / `ILIKE` with pattern and escape at 19 and the `ANY` form; `x NOT NULL`; `AT TIME ZONE` with the right side at 41; `::` then `parse_data_type` (P7) → `Cast { DoubleColon }`; `:` → `JsonAccess` (§ 3.3, § 3.7); `^@` → `PGStartsWith`.
+5. **`parse_prefix`**, the parts that do not need P7: a `Number` → `Value::Number`; every string token → `SingleQuotedString`, `OtherString { kind }` or `DollarQuotedString`; `HexString` → `HexStringLiteral`; `Placeholder` → `Value::Placeholder`; `Colon` followed with no gap by an unquoted word or a number → `Value::Placeholder(":" + text)`; `TRUE`, `FALSE`, `NULL`; an identifier (any word not starting a keyword form); `(` → one expression `Nested`, several `Tuple`, `()` a syntax error, and `SELECT`/`WITH` after the `(` → `Subquery` (calls `parse_query`, P8); `[` → `Array { named: false }` (empty allowed, no trailing comma); `-` / `+` → `UnaryOp { …, parse_subexpr(40) }`; `NOT` → `NOT EXISTS (…)` (P9) or `UnaryOp { Not, parse_subexpr(15) }`; anything else → `"an expression"`. P7 adds the keyword forms, function calls and typed literals.
+6. **`parse_compound`** (§ 3.7): any number of `.field` and `[subscript]` after a prefix; an identifier followed by `.ident` runs builds a `CompoundIdentifier` of any length (tier 2 past two parts); after another root, or after a subscript, `.field` is `AccessExpr::Dot`; a subscript's bounds are `parse_subexpr(21)`; `[lo:hi]`, `[:hi]`, `[lo:]`, `[:]`, `[lo:hi:stride]` → `Slice`; `.*` stops (select items, P8); `a.b(…)` → a function with a qualified name (P7). `continues_compound(kind)` is true for `Period` and `LBracket` only.
+7. `mod.rs`: `pub fn parse_expr(tokens: &[Token], ctx: SyntaxContext) -> Result<Expr, SyntaxError>`: a parser, `parse_expr`, then the end of the tokens or `"an operator or the end of the expression"` at the first token left.
+8. Until P7 and P8 exist, `parse_prefix` reaches `parse_data_type`, the keyword forms and `parse_query` only through stubs that return `self.expected("an expression")`; mark each stub `// replaced in P7` or `// replaced in P8`, and put `#[allow(dead_code)] // used from P<n>` on any `pub(crate)` item this phase defines that only a later phase calls. The later phase removes the stub and the `allow`.
 
-**Tests** (`parser.rs`, module `tests`; each asserts the tree, built by hand or compared with a second parse of an explicitly parenthesised text, and the error kind and position for errors):
-- `precedence_table`: one case per row of D-SP-5's table and per "kept exactly" rule (the texts of the M1 corpus file `tools/sql-oracle/corpus/design-precedence.jsonl`; read them and write their expected trees by hand).
-- `keyword_forms_and_fallbacks`: `case`, `cast`, `extract`, `position`, `interval` as columns where the record (`golden/design-keywords.golden`) says they parse; `CAST(a, INT)` is a call named `CAST`; `user` is a parenless call; `user()` is an error.
-- `special_forms`: one valid case per form of step 7 and per argument shape of step 5.
-- `tier_two_is_held`: tuples, `AT TIME ZONE`, `= ANY (…)`, tier 2 operators, `LIKE ANY`, `INTERVAL … TO …`, `E'…'`, `$$…$$`, `:name`, `f(x => 1)`, `array_agg(x ORDER BY x)`, `lag(x) IGNORE NULLS OVER ()`, `a[1:2]`, `a.b.c`, `CAST(x AS TIME)` (`Other("TIME")`).
-- `tier_three_is_a_syntax_error`: one case per item of O-E2, asserting `Expected` at the expected position.
-- `accidents_are_dropped`: `1abc`, `0X1F`, `INTERVAL DAY '1'`, `NOT` × 47 then `a` (`TooDeep`, not an identifier).
-- `depth_limit`: parentheses, calls, `CAST`, unary minus, `IN` lists, arrays, `CASE` and nested `INTERVAL` values at the limit and one past it, asserting `TooDeep` at the token where the 51st level opens; compare the accepted depths with M1's record of today (`golden/design-limits.golden`): every text accepted today must be accepted (D-SP-6 "never stricter").
+**Tests** (`parser.rs`, module `tests`; each asserts the tree, built by hand or compared with the parse of an explicitly parenthesised text, or the error kind and position):
+- `precedence_table`: one case per row of D-SP-5's table and per "kept exactly" rule: the texts of `tools/sql-oracle/corpus/design-precedence.jsonl` that need no type, no function and no keyword form; write their expected trees by hand from the record (`golden/design-precedence.golden`, the `tree` line).
+- `literals_and_placeholders`: one case per value kind of step 5.
+- `compound_and_subscripts`: `a.b.c`, `m['k']['j']`, `a[1:2]`, `a[b + c]`, `a[b = 1]` (error at `=`), `(a)[1]`, `a IS NULL[1]` (error at `[`).
+- `not_alias_words`: `name DIV 2`, `name COLLATE x`, `name RLIKE 'a'` → error at the word; `1abc` → error at `abc`.
+- `depth_count`: nested parentheses at the limit and one past it under `parse_expr` alone (51st `parse_subexpr` → `TooDeep` at the `(` that opens it); `NOT` × 49 then `a` accepted, × 50 `TooDeep` (under `parse_expr`: one level per `NOT` operand plus the outer one).
+- `attempt_is_linear`: a 2,000-token text built so that every position could start a failed attempt (`IN (IN (IN (…` with no closing) returns within 100 ms in a debug build.
 
 **Done when:** the checks for every phase pass.
 
-**Commit:** `Parse SQL expressions and type names`
+**Commit:** `Parse SQL expressions: precedence, literals, access`
 
 ---
 
-### P7 — The parser: queries and statements
+### P7 — The parser: functions, special forms, types
 
-**Goal:** `parse_statement` and `parse_query`: every tier 1 and tier 2 query and statement form; subqueries in expressions.
+**Goal:** function calls with their clauses and windows, the keyword forms, typed literals, `INTERVAL`, and the type grammar.
+
+**Edit:** `crates/query/src/syntax/parser.rs`, `crates/query/src/syntax/types.rs`.
+
+**Steps**
+
+1. **Function calls** (§ 5.6): after the name and `(`: `)` → no argument; else optional `ALL` / `DISTINCT` (alone is an error), then a comma list of arguments, each `*`, `name.*` (`QualifiedWildcard`), `name => e` (`Named`, tier 2), or `e` (tier 3: `name := e`, `name VALUE e`, `e AS y`); then the tier 2 clauses `ORDER BY …` (also with empty arguments before it), `LIMIT e`, `IGNORE NULLS`, `RESPECT NULLS` in § 5.6's order (tier 3: `WHERE`, `HAVING`, `SEPARATOR`, `ON OVERFLOW`, the JSON clauses); then `)`. After `)`: a second `(` is tier 3 (parameters); `WITHIN GROUP ( ORDER BY … )`; `FILTER`: as § 5.6's quirk says, `FILTER` not followed by `(` is consumed with no effect, `FILTER (` must be followed by `WHERE e )`; `IGNORE | RESPECT NULLS`; `OVER name` or `OVER ( spec )`.
+2. **Window spec** (§ 5.6): optional window name (any word but `PARTITION ORDER ROWS RANGE GROUPS`), `PARTITION BY`, `ORDER BY` (each item `parse_order_by_expr`: `e [ASC|DESC] [NULLS FIRST|LAST]`, `WITH FILL` tier 3), frame `ROWS|RANGE|GROUPS` with `BETWEEN b AND b` or one bound: `CURRENT ROW`, `UNBOUNDED PRECEDING|FOLLOWING`, `e PRECEDING|FOLLOWING`, a leading string bound read as an interval (§ 5.6); `EXCLUDE` is a syntax error.
+3. **Keyword forms** in `parse_prefix`, each through `attempt(KeywordForm, …)` except where § Speculative parsing says it never falls back: `CASE [operand] WHEN … THEN … [ELSE …] END`; `CAST`, `TRY_CAST`, `SAFE_CAST` `( e AS T )` (`FORMAT` tier 3); `EXTRACT ( F FROM e )` / `( F, e )` with the field grammar of § 5.6 (a known field word → its `DateTimeField`; `WEEK ( ident )`; another identifier or a `'string'` → `Custom`); `CEIL ( e )`, `FLOOR ( e )` (`TO` and `,` forms tier 3); `POSITION ( a IN b )` with `a` at 20; `SUBSTRING | SUBSTR ( e [FROM a | , a] [FOR b | , b] )` with `special` and `shorthand`; `ARRAY [ … ]`; the parenless functions of O-E3 (`user`, `current_user`, `session_user`, `current_catalog` followed by `(` are a syntax error at the `(`; `current_date`, `current_time`, `current_timestamp`, `localtime`, `localtimestamp` take an argument list when `(` follows); `TRIM ( [BOTH|LEADING|TRAILING] [what FROM] e [, chars] )` (never falls back); `INTERVAL` (never falls back): `enter`, the value is `parse_prefix` alone (no compound, no infix); if the token after `INTERVAL` is a word of § 4.1's field set or of `RESERVED_FOR_COLUMN_ALIAS`, a syntax error `"an expression"` (O-E4: `INTERVAL DAY '1'` and `SELECT interval FROM t` are dropped accidents); then the leading field, the precisions, `TO` and its field (tier 2); `leave`. The tier 3 form words `CONVERT`, `TRY_CONVERT`, `OVERLAY`, `STRUCT`, `MAP` followed by `(` or `{` are a syntax error at the word; not followed by them, they are identifiers.
+4. **Typed literals**: an unquoted word of `KNOWN_TYPE_WORDS`, through `attempt(TypedLiteral, …)` (§ Speculative parsing).
+5. **`parse_data_type`** (`types.rs` + `parser.rs`): `enter`; the tier 1 forms of 00-design.md § Types exactly (the M1-corrected list); else the tier 2 shape: one word, or a multi-word name of `MULTI_WORD_TYPES`, then optional `( unsigned integer [, [-] integer] )` → `Other(text)` (C8 spelling); else (`<`, `[`, `ARRAY`, a quoted or dotted name, a string or word in the parentheses) a syntax error `"a data type"`; `leave`. In `types.rs`: `pub(crate) const MULTI_WORD_TYPES: &[&[&str]]`: every multi-word type name of `reference/grammar.md` § 4.4 (`DOUBLE PRECISION`, `CHARACTER VARYING`, `CHAR VARYING`, `CHARACTER LARGE OBJECT`, `CHAR LARGE OBJECT`, `BIT VARYING`, `TIMESTAMP WITH TIME ZONE`, `TIMESTAMP WITHOUT TIME ZONE`, `TIME WITH TIME ZONE`, `TIME WITHOUT TIME ZONE`, and each integer and float name followed by `UNSIGNED`, `SIGNED` or `ZEROFILL`), longest first where one is a prefix of another. `KNOWN_TYPE_WORDS` (P4): replace P4's list with the keywords on which sqlparser 0.64's `parse_data_type_helper` (`src/parser/mod.rs`) recognises a type, read from its first `match` in order (every keyword arm whose guard is true for `GenericDialect`); write in a comment the function it was read from.
+6. Remove P6's stubs for this phase and its `allow`s.
+
+**Tests** (`parser.rs`):
+- `function_calls`: one case per argument shape and clause of step 1, tier 2 held, tier 3 errors; `count(*) filter` = `count(*)`.
+- `windows`: one case per frame form; named windows; `OVER w`.
+- `keyword_forms_and_fallbacks`: every row of `golden/design-keywords.golden` whose text is an expression question: the record says accepted (`OK`) or refused by the binder (`unknown function`, `unknown column`: parsed) or by the parser (`Expected:` messages: syntax error); our parse must parse exactly the texts the record shows parsed. `CAST(a, INT)` is a call named `CAST`.
+- `special_forms`: one valid case per form of step 3.
+- `typed_literals`: every typed-literal row of `golden/design-types.golden`: `DOUBLE PRECISION '…'`, `TIMESTAMP WITH TIME ZONE '…'`, `TIMESTAMP(9) '…'`, `DECIMAL(10,2) '1'` are `TypedString`; `name 'n'` and `myType 'x'` are a column with an alias; `TIMESTAMP {since:String}` is a `TypedString` whose value is a placeholder.
+- `types`: every `CAST` row of `golden/design-types.golden`: tier 1 forms give the tier 1 variant, tier 2 forms `Other` with the C8 text, tier 3 forms a syntax error.
+- `intervals`: the INTERVAL forms of § 4.1 and the two dropped accidents.
+
+**Done when:** the checks for every phase pass.
+
+**Commit:** `Parse SQL function calls, special forms and types`
+
+---
+
+### P8 — The parser: statements, queries, SELECT
+
+**Goal:** `parse_statement`, `parse_query`, set operations and `SELECT` with its items and clauses.
 
 **Edit:** `crates/query/src/syntax/parser.rs`, `mod.rs`.
 
-**More `expected` phrases:** `"a statement"`, `"SELECT, WITH, VALUES or FROM"`, `"a select item"`, `"a table name"`, `"a table"`, `"JOIN"`, `"ON or USING"`, `"a window name"`, `"ASC, DESC or NULLS"`, `"FIRST or LAST"`, `"ROW or ROWS"`, `"ONLY or WITH TIES"`, `"UPDATE or SHARE"`, `"BY"`, `"the end of the statement"`.
-
 **Steps**
 
-1. **`parse_statement`** (O-S1, design § `EXPLAIN`): `enter`. By the first token: `SELECT`, `WITH`, `VALUES`, `FROM`, `(` → `Statement::Query(parse_query)`; `EXPLAIN`, `DESCRIBE`, `DESC` → the `EXPLAIN` grammar: options (`(` list right after `EXPLAIN` only; `ANALYZE`, `VERBOSE`, `QUERY PLAN`, `ESTIMATE`, `FORMAT [=] TEXT|GRAPHVIZ|JSON|TREE` in sqlparser's order), then by the next word: a query start → `Explain { plain, statement: Query }` (`plain` = leading word `EXPLAIN` and no option); `EXPLAIN`/`DESCRIBE`/`DESC` → syntax error `"a statement"`; a word of `NOT_A_QUERY_WORDS` → `Explain { plain: false, statement: NotAQuery }`; otherwise optional `EXTENDED`/`FORMATTED`, an object name → `ExplainTable`; a word of `NOT_A_QUERY_WORDS` → `NotAQuery { pos }` and the parser jumps to the end of the tokens; anything else → `"a statement"`. `leave`.
-2. `pub(crate) const NOT_A_QUERY_WORDS: &[&str]`: the words on which sqlparser 0.64's `parse_statement` starts a statement other than a query or `EXPLAIN` (read `parse_statement`'s first `match` in `src/parser/mod.rs` of the sqlparser crate, under `~/.cargo/registry/src/*/sqlparser-0.64.0/`, and list every keyword arm except `SELECT WITH VALUES FROM EXPLAIN DESC DESCRIBE`, in that `match`'s order). Write the list in the code with a comment naming the sqlparser function it was read from.
-3. **`parse_query`** (§ 5.3): `enter`; optional `WITH [RECURSIVE] cte, …` (CTE: name, optional `(cols)` with an optional type after each column, dropped; optional `AS`; `( query )`; `closing_paren_pos`); the body (step 4); `ORDER BY` list; the limit forms of § 5.5 (`LIMIT e`, `LIMIT ALL`, `LIMIT a, b`, `OFFSET e [ROW|ROWS]` before or after `LIMIT`, at most one each); `FETCH [FIRST|NEXT] [quantity] [PERCENT] ROW|ROWS ONLY|WITH TIES` (quantity a literal value only, kept in `Fetch`); `FOR UPDATE|SHARE …` (`for_update = true`, its options consumed as § 5.3 says); `leave`. `SETTINGS`, `FORMAT`, `FOR XML|JSON`, `LIMIT … BY` are tier 3 (O-Q2): the query ends before them and the caller reports trailing text or its phrase.
-4. **Body and set operations** (§ 5.4): operands `SELECT …`, `FROM t [SELECT …]`, `( query )` (a `SetExpr::Query`), `VALUES …`; a non-query word of `NOT_A_QUERY_WORDS` among `INSERT UPDATE DELETE MERGE` as a CTE body, a parenthesised query or the main body after `WITH` → `SetExpr::NotAQuery { pos }` and skip to the matching `)` or the end (C7). Set operators `UNION`, `EXCEPT`, `MINUS` (power 10) and `INTERSECT` (power 20), left-associative, with the quantifier `ALL`, `DISTINCT` or none (the `BY NAME` forms are tier 3).
-5. **`SELECT`** (§ 5.5), clauses in sqlparser's fixed order, with the overlay: `[ALL | DISTINCT [ON (…)]]`; the empty-projection rule; the projection with its trailing-comma rule and the `RESERVED_FOR_COLUMN_ALIAS` list (step 8); `[INTO target, …]` (tier 2; `first_pos`); `[FROM …]`; `[WHERE e]`; `[GROUP BY ALL | items [WITH ROLLUP|CUBE|TOTALS]…]` (items: `ROLLUP(…)`, `CUBE(…)`, `GROUPING SETS (…)` → `Expr::GroupingSet { pos }` with `pos` the first inner expression's start; `()`, an expression); `[HAVING e]`; `[WINDOW name AS (spec) | name AS other, …]` and `[QUALIFY e]` in either order. Select items: `*` and `name.*` with the wildcard options of § 5.5 (`ILIKE`, `EXCLUDE`, `EXCEPT`, `REPLACE (e AS c, …)`, `RENAME`) recorded as `has_modifier` and the `REPLACE` expressions; `e [[AS] alias]`; a bare `from` as an item is the error of § 5.5.
-6. **`FROM`** (§ 5.5): comma list of table-with-joins, and the comma-join `ON`/`USING` rule (O-Q3: parse it like a join constraint and drop it, since it binds today with no effect — **check this in the record**: `golden/design-no-effect.golden` row `FROM a, b ON`; if the record shows another plan than a cross join, stop and report). Table factors: `LATERAL ( query ) alias`; `( … )`: a derived table if `SELECT`/`WITH`/`VALUES`/`(` follows and the whole is a query, else a nested join or a parenthesised factor (§ 5.5), with an optional alias after the parens; `UNNEST(e, …) [WITH ORDINALITY] [alias] [WITH OFFSET [alias]]`; otherwise an object name (first part not in `RESERVED_FOR_TABLE_FACTOR`), optional `( args )` (`has_args`), `WITH ORDINALITY`, alias, `TABLESAMPLE|SAMPLE …` (`sample`, its arguments consumed as § 5.5 says). Each `parse_table_factor` call opens a counting point (`enter`/`leave`). Joins: optional `GLOBAL` (dropped), then the join forms of O-Q5 and their constraints (`ON e`, `USING (names)`, `NATURAL`, none).
-7. **Subqueries in expressions**: replace P6's temporary `parse_query` and complete the expression arms that need it: `( SELECT|WITH …)` → `Subquery`; `EXISTS ( query )`; `[NOT] IN ( query )` → `InSubquery`; `= ANY ( query )`.
-8. **Reserved words**: `RESERVED_FOR_COLUMN_ALIAS`, `RESERVED_FOR_TABLE_ALIAS`, `RESERVED_FOR_TABLE_FACTOR` as `pub(crate) const … : &[&str]`, exactly the lists of `reference/grammar.md` § 2.2, upper case; an alias without `AS` is a word not in the list (quoted words always allowed) or a single-quoted string; after `AS` any word or string.
-9. **`mod.rs`**: `pub fn parse_statement(tokens: &[Token]) -> Result<Statement, SyntaxError>`: a `Parser` with `SyntaxContext::Sql`, `parse_statement`; it returns after one statement, **without** checking what follows (P8's stages do).
+1. **`parse_statement`** (O-S1, design § `EXPLAIN`): `enter`. By the first token:
+   - `SELECT`, `WITH`, `VALUES`, `FROM`, `(`: `Statement::Query(parse_query)`;
+   - `EXPLAIN`, `DESCRIBE` or `DESC`: (a) options: right after `EXPLAIN` only, `( name [expr], … )`; then, in this order, any of `ANALYZE`, `VERBOSE`, `QUERY PLAN`, `ESTIMATE`, `FORMAT [=] TEXT|GRAPHVIZ|JSON|TREE` (§ 5.2); (b) then by the next token: a query start (`SELECT`, `WITH`, `VALUES`, `FROM`; `(` when no `(` option list was taken) → `Explain { plain, statement: Query }`, where `plain` is true exactly when the leading word is `EXPLAIN` and (a) took nothing; `EXPLAIN`, `DESCRIBE`, `DESC` → syntax error `"a statement"`; a word of `NOT_A_QUERY_WORDS` → `Explain { plain: false, statement: NotAQuery { pos } }` and the parser jumps to the end of the tokens; otherwise optional `EXTENDED` or `FORMATTED`, then an object name → `ExplainTable`;
+   - a word of `NOT_A_QUERY_WORDS`: `NotAQuery { pos: Some(its pos) }` and the parser jumps to the end of the tokens;
+   - anything else: syntax error `"a statement"`.
+   `leave`.
+2. `pub(crate) const NOT_A_QUERY_WORDS: &[&str]`: the keywords on which sqlparser 0.64's `parse_statement` (`src/parser/mod.rs`) starts a statement other than a query or `EXPLAIN`, read from its first `match`, in order, keeping only arms whose guard is true for `GenericDialect`; a comment names the function. `TABLE` is not among them (§ 5.1).
+3. **`parse_query`** (§ 5.3): `enter`; optional `WITH [RECURSIVE] cte, …` (a CTE: name, optional `( col [type], … )` with the types dropped, optional `AS`, `( query )`, `closing_paren_pos` = that `)`'s position; `AS MATERIALIZED` and a CTE `FROM` are syntax errors); the body (step 4); `ORDER BY` list; the limit forms (`LIMIT e | ALL`, `LIMIT a, b`, `OFFSET e [ROW|ROWS]` before or after `LIMIT`, at most one each); `FETCH [FIRST|NEXT] [quantity] [PERCENT] ROW|ROWS ONLY|WITH TIES` (quantity: a literal value token only); `FOR UPDATE | SHARE [OF names] [NOWAIT | SKIP LOCKED]` (`for_update`); a second limit attempt after `FETCH`/`FOR`, filling the same `limit_clause` (§ 5.3); `leave`. `SETTINGS`, `FORMAT`, `FOR XML|JSON`, `LIMIT … BY`, `|>` end the query (the caller reports trailing text).
+4. **Body and set operations** (§ 5.4): operands `SELECT …`, `FROM t [SELECT …]` (from-first: `Select { from_first: true, .. }`, with `select_pos` the position `reference/positions.md` § Select gives), `( query )` (`SetExpr::Query`), `VALUES [ROW] (…), …` (`row_pos` = each row's `(`); a word of `INSERT UPDATE DELETE MERGE` → `SetExpr::NotAQuery { pos: Some(its pos) }`, and the parser skips to the `)` that closes the current parenthesis level, or to the end of the tokens at the top level. Set operators `UNION`, `EXCEPT`, `MINUS` (power 10), `INTERSECT` (power 20), left-associative, right operand `parse_query_body(power)` as § 5.4; quantifier `ALL`, `DISTINCT` or none (`BY NAME` forms: syntax error).
+5. **`SELECT`** (§ 5.5), the clauses in sqlparser's order: `[ALL | DISTINCT [ON (…)]]`; `TOP` right after it: syntax error (design: not an alias); the empty-projection rule (§ 5.5); the projection, with the trailing-comma rule; `[INTO target, …]` (`first_pos`: the first target's position); `[FROM …]` (P9); `[WHERE e]`; `[GROUP BY ALL | items [WITH ROLLUP|CUBE|TOTALS] …]` (items: `ROLLUP(…)`, `CUBE(…)`, `GROUPING SETS (…)` → `GroupingSet { pos }` where `pos` is the first inner expression's start; `()` → `Tuple(vec![])`; an expression); `[HAVING e]`; `[WINDOW name AS (spec) | name AS other, …]` and `[QUALIFY e]` in either order. Select items: `*`, `name.*` with the wildcard options of § 5.5 (`ILIKE`, `EXCLUDE`, `EXCEPT`, `REPLACE (e AS c, …)`, `RENAME`) → `has_modifier`, the `REPLACE` expressions kept; `e [[AS] alias]`; `e AS (a, b)` syntax error; `(*)` and `'x'.*` syntax errors; a bare unquoted `from` as an item is the error of § 5.5.
+6. **Reserved words**: `RESERVED_FOR_COLUMN_ALIAS`, `RESERVED_FOR_TABLE_ALIAS`, `RESERVED_FOR_TABLE_FACTOR` (`pub(crate) const`, upper case, exactly `reference/grammar.md` § 2.2's lists); an alias without `AS` is a word not in the list and not in `NOT_ALIAS_WORDS` (quoted words always allowed) or a single-quoted string; after `AS` any word or string.
+7. `mod.rs`: `pub fn parse_statement(tokens: &[Token]) -> Result<Statement, SyntaxError>`: a parser (`Sql`), `parse_statement`; it returns after one statement without checking what follows (P10's stages do).
+8. Remove P6's `parse_query` stub (`FROM` stays a stub until P9).
 
 **Tests** (`parser.rs`):
-- `statements_and_explain`: every row of 00-design.md § `EXPLAIN` (the M1 corpus `design-explain.jsonl` texts: assert accepted, `ExplainTable`, `NotAQuery`, or a syntax error, matching what the record shows refused by which stage: an `ERR invalid … "only SELECT queries are allowed"` row is `ExplainTable` or `NotAQuery`; `"only plain EXPLAIN …"` is `Explain { plain: false, … }`).
-- `queries`: one case per clause of steps 3–5, per set operator and quantifier, per limit form, per tier 2 clause (held in the tree), per tier 3 clause (syntax error), per form of § Accepted with no effect.
-- `from_and_joins`: one case per table factor and join form of steps 6, tier 2 held, tier 3 errors.
-- `aliases_and_reserved_words`: every row of `golden/design-keywords.golden` for the alias and table-alias columns.
-- `subqueries`: scalar, `EXISTS`, `NOT EXISTS`, `IN (SELECT …)`, `= ANY (SELECT …)`, a derived table, a CTE.
-- `not_a_query`: `DELETE FROM spans`, `WITH x AS (DELETE FROM spans) SELECT 1`, `SELECT 1 WHERE 1 IN (DELETE FROM spans)` (syntax error: not a query position).
-- `depth_of_queries`: nested derived tables, parenthesised joins and scalar subqueries at the limit and one past it; every depth `golden/design-limits.golden` shows accepted today is accepted.
+- `statements_and_explain`: every text of `corpus/design-explain.jsonl`: the record's outcome tells which of our results is expected: `OK` → `Explain { plain: true, … }`; `"only plain EXPLAIN of a query is allowed"` → `Explain { plain: false, … }`; `"only SELECT queries are allowed"` → `ExplainTable` or `NotAQuery`; another error (`Expected:`, `unexpected text`, `Explain must be root`) → a syntax error, or, for the rows of § Accidents (`EXPLAIN` with a broken query, `EXPLAIN EXPLAIN`), a syntax error too.
+- `queries`: one case per clause of steps 3–5, per set operator and quantifier, per limit form, per tier 2 clause (held), per tier 3 clause (syntax error), per row of § Accepted with no effect that is a query form.
+- `aliases_and_reserved_words`: the alias rows of `golden/design-keywords.golden` (with and without `AS`): ours parses exactly those the record parses; `SELECT top FROM t` is a syntax error; `SELECT name DIV 2 FROM spans` is a syntax error.
+- `not_a_query`: `DELETE FROM spans`, `WITH x AS (DELETE FROM spans) SELECT 1`, `WITH x AS (SELECT 1) DELETE FROM spans`, `SELECT 1 WHERE 1 IN (DELETE FROM spans)` (`InSubquery` whose body is `NotAQuery`), `EXPLAIN DELETE FROM spans`.
+- `depth_of_statements`: `((SELECT 1))` at the statement level at the limit and one past it.
 
 **Done when:** the checks for every phase pass.
 
-**Commit:** `Parse SQL queries and statements`
+**Commit:** `Parse SQL statements, queries and SELECT`
 
 ---
 
-### P8 — The stages
+### P9 — The parser: FROM, joins, subqueries
 
-**Goal:** `parse_sql_text` and `parse_filter_text`: D-SP-4's stages with today's messages and positions.
+**Goal:** table factors, joins, and the subquery forms of expressions.
+
+**Edit:** `crates/query/src/syntax/parser.rs`.
+
+**Steps**
+
+1. **`FROM`** (§ 5.5): a comma list of table-with-joins (no trailing comma). A comma-joined item with no joins of its own, followed by `ON` or `USING`, is not a new item: its relation and that constraint become a `Join { relation, join_operator: JoinOperator::Join(constraint) }` appended to the previous item's joins, followed by any joins after it (sqlparser's `parse_table_with_joins`, GenericDialect's comma-join constraint). This is how `FROM a, b ON c` binds today (`golden/design-no-effect.golden`, an inner join).
+2. **Table factors**, each `parse_table_factor` call one counting point: `LATERAL ( query ) [alias]` (`Derived { lateral: true }`); `(`: `attempt(DerivedTable, …)` for `( query ) [alias]`, else a nested join `( a JOIN b … )` or a parenthesised factor (§ 5.5: `FROM (a)`, `FROM ((a))`, `FROM (a) AS x` with the alias moved onto the table); `UNNEST ( e, … ) [WITH ORDINALITY] [alias] [WITH OFFSET [alias]]`; an object name (first part's keyword not in `RESERVED_FOR_TABLE_FACTOR`; parts may be quoted words or single-quoted strings, § 5.5) with optional `( args )` (`has_args`, the arguments consumed as function arguments), `WITH ORDINALITY`, an alias. Tier 3 (syntax error at the word): `TABLE (`, `LATERAL` + a function, `JSON_TABLE (`, `OPENJSON (`, `XMLTABLE (`, a bare `VALUES` factor, `PARTITION (`, `ONLY`, `WITH (` hints after a table, `TABLESAMPLE`, `SAMPLE`, `PIVOT (`, `UNPIVOT (`, `MATCH_RECOGNIZE (`.
+3. **Joins** (§ 5.5): optional `GLOBAL` (dropped), then `[NATURAL] [INNER | LEFT [OUTER|SEMI|ANTI] | RIGHT [OUTER|SEMI|ANTI] | FULL [OUTER] | SEMI | ANTI] JOIN`, `CROSS JOIN`; the constraint `ON e`, `USING ( names )` (`AS alias` after it is tier 3), `NATURAL`, or none (`JoinConstraint::None`). Tier 3: `CROSS APPLY`, `OUTER APPLY`, `STRAIGHT_JOIN`, `ASOF JOIN`, `ARRAY JOIN` and its `LEFT`/`INNER` forms.
+4. **Subqueries in expressions**: complete `EXISTS ( query )` and `NOT EXISTS ( query )` (`parse_query` sees `INSERT UPDATE DELETE MERGE` as `NotAQuery`, P8 step 4).
+5. Remove the last stub.
+
+**Tests** (`parser.rs`):
+- `from_and_joins`: one case per factor and join form, tier 2 held, tier 3 errors; `FROM a, b ON a.x = b.x` gives the join of step 1; `FROM (a)`, `FROM ((a)) AS x`.
+- `derived_tables_and_subqueries`: a derived table with column aliases, `(SELECT …) UNION (SELECT …)` in `FROM`, `EXISTS`, `NOT EXISTS`, `IN (SELECT …)`, `IN ((SELECT 1))`, `IN (VALUES (1))`, `IN ((1), 2)` (a list), `= ANY (SELECT …)`.
+- `depth_of_from`: nested derived tables and parenthesised joins at the limit and one past it; every depth `golden/design-limits.golden` shows accepted today is accepted.
+
+**Done when:** the checks for every phase pass.
+
+**Commit:** `Parse FROM, joins and subqueries`
+
+---
+
+### P10 — The stages
+
+**Goal:** `parse_sql_text`, `parse_sql_text_classified`, `parse_filter_text` and `parse_expr_text`: D-SP-4's stages with today's messages and positions.
 
 **Edit:** `crates/query/src/syntax/text.rs` (new), `mod.rs`.
 
 **Steps**
 
-1. `parse_sql_text(text)`, in this order (each refusal with today's message and position, read from `crates/query/src/text.rs` and `crates/query/src/sql/validate.rs:36-92`):
+1. `parse_sql_text_classified(text)`, in this order (each stage refusal is `TextError::Stage` with today's message and position, read from `crates/query/src/text.rs` and `crates/query/src/sql/validate.rs:36-92`):
    1. `text.len() > SQL_LIMITS.max_bytes` → `the query is longer than 65536 bytes`, no position;
-   2. `tokenize(text)` → its `SyntaxError` as `InvalidQuery`;
-   3. operator count (`is_operator`) over `SQL_LIMITS.max_operators` → `the query has more than 512 operators` at the first token past the limit;
-   4. placeholders: `bind_placeholders` (step 3) on the tokens;
-   5. a `PipeGreater` token → `pipe syntax (`|>`) is not allowed` at it; then a quoted `Word` with an empty value → `empty identifier is not allowed` at it; then a `Word` whose value contains `\0` → `identifier must not contain NUL byte` at it (both checks in one pass over the tokens, in token order, as `validate.rs:50-65` does: for each word token, the empty check before the NUL check);
-   6. `parse_statement(tokens)`; then an optional `;`; then, after a `;`, anything left → `only one statement is allowed` at it; without a `;`, anything left → `unexpected text after the expression` at it;
+   2. `tokenize(text)`; its error → `TextError::Syntax`, with the end-of-text position rule of § Contracts;
+   3. the operator count over `SQL_LIMITS.max_operators` → `the query has more than 512 operators` at the first token past the limit;
+   4. `bind_placeholders` (step 3);
+   5. a `PipeGreater` token → `pipe syntax (`|>`) is not allowed` at it; then, for each `Word` token in order, an empty quoted word → `empty identifier is not allowed`, else a word containing `\0` → `identifier must not contain NUL byte`, at it;
+   6. `parse_statement(tokens)` (its error → `Syntax`); then an optional `Semicolon`; after a `Semicolon`, a token left → `only one statement is allowed` at it; without one, a token left → `unexpected text after the expression` at it;
    7. `ParsedSql { statement, placeholders, start: tokens.first().map(|t| t.pos) }`.
-2. `parse_filter_text(text)`: all-whitespace → `the filter is empty`, no position; `text.len() > FILTER_LIMITS.max_bytes` → `the filter is longer than 4096 bytes`; tokenize; operator count over 128 → `the filter has more than 128 operators`; `parse_expr(tokens, SyntaxContext::Filter)` where trailing text is `unexpected text after the expression` at the first token left (not P6's `Expected` phrase: `parse_filter_text` checks the end itself).
-3. `bind_placeholders(tokens: Vec<Token>) -> Result<(Vec<Token>, Vec<crate::sql::Placeholder>), InvalidQuery>`: `crate::sql::params::bind_placeholders`'s algorithm (`params.rs:90-175`, `parameter`, `reject_raw_placeholder`) on our tokens, with every message and position the same. "The five tokens are adjacent" becomes "each token's `range.start` equals the previous token's `range.end`". The rewritten token is `TokenKind::Placeholder("$k")` with the position of the `{` and the range from the `{` to the `}`. A `Placeholder` token already in the input (`$1`, `$name`, `$`, `?…`) → `write parameters as {name:Type}` at it.
-4. The error positions of steps 1.3–1.6 use `Pos::to_position`; the stage messages are the `&'static str` of today, written once each as constants in `text.rs`.
+2. `parse_filter_text(text)`: all-whitespace → `the filter is empty`, no position; then `parse_expr_text(text, &FILTER_LIMITS, SyntaxContext::Filter)`. `parse_expr_text(text, limits, ctx)`: the byte limit (`the filter is longer than 4096 bytes` or `the query is longer than …` by `ctx`, as `TextKind::noun` gives); tokenize; the operator count (`the filter has more than 128 operators` / `the query has more than 512 operators`); `parse_expr`'s parser without its end check; a token left → `unexpected text after the expression` at it (a `Stage`, as `text::expect_end` does today).
+3. `bind_placeholders(tokens: Vec<Token>) -> Result<(Vec<Token>, Vec<crate::sql::Placeholder>), TextError>`: `crate::sql::params::bind_placeholders`'s algorithm (`params.rs:90-175` with `parameter` and `reject_raw_placeholder`) on our tokens, every message and position the same, as `Stage` errors. "The five tokens are adjacent" is "each token's `range.start` equals the previous token's `range.end`". The rewritten token is `Placeholder("$k")` at the `{` with the range from `{` to `}`. A `Placeholder` token already in the input → `write parameters as {name:Type}` at it.
+4. The stage messages are `&'static str` constants in `text.rs`, one per message, spelled as today.
 
 **Tests** (`text.rs`):
-- `stages_run_in_order`: a text over 64 KiB with an unterminated string → the length error; an unterminated string with 600 operators before it → the tokenizer error; 513 operators and an unknown `{p:Foo}` → the operator error; `{p:Foo}` and `""` → the parameter error; `|>` and `""` → the pipe error; `""` then a NUL identifier → the empty-identifier error.
-- `stage_messages_match_today`: for 30 texts covering every stage error (written in the test), `parse_sql_text(text).unwrap_err()` equals `crate::sql::parse_and_validate_sql(text, &registered)` 's error (message and position), where `registered` holds the four view names; and the same for filters against `crate::filter::parse_filter_ast(FilterView::Spans, &crate::sql::spans_view_schema(), text)` for the filter stages (empty, length, operators).
-- `placeholders_match_today`: for 20 texts with `{name:Type}` (same name twice, two types, unknown type, glued and spaced braces, keywords as names), the `Placeholder` list equals `crate::sql::bind_placeholders(crate::text::tokenize(text, &SQL_LIMITS, TextKind::Sql)?)`'s, and the rewritten `$k` tokens sit where today's do.
+- `stages_run_in_order`: a text over 64 KiB with an unterminated string → the length error; 600 operators then an unterminated string → the tokenizer error (`Syntax`); 513 operators and `{p:Foo}` → the operator error; `{p:Foo}` and `""` → the parameter error; `|>` and `""` → the pipe error; `""` then a NUL identifier → the empty-identifier error.
+- `stage_messages_match_today`: for 30 texts covering every **stage** error (no tokenizer or parser error: their wording changes, C1), the message and position equal `crate::sql::parse_and_validate_sql(text, &registered)`'s (`registered`: the four view names); for the filter stages (empty, length, operators, trailing text), equal to `crate::filter::parse_filter_ast(FilterView::Spans, &crate::sql::spans_view_schema(), text)`'s.
+- `placeholders_match_today`: for 20 texts with `{name:Type}` (a name twice, two types, an unknown type, glued and spaced braces, keyword names), the placeholder list equals `crate::sql::bind_placeholders(crate::text::tokenize(text, &crate::SQL_LIMITS, crate::TextKind::Sql)?)`'s.
 - `one_statement`: `SELECT 1;` ok; `SELECT 1; SELECT 2` → `only one statement is allowed` at 1:11; `SELECT 1 2` → `unexpected text after the expression` at 1:10.
+- `end_position`: `SELECT 1 +` gives a syntax error at the position just past the text.
 
 **Done when:** the checks for every phase pass.
 
@@ -877,168 +986,192 @@ impl<'t> Parser<'t> {
 
 ---
 
-### P9 — `lower`: sqlparser's tree to ours
+### P11 — `lower`: expressions, values, types, functions
 
-**Goal:** a function that converts a sqlparser statement or expression into our AST, records sqlparser's facts about every expression, and says when the tree holds a tier 3 construct.
+**Goal:** the expression half of `lower`.
 
-**Edit:** `crates/query/src/syntax/lower.rs` (new), `mod.rs`.
+**Edit:** `crates/query/src/syntax/lower.rs` (new), `mod.rs` (`pub mod lower;`).
 
 **Contracts**
 
 ```rust
-/// What sqlparser says about one expression, in `ast::for_each_expr` order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExprFact {
+/// One node that has a position, in `for_each_node` order (P3), with sqlparser's facts.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NodeFact {
+    pub kind: NodeKind,
     /// `Spanned::span().start` of sqlparser's node; `None` when the span is empty.
     pub start: Option<Pos>,
-    /// sqlparser's `Display` of the node (`format!("{node}")`).
-    pub display: String,
+    /// For an expression whose subtree is all tier 1: sqlparser's `Display`; else `None`.
+    pub display: Option<String>,
 }
+// Debug by hand: kind, start, and the length of `display`, never its text.
 
-/// A lowered statement and the facts of its expressions.
+/// A lowered tree and the facts of its nodes.
 #[derive(Debug, Clone)]
-pub struct Lowered<T> { pub tree: T, pub facts: Vec<ExprFact> }
+pub struct Lowered<T> { pub tree: T, pub facts: Vec<NodeFact> }
 
-/// Why a tree cannot be lowered: it holds a construct of tier 3 (Appendix A).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("tier 3 construct: {construct}")]
-pub struct Unrepresentable {
-    /// A short fixed name of the construct (`"COLLATE"`, `"PIVOT"`, `"SETTINGS"`, …).
-    pub construct: &'static str,
-    /// sqlparser's span start of the node that holds it.
-    pub pos: Option<Pos>,
-}
+pub struct Unrepresentable { pub construct: &'static str, pub pos: Option<Pos> }
 
-pub fn lower_statement(statement: &sqlparser::ast::Statement) -> Result<Lowered<Statement>, Unrepresentable>;
 pub fn lower_expr(expr: &sqlparser::ast::Expr) -> Result<Lowered<Expr>, Unrepresentable>;
 ```
 
+`NodeKind` is P3's (`for_each_node`).
+
 **Steps**
 
-1. Write one function per sqlparser type that our AST mirrors (`lower_query`, `lower_set_expr`, `lower_select`, `lower_table_factor`, `lower_join`, `lower_expr`, `lower_function`, `lower_window_spec`, `lower_data_type`, `lower_value`, …). **Every `match` on a sqlparser enum names every variant, with no `_` arm**, so that a variant nobody listed is a compile error. A variant of tier 1 or 2 maps to ours; a tier 3 variant returns `Err(Unrepresentable)`; a sqlparser variant that GenericDialect never produces returns `Err(Unrepresentable { construct: "not produced by GenericDialect", .. })` and is listed in a comment `// not produced by GenericDialect`.
-2. Every field of a sqlparser struct is read: a field our AST keeps is converted; a field accepted with no effect (§ Accepted with no effect: `Cte.from`, `Values.explicit_row`, `Offset.rows`, `Join.global`, `TableAliasColumnDef.data_type`, …) is dropped with a comment naming the row; a field that is tier 3 when set (`Select.prewhere`, `Query.settings`, `Cast.format`, …) returns `Unrepresentable` when it is set. Destructure each struct without `..`.
-3. Positions: `Ident.pos` from `ident.span.start`, `ValueWithPos.pos` from the `ValueWithSpan`'s span, `Select.select_pos` from `select_token`, `With.with_pos` from `with_token`, `Case.case_pos`/`end_pos` from the case and end tokens, `Values.row_pos` from each row's opening token, `Cte.closing_paren_pos`, `WildcardAdditionalOptions.wildcard_pos` from `wildcard_token`, `Statement::NotAQuery.pos` and `SetExpr::NotAQuery.pos` from the caller (`lower_statement` takes it from the statement's first token, see P10), `GroupingSet.pos` from the sqlparser node's span start. A sqlparser `Location` with line 0 is `None`.
-4. Facts: before converting the children of a sqlparser `Expr`, push `ExprFact { start, display }` for it. Children are converted in the declaration order of **our** type's fields (so the facts come out in `for_each_expr` order); a sqlparser structure whose fields are in another order is converted field by field in our order.
-5. The tier mapping is exactly the overlay (§ The grammar overlay) and Appendix A. Special cases: `Expr::Rollup`, `Cube`, `GroupingSets` → `Expr::GroupingSet { pos }`; `Value::DoubleQuotedString` cannot appear (GenericDialect) → `Unrepresentable`; `DataType` → our tier 1 variant when it is one, `Other(format!("{data_type}"))` when it is tier 2, `Unrepresentable` for tier 3 (the exotic forms of O-E2); `SelectItem::ExprWithAliases` → `Unrepresentable` (tier 3, Appendix A).
-6. The binder's synthetic identifiers (`"\0__cetra_…"`) never reach `lower` in M2 (only sqlparser's own parse output does); lower them as ordinary identifiers. M3 adds the mapping to `Expr::Internal`.
+1. One function per sqlparser type our expressions mirror (`lower_expr`, `lower_value`, `lower_ident`, `lower_object_name`, `lower_data_type`, `lower_function`, `lower_function_arg`, `lower_window_type`, `lower_window_spec`, `lower_window_frame`, `lower_order_by_expr`, `lower_interval`, `lower_datetime_field`, `lower_binary_operator`, `lower_unary_operator`). **Every `match` on a sqlparser enum names every variant, with no `_` arm**; every struct is destructured without `..`. A tier 1 or 2 variant maps to ours; a tier 3 one returns `Unrepresentable`; a variant GenericDialect never produces returns `Unrepresentable { construct: "not produced by GenericDialect", .. }` with a comment saying so.
+2. A field accepted with no effect is dropped with a comment naming the § Accepted with no effect row; a field that is tier 3 when set returns `Unrepresentable` when set.
+3. Positions from sqlparser's tokens and spans: `Ident.pos` from `ident.span.start`; `ValueWithPos.pos` from the value's span; `Case.case_pos`/`end_pos` from its tokens; `GroupingSet.pos` from the node's span start; a `Location` with line 0 is `None`. `DataType` → our tier 1 variant, or `Other(format!("{data_type}"))` for tier 2 (equality ignores the text), or `Unrepresentable` for tier 3.
+4. Facts: before converting a node's children, push its `NodeFact`; convert the children in the declaration order of **our** type's fields, so the facts come out in `for_each_node` order. `display` is `Some(format!("{sqlparser_node}"))` only when the lowered subtree is all tier 1 (`ast::is_tier1`, P3).
 
-**Tests** (`lower.rs`; each parses with `crate::text::tokenize` + `crate::text::parser` + `parse_statement` / `parse_expr`, then lowers):
-- `a_query_lowers_with_positions_and_facts`: `SELECT a + 1 AS x FROM spans WHERE b IS NULL` lowers; its facts are, in order, `a + 1` at 1:8, `a` at 1:8, `1` at 1:12, `b IS NULL` at 1:36, `b` at 1:36.
-- `tier_three_is_unrepresentable`: one text per O-E2, O-Q2, O-Q4 and O-Q5 tier 3 item returns `Err` with the expected `construct`.
-- `fields_accepted_with_no_effect_are_dropped`: `VALUES ROW(1, 2)` lowers to the same tree as `VALUES (1, 2)`; `OFFSET 2 ROWS` as `OFFSET 2`.
+**Tests** (`lower.rs`, parsing with `crate::text::tokenize` + `crate::text::parser` + `parse_expr`):
+- `an_expression_lowers_with_facts`: `a + 1 > b` lowers; its facts are, in order, `a + 1 > b`, `a + 1`, `a`, `1`, `b` with their starts and displays.
+- `tier_three_expressions_are_unrepresentable`: one text per tier 3 item of O-E2.
+- `tier_two_expressions_are_held`: one text per tier 2 item of O-E1.
 
 **Done when:** the checks for every phase pass.
 
-**Commit:** `Lower sqlparser trees into the new AST`
+**Commit:** `Lower sqlparser expressions into the new AST`
 
 ---
 
-### P10 — The differential test
+### P12 — `lower`: queries, statements, facts
 
-**Goal:** a test that runs today's front half (tokenize, placeholders, stages, sqlparser's parse, `lower`) and ours (`parse_sql_text`, `parse_filter_text`) on every corpus text and compares them.
+**Goal:** the query half of `lower` and `lower_statement`.
 
-**Edit:** `tools/sql-oracle/Cargo.toml` (add `sqlparser = { workspace = true }`), `Cargo.lock` (what cargo writes), `tools/sql-oracle/src/lib.rs` (add `pub mod differential;`), new `tools/sql-oracle/src/differential.rs`, new `tools/sql-oracle/tests/differential.rs`.
+**Edit:** `crates/query/src/syntax/lower.rs`.
+
+**Steps**
+
+1. `pub fn lower_statement(statement: &sqlparser::ast::Statement, first_token: Option<Pos>) -> Result<Lowered<Statement>, Unrepresentable>`, and `lower_query`, `lower_set_expr`, `lower_select`, `lower_select_item`, `lower_table_with_joins`, `lower_table_factor`, `lower_join`, `lower_join_operator`, `lower_table_alias`, `lower_values`, `lower_order_by`, `lower_limit_clause`, under the rules of P11 steps 1–4.
+2. `Statement::Explain` → our `Explain` with `plain` per P8 step 1; `ExplainTable` → `ExplainTable`; any other statement → `NotAQuery { pos: first_token }`; `SetExpr::Insert | Update | Delete | Merge` → `SetExpr::NotAQuery { pos }` with `pos` its span start; `SetExpr::Table` → `Unrepresentable`.
+3. Positions: `Select.select_pos` from `select_token`, `With.with_pos`, `Cte.closing_paren_pos`, `Values.row_pos`, `WildcardAdditionalOptions.wildcard_pos`.
+4. Fields dropped with no effect: `Join.global`, `Offset.rows`, `Values.explicit_row`, `TableAliasColumnDef.data_type`, … (each with its comment); tier 3 when set: `Query.settings`, `format_clause`, `pipe_operators`, `for_clause` other than `FOR UPDATE|SHARE`, `Select.prewhere`, `top`, `lateral_views`, `connect_by`, `cluster_by`, `distribute_by`, `sort_by`, `value_table_mode`, `exclude`, `Table.with_hints`, `version`, `partitions`, `json_path`, `sample`, `index_directives`, `inheritance`, `OrderByExpr.with_fill`, `OrderBy.interpolate`, `LimitClause` `limit_by`.
+
+**Tests** (`lower.rs`):
+- `a_query_lowers_with_facts`: `SELECT a + 1 AS x FROM spans WHERE b IS NULL` lowers; its facts are the `Select`, the item, `a + 1`, `a`, `1`, the table factor, `b IS NULL`, `b`, in `for_each_node` order, with sqlparser's starts.
+- `statements_lower`: one case per arm of step 2.
+- `tier_three_queries_are_unrepresentable`: one text per tier 3 item of O-Q2, O-Q4, O-Q5.
+- `fields_with_no_effect_are_dropped`: `VALUES ROW(1, 2)` lowers equal to `VALUES (1, 2)`; `OFFSET 2 ROWS` to `OFFSET 2`.
+
+**Done when:** the checks for every phase pass.
+
+**Commit:** `Lower sqlparser statements and queries into the new AST`
+
+---
+
+### P13 — The differential test
+
+**Goal:** a test that runs today's front half and ours on every corpus text and compares them.
+
+**Edit:** `tools/sql-oracle/Cargo.toml` (add `sqlparser = { workspace = true }`), `Cargo.lock` (what cargo writes), `tools/sql-oracle/src/lib.rs` (`pub mod differential;`), new `tools/sql-oracle/src/differential.rs`, new `tools/sql-oracle/tests/differential.rs`.
 
 **Contracts**
 
 ```rust
-/// The outcome of one side for one text.
+/// One side's result for one text.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Side {
-    /// The parsed tree and, for the old side, sqlparser's facts; the new side's facts are computed
-    /// from its own tree (`pos()` and `Display` of every expression in `for_each_expr` order).
-    Sql(cetra_query::syntax::Statement, Vec<cetra_query::syntax::lower::ExprFact>),
-    Filter(cetra_query::syntax::Expr, Vec<cetra_query::syntax::lower::ExprFact>),
-    /// Refused by a stage before parsing: today's message and position (both sides must agree).
+    /// The tree, and the facts of its positioned nodes: for the old side `lower`'s, for the new side
+    /// computed from its own tree (`pos()` and, for an all-tier-1 expression, `Display`).
+    Sql(Statement, Vec<NodeFact>),
+    Filter(Expr, Vec<NodeFact>),
+    /// A stage refused the text: the message and the position.
     Stage { message: String, position: Option<cetra_query::Position> },
-    /// sqlparser refused the text, or ours did with a syntax error.
+    /// The tokenizer or the parser refused the text.
     Syntax,
-    /// sqlparser parsed it, `lower` refused it as tier 3.
+    /// sqlparser parsed it and `lower` found a tier 3 construct.
     Tier3(&'static str),
 }
 
-/// Today's front half.
 pub fn old_side_sql(text: &str) -> Side;
-pub fn old_side_filter(text: &str) -> Side;
-/// Ours.
+pub fn old_side_filter(text: &str, limits: &cetra_query::TextLimits) -> Side;
 pub fn new_side_sql(text: &str) -> Side;
-pub fn new_side_filter(text: &str) -> Side;
-/// `None` when the two sides agree under the rules below, else a description of the difference.
+pub fn new_side_filter(text: &str, limits: &cetra_query::TextLimits) -> Side;
+/// The operator count and the placeholder names and kinds, on each side's tokens.
+pub fn token_facts_old(text: &str) -> Option<(usize, Vec<(String, cetra_query::sql::ParamKind)>)>;
+pub fn token_facts_new(text: &str) -> Option<(usize, Vec<(String, cetra_query::sql::ParamKind)>)>;
+/// `None` when the sides agree under the rules below, else a description.
 pub fn compare(text: &str, old: &Side, new: &Side) -> Option<String>;
-/// The agreed exceptions (C4, C5, C7 and `/*!`): `Some(category)` when `text` is one.
-pub fn exception(text: &str) -> Option<&'static str>;
 ```
 
 **Steps**
 
-1. `old_side_sql`: `cetra_query::text::tokenize(text, &SQL_LIMITS, TextKind::Sql)` (an error: a length or operator error is `Stage`, a tokenizer error is `Syntax`); `cetra_query::sql::bind_placeholders` (error → `Stage`); the pipe, empty-identifier and NUL checks of `validate.rs:43-65` reimplemented here on sqlparser tokens (`Stage`); `cetra_query::text::parser(tokens)`, `parse_statement` (error → `Syntax`); the `;` and trailing checks of `validate.rs:69-83` (`Stage`); then `lower_statement` (`Err` → `Tier3`); `Ok` → `Sql(tree, facts)`. `Statement::NotAQuery` and `SetExpr::NotAQuery` positions: the first token of the statement or of the body, as sqlparser's tokens give them.
-2. `old_side_filter`: the same with `FILTER_LIMITS`, `TextKind::Filter`, no placeholders, `parse_expr`, `expect_end`, `lower_expr`; the empty check first.
-3. `new_side_*`: `parse_sql_text` / `parse_filter_text`; a stage error → `Stage`; a `SyntaxError` → `Syntax`; `Ok` → the tree, and facts computed from it.
-4. `compare` (D-SP-9 layer 2):
+1. `old_side_sql`: `cetra_query::text::tokenize(text, &SQL_LIMITS, TextKind::Sql)` (a length or operator error → `Stage`, a tokenizer error → `Syntax`); `cetra_query::sql::bind_placeholders` (`Stage`); the pipe, empty and NUL checks of `validate.rs:43-65`, written here on sqlparser tokens (`Stage`); `cetra_query::text::parser(tokens)` and `parse_statement` (`Syntax`); the `;` and trailing checks of `validate.rs:69-83` (`Stage`); `lower_statement(&statement, first_token_pos)` (`Err` → `Tier3`); `Ok` → `Sql`.
+2. `old_side_filter`: the empty check (filters only), then `tokenize` with `limits`, `parser`, `parse_expr`, `expect_end` (`Stage`), `lower_expr`.
+3. `new_side_*`: `parse_sql_text_classified` / `parse_expr_text` (with the empty check for filters); `TextError::Stage` → `Stage`; `TextError::Syntax` → `Syntax`; `Ok` → the tree and its facts (`for_each_node`, `pos()`, `Display` where `is_tier1`).
+4. `compare`:
    - `Stage` vs `Stage`: equal message and position;
-   - `Syntax` or `Tier3` on the old side vs `Syntax` on the new side: agree (the message may differ: C1, C2);
-   - `Sql`/`Filter` vs `Sql`/`Filter`: the trees equal (`PartialEq`, positions ignored); the fact lists of equal length; for each index, the new side's `pos()` equals the old side's `start`, and the new side's `Display` equals the old side's `display`;
-   - any other pair: a difference, unless `exception(text)` names it, in which case it is counted per category and not a failure.
-5. `exception`: true exactly for the texts the design names: a `/*!` comment (C4), a number glued to a word (C4), `INTERVAL` followed by a field word (C4), `NOT` or `CASE` nesting past 46 levels (C4/C5), any nesting that today refuses and ours accepts within 50 (C5), a non-query statement or body word followed by any other fault (C7), `END` after a statement (C1), `EXPLAIN` followed by a broken query (C4). Each rule is a small function with a test.
-6. `tests/differential.rs`: one test `every_corpus_text_agrees`: for every case of every `corpus/*.jsonl` file (`sql` kind: the SQL sides; `filter` kind: the filter sides; `shape` kind: the filter sides with `TextKind::Sql` limits), on a 64 MiB thread, collect the differences; fail with the first 20 (file, id, description) and the total; print the exception counts per category. A second test `generated_texts_agree` does the same for `generate::generated_case(i)` for `i` in `0..CETRA_SQL_ORACLE_GENERATED` (default 2,000).
+   - old `Syntax` or `Tier3` vs new `Syntax`: agree;
+   - `Sql`/`Filter` vs the same: equal trees (positions ignored by `PartialEq`), equal fact lists (kind, start, display);
+   - any other pair: a difference, unless an **exception** applies (step 5).
+5. Exceptions, each a function of the old side's **tokens** and the new side's result, that names a category and **predicts the new outcome**; a new outcome other than the predicted one is still a difference:
+   - C4 glued number: an old `Number` token followed with no gap by a `Word` → new `Syntax` at that word;
+   - C4 `/*!`: the text has a `/*!` comment → new: the result of parsing the text with that comment removed (both sides agree there);
+   - C4 interval accident: an old `INTERVAL` word followed by a field word or a `RESERVED_FOR_COLUMN_ALIAS` word → new `Syntax` at it;
+   - C5 depth: old `Syntax` because of the recursion limit (sqlparser's `RecursionLimitExceeded`, or the retry accident: a text with 47 or more nested `NOT` or `CASE`) → new: any outcome, counted;
+   - C7 non-query: the old statement or a query body starts with a `NOT_A_QUERY_WORDS` word → new `Sql` holding a `NotAQuery`;
+   - C4 `EXPLAIN` broken query: old outcome after `EXPLAIN` rewinding to a table name with trailing text → new `Syntax`.
+6. `tests/differential.rs`:
+   - `every_corpus_text_agrees`: every case of every `corpus/*.jsonl` (`sql` → SQL sides; `filter` → filter sides with `FILTER_LIMITS`; `shape` → filter sides with `SQL_LIMITS`), on a 64 MiB thread; also `token_facts_old == token_facts_new` when both are `Some`; also **against today's pipeline**: when `cetra_sql_oracle::outcome::sql_outcome` (or `filter_outcome`) of the text starts with `OK`, the new side is `Sql`/`Filter`; when the old side is `Tier3`, today's outcome is an `ERR`. Fail with the first 20 differences (file, id, description) and the total; print the exception counts per category.
+   - `generated_texts_agree`: the same for `generate::generated_case(i)`, `i` in `0..CETRA_SQL_ORACLE_GENERATED` (default 2,000).
 
-**Tests:** the two tests above, plus unit tests of `compare` (each rule of step 4 with hand-made `Side`s) and of each `exception` rule.
+**Tests:** the two above, and unit tests of `compare` (every rule, with hand-made `Side`s) and of every exception.
 
-**Done when:** the checks for every phase pass, **except** that `every_corpus_text_agrees` and `generated_texts_agree` may fail: their failures are the coordinator's work (§ Coordinator steps, K1). Commit with them failing, and report the total and the first 20 differences.
+**Done when:** the checks for every phase pass, except that the two corpus tests may fail: their failures are K1's work. Commit with them failing, and report the total and the first 20.
 
 **Commit:** `Compare the new SQL parser with sqlparser over the corpus`
 
 ---
 
-### P11 — The differential fuzz target
+### P14 — The differential fuzz target
 
-**Goal:** `sql_differential`, the same comparison on fuzzer-generated texts.
+**Goal:** `sql_differential`, the same comparison on fuzzer-generated texts. Starts after K1 has made P13's tests pass.
 
-**Edit:** `fuzz/Cargo.toml`, new `fuzz/fuzz_targets/sql_differential.rs`, new `fuzz/sql_differential.dict`, new `fuzz/corpus/sql_differential/` seed files, `justfile`, `tools/sql-oracle/src/differential.rs`.
+**Edit:** `fuzz/Cargo.toml`, new `fuzz/fuzz_targets/sql_differential.rs`, new `fuzz/sql_differential.dict`, new `fuzz/corpus/sql_differential/` seed files, `justfile`, `tools/sql-oracle/src/differential.rs`, `tools/sql-oracle/tests/differential.rs`.
 
 **Steps**
 
-1. `fuzz/Cargo.toml`: add `cetra-sql-oracle = { path = "../tools/sql-oracle" }` to `[dependencies]` (after `cetra-saml`), and a `[[bin]]` named `sql_differential` with the same keys as the others.
-2. `differential.rs`: `pub fn fuzz_one(data: &[u8])`: lossy UTF-8; the first byte selects SQL (even) or filter (odd), the rest is the text; when the text contains `&&` or `:=` and the SQL side is selected, skip sqlparser (D-SP-9: its tree can overflow) and require only that ours refuses; otherwise run both sides on a 64 MiB thread and `panic!` with the description when `compare` finds a difference that `exception` does not cover.
+1. `fuzz/Cargo.toml`: `cetra-sql-oracle = { path = "../tools/sql-oracle" }` in `[dependencies]` after `cetra-saml`, and a `[[bin]]` `sql_differential` with the same keys as the others.
+2. `differential.rs`: `pub fn fuzz_one(data: &[u8])`: lossy UTF-8; the first byte selects SQL (even) or filter (odd), the rest is the text; when the old **tokens** hold a `Token::Overlap` (`&&`) or `Token::Assignment` (`:=`), skip sqlparser's parse (its tree can be thousands of nodes deep) and require only that the new side is `Syntax`, `Stage`, or a tree holding a `NotAQuery`; otherwise run both sides on a 64 MiB thread and `panic!` with the description when `compare` finds a difference.
 3. `fuzz_targets/sql_differential.rs`: `fuzz_target!(|data: &[u8]| cetra_sql_oracle::differential::fuzz_one(data));`.
-4. `fuzz/sql_differential.dict`: one libFuzzer dictionary line per keyword of `RESERVED_FOR_COLUMN_ALIAS`, `RESERVED_FOR_TABLE_ALIAS`, `KNOWN_TYPE_WORDS`, `NOT_A_QUERY_WORDS`, every operator token text of § 1.7, and the words `SELECT FROM WHERE GROUP BY HAVING ORDER LIMIT OFFSET WITH AS JOIN ON USING UNION INTERSECT EXCEPT DISTINCT ALL CASE WHEN THEN ELSE END CAST INTERVAL EXTRACT OVER PARTITION ROWS RANGE BETWEEN PRECEDING FOLLOWING CURRENT ROW FILTER WITHIN EXPLAIN`, in the format `kw_n="TEXT"`.
-5. Seeds: 20 files, the first 20 SQL texts of `tools/sql-oracle/corpus/shipped.jsonl` and `design-tier1.jsonl`, each prefixed by the byte `0x00`.
-6. `justfile`: add `sql_differential` to `fuzz_targets`; in `fuzz` and `fuzz-ci`, pass `-dict=fuzz/{{target}}.dict` when that file exists (`$( [ -f fuzz/{{target}}.dict ] && echo -dict=fuzz/{{target}}.dict )`).
-7. The stable replay of `just test`: add a test `sql_differential_corpus_replays` in `tools/sql-oracle/tests/differential.rs` that runs `fuzz_one` on every file of `fuzz/corpus/sql_differential/` and `fuzz/regressions/sql_differential/` (absent directory: nothing).
+4. `fuzz/sql_differential.dict`: one line per word of `RESERVED_FOR_COLUMN_ALIAS`, `RESERVED_FOR_TABLE_ALIAS`, `KNOWN_TYPE_WORDS`, `NOT_A_QUERY_WORDS`, `NOT_ALIAS_WORDS`, every operator token text of § 1.7, and `SELECT FROM WHERE GROUP BY HAVING ORDER LIMIT OFFSET WITH AS JOIN ON USING UNION INTERSECT EXCEPT DISTINCT ALL CASE WHEN THEN ELSE END CAST INTERVAL EXTRACT OVER PARTITION ROWS RANGE BETWEEN PRECEDING FOLLOWING CURRENT ROW FILTER WITHIN EXPLAIN`, as `kw_<n>="TEXT"` with `\` written `\\` and `"` written `\"`.
+5. Seeds: the first 20 SQL texts of `corpus/shipped.jsonl` and `corpus/design-tier1.jsonl`, each file the byte `0x00` then the text.
+6. `justfile`: add `sql_differential` to `fuzz_targets`; in `fuzz` and `fuzz-ci`, pass `-dict=fuzz/{{target}}.dict` when that file exists: insert `$( [ -f fuzz/{{target}}.dict ] && echo -dict=fuzz/{{target}}.dict )` after `-timeout=30`.
+7. `tests/differential.rs`: `sql_differential_corpus_replays` runs `fuzz_one` on every file of `fuzz/corpus/sql_differential/` and `fuzz/regressions/sql_differential/` (a missing directory has no file).
 
-**Tests:** `sql_differential_corpus_replays`.
-
-**Done when:** the checks for every phase pass; `just fuzz sql_differential 60` runs on the fuzz toolchain (`just fuzz-tools` first if needed) without a crash, or with a crash that is reported (not fixed) in the report.
+**Done when:** the checks for every phase pass; `just fuzz sql_differential 60` runs without a crash (`just fuzz-tools` first if needed), or the crash is reported, not fixed.
 
 **Commit:** `Add the differential fuzz target of the SQL parser`
 
 ---
 
-### P12 — Properties, stacks, speed
+### P15 — Properties, stacks, speed
 
-**Goal:** the layer 3 tests of D-SP-9 and the parse-speed report.
+**Goal:** D-SP-9 layer 3 and the parse-speed report.
 
-**Edit:** new `crates/query/src/syntax/tests_property.rs`, new `crates/query/src/syntax/tests_stack.rs`, `crates/query/src/syntax/mod.rs` (two `#[cfg(test)] mod` lines), new `tools/sql-oracle/benches/parse.rs`, `tools/sql-oracle/Cargo.toml` (a `[[bench]]` with `harness = false`).
+**Edit:** new `crates/query/src/syntax/tests_property.rs`, new `crates/query/src/syntax/tests_stack.rs`, `crates/query/src/syntax/mod.rs` (two `#[cfg(test)] mod` lines), new `tools/sql-oracle/benches/parse.rs`, `tools/sql-oracle/Cargo.toml` (`[[bench]] name = "parse" harness = false`).
 
 **Steps**
 
-1. `tests_property.rs` (proptest, `CETRA_PROPTEST_CASES` cases, default 256): a strategy that builds expression trees of tier 1 up to depth 6 from the variants of `Expr` the parser produces (no `Internal`, no `GroupingSet`), writing `Nested` wherever a child's operator binds less tightly than its parent's (D-SP-5's table), and avoiding the spellings `Display` normalises (`!=`, `==`); property: `parse_expr(tokenize(display(tree)))` equals `tree` (positions ignored). A second strategy builds `SELECT` statements from those expressions.
-2. `tests_stack.rs`: on a 2 MiB thread in the test's (debug) build: the deepest accepted inputs parse, clone, print, compute `pos()` of every node, and drop: 50 nested parentheses minus the counting points the statement and query use, a 512-operator chain of each tier 1 operator, a 512-operator chain inside 40 levels of parentheses, a 64 KiB text of `a.a.a…` (refused, quickly), a 64 KiB `IN` list. And the loop-token invariant (D-SP-3): `parser.rs` keeps the token kinds on which `parse_subexpr`'s loop and `parse_compound`'s loop continue as two `pub(crate)` functions, `continues_infix(&TokenKind) -> bool` and `continues_compound(&TokenKind) -> bool`, which the loops call; the test enumerates one value of every `TokenKind` variant and asserts that each kind for which `continues_infix` is true is `is_operator` or an unquoted word in the 23 operator words, and that `continues_compound` is true only for `Period` and `LBracket`.
-3. `benches/parse.rs` (no new dependency; `std::time::Instant`, release): for the curated corpus and for the two worst cases (a 64 KiB statement, a 512-operator chain), the median and maximum time of tokenize + parse for both sides, printed as a table. Run it with `cargo bench -p cetra-sql-oracle --bench parse` and put the table in the report.
+1. `tests_property.rs` (proptest; `CETRA_PROPTEST_CASES` cases, default 256): a strategy building tier 1 expression trees up to depth 6 from the variants the parser produces (no `Internal`, no `GroupingSet`), with identifiers `c0`…`c9` only (never a keyword), writing `Nested` wherever a child's operator binds less tightly than its parent's (D-SP-5's table) or the same for a right child, and never the spellings `Display` normalises (`!=`, `==`); property: `parse_expr(tokenize(&tree.to_string()))` equals `tree` (positions ignored). A second strategy builds `SELECT` statements from those expressions.
+2. `tests_stack.rs`, each on a 2 MiB thread in the debug test build: the deepest accepted inputs parse, clone, print, give `pos()` for every node through `for_each_node`, and drop: the depth limit reached with parentheses, with `NOT`, with nested derived tables; a chain of 512 of each tier 1 binary operator; that chain inside 40 levels of parentheses; a 64 KiB `a.a.a…` text; a 64 KiB `IN` list. Each case also measures nothing: it only must not overflow. Add one case on a 1 MiB thread with the same inputs, to know the margin, and assert it passes too (a margin of two).
+3. The loop-token test: for one value of every `TokenKind` variant, each kind for which `Parser::continues_infix` is true is `is_operator` or an unquoted operator word, and `continues_compound` is true only for `Period` and `LBracket` (D-SP-3's height bound).
+4. `benches/parse.rs` (`std::time::Instant`, release, no new dependency; `#[allow(clippy::print_stdout)]` on `main`, a bench prints its table): for the curated corpus and two worst cases (a 64 KiB statement, a 512-operator chain), the median and maximum of tokenize + parse, sqlparser's and ours, as a table. Run `cargo bench -p cetra-sql-oracle --bench parse` and put the table in the report.
 
-**Tests:** the two test files; the bench is run once.
-
-**Done when:** the checks for every phase pass; the bench ran.
+**Done when:** the checks for every phase pass and the bench ran.
 
 **Commit:** `Test the SQL parser's properties and stack use, and time it`
 
 ## Coordinator steps
 
-- **K1, the differential's findings.** Run `cargo nextest run -p cetra-sql-oracle --test differential` after P10. For each difference: decide whether the new parser, `lower`, `compare` or a reference is wrong (the golden record and sqlparser's real behaviour are the judges); fix it with a Haiku agent and an exact brief (the same rules as the phases), or, when the difference is a tier or a category the design does not cover, stop and ask the user. Repeat until both tests pass. Record every rule change in this plan (a "Findings" section at the end) and in the design if it changes a table.
-- **K2, the first fuzz run.** After P11, on `macbook-m4-vm` (checkout `~/cetra-own-sql-parser`): `just fuzz sql_differential 28800` (8 CPU-hours) in the background. Each finding becomes a corpus case and goes through K1. The run is clean when it ends with no finding not yet fixed.
-- **K3, reviews.** A Sonnet code review after P5 (tokenizer, AST, display), after P8 (parser, stages) and after P12 (lower, differential, fuzz, properties); findings fixed by Haiku with exact briefs.
+- **K1, the differential's findings** (after P13, before P14). Run `cargo nextest run -p cetra-sql-oracle --test differential`. For each difference, decide what is wrong (the new parser, `lower`, `compare`, a reference or a list), the golden record and sqlparser's real behaviour being the judges; fix it with a Haiku agent and an exact brief under the phase rules; when the difference is a tier or a category the design does not cover, stop and ask the user. Repeat until both tests pass. Record every rule change in a "Findings" section at the end of this plan, and in the design when it changes a table.
+- **K2, the first fuzz run** (after P14), on `macbook-m4-vm` (`~/cetra-own-sql-parser`): `just fuzz sql_differential 28800` (8 CPU-hours) in the background; each finding becomes a corpus case and goes through K1. Clean when it ends with no unfixed finding.
+- **K3, reviews.** A Sonnet code review after P5, after P10 and after P15; findings fixed by Haiku with exact briefs.
 - **K4, checks and push.** `just check` on `macbook-m4-vm` once, at the end; then push to the PR.
 
 ## After the phases
 
-The plan is finished when P1–P12 are committed, K1–K4 are done, and the differential test and the fuzz run are clean. The report lists what was done, every change of rule found by K1, the exception counts, the parse-speed table, and anything left unverified.
+The plan is finished when P1–P15 are committed, K1–K4 are done, and the differential test and the fuzz run are clean. The report lists what was done, every rule change found by K1, the exception counts, the parse-speed table, and anything left unverified.
