@@ -202,6 +202,9 @@ where
     if partitions.is_empty() {
         return Ok(Vec::new());
     }
+    if ctx.eval.cancel.is_cancelled() {
+        return Err(QueryError::Cancelled);
+    }
 
     let stop_cancel = stop_cancel.unwrap_or_default();
     let _cancel_link = ctx.eval.cancel.register_waker({
@@ -209,12 +212,42 @@ where
         move || sc.cancel()
     });
 
+    // Pre-instantiate the initial concurrent wave of operator chains and sinks before
+    // submitting tasks so all parallel workers register their spillable `Reservation`s
+    // with `FairSpill` before any worker starts reading batches. Without this, a worker
+    // that starts before a sibling wakes up observes `spillable_consumers == 1`, claims
+    // up to the full query cap, and can starve the sibling's first unspillable `scan_res`.
+    let pre_count = partitions.len().min(ctx.workers.num_workers().max(1));
+    let mut prebuilt = Vec::with_capacity(partitions.len());
+    for partition_idx in 0..partitions.len() {
+        if partition_idx < pre_count {
+            let chain = match make_chain(partition_idx) {
+                Ok(c) => c,
+                Err(err) => {
+                    ctx.eval.cancel.cancel();
+                    return Err(err);
+                }
+            };
+            let sink = match make_sink(partition_idx) {
+                Ok(s) => s,
+                Err(err) => {
+                    ctx.eval.cancel.cancel();
+                    return Err(err);
+                }
+            };
+            prebuilt.push(Some((chain, sink)));
+        } else {
+            prebuilt.push(None);
+        }
+    }
+
     let make_chain = Arc::new(make_chain);
     let make_sink = Arc::new(make_sink);
     let tasks: Vec<_> = partitions
         .into_iter()
+        .zip(prebuilt)
         .enumerate()
-        .map(|(partition_idx, mut stream)| {
+        .map(|(partition_idx, (mut stream, prebuilt_pair))| {
             let make_chain = Arc::clone(&make_chain);
             let make_sink = Arc::clone(&make_sink);
             let pool = Arc::clone(&ctx.pool);
@@ -223,8 +256,10 @@ where
             let metrics = ctx.metrics.clone();
 
             move |_worker_task_idx: usize| -> Result<S, QueryError> {
-                let mut chain = make_chain(partition_idx)?;
-                let mut sink = make_sink(partition_idx)?;
+                let (mut chain, mut sink) = match prebuilt_pair {
+                    Some(pair) => pair,
+                    None => (make_chain(partition_idx)?, make_sink(partition_idx)?),
+                };
                 let mut profiles: Vec<OperatorProfile> = chain
                     .iter()
                     .map(|op| OperatorProfile {
@@ -935,5 +970,192 @@ mod tests {
         assert!(!ctx.eval.cancel.is_cancelled());
         drop(sinks2);
         assert_eq!(pool.reserved(), 0);
+    }
+
+    #[test]
+    fn run_pipeline_preregisters_initial_wave_before_workers_pull_batches() {
+        use std::sync::Condvar;
+
+        struct SpillableProbeSink {
+            _res: Reservation,
+        }
+        impl PushSink for SpillableProbeSink {
+            fn consume(
+                &mut self,
+                _batch: Batch,
+                _batch_res: &mut Reservation,
+            ) -> Result<ControlFlow, QueryError> {
+                Ok(ControlFlow::Continue)
+            }
+        }
+
+        struct ShareCheckStream {
+            batch: Option<Batch>,
+            on_first_pull: Option<Box<dyn FnOnce() + Send>>,
+        }
+        impl PartitionStream for ShareCheckStream {
+            fn next_batch(
+                &mut self,
+                _cancel: &CancelToken,
+                _res: Option<&mut Reservation>,
+            ) -> Result<Option<Batch>, QueryError> {
+                if let Some(cb) = self.on_first_pull.take() {
+                    cb();
+                }
+                Ok(self.batch.take())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let cap = 64 * 1024;
+        let pool = GlobalPool::standalone(cap);
+        let ctx = ExecContext {
+            pool: Arc::clone(&pool),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                dir.path().to_path_buf(),
+                1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: DEFAULT_BATCH_SIZE,
+            target_partitions: 2,
+            metrics: ExecMetrics::new(),
+        };
+        let schema = Schema::try_new_arc(vec![Field::new("v", DataType::I64, false)]).unwrap();
+        let b = make_int_batch(&schema, vec![1, 2, 3]);
+
+        // 1. 2 partitions on 2 workers: partition 0 observes spill_share == cap / 2 on its
+        //    very first pull even while partition 1 is blocked before its first pull.
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate0 = Arc::clone(&gate);
+        let gate1 = Arc::clone(&gate);
+        let pool0 = Arc::clone(&pool);
+        let p0: Box<dyn PartitionStream> = Box::new(ShareCheckStream {
+            batch: Some(b.clone()),
+            on_first_pull: Some(Box::new(move || {
+                assert_eq!(pool0.spill_share(), cap / 2);
+                let (lock, cv) = &*gate0;
+                *lock.lock().unwrap() = true;
+                cv.notify_all();
+            })),
+        });
+        let p1: Box<dyn PartitionStream> = Box::new(ShareCheckStream {
+            batch: Some(b.clone()),
+            on_first_pull: Some(Box::new(move || {
+                let (lock, cv) = &*gate1;
+                let mut ready = lock.lock().unwrap();
+                while !*ready {
+                    ready = cv.wait(ready).unwrap();
+                }
+            })),
+        });
+        let pool_s = Arc::clone(&pool);
+        let sinks = run_pipeline(
+            &ctx,
+            vec![p0, p1],
+            |_| Ok(Vec::new()),
+            move |_| {
+                Ok(SpillableProbeSink {
+                    _res: pool_s.register("probe", true),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(sinks.len(), 2);
+        drop(sinks);
+        assert_eq!(pool.spill_share(), cap);
+
+        // 2. 4 partitions on 2 workers: only the initial concurrent wave (2) is pre-registered,
+        //    so partition 0 observes cap / 2 (neither cap nor cap / 4) while partition 1 is held
+        //    from advancing to wave 2.
+        let gate_w2 = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate_w2_0 = Arc::clone(&gate_w2);
+        let gate_w2_1 = Arc::clone(&gate_w2);
+        let pool_w = Arc::clone(&pool);
+        let observed = Arc::new(Mutex::new(None::<usize>));
+        let observed0 = Arc::clone(&observed);
+        let parts4: Vec<Box<dyn PartitionStream>> = (0..4)
+            .map(|i| -> Box<dyn PartitionStream> {
+                if i == 0 {
+                    let pool_c = Arc::clone(&pool_w);
+                    let obs = Arc::clone(&observed0);
+                    let g = Arc::clone(&gate_w2_0);
+                    Box::new(ShareCheckStream {
+                        batch: Some(b.clone()),
+                        on_first_pull: Some(Box::new(move || {
+                            *obs.lock().unwrap() = Some(pool_c.spill_share());
+                            let (lock, cv) = &*g;
+                            *lock.lock().unwrap() = true;
+                            cv.notify_all();
+                        })),
+                    })
+                } else if i == 1 {
+                    let g = Arc::clone(&gate_w2_1);
+                    Box::new(ShareCheckStream {
+                        batch: Some(b.clone()),
+                        on_first_pull: Some(Box::new(move || {
+                            let (lock, cv) = &*g;
+                            let mut ready = lock.lock().unwrap();
+                            while !*ready {
+                                ready = cv.wait(ready).unwrap();
+                            }
+                        })),
+                    })
+                } else {
+                    Box::new(ShareCheckStream {
+                        batch: Some(b.clone()),
+                        on_first_pull: None,
+                    })
+                }
+            })
+            .collect();
+        let pool_s2 = Arc::clone(&pool);
+        let sinks4 = run_pipeline(
+            &ctx,
+            parts4,
+            |_| Ok(Vec::new()),
+            move |_| {
+                Ok(SpillableProbeSink {
+                    _res: pool_s2.register("probe", true),
+                })
+            },
+        )
+        .unwrap();
+        assert_eq!(sinks4.len(), 4);
+        assert_eq!(*observed.lock().unwrap(), Some(cap / 2));
+        drop(sinks4);
+        assert_eq!(pool.spill_share(), cap);
+
+        // 3. Constructor error during prebuild cancels ctx and drops already-registered sinks.
+        let err_ctx = ExecContext {
+            eval: EvalContext::new(0, CancelToken::new()),
+            ..ctx
+        };
+        let parts_err: Vec<Box<dyn PartitionStream>> = (0..2)
+            .map(|_| -> Box<dyn PartitionStream> {
+                Box::new(ShareCheckStream {
+                    batch: Some(b.clone()),
+                    on_first_pull: None,
+                })
+            })
+            .collect();
+        let pool_s3 = Arc::clone(&pool);
+        let res = run_pipeline(
+            &err_ctx,
+            parts_err,
+            |_| Ok(Vec::new()),
+            move |idx| {
+                if idx == 1 {
+                    return Err(QueryError::failed("boom"));
+                }
+                Ok(SpillableProbeSink {
+                    _res: pool_s3.register("probe", true),
+                })
+            },
+        );
+        assert!(res.is_err());
+        assert!(err_ctx.eval.cancel.is_cancelled());
+        assert_eq!(pool.reserved(), 0);
+        assert_eq!(pool.spill_share(), cap);
     }
 }

@@ -16029,4 +16029,182 @@ mod tests {
         assert_eq!(collect_agg_rows(&out), collect_agg_rows(&fallback_out));
         assert_eq!(ctx.pool.reserved(), 0);
     }
+
+    #[test]
+    fn hash_agg_multi_worker_staggered_start_preserves_fair_spill_headroom() {
+        let schema = Schema::try_new_arc(vec![
+            Field::new("g", DataType::Utf8, false),
+            Field::new("dv", DataType::I64, true),
+        ])
+        .unwrap();
+        let mk_batch = |groups: Vec<String>, vals: Vec<Option<i64>>| -> Batch {
+            let n = groups.len();
+            let g_refs: Vec<&str> = groups.iter().map(String::as_str).collect();
+            let mut valid = Bitmap::new_zeroed(n);
+            let raw_vals: Vec<i64> = vals
+                .iter()
+                .enumerate()
+                .map(|(i, v)| match v {
+                    Some(x) => {
+                        let _ = valid.set(i, true);
+                        *x
+                    }
+                    None => 0,
+                })
+                .collect();
+            Batch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::Utf8(Utf8Data::try_from_slices(g_refs).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(
+                        FlatColumn::try_new(FlatData::I64(raw_vals), Some(valid)).unwrap(),
+                    ),
+                ],
+                n,
+            )
+            .unwrap()
+        };
+        let mut multi_batches = Vec::with_capacity(20);
+        for chunk in 0..8 {
+            let start = chunk * 50;
+            multi_batches.push(mk_batch(
+                (start..start + 50).map(|i| format!("p1_{i:04}")).collect(),
+                vec![None; 50],
+            ));
+        }
+        multi_batches.push(mk_batch(
+            vec!["g1".to_owned(); 3],
+            vec![Some(1), Some(2), Some(2)],
+        ));
+        multi_batches.push(mk_batch(
+            vec!["g1".to_owned(); 3],
+            vec![Some(3), Some(4), Some(5)],
+        ));
+        for chunk in 0..10 {
+            let start = (chunk * 500) as i64;
+            let mut gs = vec!["g2".to_owned(); 500];
+            let mut vs: Vec<Option<i64>> = (start..start + 500).map(Some).collect();
+            if chunk == 9 {
+                gs.push("g2".to_owned());
+                vs.push(Some(0));
+            }
+            multi_batches.push(mk_batch(gs, vs));
+        }
+        let spec = HashAggSpec {
+            group_by: vec![("g".to_owned(), col_ref(0, "g", DataType::Utf8))],
+            aggs: vec![AggExpr {
+                func: AggFunc::CountDistinct(col_ref(1, "dv", DataType::I64)),
+                filter: None,
+                output_name: "cd".to_owned(),
+            }],
+        };
+
+        struct GatedStream {
+            inner: Box<dyn PartitionStream>,
+            on_batch: Box<dyn FnMut(usize) + Send>,
+            idx: usize,
+        }
+        impl PartitionStream for GatedStream {
+            fn next_batch(
+                &mut self,
+                cancel: &CancelToken,
+                res: Option<&mut Reservation>,
+            ) -> Result<Option<Batch>, QueryError> {
+                (self.on_batch)(self.idx);
+                self.idx += 1;
+                self.inner.next_batch(cancel, res)
+            }
+        }
+
+        // Stagger partition 1 behind partition 0 until batch 5 (previously reproduced `TooLarge`
+        // when partition 0 observed `spillable_consumers == 1` and grew past 58 KiB before
+        // partition 1 woke up and reserved its ~7 KiB scan batch), and vice versa.
+        for (lead_part, wake_at) in [(0usize, 5usize), (1usize, 2usize)] {
+            let src = BatchSource::new(Arc::clone(&schema), multi_batches.clone()).unwrap();
+            let (mut ctx, _dir) = test_ctx(64 * 1024);
+            ctx.target_partitions = 2;
+            let mut parts = src.open_partitions(&ScanSpec::default(), &ctx).unwrap();
+            let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+            let gate_lead = Arc::clone(&gate);
+            let gate_wait = Arc::clone(&gate);
+            let pool_lead = Arc::clone(&ctx.pool);
+            let p0 = parts.remove(0);
+            let p1 = parts.remove(0);
+
+            let make_lead = move |inner: Box<dyn PartitionStream>| -> Box<dyn PartitionStream> {
+                Box::new(GatedStream {
+                    inner,
+                    on_batch: Box::new(move |b| {
+                        assert!(
+                            pool_lead.spill_share() <= 32 * 1024,
+                            "lead partition {lead_part} observed spill_share={} > 32 KiB on batch {b}",
+                            pool_lead.spill_share()
+                        );
+                        if b == wake_at {
+                            let (lock, cv) = &*gate_lead;
+                            *lock.lock().unwrap() = true;
+                            cv.notify_all();
+                        }
+                    }),
+                    idx: 0,
+                })
+            };
+            let make_wait = move |inner: Box<dyn PartitionStream>| -> Box<dyn PartitionStream> {
+                Box::new(GatedStream {
+                    inner,
+                    on_batch: Box::new(move |b| {
+                        if b == 0 {
+                            let (lock, cv) = &*gate_wait;
+                            let mut ready = lock.lock().unwrap();
+                            while !*ready {
+                                ready = cv.wait(ready).unwrap();
+                            }
+                        }
+                    }),
+                    idx: 0,
+                })
+            };
+
+            let gated_parts = if lead_part == 0 {
+                vec![make_lead(p0), make_wait(p1)]
+            } else {
+                vec![make_wait(p0), make_lead(p1)]
+            };
+
+            let sinks = run_pipeline(&ctx, gated_parts, |_| Ok(Vec::new()), {
+                let sp = spec.clone();
+                let sc = Arc::clone(&schema);
+                let cx = ctx.clone();
+                move |_| HashAgg::new(sp.clone(), Arc::clone(&sc), cx.clone())
+            })
+            .unwrap();
+            assert!(sinks[0].spilled && !sinks[0].any_distinct_spilled());
+            assert!(sinks[1].any_distinct_spilled());
+            let out_batches = HashAgg::merge_sinks(sinks, &spec, &schema, &ctx).unwrap();
+            let mut out = std::collections::BTreeMap::new();
+            for b in &out_batches {
+                for r in 0..b.num_rows() {
+                    let ScalarValue::Utf8(g) = b.column(0).unwrap().get_scalar(r).unwrap() else {
+                        panic!("expected Utf8");
+                    };
+                    let ScalarValue::I64(c) = b.column(1).unwrap().get_scalar(r).unwrap() else {
+                        panic!("expected I64");
+                    };
+                    assert!(out.insert(g, c).is_none(), "duplicate group");
+                }
+            }
+            assert_eq!(out.get("g1"), Some(&5));
+            assert_eq!(out.get("g2"), Some(&5_000));
+            assert_eq!(out.get("p1_0000"), Some(&0));
+            assert_eq!(out.len(), 402);
+            assert_eq!(ctx.spill.spilled_bytes(), 0);
+            assert_eq!(ctx.pool.reserved(), 0);
+        }
+    }
 }
