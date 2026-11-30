@@ -7,6 +7,10 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+### Changed
+
+- Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
+
 ## [0.1.0-rc.4] - 2026-11-29
 
 ### Added

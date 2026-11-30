@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -26,10 +26,21 @@ const ACME = {
   role: "owner",
 };
 
+/**
+ * The org home, reached in-app: opening the app on an org lands on a project's traces, so the
+ * org home is entered from another page.
+ */
+async function openOrgHome(org = "acme") {
+  const app = await renderApp("/account");
+  await act(() => app.router.navigate({ to: "/$org", params: { org } }));
+  return app;
+}
+
 it("redirects a member to their first org and lists its projects", async () => {
   const { router } = await renderApp("/");
 
-  expect(router.state.location.pathname).toBe("/acme");
+  expect(router.state.location.pathname).toBe("/acme/support-bot/traces");
+  await act(() => router.navigate({ to: "/$org", params: { org: "acme" } }));
   expect(screen.getByRole("heading", { name: "Acme" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Support bot" })).toHaveAttribute(
     "href",
@@ -42,7 +53,7 @@ it("redirects a member to their first org and lists its projects", async () => {
 });
 
 it("shows role, retention and slug", async () => {
-  const { user } = await renderApp("/");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("radio", { name: "Table" }));
 
   const support = screen.getByRole("row", { name: /Support bot/ });
@@ -65,7 +76,7 @@ function cell(card: HTMLElement, label: string) {
 }
 
 it("shows a card per project with its last 24 hours", async () => {
-  await renderApp("/acme");
+  await openOrgHome();
 
   const support = screen.getByRole("article", { name: "Support bot" });
   expect(support).toHaveTextContent("Owner");
@@ -85,7 +96,7 @@ it("shows a card per project with its last 24 hours", async () => {
 });
 
 it("opens the project when its card body is clicked", async () => {
-  const { router, user } = await renderApp("/acme");
+  const { router, user } = await openOrgHome();
 
   await user.click(
     within(screen.getByRole("article", { name: "Support bot" })).getByText("Traces"),
@@ -105,7 +116,7 @@ it("shows a dash for an unknown last trace", async () => {
     ),
   );
 
-  await renderApp("/acme");
+  await openOrgHome();
 
   const support = screen.getByRole("article", { name: "Support bot" });
   await waitFor(() => expect(cell(support, "Traces")).toHaveTextContent("42"));
@@ -113,7 +124,7 @@ it("shows a dash for an unknown last trace", async () => {
 });
 
 it("switches to the table and remembers it", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
 
   await user.click(screen.getByRole("radio", { name: "Table" }));
   const table = screen.getByRole("table", { name: "Projects" });
@@ -123,12 +134,12 @@ it("switches to the table and remembers it", async () => {
   expect(localStorage.getItem("cetra.org_home_view")).toBe("table");
 
   cleanup();
-  await renderApp("/acme");
+  await openOrgHome();
   expect(screen.getByRole("table", { name: "Projects" })).toBeInTheDocument();
 });
 
 it("filters projects by name or slug in both views", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   const search = screen.getByRole("textbox", { name: "Search projects" });
 
   await user.type(search, "play");
@@ -157,7 +168,7 @@ it("hides search and switch when there are no projects", async () => {
     ),
   );
 
-  await renderApp("/acme");
+  await openOrgHome();
   expect(screen.getByText("No projects yet")).toBeInTheDocument();
   expect(screen.queryByRole("textbox", { name: "Search projects" })).not.toBeInTheDocument();
   expect(screen.queryByRole("radiogroup", { name: "View" })).not.toBeInTheDocument();
@@ -168,7 +179,7 @@ it("shows dashes when the activity request fails", async () => {
     http.get("/api/v1/orgs/:org/projects/activity", () => problemResponse(500, "internal")),
   );
 
-  await renderApp("/acme");
+  await openOrgHome();
   expect(await screen.findAllByText("Activity unavailable")).toHaveLength(2);
   expect(screen.getByRole("article", { name: "Support bot" })).toBeInTheDocument();
   expect(screen.getByRole("article", { name: "Playground" })).toBeInTheDocument();
@@ -192,7 +203,7 @@ it("asks the activity of each loaded page", async () => {
     }),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "Load more" }));
   await screen.findByText("Second");
   await waitFor(() => expect(asked).toHaveLength(2));
@@ -201,7 +212,7 @@ it("asks the activity of each loaded page", async () => {
 });
 
 it("shows the org usage strip", async () => {
-  await renderApp("/acme");
+  await openOrgHome();
 
   const strip = await screen.findByRole("region", { name: "Usage this month" });
   expect(within(strip).getByText("1,240 of 200,000 units · 1%")).toBeInTheDocument();
@@ -215,7 +226,7 @@ it("shows the org usage strip", async () => {
 it("keeps the page when usage fails", async () => {
   server.use(http.get("/api/v1/orgs/:org/usage", () => problemResponse(500, "internal")));
 
-  await renderApp("/acme");
+  await openOrgHome();
   expect(await screen.findByRole("article", { name: "Support bot" })).toBeInTheDocument();
   await waitFor(() =>
     expect(screen.queryByRole("region", { name: "Usage this month" })).not.toBeInTheDocument(),
@@ -225,7 +236,7 @@ it("keeps the page when usage fails", async () => {
 it("keeps the page when entitlements fail", async () => {
   server.use(http.get("/api/v1/orgs/:org/entitlements", () => problemResponse(500, "internal")));
 
-  await renderApp("/acme");
+  await openOrgHome();
   expect(await screen.findByRole("article", { name: "Support bot" })).toBeInTheDocument();
   await waitFor(() =>
     expect(screen.queryByRole("region", { name: "Usage this month" })).not.toBeInTheDocument(),
@@ -251,7 +262,7 @@ it("loads the next project page", async () => {
     }),
   );
 
-  const { user } = await renderApp("/");
+  const { user } = await openOrgHome();
   expect(screen.getByText("First")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Load more" }));
   expect(await screen.findByText("Second")).toBeInTheDocument();
@@ -271,7 +282,7 @@ it("says the search covers only loaded projects when more pages exist", async ()
     }),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   expect(screen.queryByText(/The search covers the loaded projects/)).not.toBeInTheDocument();
   await user.type(screen.getByRole("textbox", { name: "Search projects" }), "zzz");
   expect(screen.getByText("No projects match the search.")).toBeInTheDocument();
@@ -282,7 +293,7 @@ it("says the search covers only loaded projects when more pages exist", async ()
 });
 
 it("hides the search hint when there is no next page", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.type(screen.getByRole("textbox", { name: "Search projects" }), "zzz");
   expect(screen.getByText("No projects match the search.")).toBeInTheDocument();
   expect(screen.queryByText(/The search covers the loaded projects/)).not.toBeInTheDocument();
@@ -469,7 +480,7 @@ it("opens the first org that is not the demo org", async () => {
   );
 
   const { router } = await renderApp("/");
-  expect(router.state.location.pathname).toBe("/acme");
+  expect(router.state.location.pathname).toBe("/acme/support-bot/traces");
 });
 
 it("opens the demo org when it is the user's only org", async () => {
@@ -510,7 +521,7 @@ it("creates a project and opens its traces", async () => {
     ),
   );
 
-  const { router, user } = await renderApp("/acme");
+  const { router, user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");
@@ -534,7 +545,7 @@ it("sends the slug and retention", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");
@@ -552,7 +563,7 @@ it("shows a taken slug and a refusal", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");
@@ -573,7 +584,7 @@ it("explains a project past the plan limit and offers an upgrade", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");
@@ -590,7 +601,7 @@ it("explains a project past the plan limit and offers an upgrade", async () => {
 });
 
 it("rejects a bad retention without calling the server", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");
@@ -603,7 +614,7 @@ it("rejects a bad retention without calling the server", async () => {
 });
 
 it("asks for a project name without calling the server", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.click(within(dialog).getByRole("button", { name: "Create project" }));
@@ -619,7 +630,7 @@ it("disables New project for a member", async () => {
     ),
   );
 
-  await renderApp("/acme");
+  await openOrgHome();
 
   const button = screen.getByRole("button", { name: "New project" });
   expect(button).toBeDisabled();
@@ -642,7 +653,7 @@ it("names the Starter plan and its project limit", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "New project" }));
   const dialog = await screen.findByRole("dialog", { name: "New project" });
   await user.type(within(dialog).getByLabelText("Name"), "New bot");

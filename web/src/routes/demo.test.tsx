@@ -66,11 +66,11 @@ function project(name: string, slug: string) {
   };
 }
 
-it("goes home when no org is the demo org", async () => {
+it("opens the first project when no org is the demo org", async () => {
   server.use(http.get("/api/auth/me", () => HttpResponse.json({ user: USER, orgs: [OWN] })));
 
   const { router } = await renderApp("/demo");
-  expect(router.state.location.pathname).toBe("/acme");
+  expect(router.state.location.pathname).toBe("/acme/support-bot/traces");
 });
 
 it("sends a signed-out visitor to sign in first", async () => {

@@ -9,12 +9,17 @@ import { routeTree } from "./routeTree.gen";
 
 export interface RouterContext {
   queryClient: QueryClient;
+  /** True until the router has resolved its first location: the app is opening, not navigating. */
+  isOpening: () => boolean;
 }
 
 export function createAppRouter(options: { queryClient: QueryClient; history?: RouterHistory }) {
   const router = createRouter({
     routeTree,
-    context: { queryClient: options.queryClient },
+    context: {
+      queryClient: options.queryClient,
+      isOpening: () => router.state.resolvedLocation === undefined,
+    },
     ...(options.history ? { history: options.history } : {}),
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

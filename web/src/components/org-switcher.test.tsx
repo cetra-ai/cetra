@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
@@ -9,6 +9,16 @@ import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import authConfig from "../../../fixtures/api/static/auth-config.json";
 import meFixture from "../../../fixtures/api/static/me.json";
+
+/**
+ * The org home, reached in-app: opening the app on an org lands on a project's traces, so the
+ * org home is entered from another page.
+ */
+async function openOrgHome(org = "acme") {
+  const app = await renderApp("/account");
+  await act(() => app.router.navigate({ to: "/$org", params: { org } }));
+  return app;
+}
 
 async function openDialog(user: UserEvent) {
   await user.click(screen.getByRole("button", { name: "Acme" }));
@@ -41,7 +51,7 @@ it("creates an organization and opens it", async () => {
     ),
   );
 
-  const { router, user } = await renderApp("/acme");
+  const { router, user } = await openOrgHome();
   await openDialog(user);
   await user.type(screen.getByLabelText("Name"), "Beta");
   await user.click(screen.getByRole("button", { name: "Create organization" }));
@@ -65,7 +75,7 @@ it("lists the demo org last, badged", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "Acme" }));
   const items = screen.getAllByRole("menuitemradio");
   expect(items.map((item) => item.textContent)).toEqual(["Acme", "cetra DemoDemo"]);
@@ -109,7 +119,7 @@ it("links to the create URL when users may not create orgs", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "Acme" }));
   // The item is offered while the config loads, then becomes the link.
   await waitFor(() =>
@@ -128,7 +138,7 @@ it("hides the new-organization item when users may not create orgs and no URL is
     ),
   );
 
-  const { queryClient, user } = await renderApp("/acme");
+  const { queryClient, user } = await openOrgHome();
   await waitFor(() =>
     expect(
       queryClient.getQueryData<Schema<"AuthConfig">>(authConfigQuery.queryKey)?.org_create_allowed,
@@ -148,7 +158,7 @@ it("sends the slug and shows a taken slug", async () => {
     }),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await openDialog(user);
   await user.type(screen.getByLabelText("Name"), "Acme two");
   await user.type(screen.getByLabelText("Slug (optional)"), "acme");
@@ -168,7 +178,7 @@ it("explains a reserved slug", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await openDialog(user);
   await user.type(screen.getByLabelText("Name"), "Beta");
   await user.click(screen.getByRole("button", { name: "Create organization" }));
@@ -179,7 +189,7 @@ it("explains a reserved slug", async () => {
 it("shows a generic failure and starts clean when reopened", async () => {
   server.use(http.post("/api/v1/orgs", () => problemResponse(500, "internal")));
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await openDialog(user);
   await user.type(screen.getByLabelText("Name"), "Beta");
   await user.click(screen.getByRole("button", { name: "Create organization" }));
@@ -194,7 +204,7 @@ it("shows a generic failure and starts clean when reopened", async () => {
 });
 
 it("asks for a name without calling the server", async () => {
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await openDialog(user);
   await user.click(screen.getByRole("button", { name: "Create organization" }));
 
@@ -211,7 +221,7 @@ it("shows the server's name error under the field", async () => {
     ),
   );
 
-  const { user } = await renderApp("/acme");
+  const { user } = await openOrgHome();
   await openDialog(user);
   await user.type(screen.getByLabelText("Name"), "Beta");
   await user.click(screen.getByRole("button", { name: "Create organization" }));
