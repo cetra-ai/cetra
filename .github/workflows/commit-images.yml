@@ -7,9 +7,10 @@ name: Commit images
 #   ghcr.io/cetra-ai/cetra:sha-<40-hex commit>-debug    a debug build, which trusts the public dev-1
 #                                                       key (D-P-6): test stacks only, never a cell
 #
-# A manual run (`ref`: a commit SHA, branch or tag) builds both for any commit. A `v*` tag builds
-# only the -debug image: release.yml builds the release image of that commit and tags it
-# sha-<commit> too, so a release has one release digest.
+# A push to `main` builds both for the pushed commit, and so does a manual run (`ref`: a commit
+# SHA, branch or tag) for any commit. A `v*` tag builds only the -debug image: release.yml builds
+# the release image of that commit and tags it sha-<commit> too, so a release has one release
+# digest.
 #
 # Both are built from `just dist` archives with deploy/docker/Dockerfile, the release image's
 # build path (D-N-3): distroless, uid/gid 65532, no /backups (a host bind mount provides it), the
@@ -21,6 +22,7 @@ name: Commit images
 # Retention: `sha-*` tags are kept; nothing prunes them (D-N-39).
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
     inputs:
@@ -45,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(github.event_name == 'push' && '["debug"]' || '["release","debug"]') }}
+        profile: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '["debug"]' || '["release","debug"]') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -113,7 +115,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: ${{ fromJSON(github.event_name == 'push' && '["debug"]' || '["release","debug"]') }}
+        profile: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '["debug"]' || '["release","debug"]') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read

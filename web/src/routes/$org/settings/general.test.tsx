@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
 import { server } from "@/mocks/node";
@@ -160,7 +160,8 @@ it("disables organization deletion for an admin", async () => {
 });
 
 it("opens settings from the org home", async () => {
-  const { router, user } = await renderApp("/acme");
+  const { router, user } = await renderApp("/account");
+  await act(() => router.navigate({ to: "/$org", params: { org: "acme" } }));
   await user.click(screen.getByRole("link", { name: "Settings" }));
 
   expect(router.state.location.pathname).toBe("/acme/settings/general");

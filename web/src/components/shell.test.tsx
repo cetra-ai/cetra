@@ -4,8 +4,18 @@ import { expect, it } from "vitest";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
 
+/**
+ * The org home, reached in-app: opening the app on an org lands on a project's traces, so the
+ * org home is entered from another page.
+ */
+async function openOrgHome(org = "acme") {
+  const app = await renderApp("/account");
+  await act(() => app.router.navigate({ to: "/$org", params: { org } }));
+  return app;
+}
+
 it("shows initials and the instance admin badge", async () => {
-  const { user } = await renderApp("/");
+  const { user } = await openOrgHome();
 
   expect(screen.getByText("AE")).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Ada Example" }));
@@ -83,7 +93,7 @@ it("exposes the header, the projects list, and a keyboard-operable org menu", as
     ),
   );
 
-  const { router, user } = await renderApp("/");
+  const { router, user } = await openOrgHome();
   expect(screen.getByRole("banner")).toBeInTheDocument();
   expect(screen.getByRole("list", { name: "Projects" })).toBeInTheDocument();
 

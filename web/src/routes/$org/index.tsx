@@ -1,8 +1,9 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import type { QueryClient } from "@tanstack/react-query";
+import { createFileRoute, Link, redirect } from "@tanstack/react-router";
 import { FolderOpen, Loader2, Plus, Settings } from "lucide-react";
 import { useState } from "react";
 import { $api } from "@/api/client";
-import { projectListInit, projectListOptions } from "@/api/queries";
+import { projectListInit, projectListOptions, projectQuery } from "@/api/queries";
 import { DisabledReason } from "@/components/disabled-reason";
 import { EmptyState } from "@/components/empty-state";
 import { ProjectCard } from "@/components/home/project-card";
@@ -14,16 +15,55 @@ import { NewProjectDialog } from "@/components/settings/new-project-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { readLastProject } from "@/lib/last-project";
 import { filterProjects, useProjectView } from "@/lib/org-home";
 import { atLeast } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/")({
-  loader: ({ context, params }) =>
-    context.queryClient.ensureInfiniteQueryData(projectListOptions(params.org)),
+  loader: async ({ context, params, preload }) => {
+    const projects = await context.queryClient.ensureInfiniteQueryData(
+      projectListOptions(params.org),
+    );
+    // Opening the app on the org (after sign-in, from a bookmark) lands on a project's traces;
+    // navigating to the org from inside the app shows this page.
+    if (preload || !context.isOpening()) {
+      return;
+    }
+    const project = await landingProject(
+      context.queryClient,
+      params.org,
+      projects.pages[0]?.data[0]?.slug,
+    );
+    if (project !== undefined) {
+      throw redirect({
+        to: "/$org/$project/traces",
+        params: { org: params.org, project },
+        replace: true,
+      });
+    }
+  },
   pendingMs: 0,
   pendingComponent: ProjectsPending,
   component: OrgHome,
 });
+
+/** The last project opened in the org if it still opens, else the first listed project. */
+async function landingProject(
+  queryClient: QueryClient,
+  org: string,
+  first: string | undefined,
+): Promise<string | undefined> {
+  const last = readLastProject(org);
+  if (last !== undefined && last.slug !== first) {
+    try {
+      await queryClient.ensureQueryData(projectQuery(org, last.slug));
+      return last.slug;
+    } catch {
+      // Deleted, renamed or no longer visible: fall back to the first project.
+    }
+  }
+  return first;
+}
 
 function OrgHome() {
   const { org } = Route.useParams();

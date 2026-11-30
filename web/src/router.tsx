@@ -9,12 +9,23 @@ import { routeTree } from "./routeTree.gen";
 
 export interface RouterContext {
   queryClient: QueryClient;
+  /**
+   * True while the app is opening rather than navigating: before the router resolved its first
+   * location, or right after a public page such as sign-in (D-C-33).
+   */
+  isOpening: () => boolean;
 }
 
 export function createAppRouter(options: { queryClient: QueryClient; history?: RouterHistory }) {
   const router = createRouter({
     routeTree,
-    context: { queryClient: options.queryClient },
+    context: {
+      queryClient: options.queryClient,
+      isOpening: () => {
+        const from = router.state.resolvedLocation;
+        return from === undefined || isPublicPath(from.pathname);
+      },
+    },
     ...(options.history ? { history: options.history } : {}),
     defaultPreload: "intent",
     defaultPreloadStaleTime: 0,

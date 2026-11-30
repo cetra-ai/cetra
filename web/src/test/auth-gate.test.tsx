@@ -122,7 +122,7 @@ it("ignores a poll's 401 while signing out", async () => {
 
   const { router, user } = await renderApp("/acme");
   try {
-    await screen.findByRole("heading", { name: "Acme" });
+    await screen.findByRole("button", { name: "Ada Example" });
     // A poll of a session path now fails with a 401, mid-sign-out.
     server.use(http.get("/api/v1/orgs", () => problemResponse(401, "unauthorized")));
     await user.click(screen.getByRole("button", { name: "Ada Example" }));
@@ -133,7 +133,7 @@ it("ignores a poll's 401 while signing out", async () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(router.state.location.pathname).toBe("/acme");
+    expect(router.state.location.pathname).toBe("/acme/support-bot/traces");
 
     answerLogout(new HttpResponse(null, { status: 204 }));
     await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
@@ -170,7 +170,7 @@ it("redirects when me answers 401 during use", async () => {
   );
 
   const { router, queryClient } = await renderApp("/acme");
-  await screen.findByRole("heading", { name: "Acme" });
+  await screen.findByRole("button", { name: "Ada Example" });
 
   ended = true;
   await queryClient.refetchQueries({ queryKey: ["get", "/api/auth/me"] }).catch(() => undefined);
@@ -178,6 +178,6 @@ it("redirects when me answers 401 during use", async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
   expect(await screen.findByRole("link", { name: "Continue with GitHub" })).toHaveAttribute(
     "href",
-    "/api/auth/authorize/github?redirect=%2Facme",
+    "/api/auth/authorize/github?redirect=%2Facme%2Fsupport-bot%2Ftraces",
   );
 });

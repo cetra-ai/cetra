@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { afterEach, expect, it } from "vitest";
 import { NO_SIGN_IN_METHOD, oauthErrorMessage, RATE_LIMITED } from "@/components/auth/messages";
 import { setExternalNavigator } from "@/lib/external-navigation";
+import { rememberLastProject } from "@/lib/last-project";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -72,6 +73,16 @@ function recordNavigation() {
   return { replaced, navigated };
 }
 
+it("signs in on an org and lands on its last project (D-C-33)", async () => {
+  localStorage.clear();
+  rememberLastProject("acme", { slug: "playground", name: "Playground" });
+  signedOut();
+  loginSucceeds();
+  const { router, user } = await renderApp("/login?redirect=%2Facme");
+  await fillAndSubmit(user, "ada@example.com", "correct horse battery");
+  await settlesAt(router, "/acme/playground/traces");
+});
+
 it("signs in and returns to the redirect target", async () => {
   signedOut();
   const bodies = loginSucceeds();
@@ -99,12 +110,12 @@ it("signs in and returns to the redirect target", async () => {
   });
 });
 
-it("goes home after signing in without a redirect", async () => {
+it("lands on the first project after signing in without a redirect", async () => {
   signedOut();
   loginSucceeds();
   const { router, user } = await renderApp("/login");
   await fillAndSubmit(user, "ada@example.com", "correct horse battery");
-  await settlesAt(router, "/acme");
+  await settlesAt(router, "/acme/support-bot/traces");
 });
 
 it("sends the user to setup when the server needs it", async () => {
@@ -125,8 +136,8 @@ it("ignores an unsafe redirect", async () => {
   );
   await fillAndSubmit(user, "ada@example.com", "correct horse battery");
   // The app stays on its origin and lands on the default page, not on the given redirect.
-  await settlesAt(router, "/acme");
-  expect(router.state.location.href).toBe("/acme");
+  await settlesAt(router, "/acme/support-bot/traces");
+  expect(router.state.location.href).toBe("/acme/support-bot/traces");
 });
 
 it("sends a user who is already signed in to the redirect target", async () => {
@@ -260,7 +271,7 @@ it("submits with Enter", async () => {
   await user.type(screen.getByLabelText("Email"), "ada@example.com");
   await user.type(screen.getByLabelText("Password"), "correct horse battery{Enter}");
   expect(bodies).toHaveLength(1);
-  await settlesAt(router, "/acme");
+  await settlesAt(router, "/acme/support-bot/traces");
 });
 
 it("explains a rate-limited resend", async () => {
@@ -434,7 +445,7 @@ it("shows the password form for another email and goes back on request", async (
   await user.type(await screen.findByLabelText("Password"), "correct horse battery");
   expect(screen.getByLabelText("Email")).toHaveValue("ada@example.com");
   await user.click(screen.getByRole("button", { name: "Sign in" }));
-  await settlesAt(router, "/acme");
+  await settlesAt(router, "/acme/support-bot/traces");
   expect(bodies).toEqual([{ email: "ada@example.com", password: "correct horse battery" }]);
 });
 
@@ -522,7 +533,7 @@ it("shows the instance admins' password form on password=1", async () => {
   );
   expect(replaced).toEqual([]);
   expect(screen.queryByRole("link", { name: "Forgot password?" })).toBeNull();
-  await settlesAt(router, "/acme");
+  await settlesAt(router, "/acme/support-bot/traces");
 });
 
 it("shows a provider error instead of starting the provider again", async () => {

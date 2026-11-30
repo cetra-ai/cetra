@@ -111,7 +111,7 @@ it("joins as the invited user", async () => {
   const { router, user } = await renderApp(URL_PATH);
   expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Join Acme" }));
-  await waitFor(() => expect(router.state.location.pathname).toBe("/acme"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/traces"));
   // The org page really rendered: the refetched `me` lists the org, so the switcher
   // shows it and the route is neither not-found nor in its error state.
   expect(await screen.findByRole("button", { name: "Acme" })).toBeInTheDocument();
@@ -231,7 +231,7 @@ it("creates an account from the invitation and joins", async () => {
   expect(email).toHaveValue("guest@example.com");
   expect(email).toHaveAttribute("readonly");
   await fillSignup(user);
-  await waitFor(() => expect(router.state.location.pathname).toBe("/acme"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/traces"));
   expect(body).toEqual({
     email: "guest@example.com",
     password: "a long enough password",
