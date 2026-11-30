@@ -43,7 +43,7 @@ use tower::{Layer, Service};
 use tracing::Instrument as _;
 
 use super::otlp::partial_success;
-use super::{Accepted, CommitTarget, IngestError, Reservation, check_rate, commit_in_task};
+use super::{Accepted, CommitTarget, IngestError, Reservation, commit_in_task};
 use crate::auth::principal::{Principal, bearer_principal};
 use crate::auth::roles::KeyScope;
 use crate::entitlements::units::check_cap;
@@ -53,9 +53,6 @@ use crate::http::error::ApiError;
 use crate::meta::projects::ProjectRow;
 use crate::observability::spans;
 use crate::telemetry::{IngestOutcome, Protocol, ingest_outcome};
-
-/// The status message of a rate refusal. The wrapper logs it at `debug`.
-const RATE_LIMITED_MESSAGE: &str = "rate limited";
 
 /// What the admission layer leaves in the request's extensions (G-1): the project the key may
 /// write to, and the budget reserved for the largest message. `export` takes the reservation.
@@ -354,8 +351,6 @@ async fn export_request(
         )
         .await
         .map_err(|error| refused(state, error))?;
-    check_rate(state, project.org_id, normalized.spans.len(), now)
-        .map_err(|error| refused(state, error))?;
     let rejected = normalized.rejections.total();
     let partial = partial_success(&normalized.rejections).map(|(rejected_spans, error_message)| {
         ExportTracePartialSuccess {
@@ -419,10 +414,10 @@ fn take_admitted<T>(
     Ok((admitted.project.clone(), reservation))
 }
 
-/// Logs a refused request: rate and cap refusals at `debug`, the rest at `warn`.
+/// Logs a refused request: cap refusals at `debug`, the rest at `warn`.
 fn log_refusal(status: &tonic::Status, started: Instant) {
-    // Rate and cap refusals are expected for a client over its limit: `debug`.
-    if status.code() == Code::ResourceExhausted || status.message() == RATE_LIMITED_MESSAGE {
+    // Cap refusals are expected for a client over its limit: `debug`.
+    if status.code() == Code::ResourceExhausted {
         tracing::debug!(
             target: "ingest",
             transport = "grpc",
@@ -489,7 +484,6 @@ impl From<IngestError> for tonic::Status {
             IngestError::Media(MediaError::Invalid { .. }) => {
                 tonic::Status::invalid_argument("invalid media in the request")
             }
-            IngestError::RateLimited { .. } => tonic::Status::unavailable(RATE_LIMITED_MESSAGE),
             IngestError::Busy
             | IngestError::Append(
                 AppendError::Backpressure
@@ -832,27 +826,6 @@ mod tests {
         assert_eq!(status.code(), Code::ResourceExhausted);
         assert!(status.message().contains("10 units"), "{status:?}");
         assert_eq!(stored_spans(&app, seeded.project.id).await, 0);
-    }
-
-    #[tokio::test]
-    async fn rate_limited_org_gets_unavailable() {
-        let app = TestApp::new().await;
-        let seeded: Seeded = app.seed().await;
-        set_limits(
-            &app,
-            seeded.org_id,
-            "2025-12-01T00:00:00Z",
-            &serde_json::json!({"ingest_spans_per_sec": 1, "ingest_burst": 1}),
-        );
-        // The first export spends the one token: the bucket holds one span's worth.
-        send(&app.state, &[bearer(&seeded.ingest_key)], &traces())
-            .await
-            .expect("the first export is within the rate");
-        let status = send(&app.state, &[bearer(&seeded.ingest_key)], &traces())
-            .await
-            .expect_err("the bucket is empty");
-        assert_eq!(status.code(), Code::Unavailable);
-        assert_eq!(status.message(), "rate limited");
     }
 
     #[tokio::test(flavor = "multi_thread")]

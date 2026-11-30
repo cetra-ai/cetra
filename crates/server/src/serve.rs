@@ -526,7 +526,6 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
         connections: crate::eval::connection::ConnectionCache::default(),
         entitlements,
         offers,
-        ingest_rate: crate::entitlements::rate::IngestRate::default(),
         trace_loads: crate::eval::trace_load::TraceLoads::default(),
         definitions: crate::eval::definitions::DefinitionCache::default(),
         org_sso,

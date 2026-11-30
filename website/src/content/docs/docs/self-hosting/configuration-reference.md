@@ -123,8 +123,6 @@ These settings decide what an organization gets without a licence key or a plan 
 | `entitlements.defaults.features` | | list | unset (every core feature) | The core features granted. A list grants only those. Enterprise features are refused here. |
 | `entitlements.defaults.units_included` | | integer | unset (unlimited) | Units (spans plus scores) per month included in the plan. |
 | `entitlements.defaults.units_cap` | | integer | unset (unlimited) | Units per month after which ingestion is refused. |
-| `entitlements.defaults.ingest_spans_per_sec` | | integer | unset (unlimited) | Spans per second one organization may send. |
-| `entitlements.defaults.ingest_burst` | | integer | unset (unlimited) | Burst size of the span rate limit. |
 | `entitlements.defaults.data_access_days` | | integer | unset (unlimited) | Days of data visible in reads. |
 | `entitlements.defaults.max_seats` | | integer | unset (unlimited) | Members and pending invites per organization. |
 | `entitlements.defaults.max_projects` | | integer | unset (unlimited) | Active projects per organization. |

@@ -95,7 +95,7 @@ List operations take `limit` (default 50, from 1 to 1000; a value outside that r
 
 ## Rate limits
 
-Ingest and the API are limited per org. A request over the limit gets `429` with a `Retry-After` header; the `RateLimit-*` headers (IETF draft) describe the limit. When an org reaches its monthly units cap, the answer is `402` with the code `quota_exceeded` and a `Retry-After` of the seconds until the cap resets. Retrying earlier does not help.
+Some API routes are rate limited, for example sign-in and MCP. Ingest has no rate limit. A request over a limit gets `429` with a `Retry-After` header; the `RateLimit-*` headers (IETF draft) describe the limit. When an org reaches its monthly units cap, the answer is `402` with the code `quota_exceeded` and a `Retry-After` of the seconds until the cap resets. Retrying earlier does not help.
 
 ## Stability
 

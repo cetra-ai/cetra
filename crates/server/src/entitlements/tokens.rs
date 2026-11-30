@@ -117,8 +117,6 @@ fn merge_limits(claim: &LimitsClaim, defaults: &Limits) -> Limits {
     Limits {
         units_included: merge(claim.units_included, defaults.units_included),
         units_cap: merge(claim.units_cap, defaults.units_cap),
-        ingest_spans_per_sec: merge(claim.ingest_spans_per_sec, defaults.ingest_spans_per_sec),
-        ingest_burst: merge(claim.ingest_burst, defaults.ingest_burst),
         data_access_days: merge(claim.data_access_days, defaults.data_access_days),
         max_seats: merge(claim.max_seats, defaults.max_seats),
         max_projects: merge(claim.max_projects, defaults.max_projects),

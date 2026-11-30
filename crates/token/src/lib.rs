@@ -151,20 +151,6 @@ pub struct LimitsClaim {
         skip_serializing_if = "Option::is_none"
     )]
     pub units_cap: Option<Option<u64>>,
-    /// Sustained ingest rate, spans per second.
-    #[serde(
-        default,
-        with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub ingest_spans_per_sec: Option<Option<u64>>,
-    /// Ingest burst size, spans.
-    #[serde(
-        default,
-        with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub ingest_burst: Option<Option<u64>>,
     /// How many days of data the org can see.
     #[serde(
         default,
@@ -671,6 +657,25 @@ mod tests {
         }
     }
 
+    /// A limit this build does not know, such as the ingest rate an older control plane still
+    /// mints (D-P-78), is ignored: the token verifies and the known limits are read.
+    #[test]
+    fn an_unknown_limit_is_ignored() {
+        let limits: LimitsClaim = serde_json::from_value(json!({
+            "units_included": 200000,
+            "ingest_spans_per_sec": 20000,
+            "ingest_burst": 100000
+        }))
+        .unwrap();
+        assert_eq!(
+            limits,
+            LimitsClaim {
+                units_included: Some(Some(200000)),
+                ..LimitsClaim::default()
+            }
+        );
+    }
+
     #[test]
     fn org_claims_round_trip() {
         let claims = Claims::Org(OrgClaims {
@@ -689,8 +694,6 @@ mod tests {
             limits: LimitsClaim {
                 units_included: Some(None),
                 units_cap: Some(None),
-                ingest_spans_per_sec: Some(None),
-                ingest_burst: Some(None),
                 data_access_days: Some(Some(30)),
                 max_seats: Some(None),
                 max_projects: Some(None),

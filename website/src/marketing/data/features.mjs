@@ -122,14 +122,6 @@ export const FEATURE_GROUPS = [
         cloud: ["1", "3", U, U],
         selfHosted: [U, U],
       },
-      {
-        label: "Ingest rate limit",
-        doc: null,
-        source: "D177",
-        claim: "higher ingest rate limits",
-        cloud: ["Standard", "Standard", "Higher", "Custom"],
-        selfHosted: ["No limit", "No limit"],
-      },
     ],
   },
   {

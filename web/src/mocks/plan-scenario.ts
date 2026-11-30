@@ -65,8 +65,6 @@ const PLANS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["plan"]> = {
 /** The limits of cetra-control's catalog (D-P-77), so the Plan page's limits read as they do in cloud. */
 const STARTER_LIMITS = {
   units_included: 200000,
-  ingest_spans_per_sec: 2000,
-  ingest_burst: 20000,
   data_access_days: 120,
   max_alert_rules: 20,
   max_active_online_rules: 10,
@@ -78,8 +76,6 @@ const LIMITS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["limits"]> 
   free: {
     units_included: 100000,
     units_cap: 100000,
-    ingest_spans_per_sec: 200,
-    ingest_burst: 5000,
     data_access_days: 30,
     max_seats: 1,
     max_projects: 1,
@@ -91,8 +87,6 @@ const LIMITS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["limits"]> 
   starter: STARTER_LIMITS,
   pro: {
     units_included: 400000,
-    ingest_spans_per_sec: 20000,
-    ingest_burst: 100000,
     data_access_days: 1825,
   },
   // A paid plan whose spend cap buys no overage: the cap is the included count.

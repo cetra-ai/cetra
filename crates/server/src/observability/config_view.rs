@@ -74,8 +74,6 @@ pub(crate) const SHOWN_KEYS: &[&str] = &[
     "entitlements.defaults.features",
     "entitlements.defaults.units_included",
     "entitlements.defaults.units_cap",
-    "entitlements.defaults.ingest_spans_per_sec",
-    "entitlements.defaults.ingest_burst",
     "entitlements.defaults.data_access_days",
     "entitlements.defaults.max_seats",
     "entitlements.defaults.max_projects",

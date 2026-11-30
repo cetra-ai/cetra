@@ -155,12 +155,6 @@ pub struct OrgLimits {
     /// Hard cap on units.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units_cap: Option<u64>,
-    /// Sustained ingest rate, spans per second.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ingest_spans_per_sec: Option<u64>,
-    /// Ingest burst, spans.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ingest_burst: Option<u64>,
     /// How many days of data the org may read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_access_days: Option<u64>,
@@ -225,8 +219,6 @@ impl From<Limits> for OrgLimits {
         Self {
             units_included: limits.units_included,
             units_cap: limits.units_cap,
-            ingest_spans_per_sec: limits.ingest_spans_per_sec,
-            ingest_burst: limits.ingest_burst,
             data_access_days: limits.data_access_days,
             max_seats: limits.max_seats,
             max_projects: limits.max_projects,
@@ -304,16 +296,14 @@ pub struct PlanOffer {
     pub checkout_url: Option<String>,
 }
 
-/// A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:
-/// not `ingest_burst` nor `audit_retention_days` (the cards do not show them).
+/// A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:
+/// not `audit_retention_days` (the cards do not show it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OfferLimits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units_included: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub units_cap: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ingest_spans_per_sec: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_access_days: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
