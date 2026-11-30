@@ -62,7 +62,6 @@ This page lists problems by what you see. Each one has a check and a fix.
 | `402` | The organization reached its monthly units cap. | Do not retry. Wait for the reset time in `Retry-After`, or raise the cap. See [Plans and licence](https://cetra.sh/docs/platform/plans-and-licence/). |
 | `403` | The credential is not a key with the `ingest` scope. | Create an API key with that scope. See [API keys and tokens](https://cetra.sh/docs/platform/api-keys/). |
 | `413` | The request is over a limit: its size or its span count. | Send smaller batches, or raise the limit in [`ingest`](https://cetra.sh/docs/self-hosting/configuration-reference/#ingest). |
-| `429` | The organization's ingest rate limit. | Wait for `Retry-After`. |
 | `503` | The server is overloaded, out of disk space or shutting down. | Retry after `Retry-After`. Check free disk and the [resources](https://cetra.sh/docs/self-hosting/resources/). |
 
 See the full list in [OTLP endpoint](https://cetra.sh/docs/reference/otlp/#answers).

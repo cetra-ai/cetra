@@ -986,8 +986,6 @@ async fn entitlements_section(world: &World<'_>) -> Value {
                 "limits": {
                     "units_included": limits.units_included,
                     "units_cap": limits.units_cap,
-                    "ingest_spans_per_sec": limits.ingest_spans_per_sec,
-                    "ingest_burst": limits.ingest_burst,
                     "data_access_days": limits.data_access_days,
                     "max_seats": limits.max_seats,
                     "max_projects": limits.max_projects,

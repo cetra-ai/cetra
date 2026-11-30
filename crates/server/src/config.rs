@@ -786,8 +786,6 @@ pub struct EntitlementDefaults {
     /// Limits; unset means unlimited. Same names as D-P-13.
     pub units_included: Option<u64>,
     pub units_cap: Option<u64>,
-    pub ingest_spans_per_sec: Option<u64>,
-    pub ingest_burst: Option<u64>,
     pub data_access_days: Option<u64>,
     pub max_seats: Option<u64>,
     pub max_projects: Option<u64>,
@@ -805,8 +803,6 @@ impl Default for EntitlementDefaults {
             features: None,
             units_included: None,
             units_cap: None,
-            ingest_spans_per_sec: None,
-            ingest_burst: None,
             data_access_days: None,
             max_seats: None,
             max_projects: None,
@@ -4220,8 +4216,6 @@ mod tests {
         assert_eq!(defaults.features, None);
         assert_eq!(defaults.units_included, None);
         assert_eq!(defaults.units_cap, None);
-        assert_eq!(defaults.ingest_spans_per_sec, None);
-        assert_eq!(defaults.ingest_burst, None);
         assert_eq!(defaults.data_access_days, None);
         assert_eq!(defaults.max_seats, None);
         assert_eq!(defaults.max_projects, None);

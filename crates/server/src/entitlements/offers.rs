@@ -94,8 +94,6 @@ pub(crate) struct WireLimits {
     #[serde(default)]
     pub(crate) units_cap: Option<u64>,
     #[serde(default)]
-    pub(crate) ingest_spans_per_sec: Option<u64>,
-    #[serde(default)]
     pub(crate) data_access_days: Option<u64>,
     #[serde(default)]
     pub(crate) max_seats: Option<u64>,
@@ -538,7 +536,6 @@ fn offer_limits(limits: &WireLimits) -> OfferLimits {
     OfferLimits {
         units_included: limits.units_included,
         units_cap: limits.units_cap,
-        ingest_spans_per_sec: limits.ingest_spans_per_sec,
         data_access_days: limits.data_access_days,
         max_seats: limits.max_seats,
         max_projects: limits.max_projects,
@@ -557,7 +554,8 @@ fn features(names: &[String]) -> Vec<Feature> {
         .collect()
 }
 
-/// A plan list in cetra-control's wire shape, with an unknown field and an unknown feature.
+/// A plan list in cetra-control's wire shape, with an unknown field, an unknown limit (an older
+/// control plane's `ingest_spans_per_sec`, D-P-78) and an unknown feature.
 #[cfg(test)]
 pub(crate) const LIST_JSON: &str = r#"{
   "version": 1,
@@ -570,13 +568,12 @@ pub(crate) const LIST_JSON: &str = r#"{
                 "max_annotation_queues": 1},
      "features": [], "points": ["100,000 units a month"]},
     {"id": "starter", "name": "Starter", "price_cents": 3000, "paid": true,
-     "limits": {"units_included": 200000, "ingest_spans_per_sec": 2000, "data_access_days": 120,
+     "limits": {"units_included": 200000, "data_access_days": 120,
                 "max_alert_rules": 20, "max_active_online_rules": 10,
                 "max_active_issue_sources": 3, "max_annotation_queues": 3},
      "features": [], "points": ["200,000 units included, then pay as you go"]},
     {"id": "pro", "name": "Pro", "price_cents": 15000, "paid": true,
-     "limits": {"units_included": 400000, "ingest_spans_per_sec": 20000,
-                "data_access_days": 1825, "max_seats": null, "max_projects": null},
+     "limits": {"units_included": 400000, "data_access_days": 1825, "max_seats": null, "max_projects": null},
      "features": ["retention_management", "not_a_feature"],
      "points": ["Everything in Starter"]}
   ],

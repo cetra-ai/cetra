@@ -223,8 +223,8 @@ test("retention controls are Pro and up", () => {
 
 test("each table has about 55 to 65 rows", () => {
   const count = (table) => groupsFor(table).reduce((sum, group) => sum + group.rows.length, 0);
-  assert.equal(count("cloud"), 62);
-  assert.equal(count("selfHosted"), 61);
+  assert.equal(count("cloud"), 61);
+  assert.equal(count("selfHosted"), 60);
 });
 
 test("groupsFor drops rows and empty groups", () => {

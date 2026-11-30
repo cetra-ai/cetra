@@ -8,7 +8,6 @@
       "limits": {
         "units_included": 100000,
         "units_cap": 100000,
-        "ingest_spans_per_sec": 200,
         "data_access_days": 30,
         "max_seats": 1,
         "max_projects": 1,
@@ -22,8 +21,7 @@
         "100,000 units a month",
         "30 days of data",
         "1 seat, 1 project",
-        "1 alert rule, 1 online rule",
-        "200 spans/s ingest"
+        "1 alert rule, 1 online rule"
       ]
     },
     {
@@ -33,7 +31,6 @@
       "paid": true,
       "limits": {
         "units_included": 200000,
-        "ingest_spans_per_sec": 2000,
         "data_access_days": 120,
         "max_alert_rules": 20,
         "max_active_online_rules": 10,
@@ -45,8 +42,7 @@
         "200,000 units included, then pay as you go",
         "120 days of data",
         "Unlimited seats and projects",
-        "20 alert rules, 10 online rules, 3 issue sources and 3 annotation queues",
-        "2,000 spans/s ingest"
+        "20 alert rules, 10 online rules, 3 issue sources and 3 annotation queues"
       ],
       "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?plan=starter&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
     },
@@ -57,7 +53,6 @@
       "paid": true,
       "limits": {
         "units_included": 400000,
-        "ingest_spans_per_sec": 20000,
         "data_access_days": 1825
       },
       "features": [
@@ -68,7 +63,6 @@
         "400,000 units included, then pay as you go",
         "5 years of data",
         "Unlimited alerts, online rules, issue sources and queues",
-        "20,000 spans/s ingest",
         "Retention management",
         "Teams add-on"
       ],
@@ -178,24 +172,6 @@
         {
           "plan": "pro",
           "text": "5 years"
-        }
-      ]
-    },
-    {
-      "key": "ingest",
-      "label": "Ingest rate",
-      "cells": [
-        {
-          "plan": "free",
-          "text": "200 spans/s"
-        },
-        {
-          "plan": "starter",
-          "text": "2,000 spans/s"
-        },
-        {
-          "plan": "pro",
-          "text": "20,000 spans/s"
         }
       ]
     },

@@ -17,7 +17,6 @@ use crate::meta::{MetaDb, MetaError};
 
 pub(crate) mod notices;
 pub(crate) mod offers;
-pub(crate) mod rate;
 pub(crate) mod tokens;
 pub(crate) mod units;
 pub(crate) mod window;
@@ -79,8 +78,6 @@ impl FeatureSet {
 pub(crate) struct Limits {
     pub(crate) units_included: Option<u64>,
     pub(crate) units_cap: Option<u64>,
-    pub(crate) ingest_spans_per_sec: Option<u64>,
-    pub(crate) ingest_burst: Option<u64>,
     pub(crate) data_access_days: Option<u64>,
     pub(crate) max_seats: Option<u64>,
     pub(crate) max_projects: Option<u64>,
@@ -120,8 +117,6 @@ impl Defaults {
             limits: Limits {
                 units_included: config.units_included,
                 units_cap: config.units_cap,
-                ingest_spans_per_sec: config.ingest_spans_per_sec,
-                ingest_burst: config.ingest_burst,
                 data_access_days: config.data_access_days,
                 max_seats: config.max_seats,
                 max_projects: config.max_projects,

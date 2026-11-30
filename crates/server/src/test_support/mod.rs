@@ -444,7 +444,6 @@ impl TestApp {
             connections: crate::eval::connection::ConnectionCache::default(),
             entitlements,
             offers,
-            ingest_rate: crate::entitlements::rate::IngestRate::default(),
             trace_loads: crate::eval::trace_load::TraceLoads::new(
                 permit_wait.unwrap_or(crate::routes::read::READ_TIMEOUT),
             ),

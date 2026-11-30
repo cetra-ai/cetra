@@ -8929,14 +8929,12 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:
-         *     not `ingest_burst` nor `audit_retention_days` (the cards do not show them).
+         * @description A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:
+         *     not `audit_retention_days` (the cards do not show it).
          */
         OfferLimits: {
             /** Format: int64 */
             data_access_days?: number;
-            /** Format: int64 */
-            ingest_spans_per_sec?: number;
             /** Format: int64 */
             max_active_issue_sources?: number;
             /** Format: int64 */
@@ -9128,16 +9126,6 @@ export interface components {
              * @description How many days of data the org may read.
              */
             data_access_days?: number;
-            /**
-             * Format: int64
-             * @description Ingest burst, spans.
-             */
-            ingest_burst?: number;
-            /**
-             * Format: int64
-             * @description Sustained ingest rate, spans per second.
-             */
-            ingest_spans_per_sec?: number;
             /**
              * Format: int64
              * @description Enabled issue sources of active projects.

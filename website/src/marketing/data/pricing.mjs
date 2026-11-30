@@ -76,7 +76,7 @@ export const PLANS = [
     support: "Priority support",
     cta: "Get Pro",
     signupQuery: "?plan=pro",
-    blurb: "For production apps: long history, retention controls, higher ingest limits.",
+    blurb: "For production apps: long history and retention controls.",
   },
 ];
 

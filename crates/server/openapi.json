@@ -37851,14 +37851,9 @@
       },
       "OfferLimits": {
         "type": "object",
-        "description": "A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:\nnot `ingest_burst` nor `audit_retention_days` (the cards do not show them).",
+        "description": "A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:\nnot `audit_retention_days` (the cards do not show it).",
         "properties": {
           "data_access_days": {
-            "type": "integer",
-            "format": "int64",
-            "minimum": 0
-          },
-          "ingest_spans_per_sec": {
             "type": "integer",
             "format": "int64",
             "minimum": 0
@@ -38206,18 +38201,6 @@
             "type": "integer",
             "format": "int64",
             "description": "How many days of data the org may read.",
-            "minimum": 0
-          },
-          "ingest_burst": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Ingest burst, spans.",
-            "minimum": 0
-          },
-          "ingest_spans_per_sec": {
-            "type": "integer",
-            "format": "int64",
-            "description": "Sustained ingest rate, spans per second.",
             "minimum": 0
           },
           "max_active_issue_sources": {

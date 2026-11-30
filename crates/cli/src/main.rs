@@ -873,12 +873,10 @@ fn write_entitlements(out: &mut impl Write, report: &EntitlementsReport) -> io::
 }
 
 /// The D-P-13 limits in order, then D-IC-13.
-fn limit_rows(limits: &OrgLimits) -> [(&'static str, Option<u64>); 12] {
+fn limit_rows(limits: &OrgLimits) -> [(&'static str, Option<u64>); 10] {
     [
         ("units_included", limits.units_included),
         ("units_cap", limits.units_cap),
-        ("ingest_spans_per_sec", limits.ingest_spans_per_sec),
-        ("ingest_burst", limits.ingest_burst),
         ("data_access_days", limits.data_access_days),
         ("max_seats", limits.max_seats),
         ("max_projects", limits.max_projects),

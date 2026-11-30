@@ -7,9 +7,17 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- Remove `entitlements.defaults.ingest_spans_per_sec` and `entitlements.defaults.ingest_burst` from your configuration before you upgrade: cetra no longer starts with them.
+
 ### Changed
 
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
+
+### Removed
+
+- The per-organization ingest rate limit. OTLP ingest no longer answers `429`, the `ingest_spans_per_sec` and `ingest_burst` limits and configuration keys are gone, and the Plan page no longer shows an ingest rate.
 
 ## [0.1.0-rc.4] - 2026-11-29
 

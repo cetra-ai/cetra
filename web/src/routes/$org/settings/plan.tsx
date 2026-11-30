@@ -229,8 +229,6 @@ function PlanDetails({
   const limitRows: [string, string][] = [
     ["Units per month (included)", formatLimit(limits.units_included)],
     ["Monthly cap", formatLimit(limits.units_cap)],
-    ["Ingest rate (spans/s)", formatLimit(limits.ingest_spans_per_sec)],
-    ["Ingest burst", formatLimit(limits.ingest_burst)],
     [
       "Data access",
       limits.data_access_days === undefined
@@ -360,7 +358,6 @@ function KeyLimits({ limits }: { limits: Entitlements["limits"] }) {
     ["Data access", dataAccess(limits.data_access_days)],
     ["Seats", statLimit(limits.max_seats)],
     ["Projects", statLimit(limits.max_projects)],
-    ["Ingest rate", statLimit(limits.ingest_spans_per_sec, " spans/s")],
   ];
   return <Stats label="Plan limits" stats={stats} />;
 }

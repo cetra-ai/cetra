@@ -31,7 +31,7 @@ This needs the `x86_64-unknown-linux-musl` Rust target and `musl-gcc` (Ubuntu: `
 
 ## Setting up the demo org (once per cell)
 
-1. **Control plane.** Create the org through the control plane with a team account, so it is known like any other org. Ask the control plane operator for an override on that org (request R-demo-1 in `docs/plans/demo-org/README.md`): no data-access window, no units cap, an ingest rate at least the generator's peak, and an exemption from "one Free org per account".
+1. **Control plane.** Create the org through the control plane with a team account, so it is known like any other org. Ask the control plane operator for an override on that org (request R-demo-1 in `docs/plans/demo-org/README.md`): no data-access window, no units cap, and an exemption from "one Free org per account".
 2. **Cell config.** Set `demo.org` to the org's id in the cell's configuration and restart the cell (spec 12 § Configuration). The cell refuses to start if the org does not exist or is not active.
 3. **Project and key.** In the demo org, create the project `demo`. Create an `sk` key on it with the `ingest` and `read` scopes. Put that key in the cell's environment file as `CETRA_DEMO_KEY` for the generator.
 4. **LLM connection.** Add an LLM connection to the project:

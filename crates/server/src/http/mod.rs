@@ -107,8 +107,6 @@ pub(crate) struct AppInner {
     pub(crate) eval: crate::eval::EvalQueue,
     /// Traces the online-rule trigger waits on (D-I-8).
     pub(crate) pending: crate::eval::pending::PendingTraces,
-    /// Per-org span rate (D-P-19, D-P-35).
-    pub(crate) ingest_rate: crate::entitlements::rate::IngestRate,
     /// Per-org SSO routing (track P M5).
     pub(crate) org_sso: crate::ee::org_sso::OrgSso,
     /// The Prometheus registry served on `metrics_addr` (N M3, D-N-28).

@@ -23,7 +23,6 @@ const FREE_ENTITLEMENTS = {
   limits: {
     units_included: 100000,
     units_cap: 100000,
-    ingest_spans_per_sec: 200,
     data_access_days: 30,
     max_seats: 1,
     max_projects: 1,
@@ -125,7 +124,6 @@ it("shows the plan's main limits under its usage", async () => {
   const limits = within(await screen.findByLabelText("Plan limits"));
   expect(limits.getByText("30 days")).toBeInTheDocument();
   expect(limits.getAllByText("1")).toHaveLength(2);
-  expect(limits.getByText("200 spans/s")).toBeInTheDocument();
 });
 
 it("writes whole years of data access as years", async () => {
@@ -181,8 +179,6 @@ it("shows the plan, features, limits and upgrade link", async () => {
     within(limits).getByRole("row", { name: /Units per month \(included\)/ }),
   ).toHaveTextContent("200,000");
   expect(within(limits).getByRole("row", { name: /Monthly cap/ })).toHaveTextContent("unlimited");
-  expect(within(limits).getByRole("row", { name: /Ingest rate/ })).toHaveTextContent("20,000");
-  expect(within(limits).getByRole("row", { name: /Ingest burst/ })).toHaveTextContent("100,000");
   expect(within(limits).getByRole("row", { name: /Data access/ })).toHaveTextContent("1,825 days");
   expect(within(limits).getByRole("row", { name: /Seats/ })).toHaveTextContent("unlimited");
   expect(within(limits).getByRole("row", { name: /Annotation queues/ })).toHaveTextContent(
@@ -213,7 +209,7 @@ it("says instance defaults apply and lists unlimited limits", async () => {
   expect(await screen.findByRole("heading", { name: "Self-hosted" })).toBeInTheDocument();
   expect(screen.getByText("Instance defaults apply.")).toBeInTheDocument();
   await screen.findByRole("region", { name: "Limits" });
-  expect(screen.getAllByText("unlimited")).toHaveLength(11);
+  expect(screen.getAllByText("unlimited")).toHaveLength(9);
 });
 
 it("warns about the grace period", async () => {

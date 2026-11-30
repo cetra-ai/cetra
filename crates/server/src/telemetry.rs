@@ -725,7 +725,7 @@ pub(crate) fn ingest_outcome(error: &IngestError) -> IngestOutcome {
         | IngestError::Batch(_)
         | IngestError::MediaHash
         | IngestError::Media(MediaError::Invalid { .. }) => IngestOutcome::invalid,
-        IngestError::Busy | IngestError::RateLimited { .. } => IngestOutcome::rate_limited,
+        IngestError::Busy => IngestOutcome::rate_limited,
         IngestError::Append(AppendError::DiskFull) | IngestError::Media(MediaError::DiskFull) => {
             IngestOutcome::disk_full
         }

@@ -16,8 +16,6 @@
   },
   "limits": {
     "units_included": 200000,
-    "ingest_spans_per_sec": 20000,
-    "ingest_burst": 100000,
     "data_access_days": 1825
   },
   "usage": {
