@@ -255,7 +255,6 @@ opt-level = 2 # Test suites and crypto/parquet code are slow at opt-level 0
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
 debug = "line-tables-only" # symbolized profiles and backtraces in production
 
 [profile.bench]
