@@ -28,8 +28,8 @@ use crate::engine::traces_source::TraceListMode;
 use crate::engine::{BufferedBatchStream, apply_visible_from};
 use crate::query_error::RunError;
 use crate::reads::columns::{
-    active_rows, decimal_to_f64_at, i64_at, internal, raw_i64_at, raw_string_at, raw_time_at,
-    require_col, string_at,
+    active_rows, decimal_to_f64_at, i64_at, internal, raw_f64_at, raw_i64_at, raw_string_at,
+    raw_time_at, require_col, string_at,
 };
 use crate::reads::context::{
     DURATION_MS, DURATION_NS, EngineContext, OperatorStream, duration_ns_from_bounds_expr,
@@ -1402,6 +1402,7 @@ async fn run_span_list_attempt(
                     let mut narrow_set = BTreeSet::new();
                     for col_name in [
                         sort_col,
+                        spans::START_TIME,
                         spans::SPAN_ID,
                         spans::TRACE_ID,
                         spans::INGEST_TIME,
@@ -1599,7 +1600,13 @@ async fn run_span_list_attempt(
 
                         // Step 4: Drop strict filter reservation before Phase-2 `take_rows`.
                         drop(strict_filter);
-                        let coords = extract_row_coords(&disk_winners)?;
+                        let coords = extract_distinct_row_coords(
+                            &disk_winners,
+                            sort,
+                            sort_col,
+                            distinct_needed,
+                            fetch,
+                        )?;
                         drop(disk_winners);
                         (coords, mem_winners)
                     } else {
@@ -1643,7 +1650,13 @@ async fn run_span_list_attempt(
                                 fetch,
                                 exec_ctx,
                             )?;
-                            disk_coords = extract_row_coords(&p1_merged)?;
+                            disk_coords = extract_distinct_row_coords(
+                                &p1_merged,
+                                sort,
+                                sort_col,
+                                distinct_needed,
+                                fetch,
+                            )?;
                         }
 
                         let mem_winners = match &ctx_c.spans_mem {
@@ -1892,6 +1905,116 @@ fn extract_row_coords(batches: &[Batch]) -> Result<Vec<(u32, u64)>, QueryError> 
                 .map_err(|_| QueryError::internal("invalid row coord row_idx"))?;
             coords.push((file_ord, row_idx));
         }
+    }
+    Ok(coords)
+}
+
+#[derive(PartialEq, Eq)]
+enum SpanSortKeyVal {
+    StartTime,
+    I64(Option<i64>),
+    F64Bits(Option<u64>),
+}
+
+/// Walks Phase-1 sorted `batches` (already ordered by `(sort_col, span_id, trace_id, ingest_time
+/// DESC)`), drops adjacent duplicate span copies matching [`drop_adjacent_span_copies`], and
+/// truncates to `distinct_needed`. If heavy duplicates leave fewer than `distinct_needed`
+/// distinct coordinates on a full page (`raw_disk_rows >= fetch`), falls back to all raw
+/// coordinates so `span_list`'s `read == fetch` check still triggers `fetch *= 2`.
+fn extract_distinct_row_coords(
+    batches: &[Batch],
+    sort: SpanSort,
+    sort_col: &str,
+    distinct_needed: usize,
+    fetch: usize,
+) -> Result<Vec<(u32, u64)>, QueryError> {
+    if distinct_needed == 0 {
+        return Ok(Vec::new());
+    }
+    type SpanDistinctKey = (
+        SpanSortKeyVal,
+        Option<i64>,
+        Option<[u8; 8]>,
+        Option<[u8; 16]>,
+    );
+    let raw_disk_rows: usize = batches.iter().map(Batch::num_rows).sum();
+    let mut coords = Vec::with_capacity(distinct_needed.min(raw_disk_rows));
+    let mut prev: Option<SpanDistinctKey> = None;
+
+    'outer: for batch in batches {
+        if batch.is_empty() {
+            continue;
+        }
+        let file_col = batch
+            .column_by_name(ROW_COORD_FILE_COL)
+            .ok_or_else(|| QueryError::internal("missing row coord file_ordinal"))?;
+        let row_col = batch
+            .column_by_name(ROW_COORD_ROW_COL)
+            .ok_or_else(|| QueryError::internal("missing row coord row_idx"))?;
+        let start_col = require_col(batch, spans::START_TIME).map_err(run_err_to_query)?;
+        let span_col = require_col(batch, spans::SPAN_ID).map_err(run_err_to_query)?;
+        let trace_col = require_col(batch, spans::TRACE_ID).map_err(run_err_to_query)?;
+        let sort_c = if sort == SpanSort::StartTime {
+            None
+        } else {
+            Some(require_col(batch, sort_col).map_err(run_err_to_query)?)
+        };
+
+        for phys_row in active_rows(batch) {
+            let sort_val = match (sort, sort_c) {
+                (SpanSort::StartTime, _) => SpanSortKeyVal::StartTime,
+                (SpanSort::Duration | SpanSort::TotalTokens, Some(col)) => {
+                    if col.is_null(phys_row) {
+                        SpanSortKeyVal::I64(None)
+                    } else {
+                        SpanSortKeyVal::I64(Some(
+                            raw_i64_at(col, phys_row).map_err(run_err_to_query)?,
+                        ))
+                    }
+                }
+                (SpanSort::CostTotal, Some(col)) => SpanSortKeyVal::F64Bits(
+                    raw_f64_at(col, phys_row)
+                        .map_err(run_err_to_query)?
+                        .map(f64::to_bits),
+                ),
+                (_, None) => {
+                    return Err(QueryError::internal("missing non-time span sort column"));
+                }
+            };
+            let start = if start_col.is_null(phys_row) {
+                None
+            } else {
+                Some(raw_time_at(start_col, phys_row).map_err(run_err_to_query)?)
+            };
+            let span_id = if span_col.is_null(phys_row) {
+                None
+            } else {
+                Some(raw_span_id_at(span_col, phys_row)?)
+            };
+            let trace_id = if trace_col.is_null(phys_row) {
+                None
+            } else {
+                Some(raw_trace_id_at(trace_col, phys_row)?)
+            };
+            let cur = (sort_val, start, span_id, trace_id);
+            if prev.as_ref() != Some(&cur) {
+                let f_i64 = raw_i64_at(file_col, phys_row).map_err(run_err_to_query)?;
+                let r_i64 = raw_i64_at(row_col, phys_row).map_err(run_err_to_query)?;
+                let file_ord = u32::try_from(f_i64)
+                    .map_err(|_| QueryError::internal("invalid row coord file_ordinal"))?;
+                let row_idx = u64::try_from(r_i64)
+                    .map_err(|_| QueryError::internal("invalid row coord row_idx"))?;
+                coords.push((file_ord, row_idx));
+                prev = Some(cur);
+                if coords.len() == distinct_needed {
+                    break 'outer;
+                }
+            }
+        }
+    }
+
+    if coords.len() < distinct_needed && raw_disk_rows >= fetch {
+        return extract_row_coords(batches);
     }
     Ok(coords)
 }
@@ -6566,6 +6689,211 @@ mod tests {
         assert_eq!(rows_2p.len(), 50);
         assert_eq!(rows_2p, rows_1p);
         assert_eq!(page_2p.next_cursor, page_1p.next_cursor);
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn span_list_p2_dedups_and_truncates_disk_coords_safely_with_duplicates() {
+        use cetra_column::{Column, DataType, Field, FlatColumn, FlatData, Schema};
+
+        type P1TestRow = (u32, u64, i64, Option<i64>, [u8; 8], [u8; 16]);
+        let build_p1_batch = |rows: &[P1TestRow]| -> Batch {
+            let schema = Arc::new(
+                Schema::try_new(vec![
+                    Field::new(ROW_COORD_FILE_COL, DataType::I64, false),
+                    Field::new(ROW_COORD_ROW_COL, DataType::I64, false),
+                    Field::new(
+                        spans::START_TIME,
+                        DataType::TimestampNs { utc: true },
+                        false,
+                    ),
+                    Field::new(spans::DURATION_NS, DataType::I64, true),
+                    Field::new(spans::SPAN_ID, DataType::FixedBytes8, false),
+                    Field::new(spans::TRACE_ID, DataType::FixedBytes16, false),
+                ])
+                .unwrap(),
+            );
+            let files: Vec<i64> = rows.iter().map(|r| i64::from(r.0)).collect();
+            let row_idxs: Vec<i64> = rows.iter().map(|r| r.1 as i64).collect();
+            let starts: Vec<i64> = rows.iter().map(|r| r.2).collect();
+            let mut dur_bm = cetra_column::Bitmap::new_ones(rows.len());
+            let mut durs: Vec<i64> = Vec::with_capacity(rows.len());
+            for (idx, r) in rows.iter().enumerate() {
+                if let Some(d) = r.3 {
+                    durs.push(d);
+                } else {
+                    let _ = dur_bm.set(idx, false);
+                    durs.push(0);
+                }
+            }
+            let sids: Vec<[u8; 8]> = rows.iter().map(|r| r.4).collect();
+            let tids: Vec<[u8; 16]> = rows.iter().map(|r| r.5).collect();
+            Batch::try_new_all(
+                schema,
+                vec![
+                    Column::Flat(FlatColumn::try_new(FlatData::I64(files), None).unwrap()),
+                    Column::Flat(FlatColumn::try_new(FlatData::I64(row_idxs), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::TimestampNs {
+                                values: starts,
+                                utc: true,
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(FlatColumn::try_new(FlatData::I64(durs), Some(dur_bm)).unwrap()),
+                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(sids), None).unwrap()),
+                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                ],
+                rows.len(),
+            )
+            .unwrap()
+        };
+
+        let mk_ids = |k: u64| -> ([u8; 8], [u8; 16]) {
+            let mut s = [0u8; 8];
+            s.copy_from_slice(&k.to_le_bytes());
+            let mut t = [0u8; 16];
+            t[..8].copy_from_slice(&k.to_le_bytes());
+            (s, t)
+        };
+
+        // 1. Normal truncation: 102 raw rows (51 distinct spans x 2 adjacent copies) -> truncates to 51!
+        let mut rows_normal = Vec::with_capacity(102);
+        for k in 0..51u64 {
+            let (s, t) = mk_ids(k);
+            rows_normal.push((0, k * 2, 1_000_000 - k as i64, Some(500 - k as i64), s, t));
+            rows_normal.push((
+                1,
+                k * 2 + 1,
+                1_000_000 - k as i64,
+                Some(500 - k as i64),
+                s,
+                t,
+            ));
+        }
+        let batch_normal = build_p1_batch(&rows_normal);
+        let coords_time = extract_distinct_row_coords(
+            std::slice::from_ref(&batch_normal),
+            SpanSort::StartTime,
+            spans::START_TIME,
+            51,
+            102,
+        )
+        .unwrap();
+        assert_eq!(coords_time.len(), 51);
+        assert_eq!(coords_time[0], (0, 0));
+        assert_eq!(coords_time[50], (0, 100));
+
+        // 2. Non-time sort (Duration) also deduplicates & truncates to 51 (including NULL sort keys).
+        let mut rows_dur = Vec::with_capacity(102);
+        for k in 0..51u64 {
+            let (s, t) = mk_ids(k);
+            let dur = if k == 50 {
+                None
+            } else {
+                Some(10_000 - k as i64)
+            };
+            rows_dur.push((2, k * 3, 2_000_000 - k as i64, dur, s, t));
+            rows_dur.push((3, k * 3 + 1, 2_000_000 - k as i64, dur, s, t));
+        }
+        let batch_dur = build_p1_batch(&rows_dur);
+        let coords_dur = extract_distinct_row_coords(
+            &[batch_dur],
+            SpanSort::Duration,
+            spans::DURATION_NS,
+            51,
+            102,
+        )
+        .unwrap();
+        assert_eq!(coords_dur.len(), 51);
+        assert_eq!(coords_dur[0], (2, 0));
+        assert_eq!(coords_dur[50], (2, 150));
+
+        // 3. Heavy-duplicate soundness fallback: raw_disk_rows == fetch (102), distinct (30) < 51
+        //    -> returns ALL 102 raw coords so `read == fetch` still triggers `fetch *= 2`.
+        let mut rows_heavy = Vec::with_capacity(102);
+        for i in 0..102usize {
+            let k = (i / 4).min(29) as u64;
+            let (s, t) = mk_ids(k);
+            rows_heavy.push((0, i as u64, 3_000_000 - k as i64, Some(100), s, t));
+        }
+        let batch_heavy = build_p1_batch(&rows_heavy);
+        let coords_heavy = extract_distinct_row_coords(
+            &[batch_heavy],
+            SpanSort::StartTime,
+            spans::START_TIME,
+            51,
+            102,
+        )
+        .unwrap();
+        assert_eq!(coords_heavy.len(), 102);
+
+        // 4. End-to-end `span_list` with heavy disk duplicates AND non-time `Duration` sort across L1 files.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(dir.path());
+        cfg.compaction.l0_files = 2;
+        cfg.compaction.interval = Duration::from_secs(3_600);
+        let storage = Storage::open(cfg).await.expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000013".parse().expect("pid");
+        let base = parse_rfc3339("2026-01-10T12:00:00Z").expect("base");
+        let sec = 1_000_000_000_i64;
+
+        // Write 60 distinct spans, each duplicated 4 times across 2 L0 flushes -> 240 disk rows.
+        for dup_round in 0..4i64 {
+            let batch: Vec<_> = (0..60u16)
+                .map(|k| {
+                    let start = base + i64::from(k) * sec;
+                    let mut row = span_row(k + 1, 0, start, start + (i64::from(k) + 1) * 1_000);
+                    row.project_id = project;
+                    row.ingest_time = base + dup_round * sec;
+                    row.name = format!("dup-span-{k}");
+                    row
+                })
+                .collect();
+            storage
+                .append_spans(project, span_rows(&batch))
+                .await
+                .expect("append");
+            storage.flush_now(TIMEOUT).await.expect("flush");
+        }
+
+        let win = TimeWindow::new(base - sec, base + 120 * sec).expect("win");
+        let scope = ListScope {
+            window: Some(win),
+            include_eval: false,
+            include_experiments: false,
+        };
+        let eng_2p = EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+            .expect("2p");
+        let mut eng_1p = eng_2p.clone();
+        eng_1p.set_force_range_mode(true);
+        let ctx_2p = QueryContext::from_engine(eng_2p);
+        let ctx_1p = QueryContext::from_engine(eng_1p);
+
+        for sort in [SpanSort::StartTime, SpanSort::Duration] {
+            let req = SpanListRequest {
+                filter: None,
+                search: None,
+                scope,
+                strict_exclusions: false,
+                sort,
+                order: SortOrder::Desc,
+                limit: 50,
+                cursor: None,
+                timeout: TIMEOUT,
+            };
+            let p2 = span_list(&ctx_2p, req.clone()).await.expect("2p");
+            let p1 = span_list(&ctx_1p, req).await.expect("1p");
+            let r2 = qe_rows(&p2.batches);
+            let r1 = qe_rows(&p1.batches);
+            assert_eq!(r2.len(), 50);
+            assert_eq!(r2, r1, "parity mismatch for {sort:?}");
+            assert_eq!(p2.next_cursor, p1.next_cursor);
+        }
 
         let _ = storage.shutdown().await;
     }

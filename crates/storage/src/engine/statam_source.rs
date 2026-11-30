@@ -328,126 +328,211 @@ impl StatamSource {
     ) -> Result<Vec<Batch>, QueryError> {
         let (read_threads, executor) =
             make_query_executor(ctx, ctx.target_partitions.clamp(1, MAX_QUERY_READ_THREADS));
+
+        if by_file.len() <= 1 || read_threads <= 1 {
+            let mut out_batches: Vec<Batch> = Vec::new();
+            for (&file_ord, row_ids) in by_file {
+                let batches = self
+                    .take_rows_one_file(
+                        file_ord,
+                        row_ids,
+                        projection,
+                        out_schema,
+                        ctx,
+                        read_threads,
+                        executor.clone(),
+                        res,
+                    )
+                    .inspect_err(|_| rollback_res(Some(res), res_before))?;
+                out_batches.extend(batches);
+            }
+            return Ok(out_batches);
+        }
+
+        let file_jobs: Vec<(u32, &[u64])> =
+            by_file.iter().map(|(&o, r)| (o, r.as_slice())).collect();
+        let workers = file_jobs.len().min(read_threads);
+        let per_file_threads = (read_threads / workers).max(1);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        type TakeFileSlot = std::sync::Mutex<Option<Result<(Vec<Batch>, Reservation), QueryError>>>;
+        let slots: Vec<TakeFileSlot> = (0..file_jobs.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                s.spawn(|| {
+                    loop {
+                        let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= file_jobs.len() {
+                            break;
+                        }
+                        let result = if ctx.eval.cancel.is_cancelled() {
+                            Err(QueryError::Cancelled)
+                        } else {
+                            let (file_ord, row_ids) = file_jobs[idx];
+                            let mut file_res = ctx.pool.register("statam_take_file", false);
+                            self.take_rows_one_file(
+                                file_ord,
+                                row_ids,
+                                projection,
+                                out_schema,
+                                ctx,
+                                per_file_threads,
+                                executor.clone(),
+                                &mut file_res,
+                            )
+                            .map(|batches| (batches, file_res))
+                        };
+                        if let Ok(mut guard) = slots[idx].lock() {
+                            *guard = Some(result);
+                        }
+                    }
+                });
+            }
+        });
+
         let mut out_batches: Vec<Batch> = Vec::new();
-
-        for (&file_ord, row_ids) in by_file {
-            if ctx.eval.cancel.is_cancelled() {
-                rollback_res(Some(res), res_before);
-                return Err(QueryError::Cancelled);
-            }
-            let file = &self.files[file_ord as usize];
-            let rr = open_range_reader(
-                &self.io,
-                &file.path,
-                file.size,
-                self.runtime.clone(),
-                ctx.eval.cancel.clone(),
-            )
-            .map_err(|e| {
-                rollback_res(Some(res), res_before);
-                map_statam_err(&self.suspects, file.id, e)
-            })?;
-
-            let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
-                cached
-            } else {
-                let loaded = guard_sync(|| {
-                    StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
-                })
-                .map_err(|e| {
+        for slot in slots {
+            let result = slot
+                .into_inner()
+                .map_err(|_| {
                     rollback_res(Some(res), res_before);
-                    map_statam_err(&self.suspects, file.id, e)
+                    QueryError::internal("statam take_rows worker panicked")
+                })?
+                .ok_or_else(|| {
+                    rollback_res(Some(res), res_before);
+                    QueryError::internal("statam take_rows missing file result")
                 })?;
-                let meta = Arc::new(loaded);
-                self.metadata_cache
-                    .insert_statam(file.id, Arc::clone(&meta));
-                meta
-            };
-            let _refresh_guard = ActiveWeightsGuard {
-                cache: &self.metadata_cache,
-                file_id: file.id,
-                pack_id: file.pack.as_ref().map(|p| p.id),
-                armed: true,
-            };
-
-            let full_to_file = validate_file_schema(
-                &self.schema,
-                &meta.schema_meta.schema,
-                &self.suspects,
-                file.id,
-            )
-            .inspect_err(|_| rollback_res(Some(res), res_before))?;
-            let mut file_proj = Vec::with_capacity(projection.len());
-            let mut slots = Vec::with_capacity(projection.len());
-            let mut has_missing_col = false;
-            for &full_idx in projection {
-                match full_to_file[full_idx] {
-                    Some(file_idx) => {
-                        let file_pos = file_proj.len();
-                        file_proj.push(file_idx);
-                        slots.push(ScanColSlot::FromFile(file_pos));
-                    }
-                    None => {
-                        has_missing_col = true;
-                        slots.push(ScanColSlot::FillNull(
-                            self.schema.fields()[full_idx].data_type.clone(),
-                        ));
-                    }
+            match result {
+                Ok((batches, file_res)) => {
+                    out_batches.extend(batches);
+                    drop(file_res);
+                }
+                Err(err) => {
+                    rollback_res(Some(res), res_before);
+                    return Err(err);
                 }
             }
+        }
 
-            let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
-                Arc::new(SingleFilePackResolver {
-                    pack: pack.clone(),
-                    io: self.io.clone(),
-                    metadata_cache: Arc::clone(&self.metadata_cache),
-                    runtime: self.runtime.clone(),
-                    cancel: ctx.eval.cancel.clone(),
-                }) as Arc<dyn PackResolver>
-            });
+        Ok(out_batches)
+    }
 
-            let mut reader =
-                guard_sync(|| StatamReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
-                    .map_err(|e| {
-                        rollback_res(Some(res), res_before);
-                        map_statam_err(&self.suspects, file.id, e)
-                    })?;
-            if let Some(exec) = &executor {
-                reader = reader.with_executor(Arc::clone(exec));
-            }
+    #[allow(clippy::too_many_arguments)]
+    fn take_rows_one_file(
+        &self,
+        file_ord: u32,
+        row_ids: &[u64],
+        projection: &[usize],
+        out_schema: &Arc<Schema>,
+        ctx: &ExecContext,
+        read_threads: usize,
+        executor: Option<Arc<dyn TaskExecutor>>,
+        res: &mut Reservation,
+    ) -> Result<Vec<Batch>, QueryError> {
+        if ctx.eval.cancel.is_cancelled() {
+            return Err(QueryError::Cancelled);
+        }
+        let file = &self.files[file_ord as usize];
+        let rr = open_range_reader(
+            &self.io,
+            &file.path,
+            file.size,
+            self.runtime.clone(),
+            ctx.eval.cancel.clone(),
+        )
+        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
 
-            let batches = guard_sync(|| {
-                reader.take_rows_with_limits(
-                    row_ids,
-                    Some(&file_proj),
-                    read_threads,
-                    Some(&ctx.eval.cancel),
-                    Some(res),
-                )
+        let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
+            cached
+        } else {
+            let loaded = guard_sync(|| {
+                StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
             })
-            .map_err(|e| {
-                rollback_res(Some(res), res_before);
-                map_statam_err(&self.suspects, file.id, e)
-            })?;
+            .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+            let meta = Arc::new(loaded);
+            self.metadata_cache
+                .insert_statam(file.id, Arc::clone(&meta));
+            meta
+        };
+        let _refresh_guard = ActiveWeightsGuard {
+            cache: &self.metadata_cache,
+            file_id: file.id,
+            pack_id: file.pack.as_ref().map(|p| p.id),
+            armed: true,
+        };
 
-            if has_missing_col {
-                let fill_layout = ScanBatchFill {
-                    schema: Arc::clone(out_schema),
-                    slots,
-                };
-                for batch in batches {
-                    if batch.is_empty() {
-                        continue;
-                    }
-                    let filled = fill_missing_columns(&batch, &fill_layout)
-                        .inspect_err(|_| rollback_res(Some(res), res_before))?;
-                    out_batches.push(filled);
+        let full_to_file = validate_file_schema(
+            &self.schema,
+            &meta.schema_meta.schema,
+            &self.suspects,
+            file.id,
+        )?;
+        let mut file_proj = Vec::with_capacity(projection.len());
+        let mut slots = Vec::with_capacity(projection.len());
+        let mut has_missing_col = false;
+        for &full_idx in projection {
+            match full_to_file[full_idx] {
+                Some(file_idx) => {
+                    let file_pos = file_proj.len();
+                    file_proj.push(file_idx);
+                    slots.push(ScanColSlot::FromFile(file_pos));
                 }
-            } else {
-                for batch in batches {
-                    if !batch.is_empty() {
-                        out_batches.push(batch);
-                    }
+                None => {
+                    has_missing_col = true;
+                    slots.push(ScanColSlot::FillNull(
+                        self.schema.fields()[full_idx].data_type.clone(),
+                    ));
+                }
+            }
+        }
+
+        let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
+            Arc::new(SingleFilePackResolver {
+                pack: pack.clone(),
+                io: self.io.clone(),
+                metadata_cache: Arc::clone(&self.metadata_cache),
+                runtime: self.runtime.clone(),
+                cancel: ctx.eval.cancel.clone(),
+            }) as Arc<dyn PackResolver>
+        });
+
+        let mut reader =
+            guard_sync(|| StatamReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+        if let Some(exec) = executor {
+            reader = reader.with_executor(exec);
+        }
+
+        let batches = guard_sync(|| {
+            reader.take_rows_with_limits(
+                row_ids,
+                Some(&file_proj),
+                read_threads,
+                Some(&ctx.eval.cancel),
+                Some(res),
+            )
+        })
+        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+
+        let mut out_batches: Vec<Batch> = Vec::new();
+        if has_missing_col {
+            let fill_layout = ScanBatchFill {
+                schema: Arc::clone(out_schema),
+                slots,
+            };
+            for batch in batches {
+                if batch.is_empty() {
+                    continue;
+                }
+                let filled = fill_missing_columns(&batch, &fill_layout)?;
+                out_batches.push(filled);
+            }
+        } else {
+            for batch in batches {
+                if !batch.is_empty() {
+                    out_batches.push(batch);
                 }
             }
         }

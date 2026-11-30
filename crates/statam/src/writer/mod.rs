@@ -1495,11 +1495,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         {
                             (0u8, EncodedPayloadRefs::empty(), None)
                         } else {
-                            let enc = encode_payload_refs_adaptive(
-                                partial,
-                                self.options.profile,
-                                self.options.zstd_level,
-                            )?;
+                            let enc = encode_payload_refs_adaptive(partial, self.options.profile)?;
                             let f = if rg_encode::payload_ref_rows_all_external_or_null(partial) {
                                 BLOCK_FLAG_NO_INLINE_PAYLOADS
                             } else {
@@ -1577,11 +1573,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_size {
                     (0u8, EncodedPayloadRefs::empty(), None)
                 } else {
-                    let enc = encode_payload_refs_adaptive(
-                        &partial,
-                        self.options.profile,
-                        self.options.zstd_level,
-                    )?;
+                    let enc = encode_payload_refs_adaptive(&partial, self.options.profile)?;
                     let f = if rg_encode::payload_ref_rows_all_external_or_null(&partial) {
                         BLOCK_FLAG_NO_INLINE_PAYLOADS
                     } else {
@@ -1629,11 +1621,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_size {
                 (0u8, EncodedPayloadRefs::empty(), None)
             } else {
-                let enc = encode_payload_refs_adaptive(
-                    &refs,
-                    self.options.profile,
-                    self.options.zstd_level,
-                )?;
+                let enc = encode_payload_refs_adaptive(&refs, self.options.profile)?;
                 let f = if rg_encode::payload_ref_rows_all_external_or_null(&refs) {
                     BLOCK_FLAG_NO_INLINE_PAYLOADS
                 } else {

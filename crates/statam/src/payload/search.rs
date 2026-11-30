@@ -5517,11 +5517,16 @@ impl BoundaryPairFilter {
     }
 }
 
-fn build_boundary_probe_splits(
-    needle: &[u8],
-    case_insensitive: bool,
-) -> Vec<(NeedleTrigramProbes, NeedleTrigramProbes)> {
-    let mut probe_splits: Vec<(NeedleTrigramProbes, NeedleTrigramProbes)> = Vec::new();
+pub(crate) struct BoundaryProbeSplit {
+    left_bytes: Vec<u8>,
+    right_bytes: Vec<u8>,
+    unicode_folded: bool,
+    left_probes: NeedleTrigramProbes,
+    right_probes: NeedleTrigramProbes,
+}
+
+fn build_boundary_probe_splits(needle: &[u8], case_insensitive: bool) -> Vec<BoundaryProbeSplit> {
+    let mut probe_splits: Vec<BoundaryProbeSplit> = Vec::new();
     if needle.len() < 6 {
         return probe_splits;
     }
@@ -5535,10 +5540,18 @@ fn build_boundary_probe_splits(
         ks.sort_unstable();
         ks.dedup();
         for k in ks {
-            let p = extract_needle_trigram_probes(&needle[..k], case_insensitive);
-            let s = extract_needle_trigram_probes(&needle[k..], case_insensitive);
+            let left_slice = &needle[..k];
+            let right_slice = &needle[k..];
+            let p = extract_needle_trigram_probes(left_slice, case_insensitive);
+            let s = extract_needle_trigram_probes(right_slice, case_insensitive);
             if !p.is_empty() && !s.is_empty() {
-                probe_splits.push((p, s));
+                probe_splits.push(BoundaryProbeSplit {
+                    left_bytes: left_slice.to_vec(),
+                    right_bytes: right_slice.to_vec(),
+                    unicode_folded: false,
+                    left_probes: p,
+                    right_probes: s,
+                });
             }
         }
     } else if let Ok(s) = std::str::from_utf8(needle) {
@@ -5564,7 +5577,13 @@ fn build_boundary_probe_splits(
             let p = extract_unicode_ilike_trigram_probes_in_slice(nl, 0, k);
             let s = extract_unicode_ilike_trigram_probes_in_slice(nl, k, nl.len());
             if !p.is_empty() && !s.is_empty() {
-                probe_splits.push((p, s));
+                probe_splits.push(BoundaryProbeSplit {
+                    left_bytes: nl[..k].to_vec(),
+                    right_bytes: nl[k..].to_vec(),
+                    unicode_folded: true,
+                    left_probes: p,
+                    right_probes: s,
+                });
             }
         }
     }
@@ -5579,12 +5598,12 @@ enum BoundarySidePlan {
 fn plan_boundary_splits(
     ts: &TrigramSectionData,
     num_buckets: u16,
-    probe_splits: &[(NeedleTrigramProbes, NeedleTrigramProbes)],
+    probe_splits: &[BoundaryProbeSplit],
 ) -> (Vec<(BoundarySidePlan, BoundarySidePlan)>, Vec<u16>, bool) {
     let mut all_bids: Vec<u16> = Vec::new();
     let mut split_plans: Vec<(BoundarySidePlan, BoundarySidePlan)> =
         Vec::with_capacity(probe_splits.len());
-    for (p_probes, s_probes) in probe_splits {
+    for ps in probe_splits {
         let mut plan_side = |probes: &NeedleTrigramProbes| -> BoundarySidePlan {
             if pack_bloom_rejects_probes(ts, probes) {
                 BoundarySidePlan::BloomRejected
@@ -5601,8 +5620,8 @@ fn plan_boundary_splits(
                 BoundarySidePlan::Probes(exact, disj)
             }
         };
-        let lp = plan_side(p_probes);
-        let rp = plan_side(s_probes);
+        let lp = plan_side(&ps.left_probes);
+        let rp = plan_side(&ps.right_probes);
         if matches!(lp, BoundarySidePlan::BloomRejected)
             && matches!(rp, BoundarySidePlan::BloomRejected)
             && ts.unindexed_frames.is_empty()
@@ -5669,12 +5688,12 @@ pub(crate) fn boundary_pair_rejects_all(
 }
 
 /// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
-/// boundary pairs on local packs, checking multiple `(prefix, suffix)` splits conjunctively.
-fn build_boundary_pair_filter(
+/// boundary pairs on local packs, returning both the filter and its 1-to-1 aligned splits.
+pub(crate) fn build_boundary_pair_filter_with_splits(
     pack: &ChunkPackReader,
     needle: &[u8],
     case_insensitive: bool,
-) -> Result<Option<BoundaryPairFilter>, StatamError> {
+) -> Result<Option<(BoundaryPairFilter, Vec<BoundaryProbeSplit>)>, StatamError> {
     if !pack.supports_parallel_local_reads()
         || pack.toc().postscript.trigram_len == 0
         || needle.len() < 6
@@ -5695,7 +5714,7 @@ fn build_boundary_pair_filter(
     let (split_plans, all_bids, both_bloom_rejected) =
         plan_boundary_splits(ts, meta.num_buckets, &probe_splits);
     if both_bloom_rejected {
-        return Ok(Some(BoundaryPairFilter::RejectAll));
+        return Ok(Some((BoundaryPairFilter::RejectAll, Vec::new())));
     }
 
     let buckets = if all_bids.is_empty() {
@@ -5708,9 +5727,13 @@ fn build_boundary_pair_filter(
     let frame_scale = meta
         .unit_count
         .div_ceil(pack.toc().frames.len().max(1) as u32) as usize;
-    let mut scored_splits: Vec<(usize, BoundarySideFilter, BoundarySideFilter)> =
-        Vec::with_capacity(split_plans.len());
-    for (lp, rp) in split_plans {
+    let mut scored_splits: Vec<(
+        usize,
+        BoundarySideFilter,
+        BoundarySideFilter,
+        BoundaryProbeSplit,
+    )> = Vec::with_capacity(split_plans.len());
+    for ((lp, rp), ps) in split_plans.into_iter().zip(probe_splits) {
         let eval_side = |plan: BoundarySidePlan| -> Result<BoundarySideFilter, StatamError> {
             match plan {
                 BoundarySidePlan::BloomRejected => Ok(BoundarySideFilter::Empty),
@@ -5734,7 +5757,7 @@ fn build_boundary_pair_filter(
             && matches!(right, BoundarySideFilter::Empty)
             && ts.unindexed_frames.is_empty()
         {
-            return Ok(Some(BoundaryPairFilter::RejectAll));
+            return Ok(Some((BoundaryPairFilter::RejectAll, Vec::new())));
         }
         if matches!(left, BoundarySideFilter::All) || matches!(right, BoundarySideFilter::All) {
             continue;
@@ -5742,24 +5765,39 @@ fn build_boundary_pair_filter(
         let score = left
             .estimated_hits(frame_scale)
             .saturating_add(right.estimated_hits(frame_scale));
-        scored_splits.push((score, left, right));
+        scored_splits.push((score, left, right, ps));
     }
 
     if scored_splits.is_empty() {
         return Ok(None);
     }
 
-    scored_splits.sort_by_key(|(score, _, _)| *score);
-    let splits = scored_splits
-        .into_iter()
-        .map(|(_, left, right)| (left, right))
-        .collect();
+    scored_splits.sort_by_key(|(score, _, _, _)| *score);
+    let mut splits = Vec::with_capacity(scored_splits.len());
+    let mut aligned_splits = Vec::with_capacity(scored_splits.len());
+    for (_, left, right, ps) in scored_splits {
+        splits.push((left, right));
+        aligned_splits.push(ps);
+    }
 
-    Ok(Some(BoundaryPairFilter::Sides {
-        granularity: meta.granularity,
-        splits,
-        unindexed_frames: ts.unindexed_frames.clone(),
-    }))
+    Ok(Some((
+        BoundaryPairFilter::Sides {
+            granularity: meta.granularity,
+            splits,
+            unindexed_frames: ts.unindexed_frames.clone(),
+        },
+        aligned_splits,
+    )))
+}
+
+/// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
+/// boundary pairs on local packs, checking multiple `(prefix, suffix)` splits conjunctively.
+fn build_boundary_pair_filter(
+    pack: &ChunkPackReader,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> Result<Option<BoundaryPairFilter>, StatamError> {
+    Ok(build_boundary_pair_filter_with_splits(pack, needle, case_insensitive)?.map(|(bf, _)| bf))
 }
 
 fn push_frame_ids_capped(fids: &[u32], toc: &PackToc, cap: usize, out: &mut Vec<u32>) -> bool {
@@ -5957,112 +5995,287 @@ fn expand_posting_intersection_cids(
     if ok { Some(out) } else { None }
 }
 
-fn estimate_boundary_side_cids(
+fn for_each_boundary_side_cid(
     side: &BoundarySideFilter,
     gran: PackPostingGranularity,
     toc: &PackToc,
-) -> usize {
-    let avg_frame_chunks = toc.chunks.len().div_ceil(toc.frames.len().max(1)).max(1);
-    match side {
-        BoundarySideFilter::Empty => 0,
-        BoundarySideFilter::All => usize::MAX,
-        BoundarySideFilter::UnitIds(ids) => match gran {
-            PackPostingGranularity::Frame => {
-                if toc.frames_contiguous() {
-                    ids.iter()
-                        .filter_map(|&fid| toc.frames.get(fid as usize))
-                        .map(|f| f.chunk_count as usize)
-                        .fold(0usize, usize::saturating_add)
-                } else {
-                    ids.len().saturating_mul(avg_frame_chunks)
+    max_seen: usize,
+    f: &mut impl FnMut(u32) -> bool,
+) -> bool {
+    let chunk_count = toc.chunks.len();
+    let mut seen = 0usize;
+    let mut emit = |cid: u32| -> bool {
+        seen = seen.saturating_add(1);
+        seen <= max_seen && f(cid)
+    };
+    let stream_frames = |fids: &[u32], emit: &mut dyn FnMut(u32) -> bool| -> bool {
+        if toc.frames_contiguous() {
+            for &fid in fids {
+                if let Some(frame) = toc.frames.get(fid as usize)
+                    && frame.chunk_count > 0
+                {
+                    let start = frame.first_chunk_id as usize;
+                    let end = start
+                        .saturating_add(frame.chunk_count as usize)
+                        .min(chunk_count);
+                    for cid in start..end {
+                        if !emit(cid as u32) {
+                            return false;
+                        }
+                    }
                 }
             }
-            PackPostingGranularity::Block16 => ids.len().saturating_mul(1 << BLOCK16_SHIFT),
-            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => ids.len(),
-        },
-        BoundarySideFilter::UnitBitset(bits) => {
-            let pop = bitset_popcount_bytes(bits);
-            match gran {
-                PackPostingGranularity::Frame => pop.saturating_mul(avg_frame_chunks),
-                PackPostingGranularity::Block16 => pop.saturating_mul(1 << BLOCK16_SHIFT),
-                PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => pop,
+            true
+        } else {
+            for (cid, loc) in toc.chunks.iter().enumerate() {
+                if fids.binary_search(&loc.frame_id).is_ok() && !emit(cid as u32) {
+                    return false;
+                }
             }
+            true
         }
-        BoundarySideFilter::FrameIds(fids) => {
-            if toc.frames_contiguous() {
-                fids.iter()
-                    .filter_map(|&fid| toc.frames.get(fid as usize))
-                    .map(|f| f.chunk_count as usize)
-                    .fold(0usize, usize::saturating_add)
-            } else {
-                fids.len().saturating_mul(avg_frame_chunks)
+    };
+    let stream_frame_bitset = |fbits: &[u8], emit: &mut dyn FnMut(u32) -> bool| -> bool {
+        if toc.frames_contiguous() {
+            for_each_bitset_byte_id_while(fbits, |fid| {
+                if let Some(frame) = toc.frames.get(fid as usize)
+                    && frame.chunk_count > 0
+                {
+                    let start = frame.first_chunk_id as usize;
+                    let end = start
+                        .saturating_add(frame.chunk_count as usize)
+                        .min(chunk_count);
+                    for cid in start..end {
+                        if !emit(cid as u32) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            })
+        } else {
+            for (cid, loc) in toc.chunks.iter().enumerate() {
+                if bitset_bytes_get(fbits, loc.frame_id as usize) && !emit(cid as u32) {
+                    return false;
+                }
             }
+            true
         }
-        BoundarySideFilter::FrameBitset(fbits) => {
-            bitset_popcount_bytes(fbits).saturating_mul(avg_frame_chunks)
-        }
-    }
-}
+    };
 
-fn expand_boundary_side_capped(
-    side: &BoundarySideFilter,
-    gran: PackPostingGranularity,
-    toc: &PackToc,
-    cap: usize,
-    out: &mut Vec<u32>,
-) -> bool {
     match side {
         BoundarySideFilter::All => false,
         BoundarySideFilter::Empty => true,
-        BoundarySideFilter::UnitIds(ids) => push_unit_ids_capped(ids, gran, toc, cap, out),
-        BoundarySideFilter::UnitBitset(bits) => push_unit_bitset_capped(bits, gran, toc, cap, out),
-        BoundarySideFilter::FrameIds(fids) => push_frame_ids_capped(fids, toc, cap, out),
-        BoundarySideFilter::FrameBitset(fbits) => push_frame_bitset_capped(fbits, toc, cap, out),
+        BoundarySideFilter::FrameIds(fids) => stream_frames(fids, &mut emit),
+        BoundarySideFilter::FrameBitset(fbits) => stream_frame_bitset(fbits, &mut emit),
+        BoundarySideFilter::UnitIds(ids) => match gran {
+            PackPostingGranularity::Frame => stream_frames(ids, &mut emit),
+            PackPostingGranularity::Block16 => {
+                for &bid in ids {
+                    let start = (bid as usize) << BLOCK16_SHIFT;
+                    if start >= chunk_count {
+                        continue;
+                    }
+                    let end = ((bid as usize + 1) << BLOCK16_SHIFT).min(chunk_count);
+                    for cid in start..end {
+                        if !emit(cid as u32) {
+                            return false;
+                        }
+                    }
+                }
+                true
+            }
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => {
+                for &cid in ids {
+                    if (cid as usize) < chunk_count && !emit(cid) {
+                        return false;
+                    }
+                }
+                true
+            }
+        },
+        BoundarySideFilter::UnitBitset(bits) => match gran {
+            PackPostingGranularity::Frame => stream_frame_bitset(bits, &mut emit),
+            PackPostingGranularity::Block16 => for_each_bitset_byte_id_while(bits, |bid| {
+                let start = (bid as usize) << BLOCK16_SHIFT;
+                if start >= chunk_count {
+                    return true;
+                }
+                let end = ((bid as usize + 1) << BLOCK16_SHIFT).min(chunk_count);
+                for cid in start..end {
+                    if !emit(cid as u32) {
+                        return false;
+                    }
+                }
+                true
+            }),
+            PackPostingGranularity::Chunk | PackPostingGranularity::Hybrid => {
+                for_each_bitset_byte_id_while(bits, |cid| {
+                    if (cid as usize) < chunk_count {
+                        emit(cid)
+                    } else {
+                        true
+                    }
+                })
+            }
+        },
     }
 }
 
-/// Expands the split of `bf` with the smallest combined candidate count across `left` and `right`
-/// into distinct chunk IDs, returning `None` immediately if unexpandable or count exceeds `max_cids`.
-pub(crate) fn expand_boundary_filter_cids(
-    bf: &BoundaryPairFilter,
-    toc: &PackToc,
-    max_cids: usize,
-) -> Option<Vec<u32>> {
-    match bf {
-        BoundaryPairFilter::RejectAll => Some(Vec::new()),
-        BoundaryPairFilter::Sides {
-            granularity,
-            splits,
-            unindexed_frames,
-        } => {
-            if !unindexed_frames.is_empty() || splits.is_empty() {
-                return None;
-            }
-            let (best_left, best_right) = splits.iter().min_by_key(|(left, right)| {
-                estimate_boundary_side_cids(left, *granularity, toc)
-                    .saturating_add(estimate_boundary_side_cids(right, *granularity, toc))
-            })?;
-            let mut out = Vec::new();
-            if !expand_boundary_side_capped(best_left, *granularity, toc, max_cids, &mut out) {
-                return None;
-            }
-            if !expand_boundary_side_capped(
-                best_right,
-                *granularity,
-                toc,
-                max_cids.saturating_mul(2),
-                &mut out,
-            ) {
-                return None;
-            }
-            out.sort_unstable();
-            out.dedup();
-            if out.len() > max_cids {
-                None
+fn edge_slice_matches_side(
+    edge: &[u8],
+    is_tail: bool,
+    needle_side: &[u8],
+    unicode_folded: bool,
+    matcher: &mut NeedleMatcher,
+    fold_buf: &mut String,
+) -> bool {
+    if edge.is_empty() {
+        return false;
+    }
+    if !unicode_folded {
+        let _ = needle_side;
+        return matcher.matches(edge);
+    }
+    let mut start = 0usize;
+    if is_tail {
+        while start < edge.len() && start < 3 && (edge[start] & 0xC0) == 0x80 {
+            start += 1;
+        }
+    }
+    let trimmed = &edge[start..];
+    match std::str::from_utf8(trimmed) {
+        Ok(s) => {
+            unicode_lowercase_context_free_into(s, fold_buf);
+            let _ = needle_side;
+            matcher.matches(fold_buf.as_bytes())
+        }
+        Err(e) if !is_tail && e.error_len().is_none() => {
+            if let Ok(s) = std::str::from_utf8(&trimmed[..e.valid_up_to()]) {
+                unicode_lowercase_context_free_into(s, fold_buf);
+                matcher.matches(fold_buf.as_bytes())
             } else {
-                Some(out)
+                true
             }
         }
+        Err(_) => true,
+    }
+}
+
+/// Outcome of streaming a [`BoundaryPairFilter`] against the pack's 63-byte [`FlatEdgeTable`].
+pub(crate) enum SievedBoundary {
+    Skip,
+    Candidates(Vec<u32>),
+    Fallback,
+}
+
+/// Streams the lowest-cost split of `bf` against the pack's 63-byte [`FlatEdgeTable`],
+/// eliminating single-chunk and non-matching edge candidates without expanding full frames.
+pub(crate) fn sieve_boundary_filter_with_edge_table(
+    pack: &ChunkPackReader,
+    bf: &BoundaryPairFilter,
+    aligned_splits: &[BoundaryProbeSplit],
+    case_insensitive: bool,
+    max_pre_sieve_cids: usize,
+    max_out_cids: usize,
+) -> Result<SievedBoundary, StatamError> {
+    let BoundaryPairFilter::Sides {
+        granularity,
+        splits,
+        unindexed_frames,
+    } = bf
+    else {
+        return Ok(SievedBoundary::Skip);
+    };
+    if !unindexed_frames.is_empty() || splits.is_empty() || splits.len() != aligned_splits.len() {
+        return Ok(SievedBoundary::Fallback);
+    }
+
+    let edge_table = pack.read_edge_table_flat()?;
+    let frame_scale = pack
+        .toc()
+        .chunks
+        .len()
+        .div_ceil(pack.toc().frames.len().max(1))
+        .max(1);
+    let best_idx = splits
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (l, r))| {
+            l.estimated_hits(frame_scale)
+                .saturating_add(r.estimated_hits(frame_scale))
+        })
+        .map_or(0, |(idx, _)| idx);
+
+    let (left_side, right_side) = &splits[best_idx];
+    let ps = &aligned_splits[best_idx];
+    let mut out: Vec<u32> = Vec::new();
+    let mut fold_buf = String::new();
+    let mut left_matcher =
+        NeedleMatcher::new(&ps.left_bytes, !ps.unicode_folded && case_insensitive);
+    let left_ok = for_each_boundary_side_cid(
+        left_side,
+        *granularity,
+        pack.toc(),
+        max_pre_sieve_cids,
+        &mut |cid| {
+            if edge_slice_matches_side(
+                edge_table.tail(cid),
+                true,
+                &ps.left_bytes,
+                ps.unicode_folded,
+                &mut left_matcher,
+                &mut fold_buf,
+            ) {
+                out.push(cid);
+                if out.len() > max_out_cids {
+                    return false;
+                }
+            }
+            true
+        },
+    );
+    if !left_ok {
+        return Ok(SievedBoundary::Fallback);
+    }
+
+    let mut right_matcher =
+        NeedleMatcher::new(&ps.right_bytes, !ps.unicode_folded && case_insensitive);
+    let right_cap = max_out_cids.saturating_mul(2);
+    let right_ok = for_each_boundary_side_cid(
+        right_side,
+        *granularity,
+        pack.toc(),
+        max_pre_sieve_cids,
+        &mut |cid| {
+            if edge_slice_matches_side(
+                edge_table.head(cid),
+                false,
+                &ps.right_bytes,
+                ps.unicode_folded,
+                &mut right_matcher,
+                &mut fold_buf,
+            ) {
+                out.push(cid);
+                if out.len() > right_cap {
+                    return false;
+                }
+            }
+            true
+        },
+    );
+    if !right_ok {
+        return Ok(SievedBoundary::Fallback);
+    }
+
+    out.sort_unstable();
+    out.dedup();
+    if out.is_empty() {
+        Ok(SievedBoundary::Skip)
+    } else if out.len() > max_out_cids {
+        Ok(SievedBoundary::Fallback)
+    } else {
+        Ok(SievedBoundary::Candidates(out))
     }
 }
 
@@ -6154,18 +6367,21 @@ pub(crate) fn prepare_cr01_pack_plan(
         let boundary = if skip_boundary {
             Cr01BoundaryPlan::Skip
         } else {
-            match build_boundary_pair_filter(pack, needle, case_insensitive)? {
-                Some(BoundaryPairFilter::RejectAll) => Cr01BoundaryPlan::Skip,
-                Some(filter) => {
-                    let Some(cand_cids) =
-                        expand_boundary_filter_cids(&filter, pack.toc(), CR01_MAX_CANDIDATE_CIDS)
-                    else {
-                        return Ok(None);
-                    };
-                    if cand_cids.is_empty() {
-                        Cr01BoundaryPlan::Skip
-                    } else {
-                        Cr01BoundaryPlan::Candidates { filter, cand_cids }
+            match build_boundary_pair_filter_with_splits(pack, needle, case_insensitive)? {
+                Some((filter, aligned_splits)) => {
+                    match sieve_boundary_filter_with_edge_table(
+                        pack,
+                        &filter,
+                        &aligned_splits,
+                        case_insensitive,
+                        65_536,
+                        CR01_MAX_CANDIDATE_CIDS,
+                    )? {
+                        SievedBoundary::Skip => Cr01BoundaryPlan::Skip,
+                        SievedBoundary::Candidates(cand_cids) => {
+                            Cr01BoundaryPlan::Candidates { filter, cand_cids }
+                        }
+                        SievedBoundary::Fallback => return Ok(None),
                     }
                 }
                 None => return Ok(None),
@@ -6236,18 +6452,22 @@ pub(crate) fn prepare_cr01_pack_plan(
         {
             Vec::new()
         } else {
-            let Some(bf) = build_boundary_pair_filter(pack, window, case_insensitive)? else {
+            let Some((bf, aligned_splits)) =
+                build_boundary_pair_filter_with_splits(pack, window, case_insensitive)?
+            else {
                 return Ok(None);
             };
-            if matches!(bf, BoundaryPairFilter::RejectAll) {
-                Vec::new()
-            } else {
-                let Some(cids) =
-                    expand_boundary_filter_cids(&bf, pack.toc(), CR01_MAX_CANDIDATE_CIDS)
-                else {
-                    return Ok(None);
-                };
-                cids
+            match sieve_boundary_filter_with_edge_table(
+                pack,
+                &bf,
+                &aligned_splits,
+                case_insensitive,
+                65_536,
+                CR01_MAX_CANDIDATE_CIDS,
+            )? {
+                SievedBoundary::Skip => Vec::new(),
+                SievedBoundary::Candidates(cids) => cids,
+                SievedBoundary::Fallback => return Ok(None),
             }
         };
 
@@ -6315,6 +6535,44 @@ fn bitset_bytes_word_u64(bits: &[u8], word_idx: usize) -> u64 {
         buf[..avail].copy_from_slice(&bits[byte_off..]);
         u64::from_le_bytes(buf)
     }
+}
+
+fn for_each_bitset_byte_id_while(bits: &[u8], mut f: impl FnMut(u32) -> bool) -> bool {
+    let mut byte_idx = 0usize;
+    while byte_idx + 8 <= bits.len() {
+        let mut word = u64::from_le_bytes([
+            bits[byte_idx],
+            bits[byte_idx + 1],
+            bits[byte_idx + 2],
+            bits[byte_idx + 3],
+            bits[byte_idx + 4],
+            bits[byte_idx + 5],
+            bits[byte_idx + 6],
+            bits[byte_idx + 7],
+        ]);
+        let base = (byte_idx as u32) * 8;
+        while word != 0 {
+            let bit = word.trailing_zeros();
+            word &= word - 1;
+            if !f(base + bit) {
+                return false;
+            }
+        }
+        byte_idx += 8;
+    }
+    while byte_idx < bits.len() {
+        let mut byte = bits[byte_idx];
+        let base = (byte_idx as u32) * 8;
+        while byte != 0 {
+            let bit = byte.trailing_zeros();
+            byte &= byte - 1;
+            if !f(base + bit) {
+                return false;
+            }
+        }
+        byte_idx += 1;
+    }
+    true
 }
 
 fn for_each_bitset_byte_id(
@@ -13117,5 +13375,164 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, StatamError::Cancelled));
+    }
+
+    #[test]
+    fn sieve_boundary_filter_eliminates_single_chunk_noise_and_preserves_true_boundary_matches() {
+        for gran in [
+            PackPostingGranularity::Chunk,
+            PackPostingGranularity::Block16,
+            PackPostingGranularity::Frame,
+        ] {
+            let mut pb = ChunkPackBuilder::new(
+                [0xE9u8; 16],
+                PackWriteOptions {
+                    codec: Codec::Zstd,
+                    zstd_level: 1,
+                    target_frame_raw_bytes: 8 * 1024,
+                    enable_trigram_skip: true,
+                    posting_granularity: gran,
+                    compress_toc_lz4: false,
+                    write_threads: 1,
+                    ..PackWriteOptions::default()
+                },
+            );
+            pb.enable_boundary_tracking();
+
+            // 1. Hundreds of single-chunk chunks carrying boundary halves for "photosynthesis"
+            //    and "programación" (single chunks have empty EdgeTable head/tail).
+            //    Keep left-half chunks, right-half chunks, and neutral filler chunks in separate
+            //    frames so Frame-granularity postings do not drop all trigrams as ubiquitous.
+            for i in 0..160u32 {
+                let s1 = format!("single_left_{i:04}_photosyn_programac_{}", "x".repeat(120));
+                let _ = pb.intern_chunk(s1.as_bytes()).unwrap();
+            }
+            for i in 0..160u32 {
+                let s2 = format!("single_right_{i:04}_ynthesis_amación_{}", "y".repeat(120));
+                let _ = pb.intern_chunk(s2.as_bytes()).unwrap();
+            }
+            for i in 0..160u32 {
+                let neutral = format!("neutral_filler_{i:04}_{}", "n".repeat(140));
+                let _ = pb.intern_chunk(neutral.as_bytes()).unwrap();
+            }
+
+            // Also add multi-chunk noise pairs whose *interior* (not tail/head!) holds halves of
+            // "noiseleft_noiseright" so EdgeBloom allows them, proving EdgeTable sieve skips them.
+            let nl = format!(
+                "mid_noiseleft_{}_end_pad_{}",
+                "a".repeat(80),
+                "z".repeat(80)
+            );
+            let nr = format!(
+                "start_pad_{}_mid_noiseright_{}",
+                "b".repeat(80),
+                "w".repeat(80)
+            );
+            let cid_nl = pb.intern_chunk(nl.as_bytes()).unwrap();
+            let cid_nr = pb.intern_chunk(nr.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_nl, cid_nr]);
+
+            // 2. True boundary matches:
+            //    (a) ASCII "photosynthesis"
+            let ascii_l = format!("{}photosyn", "p".repeat(80));
+            let ascii_r = format!("thesis{}", "q".repeat(80));
+            let cid_asc_l = pb.intern_chunk(ascii_l.as_bytes()).unwrap();
+            let cid_asc_r = pb.intern_chunk(ascii_r.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_asc_l, cid_asc_r]);
+
+            //    (b) Unicode ILIKE: Spanish "programación", Cyrillic "привет", CJK "人工智能"
+            let es_l = format!("{}PROGRAMA", "m".repeat(80));
+            let es_r = format!("CIÓN{}", "n".repeat(80));
+            let cid_es_l = pb.intern_chunk(es_l.as_bytes()).unwrap();
+            let cid_es_r = pb.intern_chunk(es_r.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_es_l, cid_es_r]);
+
+            let ru_l = format!("{}ПРИ", "r".repeat(80));
+            let ru_r = format!("ВЕТ{}", "t".repeat(80));
+            let cid_ru_l = pb.intern_chunk(ru_l.as_bytes()).unwrap();
+            let cid_ru_r = pb.intern_chunk(ru_r.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_ru_l, cid_ru_r]);
+
+            let zh_l = format!("{}人工", "u".repeat(80));
+            let zh_r = format!("智能{}", "v".repeat(80));
+            let cid_zh_l = pb.intern_chunk(zh_l.as_bytes()).unwrap();
+            let cid_zh_r = pb.intern_chunk(zh_r.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_zh_l, cid_zh_r]);
+
+            //    (c) 63-byte UTF-8 boundary cut right before the matched left/right Unicode edge:
+            //        Put 4-byte '🚀' straddling byte -63 of tail(left) and byte +63 of head(right)!
+            let mut cut_l = vec![b'a'; 80];
+            cut_l.extend_from_slice("🚀".as_bytes()); // 4 bytes: cut_l.len()-63 slices inside '🚀' when suffix is ~60 B
+            cut_l.extend_from_slice("PROGRA".as_bytes());
+            cut_l.extend_from_slice("filler_between".as_bytes());
+            // Ensure 'PROGRA' is at the very end and '🚀' straddles the 63-byte tail start:
+            let cut_l_str = format!("{}🚀{}PROGRA", "a".repeat(80), "b".repeat(55));
+            let cut_r_str = format!("MACIÓN{}🚀{}", "c".repeat(52), "d".repeat(80));
+            let cid_cut_l = pb.intern_chunk(cut_l_str.as_bytes()).unwrap();
+            let cid_cut_r = pb.intern_chunk(cut_r_str.as_bytes()).unwrap();
+            pb.mark_boundary_chunks(&[cid_cut_l, cid_cut_r]);
+
+            let mut pack_bytes = Vec::new();
+            pb.finish(&mut pack_bytes).unwrap();
+            let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+
+            // Noise-only query must sieve down to Skip!
+            let (bf_noise, splits_noise) =
+                build_boundary_pair_filter_with_splits(&pack, b"noiseleft_noiseright", false)
+                    .unwrap()
+                    .expect("noise filter");
+            let sieved_noise = sieve_boundary_filter_with_edge_table(
+                &pack,
+                &bf_noise,
+                &splits_noise,
+                false,
+                65_536,
+                2_048,
+            )
+            .unwrap();
+            assert!(
+                matches!(sieved_noise, SievedBoundary::Skip),
+                "gran={gran:?} expected SievedBoundary::Skip for single-chunk / interior-only noise"
+            );
+
+            // True boundary matches must survive!
+            let cases: &[(&[u8], bool, u32, u32, &str)] = &[
+                (b"photosynthesis", false, cid_asc_l, cid_asc_r, "ascii"),
+                (
+                    "programación".as_bytes(),
+                    true,
+                    cid_es_l,
+                    cid_es_r,
+                    "es ilike",
+                ),
+                ("привет".as_bytes(), true, cid_ru_l, cid_ru_r, "ru ilike"),
+                ("人工智能".as_bytes(), true, cid_zh_l, cid_zh_r, "zh ilike"),
+                (
+                    "programación".as_bytes(),
+                    true,
+                    cid_cut_l,
+                    cid_cut_r,
+                    "63B utf8 cut",
+                ),
+            ];
+            for &(needle, ci, exp_l, exp_r, label) in cases {
+                let (bf, splits) = build_boundary_pair_filter_with_splits(&pack, needle, ci)
+                    .unwrap()
+                    .expect("true boundary filter");
+                let sieved =
+                    sieve_boundary_filter_with_edge_table(&pack, &bf, &splits, ci, 65_536, 2_048)
+                        .unwrap();
+                match sieved {
+                    SievedBoundary::Candidates(cids) => {
+                        assert!(
+                            cids.contains(&exp_l) || cids.contains(&exp_r),
+                            "gran={gran:?} {label}: missing boundary pair ({exp_l}, {exp_r}) in {cids:?}"
+                        );
+                    }
+                    SievedBoundary::Skip => panic!("gran={gran:?} {label}: false Skip!"),
+                    SievedBoundary::Fallback => {}
+                }
+            }
+        }
     }
 }

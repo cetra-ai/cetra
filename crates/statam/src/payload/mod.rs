@@ -354,15 +354,12 @@ pub(crate) fn payload_refs_is_subchunked(raw_body: &[u8]) -> bool {
     raw_body.first() == Some(&PAYLOAD_REFS_MODE_SUBCHUNKED)
 }
 
-/// Result of adaptive `PayloadRefs` mini-block encoding, preserving pre-compressed monolithic
-/// Zstd bytes when sub-chunking is skipped so the writer never Zstd-compresses the same block twice.
+/// Result of adaptive `PayloadRefs` mini-block encoding.
 pub(crate) enum EncodedPayloadRefs {
     /// Uncompressed monolithic `PayloadRefs` body (outer codec chosen by writer).
     Raw(Vec<u8>),
     /// Sub-chunked `PayloadRefs` body (`PAYLOAD_REFS_MODE_SUBCHUNKED`, stored with outer `Codec::None`).
     Subchunked(Vec<u8>),
-    /// Monolithic `PayloadRefs` body already compressed with `Codec::Zstd` at `zstd_level`.
-    PrecompressedZstd { raw_len: u32, stored: Vec<u8> },
 }
 
 impl EncodedPayloadRefs {
@@ -373,41 +370,33 @@ impl EncodedPayloadRefs {
     pub(crate) fn byte_len(&self) -> usize {
         match self {
             Self::Raw(b) | Self::Subchunked(b) => b.len(),
-            Self::PrecompressedZstd { stored, .. } => stored.len(),
         }
     }
 }
 
-/// Encodes `rows`, automatically using 1024-row independently compressed sub-chunks
+/// Encodes `rows`, automatically using 1024-row independently LZ4-compressed sub-chunks
 /// (`PAYLOAD_REFS_MODE_SUBCHUNKED`) for large `L1Compact` blocks (`> 1024` rows and `>= 64 KiB` raw)
-/// when the sub-chunked representation stays within `115%` and `+16 KiB` of monolithic Zstd.
-/// When monolithic Zstd wins, returns the already-compressed buffer so the writer avoids double Zstd.
+/// when the sub-chunked representation stays within `115%` and `+16 KiB` of monolithic LZ4.
 pub(crate) fn encode_payload_refs_adaptive(
     rows: &[PayloadRefRow],
     profile: WriteProfile,
-    zstd_level: i32,
 ) -> Result<EncodedPayloadRefs, StatamError> {
     let mut plain_raw = Vec::new();
     encode_payload_refs(rows, &mut plain_raw)?;
 
-    #[cfg(not(miri))]
     if profile == WriteProfile::L1Compact
         && rows.len() > usize::from(PAYLOAD_REFS_SUBCHUNK_ROWS)
         && plain_raw.len() >= PAYLOAD_REFS_SUBCHUNK_MIN_RAW
     {
-        return try_encode_payload_refs_subchunked(rows, plain_raw, zstd_level);
+        return try_encode_payload_refs_subchunked(rows, plain_raw);
     }
-    #[cfg(miri)]
-    let _ = (profile, zstd_level);
 
     Ok(EncodedPayloadRefs::Raw(plain_raw))
 }
 
-#[cfg(not(miri))]
 fn try_encode_payload_refs_subchunked(
     rows: &[PayloadRefRow],
     plain_raw: Vec<u8>,
-    zstd_level: i32,
 ) -> Result<EncodedPayloadRefs, StatamError> {
     if plain_raw.len() > MAX_BLOCK_RAW_BYTES {
         return Ok(EncodedPayloadRefs::Raw(plain_raw));
@@ -418,32 +407,23 @@ fn try_encode_payload_refs_subchunked(
         return Ok(EncodedPayloadRefs::Raw(plain_raw));
     };
 
-    let Ok(mut zstd_comp) = zstd::bulk::Compressor::new(zstd_level) else {
-        return Ok(EncodedPayloadRefs::Raw(plain_raw));
-    };
     let ratio_ok = |raw_len: usize, stored_len: usize| -> bool {
         (raw_len as u64)
             <= (stored_len as u64)
                 .saturating_mul(MAX_DECOMPRESS_RATIO)
                 .saturating_add(MAX_DECOMPRESS_SLACK)
     };
-    let plain_zstd = zstd_comp.compress(&plain_raw).ok().filter(|zb| {
-        zb.len().saturating_add(16) < plain_raw.len() && ratio_ok(plain_raw.len(), zb.len())
-    });
-    let plain_zstd_len = plain_zstd.as_ref().map_or(plain_raw.len(), Vec::len);
-    let fallback_monolithic =
-        |plain_raw: Vec<u8>, plain_zstd: Option<Vec<u8>>| -> EncodedPayloadRefs {
-            if let Some(stored) = plain_zstd
-                && let Ok(raw_len) = u32::try_from(plain_raw.len())
-            {
-                EncodedPayloadRefs::PrecompressedZstd { raw_len, stored }
-            } else {
-                EncodedPayloadRefs::Raw(plain_raw)
-            }
-        };
+    let plain_lz4_len = {
+        let lb = lz4_flex::block::compress(&plain_raw);
+        if lb.len().saturating_add(16) < plain_raw.len() && ratio_ok(plain_raw.len(), lb.len()) {
+            lb.len()
+        } else {
+            plain_raw.len()
+        }
+    };
 
     let mut meta: Vec<(Codec, u32, u32)> = Vec::with_capacity(chunk_count);
-    let mut payloads: Vec<u8> = Vec::with_capacity(plain_zstd_len);
+    let mut payloads: Vec<u8> = Vec::with_capacity(plain_lz4_len);
     let mut sub_raw: Vec<u8> = Vec::new();
     let mut total_raw: usize = 0;
 
@@ -457,33 +437,21 @@ fn try_encode_payload_refs_subchunked(
                 reason: "subchunked payload refs raw size overflow",
             })?;
         if total_raw > MAX_BLOCK_RAW_BYTES {
-            return Ok(fallback_monolithic(plain_raw, plain_zstd));
+            return Ok(EncodedPayloadRefs::Raw(plain_raw));
         }
         let Ok(raw_len_u32) = u32::try_from(raw_len) else {
-            return Ok(fallback_monolithic(plain_raw, plain_zstd));
+            return Ok(EncodedPayloadRefs::Raw(plain_raw));
         };
 
         let lz4_buf = lz4_flex::block::compress(&sub_raw);
         let lz4_ok = lz4_buf.len().saturating_add(16) < raw_len && ratio_ok(raw_len, lz4_buf.len());
-        let zstd_buf = zstd_comp
-            .compress(&sub_raw)
-            .ok()
-            .filter(|zb| zb.len().saturating_add(16) < raw_len && ratio_ok(raw_len, zb.len()));
-
-        let use_lz4 = lz4_ok
-            && zstd_buf.as_ref().is_none_or(|zb| {
-                (lz4_buf.len() as u64).saturating_mul(100) <= (zb.len() as u64).saturating_mul(104)
-            });
-
-        let (codec, bytes): (Codec, &[u8]) = if use_lz4 {
+        let (codec, bytes): (Codec, &[u8]) = if lz4_ok {
             (Codec::Lz4, &lz4_buf)
-        } else if let Some(ref zb) = zstd_buf {
-            (Codec::Zstd, zb)
         } else {
             (Codec::None, &sub_raw)
         };
         let Ok(stored_len_u32) = u32::try_from(bytes.len()) else {
-            return Ok(fallback_monolithic(plain_raw, plain_zstd));
+            return Ok(EncodedPayloadRefs::Raw(plain_raw));
         };
         meta.push((codec, raw_len_u32, stored_len_u32));
         payloads.extend_from_slice(bytes);
@@ -493,10 +461,10 @@ fn try_encode_payload_refs_subchunked(
         .saturating_add(chunk_count.saturating_mul(PAYLOAD_REFS_SUBCHUNK_ENTRY_LEN));
     let sub_total = header_len.saturating_add(payloads.len());
     if sub_total > MAX_BLOCK_RAW_BYTES
-        || (sub_total as u64).saturating_mul(100) > (plain_zstd_len as u64).saturating_mul(115)
-        || sub_total > plain_zstd_len.saturating_add(PAYLOAD_REFS_SUBCHUNK_MAX_EXTRA_BYTES)
+        || (sub_total as u64).saturating_mul(100) > (plain_lz4_len as u64).saturating_mul(115)
+        || sub_total > plain_lz4_len.saturating_add(PAYLOAD_REFS_SUBCHUNK_MAX_EXTRA_BYTES)
     {
-        return Ok(fallback_monolithic(plain_raw, plain_zstd));
+        return Ok(EncodedPayloadRefs::Raw(plain_raw));
     }
 
     let mut out = Vec::with_capacity(sub_total);
@@ -3371,8 +3339,7 @@ mod tests {
             }
         }
 
-        let encoded = match encode_payload_refs_adaptive(&rows, WriteProfile::L1Compact, 3).unwrap()
-        {
+        let encoded = match encode_payload_refs_adaptive(&rows, WriteProfile::L1Compact).unwrap() {
             EncodedPayloadRefs::Subchunked(b) => b,
             _ => panic!(
                 "expected >1024 rows & >=64 KiB L1Compact PayloadRefs to emit MODE_SUBCHUNKED"

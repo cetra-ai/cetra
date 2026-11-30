@@ -2957,52 +2957,6 @@ pub fn write_framed_block_adaptive(
     write_framed_block_with_min_savings(encoding, raw, codec, zstd_level, min_savings_pct, out)
 }
 
-/// Writes an already-compressed (or uncompressed) `.statam` `SB` data block frame directly
-/// without re-compressing `stored`. Caller must ensure `stored` already satisfies all
-/// decompression ratio/size invariants for `(codec, raw_len)`.
-pub(crate) fn write_precompressed_framed_block(
-    encoding: Encoding,
-    codec: Codec,
-    raw_len: u32,
-    stored: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<FramedWriteInfo, StatamError> {
-    let raw_len_usize = raw_len as usize;
-    if raw_len_usize > MAX_BLOCK_RAW_BYTES {
-        return Err(StatamError::BoundsExceeded {
-            reason: "precompressed block raw_len exceeds MAX_BLOCK_RAW_BYTES",
-        });
-    }
-    check_decompress_bounds(raw_len_usize, stored.len(), MAX_BLOCK_RAW_BYTES)?;
-    if codec == Codec::None && stored.len() != raw_len_usize {
-        return Err(StatamError::Corrupt {
-            reason: "precompressed uncompressed block length mismatch",
-        });
-    }
-    let stored_len = u32::try_from(stored.len()).map_err(|_| StatamError::BoundsExceeded {
-        reason: "block stored_len overflows u32",
-    })?;
-    let mut header_prefix = [0u8; 12];
-    header_prefix[0..2].copy_from_slice(&BLOCK_MAGIC);
-    header_prefix[2] = encoding as u8;
-    header_prefix[3] = codec as u8;
-    header_prefix[4..8].copy_from_slice(&raw_len.to_le_bytes());
-    header_prefix[8..12].copy_from_slice(&stored_len.to_le_bytes());
-    let crc = block_frame_crc(&header_prefix, stored);
-
-    out.reserve(BLOCK_FRAME_HEADER_LEN + stored.len());
-    out.extend_from_slice(&header_prefix);
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(stored);
-
-    Ok(FramedWriteInfo {
-        codec,
-        stored_len,
-        raw_len,
-        crc32c: crc,
-    })
-}
-
 /// Reads, checksum-verifies, and decompresses a framed `.statam` `SB` data block,
 /// returning `Cow::Borrowed` without copying when `codec == Codec::None`.
 pub fn read_framed_block_cow<'a>(

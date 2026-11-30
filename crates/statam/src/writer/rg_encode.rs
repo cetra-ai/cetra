@@ -18,7 +18,7 @@ use crate::format::{
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
     MAX_COLUMNS, MAX_FRAME_RAW_BYTES, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
     RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind, write_framed_block,
-    write_framed_block_adaptive, write_precompressed_framed_block,
+    write_framed_block_adaptive,
 };
 use crate::parallel::{enter_executor_scope, parallel_map_in_order_static};
 use crate::payload::chunker::{
@@ -1242,7 +1242,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         encode_payload_refs_l0_direct(&partial, &mut v)?;
                         EncodedPayloadRefs::Raw(v)
                     } else {
-                        encode_payload_refs_adaptive(&partial, self.options.profile, zstd_level)?
+                        encode_payload_refs_adaptive(&partial, self.options.profile)?
                     };
                     let f = if payload_ref_rows_all_external_or_null(&partial) {
                         BLOCK_FLAG_NO_INLINE_PAYLOADS
@@ -1300,7 +1300,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     let blk_off = base_offset + wide_buf.len() as u64;
                     let info = write_encoded_payload_refs_block(
                         &mb.encoded,
-                        self.options.profile,
                         preferred_codec,
                         zstd_level,
                         wide_buf,
@@ -1434,11 +1433,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         tris.push(None);
                     }
                 } else {
-                    let block_codec = payload_refs_block_codec(
-                        self.options.profile,
-                        preferred_codec,
-                        raw_body.len(),
-                    );
+                    let block_codec = payload_refs_block_codec(preferred_codec);
                     let blk_off = base_offset + wide_buf.len() as u64;
                     let info = write_framed_block(
                         Encoding::PayloadRefs,
@@ -1577,12 +1572,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     encode_payload_refs_l0_direct(&ref_rows, &mut raw_body)?;
                     EncodedPayloadRefs::Raw(raw_body)
                 } else {
-                    encode_payload_refs_adaptive(&ref_rows, self.options.profile, zstd_level)?
+                    encode_payload_refs_adaptive(&ref_rows, self.options.profile)?
                 };
                 let blk_off = base_offset + wide_buf.len() as u64;
                 let info = write_encoded_payload_refs_block(
                     &encoded,
-                    self.options.profile,
                     preferred_codec,
                     zstd_level,
                     wide_buf,
@@ -2657,19 +2651,11 @@ fn encode_shredded_map_to_local(
 }
 
 #[inline]
-fn payload_refs_block_codec(
-    profile: WriteProfile,
-    preferred_codec: Codec,
-    raw_len: usize,
-) -> Codec {
-    if profile == WriteProfile::L0Fast {
-        if raw_len < 1024 {
-            Codec::Lz4
-        } else {
-            default_l1_codec()
-        }
+fn payload_refs_block_codec(preferred_codec: Codec) -> Codec {
+    if preferred_codec == Codec::None {
+        Codec::None
     } else {
-        preferred_codec
+        Codec::Lz4
     }
 }
 
@@ -2953,13 +2939,11 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
 pub(super) fn encoded_payload_refs_trigram_len(encoded: &EncodedPayloadRefs) -> usize {
     match encoded {
         EncodedPayloadRefs::Raw(b) | EncodedPayloadRefs::Subchunked(b) => b.len(),
-        EncodedPayloadRefs::PrecompressedZstd { raw_len, .. } => *raw_len as usize,
     }
 }
 
 fn write_encoded_payload_refs_block(
     encoded: &EncodedPayloadRefs,
-    profile: WriteProfile,
     preferred_codec: Codec,
     zstd_level: i32,
     out: &mut Vec<u8>,
@@ -2968,17 +2952,8 @@ fn write_encoded_payload_refs_block(
         EncodedPayloadRefs::Subchunked(raw) => {
             write_framed_block(Encoding::PayloadRefs, raw, Codec::None, zstd_level, out)
         }
-        EncodedPayloadRefs::PrecompressedZstd { raw_len, stored } => {
-            write_precompressed_framed_block(
-                Encoding::PayloadRefs,
-                Codec::Zstd,
-                *raw_len,
-                stored,
-                out,
-            )
-        }
         EncodedPayloadRefs::Raw(raw) => {
-            let block_codec = payload_refs_block_codec(profile, preferred_codec, raw.len());
+            let block_codec = payload_refs_block_codec(preferred_codec);
             write_framed_block(Encoding::PayloadRefs, raw, block_codec, zstd_level, out)
         }
     }
