@@ -296,7 +296,7 @@ impl SqlEngineContext {
 
     /// Validates, binds `{name:Type}` parameters, and plans `query` without executing it.
     ///
-    /// Completes synchronously (dropping any `sqlparser` `Rc` state before any `.await`).
+    /// Completes synchronously without holding parser or planner state across `.await`.
     pub(crate) async fn sql_check(
         &self,
         query: &str,

@@ -44,7 +44,7 @@ If the code has to deviate from the spec, update the spec **in the same change**
 
 **Dependencies.**
 - Every version is declared once in the root `Cargo.toml` `[workspace.dependencies]`; crates use `dep = { workspace = true }`.
-- `arrow`, `parquet` and `object_store` are a pinned family (used inside `cetra-storage`; `sqlparser` is pinned independently for `cetra-query`): never bump one family crate without the others. Dependabot moves the `arrow-parquet-family` group together. `cargo deny` fails on two versions of a family crate.
+- `arrow`, `parquet` and `object_store` are a pinned family (used inside `cetra-storage`): never bump one family crate without the others. Dependabot moves the `arrow-parquet-family` group together. `cargo deny` fails on two versions of a family crate.
 - Look up real versions (`cargo search`, `cargo info`); never guess one.
 - JS packages use exact versions and respect `minimumReleaseAge`; Python dev tools are pinned by `uv.lock`.
 - `typescript` stays on 5.x while `openapi-typescript` requires it (`.github/dependabot.yml` ignores TypeScript majors).
@@ -111,8 +111,8 @@ crates/
   otel/      cetra-otel     OTLP decode, normalization, media, truncation, cost      (spec 02)
   eval/      cetra-eval     evaluator execution: checks, mapping, templates, judges,
                              webhooks, judge traces                                   (spec 06)
-  query/     cetra-query    pure-Rust vectorized expressions, Filter DSL, Shape B SQL
-                             planner, and push-pipeline executor                      (specs 03, 05)
+  query/     cetra-query    pure-Rust SQL & Filter DSL parser, vectorized expressions,
+                             Shape B SQL planner, and push-pipeline executor          (specs 03, 05)
   storage/   cetra-storage  WAL, memtable, Parquet, catalog (catalog.db), compaction,
                              deletion, ScanSource adapters, product reads, SQL execution (specs 03, 05)
   token/     cetra-token    signed licence, org and control-plane tokens (Elastic-2.0, D-P-26)
