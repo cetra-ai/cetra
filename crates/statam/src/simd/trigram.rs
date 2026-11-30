@@ -71,22 +71,23 @@ pub(crate) fn contains_kelvin_or_long_s(bytes: &[u8]) -> bool {
         return false;
     }
     let mut i = 0usize;
-    while i + 1 < bytes.len() {
-        let b = bytes[i];
-        if b == 0xC5 && bytes[i + 1] == 0xBF {
+    while let Some(rel) = memchr::memchr3(0xC5, 0xE2, 0xE1, &bytes[i..]) {
+        let pos = i + rel;
+        let b = bytes[pos];
+        if b == 0xC5 && pos + 1 < bytes.len() && bytes[pos + 1] == 0xBF {
             return true;
         }
-        if b == 0xE2 && i + 2 < bytes.len() && bytes[i + 1] == 0x84 && bytes[i + 2] == 0xAA {
+        if b == 0xE2 && pos + 2 < bytes.len() && bytes[pos + 1] == 0x84 && bytes[pos + 2] == 0xAA {
             return true;
         }
         if b == 0xE1
-            && i + 2 < bytes.len()
-            && bytes[i + 1] == 0xB2
-            && (0x80..=0x88).contains(&bytes[i + 2])
+            && pos + 2 < bytes.len()
+            && bytes[pos + 1] == 0xB2
+            && (0x80..=0x88).contains(&bytes[pos + 2])
         {
             return true;
         }
-        i += 1;
+        i = pos + 1;
     }
     false
 }
@@ -960,5 +961,109 @@ mod tests {
             assert_eq!(&dst[..prefix_len], prefix.as_slice());
             assert_eq!(&dst[prefix_len..], expected_src.as_slice());
         }
+    }
+
+    #[test]
+    fn contains_kelvin_or_long_s_matches_scalar_oracle_on_utf8_edge_cases() {
+        fn scalar_oracle(bytes: &[u8]) -> bool {
+            if bytes.is_ascii() {
+                return false;
+            }
+            let mut i = 0usize;
+            while i + 1 < bytes.len() {
+                let b = bytes[i];
+                if b == 0xC5 && bytes[i + 1] == 0xBF {
+                    return true;
+                }
+                if b == 0xE2 && i + 2 < bytes.len() && bytes[i + 1] == 0x84 && bytes[i + 2] == 0xAA
+                {
+                    return true;
+                }
+                if b == 0xE1
+                    && i + 2 < bytes.len()
+                    && bytes[i + 1] == 0xB2
+                    && (0x80..=0x88).contains(&bytes[i + 2])
+                {
+                    return true;
+                }
+                i += 1;
+            }
+            false
+        }
+
+        let cases: &[(&[u8], bool)] = &[
+            // Empty & pure ASCII.
+            (b"", false),
+            (b"a", false),
+            (b"pure ascii payload with Kelvin and long s words", false),
+            // Non-ASCII Spanish / Russian / Chinese / emoji without target code points.
+            ("¡Hola señor! Café crème, über niño.".as_bytes(), false),
+            ("Привет, мир! Тестовая строка.".as_bytes(), false),
+            ("你好世界，这是一个测试字符串。".as_bytes(), false),
+            ("🚀✨🔥 JSON: {\"k\":\"v\"}".as_bytes(), false),
+            // False-positive 0xC5 / 0xE2 / 0xE1 lead bytes.
+            ("Łódź".as_bytes(), false), // Ł = [0xC5, 0x81]
+            ("a—b".as_bytes(), false),  // — = [0xE2, 0x80, 0x94]
+            ("Ᲊ".as_bytes(), false),    // Ᲊ = [0xE1, 0xB2, 0x89]
+            // False-positive lead bytes followed later by target code points.
+            (b"\xC5\x81\xC5\xBF", true),
+            (b"\xE2\x80\x94\xE2\x84\xAA", true),
+            (b"\xE1\xB2\x89\xE1\xB2\x80", true),
+            // Overlapping lead bytes.
+            (b"\xC5\xC5\xBF", true),
+            (b"\xE2\xE1\xB2\x80", true),
+            (b"\xE2\x84\xE2\x84\xAA", true),
+            (b"\xE1\xB2\xE1\xB2\x88", true),
+            // Target code points at start / middle / end.
+            ("Kelvin".as_bytes(), true),
+            ("abcKxyz".as_bytes(), true),
+            ("abcK".as_bytes(), true),
+            ("ſhort".as_bytes(), true),
+            ("abcſxyz".as_bytes(), true),
+            ("abcſ".as_bytes(), true),
+            ("ᲀabc".as_bytes(), true),
+            ("abcᲀxyz".as_bytes(), true),
+            ("abcᲈ".as_bytes(), true),
+            // All 9 Church Slavonic code points U+1C80..=U+1C88.
+            ("ᲀ".as_bytes(), true),
+            ("ᲁ".as_bytes(), true),
+            ("ᲂ".as_bytes(), true),
+            ("ᲃ".as_bytes(), true),
+            ("ᲄ".as_bytes(), true),
+            ("ᲅ".as_bytes(), true),
+            ("ᲆ".as_bytes(), true),
+            ("ᲇ".as_bytes(), true),
+            ("ᲈ".as_bytes(), true),
+            // Truncated trailing sequences.
+            (b"prefix\xC5", false),
+            (b"prefix\xE2", false),
+            (b"prefix\xE2\x84", false),
+            (b"prefix\xE1", false),
+            (b"prefix\xE1\xB2", false),
+            (b"\xC5", false),
+            (b"\xE2\x84", false),
+            (b"\xE1\xB2", false),
+        ];
+
+        for &(bytes, expected) in cases {
+            assert_eq!(
+                contains_kelvin_or_long_s(bytes),
+                expected,
+                "expected {expected} for {bytes:?}"
+            );
+            assert_eq!(
+                contains_kelvin_or_long_s(bytes),
+                scalar_oracle(bytes),
+                "oracle mismatch for {bytes:?}"
+            );
+        }
+
+        // Long non-ASCII buffer exercising multi-block SIMD scanning with target at the tail.
+        let mut long = "Café—Łódź—Привет—你好—".repeat(16).into_bytes();
+        assert!(!contains_kelvin_or_long_s(&long));
+        assert!(!scalar_oracle(&long));
+        long.extend_from_slice("K".as_bytes());
+        assert!(contains_kelvin_or_long_s(&long));
+        assert!(scalar_oracle(&long));
     }
 }

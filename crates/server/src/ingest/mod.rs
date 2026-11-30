@@ -266,33 +266,41 @@ impl Ingest {
         now_ns: i64,
     ) -> Result<Accepted, IngestError> {
         let request_bytes = raw.len();
-        let (request, decompressed_bytes, reservation) = self
-            .inflate(raw, reservation, encoding, move |body| match format {
-                BodyFormat::Protobuf => decode_protobuf(body),
-                BodyFormat::Json => decode_json(body),
+        let prices: Arc<PriceTable> = self.prices.for_project(project.org_id, project.id);
+        let ctx = self.context(project, retention_cap, now_ns);
+        let max_spans = self.max_spans_per_request;
+        let contexts = self.contexts.project(project.id);
+        let ((normalized, rewritten), decompressed_bytes, reservation) = self
+            .inflate(raw, reservation, encoding, move |body| {
+                let request = match format {
+                    BodyFormat::Protobuf => decode_protobuf(&body),
+                    BodyFormat::Json => decode_json(&body),
+                }
+                .map_err(IngestError::Decode)?;
+                // Drop the decompressed buffer before normalizing so peak RSS matches the
+                // two-step path on large payloads.
+                drop(body);
+                normalize_request(&request, &ctx, &prices, contexts.as_deref(), max_spans)
             })
             .await?;
-        self.accept_request(
-            request,
+        Ok(Accepted {
+            normalized,
+            request_bytes: u64::try_from(request_bytes).unwrap_or(u64::MAX),
+            decompressed_bytes: u64::try_from(decompressed_bytes).unwrap_or(u64::MAX),
+            rewritten,
             reservation,
-            u64::try_from(request_bytes).unwrap_or(u64::MAX),
-            u64::try_from(decompressed_bytes).unwrap_or(u64::MAX),
-            project,
-            retention_cap,
-            now_ns,
-        )
-        .await
+        })
     }
 
     /// Fits `reservation` to `raw`, decompresses it (the output is reserved as it is produced)
-    /// and decodes it with `decode`, off the async threads. Returns the decoded value, the
-    /// decompressed size and the reservation.
+    /// and runs `process` on the decompressed bytes off the async threads. Returns the processed
+    /// value, the decompressed size and the reservation.
     async fn inflate<T: Send + 'static>(
         &self,
         raw: Bytes,
         mut reservation: Reservation,
         encoding: BodyEncoding,
-        decode: impl FnOnce(&[u8]) -> Result<T, DecodeError> + Send + 'static,
+        process: impl FnOnce(Bytes) -> Result<T, IngestError> + Send + 'static,
     ) -> Result<(T, usize, Reservation), IngestError> {
         self.fit(&mut reservation, raw.len())?;
         let max_bytes = self.max_request_bytes;
@@ -317,7 +325,7 @@ impl Ingest {
                 })?
             };
             let decompressed_bytes = decompressed.len();
-            let value = decode(&decompressed).map_err(IngestError::Decode)?;
+            let value = process(decompressed)?;
             Ok((value, decompressed_bytes, reservation))
         });
         match work.await {
@@ -339,17 +347,18 @@ impl Ingest {
         let (count, _, _reservation) = self
             .inflate(raw, reservation, encoding, move |body| {
                 let request = match format {
-                    BodyFormat::Protobuf => decode_logs_protobuf(body),
-                    BodyFormat::Json => decode_logs_json(body),
-                }?;
+                    BodyFormat::Protobuf => decode_logs_protobuf(&body),
+                    BodyFormat::Json => decode_logs_json(&body),
+                }
+                .map_err(IngestError::Decode)?;
                 Ok(count_genai_log_records(&request))
             })
             .await?;
         Ok(count)
     }
 
-    /// Counts, normalizes and rewrites a decoded request (D-G-2, D-G-7). Used by OTLP/HTTP after
-    /// decoding and by gRPC, whose request tonic decodes.
+    /// Counts, normalizes and rewrites a decoded request (D-G-2, D-G-7). Used by gRPC, whose
+    /// request tonic decodes.
     #[allow(clippy::too_many_arguments)] // the request, its reservation and sizes, and the project and clock
     pub(crate) async fn accept_request(
         &self,
@@ -366,25 +375,7 @@ impl Ingest {
         let max_spans = self.max_spans_per_request;
         let contexts = self.contexts.project(project.id);
         let work = tokio::task::spawn_blocking(move || -> Result<_, IngestError> {
-            let spans = request
-                .resource_spans
-                .iter()
-                .flat_map(|resource| resource.scope_spans.iter())
-                .fold(0_usize, |total, scope| {
-                    total.saturating_add(scope.spans.len())
-                });
-            if spans > max_spans {
-                return Err(IngestError::TooManySpans);
-            }
-            let empty = cetra_otel::AgentContexts::default();
-            let guard = contexts.as_ref().map(|lock| {
-                lock.read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let agents = guard.as_deref().unwrap_or(&empty);
-            let mut normalized = normalize(&request, &ctx, &prices, agents);
-            let rewritten = rewrite_reserved_environment(&mut normalized.spans);
-            Ok((normalized, rewritten))
+            normalize_request(&request, &ctx, &prices, contexts.as_deref(), max_spans)
         });
         let (normalized, rewritten) = match work.await {
             Ok(result) => result?,
@@ -414,21 +405,23 @@ impl Ingest {
         normalized: Normalized,
     ) -> Result<CommitReceipt, IngestError> {
         let Normalized { spans, media, .. } = normalized;
-        let starts = newest_span_starts(&spans);
-        let blobs = media
-            .into_iter()
-            .map(|blob| {
-                let newest = starts.get(&blob.sha256).copied().unwrap_or(i64::MIN);
-                store_blob(blob, newest)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let mut stored = 0_usize;
-        let mut puts = stream::iter(blobs)
-            .map(|blob| storage.put_media(target.project_id, blob))
-            .buffer_unordered(MEDIA_CONCURRENCY);
-        while let Some(result) = puts.next().await {
-            result.map_err(IngestError::Media)?;
-            stored += 1;
+        if !media.is_empty() {
+            let starts = newest_span_starts(&spans);
+            let blobs = media
+                .into_iter()
+                .map(|blob| {
+                    let newest = starts.get(&blob.sha256).copied().unwrap_or(i64::MIN);
+                    store_blob(blob, newest)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut puts = stream::iter(blobs)
+                .map(|blob| storage.put_media(target.project_id, blob))
+                .buffer_unordered(MEDIA_CONCURRENCY);
+            while let Some(result) = puts.next().await {
+                result.map_err(IngestError::Media)?;
+                stored += 1;
+            }
         }
         let accepted = spans.len();
         let billable = billable_spans(&spans);
@@ -470,6 +463,36 @@ impl Ingest {
     pub(crate) fn hold_commits(&self) -> CommitGuard {
         self.commits.enter()
     }
+}
+
+/// Validates the span count limit, normalizes an OTLP trace request, and rewrites reserved
+/// environments, returning `(normalized, rewritten)`.
+fn normalize_request(
+    request: &ExportTraceServiceRequest,
+    ctx: &IngestContext,
+    prices: &PriceTable,
+    contexts: Option<&std::sync::RwLock<cetra_otel::AgentContexts>>,
+    max_spans: usize,
+) -> Result<(Normalized, usize), IngestError> {
+    let spans = request
+        .resource_spans
+        .iter()
+        .flat_map(|resource| resource.scope_spans.iter())
+        .fold(0_usize, |total, scope| {
+            total.saturating_add(scope.spans.len())
+        });
+    if spans > max_spans {
+        return Err(IngestError::TooManySpans);
+    }
+    let empty = cetra_otel::AgentContexts::default();
+    let guard = contexts.map(|lock| {
+        lock.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    let agents = guard.as_deref().unwrap_or(&empty);
+    let mut normalized = normalize(request, ctx, prices, agents);
+    let rewritten = rewrite_reserved_environment(&mut normalized.spans);
+    Ok((normalized, rewritten))
 }
 
 /// Runs [`Ingest::commit`] in its own task and waits for it (D-G-38). When the request is
