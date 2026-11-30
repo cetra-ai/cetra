@@ -35,7 +35,7 @@ use crate::simd::bitpack::{
 };
 use crate::{MAX_BLOCK_RAW_BYTES, StatamError};
 
-/// Target row count per adaptive `LZ4`/`None` sub-chunk inside `Encoding::Plain`
+/// Target row count per adaptive `LZ4`/`Zstd-1`/`None` sub-chunk inside `Encoding::Plain`
 /// (`Utf8` / `Binary`) when `BLOCK_FLAG_PLAIN_SUBCHUNKED` is set.
 pub(crate) const PLAIN_SUBCHUNK_ROWS: u16 = 64;
 /// Byte length of one plain sub-chunk directory entry (`codec: u8` + `raw_len: u32` + `stored_len: u32`).
@@ -3306,7 +3306,37 @@ fn encode_plain_subchunked(
         return Ok(None);
     }
 
-    let effective_plain_lz4 = {
+    #[cfg(not(miri))]
+    let mut zstd_comp = zstd::bulk::Compressor::new(1).map_err(|_| StatamError::Corrupt {
+        reason: "plain subchunk zstd compressor init failed",
+    })?;
+
+    #[cfg(not(miri))]
+    let effective_plain_bytes = {
+        let plain_len = plain_raw_with_nulls.len();
+        if plain_len == 0 {
+            0
+        } else {
+            let pz =
+                zstd_comp
+                    .compress(plain_raw_with_nulls)
+                    .map_err(|_| StatamError::Corrupt {
+                        reason: "plain subchunk zstd baseline compression failed",
+                    })?;
+            let ratio_ok = (plain_len as u64)
+                <= (pz.len() as u64)
+                    .saturating_mul(MAX_DECOMPRESS_RATIO)
+                    .saturating_add(MAX_DECOMPRESS_SLACK);
+            if pz.len().saturating_add(16) < plain_len && ratio_ok {
+                pz.len()
+            } else {
+                plain_len
+            }
+        }
+    };
+
+    #[cfg(miri)]
+    let effective_plain_bytes = {
         let plain_len = plain_raw_with_nulls.len();
         if plain_len == 0 {
             0
@@ -3331,7 +3361,9 @@ fn encode_plain_subchunked(
         PLAIN_SUBCHUNK_ROWS,
         115,
         true,
-        effective_plain_lz4,
+        effective_plain_bytes,
+        #[cfg(not(miri))]
+        &mut zstd_comp,
     )? {
         return Ok(Some(body));
     }
@@ -3344,7 +3376,9 @@ fn encode_plain_subchunked(
             128,
             145,
             false,
-            effective_plain_lz4,
+            effective_plain_bytes,
+            #[cfg(not(miri))]
+            &mut zstd_comp,
         );
     }
 
@@ -3359,7 +3393,8 @@ fn encode_plain_subchunked_with_rows(
     rows_per_chunk: u16,
     max_pct: u64,
     allow_small_cap: bool,
-    effective_plain_lz4: usize,
+    effective_plain_bytes: usize,
+    #[cfg(not(miri))] zstd_comp: &mut zstd::bulk::Compressor<'_>,
 ) -> Result<Option<Vec<u8>>, StatamError> {
     let (offsets, bytes): (&[u32], &[u8]) = match flat.data() {
         FlatData::Utf8(u) => (u.offsets(), u.bytes()),
@@ -3427,6 +3462,32 @@ fn encode_plain_subchunked_with_rows(
         let lz4_len = lz4_buf.len();
         let lz4_ok = lz4_len.saturating_add(16) < raw_len && ratio_ok(lz4_len);
 
+        #[cfg(not(miri))]
+        let chosen = {
+            let zstd_buf = zstd_comp
+                .compress(&sub_raw)
+                .map_err(|_| StatamError::Corrupt {
+                    reason: "plain subchunk zstd compression failed",
+                })?;
+            let zstd_len = zstd_buf.len();
+            let zstd_ok = zstd_len.saturating_add(16) < raw_len && ratio_ok(zstd_len);
+            if lz4_ok
+                && (!zstd_ok
+                    || (lz4_len as u64).saturating_mul(100)
+                        <= (zstd_len as u64).saturating_mul(112))
+            {
+                payloads.extend_from_slice(&lz4_buf);
+                (Codec::Lz4, lz4_len)
+            } else if zstd_ok {
+                payloads.extend_from_slice(&zstd_buf);
+                (Codec::Zstd, zstd_len)
+            } else {
+                payloads.extend_from_slice(&sub_raw);
+                (Codec::None, raw_len)
+            }
+        };
+
+        #[cfg(miri)]
         let chosen = if lz4_ok {
             payloads.extend_from_slice(&lz4_buf);
             (Codec::Lz4, lz4_len)
@@ -3454,10 +3515,10 @@ fn encode_plain_subchunked_with_rows(
     let plain_len = plain_raw_with_nulls.len();
     let subchunked_total = body_len.saturating_add(nulls_prefix_len);
     let keep_subchunked = (subchunked_total as u64).saturating_mul(100)
-        <= (effective_plain_lz4 as u64).saturating_mul(max_pct)
+        <= (effective_plain_bytes as u64).saturating_mul(max_pct)
         || (allow_small_cap
             && plain_len >= 256 * 1024
-            && subchunked_total <= effective_plain_lz4.saturating_add(32 * 1024));
+            && subchunked_total <= effective_plain_bytes.saturating_add(32 * 1024));
     if !keep_subchunked {
         return Ok(None);
     }
@@ -6013,6 +6074,8 @@ mod tests {
         let plain_raw = encode_plain_body(&flat).unwrap();
         assert!(plain_raw.len() >= 512 * 1024);
 
+        #[cfg(not(miri))]
+        let mut zstd_comp = zstd::bulk::Compressor::new(1).unwrap();
         let body = encode_plain_subchunked_with_rows(
             &flat,
             &plain_raw,
@@ -6021,6 +6084,8 @@ mod tests {
             200,
             false,
             plain_raw.len(),
+            #[cfg(not(miri))]
+            &mut zstd_comp,
         )
         .unwrap()
         .expect("512-row plain subchunked encoding must succeed");
@@ -6179,7 +6244,7 @@ mod tests {
 
     #[test]
     fn plain_subchunked_uses_lz4_and_roundtrips_take() {
-        // 1. Standard >=64 KiB block uses PLAIN_SUBCHUNK_ROWS (64) with LZ4/None only (never Zstd).
+        // 1. Standard >=64 KiB block uses PLAIN_SUBCHUNK_ROWS (64) with adaptive LZ4/Zstd-1/None.
         let n_small = 700usize;
         let rows_small: Vec<Option<String>> = (0..n_small)
             .map(|i| {
@@ -6227,12 +6292,16 @@ mod tests {
         let view = PlainSubchunkedView::parse(&body, n_small).unwrap();
         assert_eq!(view.rows_per_chunk, usize::from(PLAIN_SUBCHUNK_ROWS));
         assert_eq!(PLAIN_SUBCHUNK_ROWS, 64);
-        assert!(view.chunks.iter().any(|c| c.codec == Codec::Lz4));
         assert!(
             view.chunks
                 .iter()
-                .all(|c| matches!(c.codec, Codec::Lz4 | Codec::None)),
-            "PlainSubchunked must only emit Lz4 or None subchunks"
+                .any(|c| matches!(c.codec, Codec::Lz4 | Codec::Zstd))
+        );
+        assert!(
+            view.chunks
+                .iter()
+                .all(|c| matches!(c.codec, Codec::Lz4 | Codec::Zstd | Codec::None)),
+            "PlainSubchunked must only emit Lz4, Zstd, or None subchunks"
         );
 
         let idxs = [0usize, 1, 63, 64, 65, 37 * 3, 699, 64, 2];
@@ -6247,7 +6316,7 @@ mod tests {
             }
         }
 
-        // 2. Large >=512 KiB block uses either 64 or 128 fallback rows_per_chunk (never Zstd).
+        // 2. Large >=512 KiB block uses either 64 or 128 fallback rows_per_chunk with adaptive LZ4/Zstd-1/None.
         let n_large = 2_048usize;
         let rows_large: Vec<String> = (0..n_large)
             .map(|i| {
@@ -6280,7 +6349,7 @@ mod tests {
             view_large
                 .chunks
                 .iter()
-                .all(|c| matches!(c.codec, Codec::Lz4 | Codec::None))
+                .all(|c| matches!(c.codec, Codec::Lz4 | Codec::Zstd | Codec::None))
         );
     }
 }

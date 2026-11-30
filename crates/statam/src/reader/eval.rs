@@ -2787,6 +2787,12 @@ pub(super) fn eval_dict_pred(
     let n = d.len();
     match pred {
         ZonePred::IsNull => {
+            if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
+                return Ok(match d.nulls() {
+                    Some(bm) => bm.not(),
+                    None => Bitmap::new_zeroed(n),
+                });
+            }
             let mut bm = Bitmap::new_zeroed(n);
             for r in 0..n {
                 if d.is_null(r) {
@@ -2796,6 +2802,12 @@ pub(super) fn eval_dict_pred(
             Ok(bm)
         }
         ZonePred::IsNotNull => {
+            if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
+                return Ok(match d.nulls() {
+                    Some(bm) => bm.clone(),
+                    None => Bitmap::new_ones(n),
+                });
+            }
             let mut bm = Bitmap::new_zeroed(n);
             for r in 0..n {
                 if !d.is_null(r) {
@@ -3728,17 +3740,26 @@ pub(super) fn eval_utf8_substring(
             })
         }
         Column::Dict(d) => {
+            if matches!(d.values().data(), FlatData::Null(_)) {
+                return Ok(Bitmap::new_zeroed(n));
+            }
             let owned_bm;
             let val_match = if let Some(bm) = precomputed_dict_bm
                 && bm.len() == d.values().len()
             {
-                bm
+                if let Some(val_nulls) = d.values().nulls() {
+                    owned_bm = bm.and(val_nulls)?;
+                    &owned_bm
+                } else {
+                    bm
+                }
             } else {
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
                 let mut vm = Bitmap::new_zeroed(d.values().len());
                 if let FlatData::Utf8(u) = d.values().data() {
                     for i in 0..u.len() {
-                        if let Some(b) = utf8_bytes_at(u, i)
+                        if !d.values().is_null(i)
+                            && let Some(b) = utf8_bytes_at(u, i)
                             && matcher.matches(b)
                         {
                             let _ = vm.set(i, true);
@@ -3759,9 +3780,12 @@ pub(super) fn eval_utf8_substring(
             }
             let mut out = Bitmap::new_zeroed(n);
             for (r, &c) in d.codes().iter().enumerate() {
-                if !d.is_null(r) && val_match.get(c as usize) {
+                if val_match.get(c as usize) {
                     let _ = out.set(r, true);
                 }
+            }
+            if let Some(nulls) = d.nulls() {
+                out = out.and(nulls)?;
             }
             Ok(out)
         }
@@ -6462,5 +6486,131 @@ mod tests {
             .unwrap();
         assert!(collect_i64_ids(&pruned_empty).is_empty());
         assert_eq!(rr3.calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn eval_dict_pred_is_null_fast_path_and_nullable_values_parity() {
+        use cetra_column::{Bitmap, Column, DictColumn, FlatColumn, FlatData, Utf8Data};
+
+        use super::{eval_dict_pred, eval_utf8_substring};
+        use crate::codec::ZonePred;
+
+        let n = 131usize; // non-multiple of 64 to exercise word-tail bits
+        let make_code_nulls = || {
+            let mut bm = Bitmap::new_ones(n);
+            for r in (0..n).step_by(5) {
+                let _ = bm.set(r, false);
+            }
+            bm
+        };
+
+        let check_case = |d: DictColumn, raw_dict_bm: &Bitmap| {
+            let col = Column::Dict(d.clone());
+            let is_null_bm = eval_dict_pred(&d, &ZonePred::IsNull, false).unwrap();
+            let is_not_null_bm = eval_dict_pred(&d, &ZonePred::IsNotNull, false).unwrap();
+            let sub_uncached = eval_utf8_substring(&col, b"hit", false, None).unwrap();
+            let sub_cached = eval_utf8_substring(&col, b"hit", false, Some(raw_dict_bm)).unwrap();
+            let sub_empty = eval_utf8_substring(&col, b"", false, None).unwrap();
+
+            for r in 0..d.len() {
+                let expected_null = d.is_null(r);
+                assert_eq!(
+                    is_null_bm.get(r),
+                    expected_null,
+                    "IsNull mismatch at row {r}"
+                );
+                assert_eq!(
+                    is_not_null_bm.get(r),
+                    !expected_null,
+                    "IsNotNull mismatch at row {r}"
+                );
+                assert_eq!(
+                    sub_empty.get(r),
+                    !expected_null,
+                    "empty needle mismatch at row {r}"
+                );
+                let expected_sub = if expected_null {
+                    false
+                } else if let FlatData::Utf8(u) = d.values().data() {
+                    let c = d.codes()[r] as usize;
+                    u.bytes()[u.offsets()[c] as usize..u.offsets()[c + 1] as usize]
+                        .windows(3)
+                        .any(|w| w == b"hit")
+                } else {
+                    false
+                };
+                assert_eq!(
+                    sub_uncached.get(r),
+                    expected_sub,
+                    "uncached substring mismatch at row {r}"
+                );
+                assert_eq!(
+                    sub_cached.get(r),
+                    expected_sub,
+                    "cached substring mismatch at row {r}"
+                );
+            }
+        };
+
+        let codes: Vec<u32> = (0..n).map(|r| (r % 4) as u32).collect();
+        let utf8_vals = Utf8Data::try_from_slices(["alpha", "hit_one", "miss", "hit_two"]).unwrap();
+        let mut raw_bm_partial = Bitmap::new_zeroed(4);
+        let _ = raw_bm_partial.set(1, true);
+        let _ = raw_bm_partial.set(3, true);
+
+        // (a) nulls = None, values.nulls = None
+        let flat_no_nulls = FlatColumn::try_new(FlatData::Utf8(utf8_vals.clone()), None).unwrap();
+        let d_none_none = DictColumn::try_new(flat_no_nulls.clone(), codes.clone(), None).unwrap();
+        check_case(d_none_none, &raw_bm_partial);
+
+        // (b) nulls = Some(...), values.nulls = None
+        let d_some_none =
+            DictColumn::try_new(flat_no_nulls, codes.clone(), Some(make_code_nulls())).unwrap();
+        check_case(d_some_none, &raw_bm_partial);
+
+        // (c) nulls = Some(...), values.nulls = Some(...)
+        // Value 3 contains "hit_two" in underlying bytes, but is marked null in values.nulls!
+        let mut val_nulls = Bitmap::new_ones(4);
+        let _ = val_nulls.set(3, false);
+        let flat_val_nulls =
+            FlatColumn::try_new(FlatData::Utf8(utf8_vals), Some(val_nulls)).unwrap();
+        let d_some_some =
+            DictColumn::try_new(flat_val_nulls, codes.clone(), Some(make_code_nulls())).unwrap();
+        check_case(d_some_some, &raw_bm_partial);
+
+        // Also check val_match.all_ones() path on cached and uncached when all non-null values match.
+        let all_hit_utf8 = Utf8Data::try_from_slices(["hit_a", "hit_b"]).unwrap();
+        let all_ones_bm = Bitmap::new_ones(2);
+        let mut one_null_val = Bitmap::new_ones(2);
+        let _ = one_null_val.set(1, false);
+        let all_hit_flat_clean =
+            FlatColumn::try_new(FlatData::Utf8(all_hit_utf8.clone()), None).unwrap();
+        let all_hit_flat_nullable =
+            FlatColumn::try_new(FlatData::Utf8(all_hit_utf8), Some(one_null_val)).unwrap();
+        let binary_codes: Vec<u32> = (0..n).map(|r| (r % 2) as u32).collect();
+        check_case(
+            DictColumn::try_new(
+                all_hit_flat_clean,
+                binary_codes.clone(),
+                Some(make_code_nulls()),
+            )
+            .unwrap(),
+            &all_ones_bm,
+        );
+        check_case(
+            DictColumn::try_new(all_hit_flat_nullable, binary_codes, Some(make_code_nulls()))
+                .unwrap(),
+            &all_ones_bm,
+        );
+
+        // (d) FlatData::Null(_) dict values with both nulls = None and nulls = Some(...)
+        let flat_null_data = FlatColumn::try_new(FlatData::Null(4), None).unwrap();
+        let all_ones_4 = Bitmap::new_ones(4);
+        let d_flat_null_a =
+            DictColumn::try_new(flat_null_data.clone(), codes.clone(), None).unwrap();
+        check_case(d_flat_null_a, &all_ones_4);
+        let d_flat_null_b =
+            DictColumn::try_new(flat_null_data, codes, Some(make_code_nulls())).unwrap();
+        check_case(d_flat_null_b, &all_ones_4);
     }
 }

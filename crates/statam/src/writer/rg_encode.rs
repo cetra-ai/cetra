@@ -29,7 +29,7 @@ use crate::payload::{
     encode_payload_refs_l0_from_bytes,
 };
 use crate::simd::bloom::{BloomIndex, Sbbf, statam_bloom_hash};
-use crate::simd::trigram::{MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
+use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
@@ -2982,7 +2982,7 @@ pub(super) fn build_payload_inline_trigram_for_mb(
     if raw_body_len < 512 {
         return None;
     }
-    let max_bytes = (raw_body_len / 10).clamp(MIN_TRIGRAM_BLOOM_BYTES, 8_192);
+    let max_bytes = (raw_body_len / 10).clamp(MIN_TRIGRAM_BLOOM_BYTES, MAX_TRIGRAM_BLOOM_BYTES);
     let cap_pow2 = 1usize << (usize::BITS as usize - 1 - max_bytes.leading_zeros() as usize);
 
     let mut bloom = TrigramBloom::new(cap_pow2);
@@ -3010,4 +3010,50 @@ pub(super) fn build_payload_inline_trigram_for_mb(
         return None;
     }
     Some(bloom.as_bytes().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_payload_inline_trigram_for_mb;
+    use crate::payload::PayloadRefRow;
+
+    #[test]
+    fn payload_inline_trigram_high_diversity_mb_emits_32k_bloom() {
+        // Generate >= 320 KiB of diverse inline UTF-8 payloads (~80k distinct trigrams) so the
+        // old 8 KiB cap would saturate (> 0.72 density) and drop the bloom, while the 32 KiB
+        // MAX_TRIGRAM_BLOOM_BYTES cap emits a 16 KiB or 32 KiB inline trigram bloom.
+        const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let mut refs = Vec::with_capacity(2_048);
+        let mut raw_body_len = 0usize;
+        for i in 0..2_048usize {
+            let mut token = [0u8; 48];
+            for slot in &mut token {
+                let idx = (next_u64() as usize) % ALPHABET.len();
+                *slot = ALPHABET[idx];
+            }
+            let tok = std::str::from_utf8(&token).unwrap();
+            let s = format!(
+                "{{\"id\":{i:04},\"nonce\":\"{tok}\",\"payload\":\"shared_template_padding_for_inline_bloom_size_0123456789abcdef0123456789abcdef\"}}"
+            );
+            raw_body_len += s.len();
+            refs.push(PayloadRefRow::Inline(s.into_bytes()));
+        }
+        assert!(raw_body_len >= 320 * 1024);
+
+        let bloom = build_payload_inline_trigram_for_mb(&refs, raw_body_len)
+            .expect("high-diversity >=320 KiB MB must emit inline trigram bloom");
+        assert!(
+            bloom.len() == 16_384 || bloom.len() == 32_768,
+            "expected 16 KiB or 32 KiB bloom, got {} bytes",
+            bloom.len()
+        );
+    }
 }
