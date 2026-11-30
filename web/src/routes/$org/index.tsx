@@ -29,7 +29,11 @@ export const Route = createFileRoute("/$org/")({
     if (preload || !context.isOpening()) {
       return;
     }
-    const project = await landingProject(context.queryClient, params.org, projects.pages[0]?.data[0]?.slug);
+    const project = await landingProject(
+      context.queryClient,
+      params.org,
+      projects.pages[0]?.data[0]?.slug,
+    );
     if (project !== undefined) {
       throw redirect({
         to: "/$org/$project/traces",
