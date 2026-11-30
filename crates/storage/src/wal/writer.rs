@@ -1680,14 +1680,7 @@ mod tests {
         Arc::try_unwrap(handle).unwrap().shutdown().await.unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn append_rejects_unencodable_non_flat_batch_without_stopping_writer() {
-        let running = open_writer(
-            WalSync::Always,
-            u64::MAX,
-            Duration::from_millis(5),
-            64 * 1024 * 1024,
-        );
+    fn unencodable_const_batch() -> Batch {
         let base = spans_at(&[1]);
         let schema = Arc::clone(base.schema());
         let raw_len = base.raw_len();
@@ -1697,8 +1690,18 @@ mod tests {
             value: cetra_column::ScalarValue::Utf8("const-name".to_owned()),
             len: raw_len,
         });
-        let invalid =
-            Batch::try_new_shared(schema, cols, raw_len, cetra_column::Selection::All).unwrap();
+        Batch::try_new_shared(schema, cols, raw_len, cetra_column::Selection::All).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn append_rejects_unencodable_non_flat_batch_without_stopping_writer() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        let invalid = unencodable_const_batch();
         let invalid_bytes = invalid.memory_bytes();
 
         let err = running
@@ -1720,5 +1723,40 @@ mod tests {
 
         running.handle.shutdown().await.unwrap();
         assert_eq!(replay_seqs(running.dir.path()), vec![1]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn append_reports_shutting_down_before_unencodable_batch() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        running.handle.abort();
+        let invalid = unencodable_const_batch();
+        let invalid_bytes = invalid.memory_bytes();
+        let err = running
+            .handle
+            .append(project(), invalid, invalid_bytes)
+            .await
+            .unwrap_err();
+        assert_eq!(err, AppendError::ShuttingDown);
+
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        running.handle.shutdown().await.unwrap();
+        let invalid = unencodable_const_batch();
+        let invalid_bytes = invalid.memory_bytes();
+        let err = running
+            .handle
+            .append(project(), invalid, invalid_bytes)
+            .await
+            .unwrap_err();
+        assert_eq!(err, AppendError::ShuttingDown);
     }
 }

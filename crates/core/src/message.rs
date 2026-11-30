@@ -728,14 +728,14 @@ impl<'de> serde::de::Visitor<'de> for PartVisitor {
                                         return Ok(match v1 {
                                             PartTypeOrValue::Text => Part::Text {
                                                 content,
-                                                extra: Map::new(),
+                                                extra: obj,
                                             },
                                             PartTypeOrValue::Reasoning => Part::Reasoning {
                                                 content,
-                                                extra: Map::new(),
+                                                extra: obj,
                                             },
                                             PartTypeOrValue::Other(_) => {
-                                                Part::Unknown(Value::Object(Map::new()))
+                                                Part::Unknown(Value::Object(obj))
                                             }
                                         });
                                     }
@@ -752,6 +752,7 @@ impl<'de> serde::de::Visitor<'de> for PartVisitor {
                             },
                             None => {
                                 obj.insert("type".to_owned(), v1.into_value());
+                                return Ok(Part::Unknown(Value::Object(obj)));
                             }
                             Some(k2) => {
                                 obj.insert("type".to_owned(), v1.into_value());
@@ -2116,5 +2117,56 @@ mod tests {
             assert!(err.contains(expected), "{raw} -> {err}");
             assert!(!err.contains("secret"), "{raw} -> {err}");
         }
+    }
+
+    #[test]
+    fn one_key_text_and_reasoning_parts_become_unknown() {
+        for (raw, expected_type) in [
+            (r#"{"type":"text"}"#, "text"),
+            (r#"{"type":"reasoning"}"#, "reasoning"),
+        ] {
+            let part: Part = serde_json::from_str(raw).unwrap();
+            assert_eq!(
+                part,
+                Part::Unknown(serde_json::json!({ "type": expected_type }))
+            );
+            assert_eq!(serde_json::to_string(&part).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn duplicate_keys_in_message_and_part_follow_last_write_wins() {
+        let msg: Message =
+            serde_json::from_str(r#"{"role":"user","name":null,"name":"ada"}"#).unwrap();
+        assert_eq!(msg.name.as_deref(), Some("ada"));
+        assert!(!msg.extra.contains_key("name"));
+
+        let msg: Message =
+            serde_json::from_str(r#"{"role":"user","name":123,"name":null}"#).unwrap();
+        assert_eq!(msg.name, None);
+        assert_eq!(msg.extra.get("name"), Some(&Value::Null));
+
+        let (msgs, has_parts) =
+            parse_messages_checked(r#"[{"role":"user","parts":null,"parts":[]}]"#).unwrap();
+        assert!(has_parts);
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].parts.is_empty());
+
+        let part: Part =
+            serde_json::from_str(r#"{"type":"text","content":"a","content":"b"}"#).unwrap();
+        assert_eq!(
+            part,
+            Part::Text {
+                content: "b".to_owned(),
+                extra: Map::new(),
+            }
+        );
+
+        let part: Part =
+            serde_json::from_str(r#"{"type":"text","content":"a","type":"unknown"}"#).unwrap();
+        assert_eq!(
+            part,
+            Part::Unknown(serde_json::json!({ "type": "unknown", "content": "a" }))
+        );
     }
 }

@@ -342,6 +342,12 @@ fn with_exact_lookup_key<R>(model: &str, f: impl FnOnce(&str) -> R) -> Option<R>
         let owned = model.to_ascii_lowercase();
         return Some(f(&owned));
     }
+    if !model
+        .chars()
+        .all(|c| c.is_ascii() || matches!(c, '\u{212A}' | '\u{017F}'))
+    {
+        return None;
+    }
     let mut folded = String::with_capacity(model.len());
     for ch in model.chars() {
         match ch {
@@ -991,6 +997,26 @@ mod tests {
     fn the_compiled_set_has_a_size_limit() {
         let rows = vec![row("abcdef", PriceScope::Builtin, None, 0, 1.0)];
         let err = PriceTable::compile(rows, 1, None).expect_err("too large");
+        assert_eq!(err, PriceError::TooLarge);
+    }
+
+    #[test]
+    fn regex_and_mixed_tables_enforce_size_limit() {
+        let regex_rows = vec![row("abcdef.*", PriceScope::Builtin, None, 0, 1.0)];
+        let err = PriceTable::compile(regex_rows.clone(), 1, None).expect_err("regex too large");
+        assert_eq!(err, PriceError::TooLarge);
+
+        // The regex compiles on its own under `size_limit`, so failure on the mixed table
+        // comes from subtracting `exact_bytes` from the RegexSet budget.
+        let size_limit = 20_000;
+        assert!(PriceTable::compile(regex_rows, size_limit, None).is_ok());
+
+        let exact_model = "a".repeat(size_limit - 10);
+        let mixed_rows = vec![
+            row(&exact_model, PriceScope::Builtin, None, 0, 1.0),
+            row("abcdef.*", PriceScope::Builtin, None, 0, 2.0),
+        ];
+        let err = PriceTable::compile(mixed_rows, size_limit, None).expect_err("mixed too large");
         assert_eq!(err, PriceError::TooLarge);
     }
 
