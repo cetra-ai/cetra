@@ -1073,6 +1073,7 @@ version = "0.1.0-rc.4"
 dependencies = [
  "base64 0.23.1",
  "cetra-core",
+ "foldhash",
  "opentelemetry-proto",
  "proptest",
  "prost",

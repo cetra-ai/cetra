@@ -177,16 +177,36 @@ pub(crate) fn preview_output(payload: &Payload) -> Option<String> {
 /// Copy `io` onto the span columns. Messages use [`messages_to_json`].
 pub(crate) fn write(span: &mut Span, io: Io) {
     if let Some(payload) = io.input {
-        span.input_preview = preview_input(&payload);
-        let (text, format) = stored(&payload);
-        span.input = Some(text);
-        span.input_format = Some(format);
+        match payload {
+            Payload::Json(value) => {
+                let text = compact(&value);
+                span.input_preview = Some(cut_preview(&text));
+                span.input = Some(text);
+                span.input_format = Some(PayloadFormat::Json);
+            }
+            other => {
+                span.input_preview = preview_input(&other);
+                let (text, format) = stored(&other);
+                span.input = Some(text);
+                span.input_format = Some(format);
+            }
+        }
     }
     if let Some(payload) = io.output {
-        span.output_preview = preview_output(&payload);
-        let (text, format) = stored(&payload);
-        span.output = Some(text);
-        span.output_format = Some(format);
+        match payload {
+            Payload::Json(value) => {
+                let text = compact(&value);
+                span.output_preview = Some(cut_preview(&text));
+                span.output = Some(text);
+                span.output_format = Some(PayloadFormat::Json);
+            }
+            other => {
+                span.output_preview = preview_output(&other);
+                let (text, format) = stored(&other);
+                span.output = Some(text);
+                span.output_format = Some(format);
+            }
+        }
     }
     if let Some(value) = io.system_instructions {
         span.system_instructions = Some(compact(&value));

@@ -75,6 +75,9 @@ fn apply_payload(payload: Payload, limit: usize) -> (Payload, Change) {
             Fitted::Text(text) => (Payload::Text(text), Change::Text),
         },
         Payload::Json(value) => {
+            if json_upper_bound(&value) <= limit {
+                return (Payload::Json(value), Change::Same);
+            }
             let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
             if text.len() <= limit {
                 (Payload::Json(value), Change::Same)
@@ -99,7 +102,7 @@ enum Fitted {
 }
 
 fn fit_messages(messages: Vec<Message>, limit: usize) -> Fitted {
-    if messages_to_json(&messages).len() <= limit {
+    if messages_json_upper_bound(&messages) <= limit || messages_to_json(&messages).len() <= limit {
         return Fitted::Same(messages);
     }
     let mut kept = keep_prefix_and_suffix(&messages, limit);
@@ -111,6 +114,141 @@ fn fit_messages(messages: Vec<Message>, limit: usize) -> Fitted {
         return Fitted::Messages(kept);
     }
     Fitted::Text(cut_string(&messages_to_json(&kept), limit))
+}
+
+fn str_json_upper_bound(s: &str) -> usize {
+    s.len().saturating_mul(6).saturating_add(2)
+}
+
+fn json_upper_bound(value: &Json) -> usize {
+    match value {
+        Json::Null => 4,
+        Json::Bool(_) => 5,
+        Json::Number(_) => 32,
+        Json::String(s) => str_json_upper_bound(s),
+        Json::Array(items) => items.iter().fold(2usize, |acc, item| {
+            acc.saturating_add(json_upper_bound(item)).saturating_add(1)
+        }),
+        Json::Object(map) => extra_upper_bound(map).saturating_add(2),
+    }
+}
+
+fn extra_upper_bound(map: &Map<String, Json>) -> usize {
+    map.iter().fold(0usize, |acc, (k, v)| {
+        acc.saturating_add(str_json_upper_bound(k))
+            .saturating_add(1)
+            .saturating_add(json_upper_bound(v))
+            .saturating_add(1)
+    })
+}
+
+fn media_optional_upper_bound(
+    modality: Option<&cetra_core::message::Modality>,
+    mime_type: Option<&String>,
+    transcript: Option<&String>,
+) -> usize {
+    let m = modality.map_or(0, |v| {
+        12usize.saturating_add(str_json_upper_bound(v.as_str()))
+    });
+    let mt = mime_type.map_or(0, |s| 13usize.saturating_add(str_json_upper_bound(s)));
+    let tr = transcript.map_or(0, |s| 14usize.saturating_add(str_json_upper_bound(s)));
+    m.saturating_add(mt).saturating_add(tr)
+}
+
+fn part_upper_bound(part: &Part) -> usize {
+    match part {
+        Part::Text { content, extra } => 26usize
+            .saturating_add(str_json_upper_bound(content))
+            .saturating_add(extra_upper_bound(extra)),
+        Part::Reasoning { content, extra } => 31usize
+            .saturating_add(str_json_upper_bound(content))
+            .saturating_add(extra_upper_bound(extra)),
+        Part::ToolCall {
+            id,
+            name,
+            arguments,
+            extra,
+        } => 28usize
+            .saturating_add(str_json_upper_bound(name))
+            .saturating_add(
+                id.as_ref()
+                    .map_or(0, |s| 6usize.saturating_add(str_json_upper_bound(s))),
+            )
+            .saturating_add(
+                arguments
+                    .as_ref()
+                    .map_or(0, |v| 13usize.saturating_add(json_upper_bound(v))),
+            )
+            .saturating_add(extra_upper_bound(extra)),
+        Part::ToolCallResponse {
+            id,
+            response,
+            extra,
+        } => 41usize
+            .saturating_add(json_upper_bound(response))
+            .saturating_add(
+                id.as_ref()
+                    .map_or(0, |s| 6usize.saturating_add(str_json_upper_bound(s))),
+            )
+            .saturating_add(extra_upper_bound(extra)),
+        Part::Uri {
+            modality,
+            mime_type,
+            transcript,
+            uri,
+            extra,
+        } => 21usize
+            .saturating_add(str_json_upper_bound(uri))
+            .saturating_add(media_optional_upper_bound(
+                modality.as_ref(),
+                mime_type.as_ref(),
+                transcript.as_ref(),
+            ))
+            .saturating_add(extra_upper_bound(extra)),
+        Part::Blob {
+            modality,
+            mime_type,
+            transcript,
+            content,
+            extra,
+        } => 26usize
+            .saturating_add(str_json_upper_bound(content))
+            .saturating_add(media_optional_upper_bound(
+                modality.as_ref(),
+                mime_type.as_ref(),
+                transcript.as_ref(),
+            ))
+            .saturating_add(extra_upper_bound(extra)),
+        Part::Unknown(value) => json_upper_bound(value),
+    }
+}
+
+fn message_upper_bound(message: &Message) -> usize {
+    let parts_bound = message.parts.iter().fold(0usize, |acc, part| {
+        acc.saturating_add(part_upper_bound(part)).saturating_add(1)
+    });
+    20usize
+        .saturating_add(str_json_upper_bound(message.role.as_str()))
+        .saturating_add(
+            message
+                .name
+                .as_ref()
+                .map_or(0, |s| 8usize.saturating_add(str_json_upper_bound(s))),
+        )
+        .saturating_add(parts_bound)
+        .saturating_add(
+            message
+                .finish_reason
+                .as_ref()
+                .map_or(0, |s| 17usize.saturating_add(str_json_upper_bound(s))),
+        )
+        .saturating_add(extra_upper_bound(&message.extra))
+}
+
+fn messages_json_upper_bound(messages: &[Message]) -> usize {
+    messages.iter().fold(2usize, |acc, m| {
+        acc.saturating_add(message_upper_bound(m)).saturating_add(1)
+    })
 }
 
 /// Protected messages plus the longest suffix whose serialized form fits.
@@ -861,5 +999,130 @@ mod tests {
                 "links[0].attributes"
             ]
         );
+    }
+
+    #[test]
+    fn upper_bound_is_never_less_than_exact_json_length() {
+        let ctrl_and_utf8: String = (0u8..=0x1f)
+            .map(char::from)
+            .chain("\"\\é🚀".chars())
+            .collect();
+        let mut extra = Map::new();
+        extra.insert(ctrl_and_utf8.clone(), Json::String(ctrl_and_utf8.clone()));
+        extra.insert("num".to_owned(), Json::from(f64::MIN_POSITIVE));
+        extra.insert("neg".to_owned(), Json::from(i64::MIN));
+        extra.insert("big".to_owned(), Json::from(u64::MAX));
+        extra.insert("bool".to_owned(), Json::Bool(false));
+        extra.insert("null".to_owned(), Json::Null);
+        extra.insert(
+            "nested".to_owned(),
+            Json::Array(vec![
+                Json::Object(Map::from_iter([(
+                    "k\"\\".to_owned(),
+                    Json::String("v\n\t".to_owned()),
+                )])),
+                Json::Bool(true),
+            ]),
+        );
+
+        let msgs = vec![
+            Message {
+                role: Role::Other("\x00\"\\".to_owned()),
+                name: Some(ctrl_and_utf8.clone()),
+                parts: vec![
+                    Part::Text {
+                        content: ctrl_and_utf8.clone(),
+                        extra: extra.clone(),
+                    },
+                    Part::Reasoning {
+                        content: ctrl_and_utf8.clone(),
+                        extra: extra.clone(),
+                    },
+                    Part::ToolCall {
+                        id: Some(ctrl_and_utf8.clone()),
+                        name: ctrl_and_utf8.clone(),
+                        arguments: Some(Json::Object(extra.clone())),
+                        extra: extra.clone(),
+                    },
+                    Part::ToolCallResponse {
+                        id: Some(ctrl_and_utf8.clone()),
+                        response: Json::Array(vec![Json::String(ctrl_and_utf8.clone())]),
+                        extra: extra.clone(),
+                    },
+                    Part::Uri {
+                        modality: Some(cetra_core::message::Modality::Other("\x00\"\\".to_owned())),
+                        mime_type: Some(ctrl_and_utf8.clone()),
+                        transcript: Some(ctrl_and_utf8.clone()),
+                        uri: ctrl_and_utf8.clone(),
+                        extra: extra.clone(),
+                    },
+                    Part::Blob {
+                        modality: Some(cetra_core::message::Modality::Audio),
+                        mime_type: Some(ctrl_and_utf8.clone()),
+                        transcript: Some(ctrl_and_utf8.clone()),
+                        content: ctrl_and_utf8.clone(),
+                        extra: extra.clone(),
+                    },
+                    Part::Unknown(Json::Object(extra.clone())),
+                ],
+                finish_reason: Some(ctrl_and_utf8),
+                extra: extra.clone(),
+            },
+            Message {
+                role: Role::Assistant,
+                name: None,
+                parts: vec![Part::ToolCall {
+                    id: None,
+                    name: "noop".to_owned(),
+                    arguments: None,
+                    extra: Map::new(),
+                }],
+                finish_reason: None,
+                extra: Map::new(),
+            },
+        ];
+
+        let exact_msgs_len = messages_to_json(&msgs).len();
+        let bound_msgs = messages_json_upper_bound(&msgs);
+        assert!(
+            bound_msgs >= exact_msgs_len,
+            "bound {bound_msgs} < exact {exact_msgs_len}"
+        );
+
+        let val = Json::Object(extra);
+        let exact_val_len = serde_json::to_string(&val)
+            .unwrap_or_else(|err| panic!("serialize json: {err}"))
+            .len();
+        let bound_val = json_upper_bound(&val);
+        assert!(
+            bound_val >= exact_val_len,
+            "bound {bound_val} < exact {exact_val_len}"
+        );
+
+        // When exact_len > limit (and therefore upper_bound > limit), truncation still fires.
+        let mut names = Vec::new();
+        let mut io = Io {
+            input: Some(Payload::Json(val.clone())),
+            output: Some(Payload::Messages(msgs.clone())),
+            ..Io::default()
+        };
+        let small_limit = exact_val_len - 1;
+        truncate_payloads(&mut io, small_limit, &mut names);
+        assert_eq!(names, ["input", "output"]);
+        assert!(matches!(io.input, Some(Payload::Text(_))));
+
+        // When exact_len <= limit < upper_bound, no truncation occurs (same as exact path).
+        let mut names_fit = Vec::new();
+        let mut io_fit = Io {
+            input: Some(Payload::Json(val)),
+            output: Some(Payload::Messages(msgs)),
+            ..Io::default()
+        };
+        let exact_fit_limit = exact_msgs_len.max(exact_val_len);
+        assert!(bound_msgs > exact_fit_limit);
+        truncate_payloads(&mut io_fit, exact_fit_limit, &mut names_fit);
+        assert!(names_fit.is_empty());
+        assert!(matches!(io_fit.input, Some(Payload::Json(_))));
+        assert!(matches!(io_fit.output, Some(Payload::Messages(_))));
     }
 }

@@ -487,7 +487,99 @@ pub fn messages_from_value(value: Value) -> Result<Vec<Message>, &'static str> {
 /// Spec 01 § Payloads. The types contain only JSON values, so serialization cannot fail;
 /// the impossible error path returns `[]`.
 pub fn messages_to_json(messages: &[Message]) -> String {
-    serde_json::to_string(messages).unwrap_or_else(|_| "[]".to_owned())
+    let cap = estimate_messages_json_capacity(messages);
+    let mut buf = Vec::with_capacity(cap);
+    if serde_json::to_writer(&mut buf, messages).is_err() {
+        return "[]".to_owned();
+    }
+    String::from_utf8(buf).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn estimate_messages_json_capacity(messages: &[Message]) -> usize {
+    const MAX_CAP: usize = 16 * 1024 * 1024;
+    let mut total = 2usize;
+    for msg in messages {
+        total = total
+            .saturating_add(64)
+            .saturating_add(msg.role.as_str().len())
+            .saturating_add(msg.name.as_ref().map_or(0, String::len))
+            .saturating_add(msg.finish_reason.as_ref().map_or(0, String::len))
+            .saturating_add(msg.extra.len().saturating_mul(24));
+        for part in &msg.parts {
+            total = total.saturating_add(48).saturating_add(match part {
+                Part::Text { content, extra } | Part::Reasoning { content, extra } => {
+                    content.len().saturating_add(extra.len().saturating_mul(24))
+                }
+                Part::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    extra,
+                } => name
+                    .len()
+                    .saturating_add(id.as_ref().map_or(0, String::len))
+                    .saturating_add(arguments.as_ref().map_or(0, estimate_value_capacity))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::ToolCallResponse {
+                    id,
+                    response,
+                    extra,
+                } => id
+                    .as_ref()
+                    .map_or(0, String::len)
+                    .saturating_add(estimate_value_capacity(response))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Uri {
+                    modality,
+                    mime_type,
+                    transcript,
+                    uri,
+                    extra,
+                } => uri
+                    .len()
+                    .saturating_add(modality.as_ref().map_or(0, |m| m.as_str().len()))
+                    .saturating_add(mime_type.as_ref().map_or(0, String::len))
+                    .saturating_add(transcript.as_ref().map_or(0, String::len))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Blob {
+                    modality,
+                    mime_type,
+                    transcript,
+                    content,
+                    extra,
+                } => content
+                    .len()
+                    .saturating_add(modality.as_ref().map_or(0, |m| m.as_str().len()))
+                    .saturating_add(mime_type.as_ref().map_or(0, String::len))
+                    .saturating_add(transcript.as_ref().map_or(0, String::len))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Unknown(value) => estimate_value_capacity(value),
+            });
+            if total >= MAX_CAP {
+                return MAX_CAP;
+            }
+        }
+        if total >= MAX_CAP {
+            return MAX_CAP;
+        }
+    }
+    total.min(MAX_CAP)
+}
+
+fn estimate_value_capacity(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items.iter().fold(2usize, |acc, item| {
+            acc.saturating_add(estimate_value_capacity(item))
+                .saturating_add(1)
+        }),
+        Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(estimate_value_capacity(v))
+                .saturating_add(4)
+        }),
+    }
 }
 
 enum PartKey {

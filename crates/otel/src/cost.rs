@@ -5,8 +5,9 @@
 //! no report (D-IN-26 item 14). Otherwise an `llm` or `embedding` span is
 //! priced from the matching row.
 
-use std::collections::HashMap;
 use std::sync::Arc;
+
+use foldhash::{HashMap, HashMapExt};
 
 use cetra_core::enums::{CostSource, SpanKind};
 use cetra_core::names::attr;

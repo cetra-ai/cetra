@@ -143,12 +143,12 @@ pub(crate) fn extract_json(value: &mut Json, sink: &mut MediaSink<'_>) {
                 *value = replaced;
                 return;
             }
+            if map.is_empty() {
+                return;
+            }
             replace_provider_shapes(map, sink);
-            let keys: Vec<String> = map.keys().cloned().collect();
-            for key in keys {
-                if let Some(child) = map.get_mut(&key) {
-                    extract_json(child, sink);
-                }
+            for child in map.values_mut() {
+                extract_json(child, sink);
             }
         }
         Json::Null | Json::Bool(_) | Json::Number(_) => {}
@@ -263,12 +263,12 @@ fn uri_part(
 }
 
 fn extract_map(map: &mut Map<String, Json>, sink: &mut MediaSink<'_>) {
+    if map.is_empty() {
+        return;
+    }
     replace_provider_shapes(map, sink);
-    let keys: Vec<String> = map.keys().cloned().collect();
-    for key in keys {
-        if let Some(child) = map.get_mut(&key) {
-            extract_json(child, sink);
-        }
+    for child in map.values_mut() {
+        extract_json(child, sink);
     }
 }
 
@@ -333,14 +333,11 @@ fn replaced_object(map: &Map<String, Json>, replacement: Replacement, drop_keys:
 }
 
 fn replace_provider_shapes(map: &mut Map<String, Json>, sink: &mut MediaSink<'_>) {
-    if map.get("type").and_then(Json::as_str) == Some("base64") {
-        replace_own(map, "data", &["media_type"], sink);
-    }
-    if map.get("type").and_then(Json::as_str) == Some("image") {
-        replace_own(map, "image", &["mimeType", "mediaType"], sink);
-    }
-    if map.get("type").and_then(Json::as_str) == Some("file") {
-        replace_own(map, "data", &["mediaType", "mimeType"], sink);
+    match map.get("type").and_then(Json::as_str) {
+        Some("base64") => replace_own(map, "data", &["media_type"], sink),
+        Some("image") => replace_own(map, "image", &["mimeType", "mediaType"], sink),
+        Some("file") => replace_own(map, "data", &["mediaType", "mimeType"], sink),
+        _ => {}
     }
     replace_nested(map, "input_audio", "data", &[], sink);
     replace_nested(map, "inline_data", "data", &["mime_type", "mimeType"], sink);

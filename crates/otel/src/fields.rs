@@ -5,7 +5,7 @@
 //! every key except `service.name`.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use foldhash::{HashMap, HashMapExt};
 
 use cetra_core::enums::Convention;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue};

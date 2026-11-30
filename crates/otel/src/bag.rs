@@ -4,8 +4,10 @@
 //! use [`AttrBag::indexed`], never a raw prefix (OpenObserve #16271).
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
+use foldhash::{HashMap, HashMapExt};
+use opentelemetry_proto::tonic::common::v1::any_value::Value as OtlpValue;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue};
 
 use crate::value::to_map_string;
@@ -151,6 +153,9 @@ impl<'a> AttrBag<'a> {
     ) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for entry in self.entries {
+            if entry.state == Use::Payload && is_warning_free_payload_value(entry.value) {
+                continue;
+            }
             let mut local = Warnings::default();
             let text = to_map_string(entry.value, &mut local);
             if local.contains(Warning::MaxDepth) {
@@ -174,6 +179,21 @@ impl<'a> AttrBag<'a> {
         let entry = self.entries.get_mut(slot)?;
         entry.state = Use::Payload;
         Some(entry.value)
+    }
+}
+
+fn is_warning_free_payload_value(value: &AnyValue) -> bool {
+    match &value.value {
+        None
+        | Some(
+            OtlpValue::StringValue(_)
+            | OtlpValue::IntValue(_)
+            | OtlpValue::BoolValue(_)
+            | OtlpValue::BytesValue(_)
+            | OtlpValue::StringValueStrindex(_),
+        ) => true,
+        Some(OtlpValue::DoubleValue(n)) => n.is_finite(),
+        Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) => false,
     }
 }
 
@@ -344,6 +364,59 @@ mod tests {
             warnings.to_attribute().as_deref(),
             Some("[\"invalid_number\",\"max_depth\"]")
         );
+    }
+
+    #[test]
+    fn payload_warning_free_skip_preserves_warnings_for_nested_and_non_finite() {
+        let deep_kv = nest_kv(33);
+        let attrs = [
+            string_attr("skipped_str", "hello world"),
+            KeyValue {
+                key: "payload_nan".to_owned(),
+                value: Some(AnyValue {
+                    value: Some(Value::DoubleValue(f64::NAN)),
+                }),
+                key_strindex: 0,
+            },
+            KeyValue {
+                key: "payload_deep_kv".to_owned(),
+                value: Some(deep_kv),
+                key_strindex: 0,
+            },
+        ];
+        let mut warnings = Warnings::default();
+        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        bag.take_payload("skipped_str");
+        bag.take_payload("payload_nan");
+        bag.drop_payload("payload_deep_kv");
+        let mut truncated = Vec::new();
+        let map = bag.into_attributes(&mut warnings, &mut truncated);
+        assert!(map.is_empty());
+        assert_eq!(truncated, ["payload_deep_kv"]);
+        assert_eq!(
+            warnings.to_attribute().as_deref(),
+            Some("[\"invalid_number\",\"max_depth\"]")
+        );
+    }
+
+    fn nest_kv(levels: usize) -> AnyValue {
+        let mut value = AnyValue {
+            value: Some(Value::StringValue("leaf".to_owned())),
+        };
+        for _ in 0..levels {
+            value = AnyValue {
+                value: Some(Value::KvlistValue(
+                    opentelemetry_proto::tonic::common::v1::KeyValueList {
+                        values: vec![KeyValue {
+                            key: "k".to_owned(),
+                            value: Some(value),
+                            key_strindex: 0,
+                        }],
+                    },
+                )),
+            };
+        }
+        value
     }
 
     fn nest(levels: usize) -> AnyValue {
