@@ -3194,6 +3194,70 @@ pub fn write_framed_pack_frame(
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
 }
 
+/// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
+/// reusing `lz4_scratch` when `codec == Codec::Lz4 && !raw.is_empty()` to avoid
+/// per-frame allocation and zero-initialization.
+pub(crate) fn write_framed_pack_frame_with_scratch(
+    raw: &[u8],
+    codec: Codec,
+    flags: u8,
+    zstd_level: i32,
+    min_savings_pct: u8,
+    lz4_scratch: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> Result<FramedWriteInfo, StatamError> {
+    if flags != 0 {
+        return Err(StatamError::Corrupt {
+            reason: "pack frame flags invalid without dictionary compressor",
+        });
+    }
+    if raw.len() > MAX_FRAME_RAW_BYTES {
+        return Err(StatamError::BoundsExceeded {
+            reason: "pack frame raw payload exceeds max_raw",
+        });
+    }
+    let raw_len = u32::try_from(raw.len()).map_err(|_| StatamError::BoundsExceeded {
+        reason: "pack frame raw_len overflows u32",
+    })?;
+    if codec == Codec::Lz4 && !raw.is_empty() {
+        let max_dst = lz4_flex::block::get_maximum_output_size(raw.len());
+        if lz4_scratch.len() < max_dst {
+            lz4_scratch.resize(max_dst, 0);
+        }
+        let comp_len =
+            lz4_flex::block::compress_into(raw, &mut lz4_scratch[..max_dst]).map_err(|_| {
+                StatamError::Corrupt {
+                    reason: "lz4 compression failed",
+                }
+            })?;
+        let ratio_ok = (raw.len() as u64)
+            <= (comp_len as u64)
+                .saturating_mul(MAX_DECOMPRESS_RATIO)
+                .saturating_add(MAX_DECOMPRESS_SLACK);
+        let savings_ok = if min_savings_pct > 0 && raw.len() >= 1024 {
+            let keep_pct = u64::from(100u8.saturating_sub(min_savings_pct));
+            (comp_len as u64).saturating_mul(100) <= (raw.len() as u64).saturating_mul(keep_pct)
+        } else {
+            true
+        };
+        if comp_len.saturating_add(16) < raw.len() && ratio_ok && savings_ok {
+            emit_pack_frame_bytes(raw_len, Codec::Lz4, flags, &lz4_scratch[..comp_len], out)
+        } else {
+            emit_pack_frame_bytes(raw_len, Codec::None, flags, raw, out)
+        }
+    } else {
+        write_framed_pack_frame_with_limit_min_savings(
+            raw,
+            codec,
+            flags,
+            zstd_level,
+            MAX_FRAME_RAW_BYTES,
+            min_savings_pct,
+            out,
+        )
+    }
+}
+
 /// Writes a 16-byte `PF` pack frame header, optionally compressing with `dict_compressor`
 /// and requiring at least `min_savings_pct` compression savings when `min_savings_pct > 0 && raw.len() >= 1024`.
 pub fn write_framed_pack_frame_with_compressor_min_savings(

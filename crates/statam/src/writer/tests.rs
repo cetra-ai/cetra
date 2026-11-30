@@ -2845,3 +2845,72 @@ fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
         }
     }
 }
+
+#[test]
+fn write_framed_pack_frame_with_scratch_matches_standard_lz4_and_incompressible() {
+    use crate::format::{
+        Codec, write_framed_pack_frame_with_min_savings, write_framed_pack_frame_with_scratch,
+    };
+
+    let empty = Vec::new();
+    let small_compressible = vec![b'a'; 512];
+    let compressible_64k = b"{\"trace\":\"span_payload_pattern_0123456789\"}".repeat(1500);
+    let mut incompressible_64k = Vec::with_capacity(64 * 1024);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    for _ in 0..(64 * 1024) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        incompressible_64k.push((state >> 24) as u8);
+    }
+    // ~95% random + ~5% repeated suffix: compresses slightly (< 12% savings) so min_savings_pct = 12
+    // rejects LZ4 while min_savings_pct = 0 accepts it.
+    let mut low_savings_4k = incompressible_64k[..3900].to_vec();
+    low_savings_4k.resize(4096, b'z');
+
+    let mut scratch = Vec::new();
+    let cases: [(&str, &[u8], Codec, u8); 9] = [
+        ("empty_lz4", &empty, Codec::Lz4, 0),
+        ("small_lz4", &small_compressible, Codec::Lz4, 0),
+        ("small_lz4_12pct", &small_compressible, Codec::Lz4, 12),
+        ("compressible_64k_lz4", &compressible_64k, Codec::Lz4, 0),
+        (
+            "compressible_64k_lz4_12pct",
+            &compressible_64k,
+            Codec::Lz4,
+            12,
+        ),
+        ("incompressible_64k_lz4", &incompressible_64k, Codec::Lz4, 0),
+        ("low_savings_4k_lz4_0pct", &low_savings_4k, Codec::Lz4, 0),
+        ("low_savings_4k_lz4_12pct", &low_savings_4k, Codec::Lz4, 12),
+        ("zstd_fallback", &compressible_64k, Codec::Zstd, 12),
+    ];
+
+    for (label, raw, codec, min_savings_pct) in cases {
+        let mut expected = Vec::new();
+        let exp_info = write_framed_pack_frame_with_min_savings(
+            raw,
+            codec,
+            0,
+            1,
+            min_savings_pct,
+            &mut expected,
+        )
+        .unwrap();
+
+        let mut actual = Vec::new();
+        let act_info = write_framed_pack_frame_with_scratch(
+            raw,
+            codec,
+            0,
+            1,
+            min_savings_pct,
+            &mut scratch,
+            &mut actual,
+        )
+        .unwrap();
+
+        assert_eq!(act_info, exp_info, "{label}: FramedWriteInfo mismatch");
+        assert_eq!(actual, expected, "{label}: framed bytes mismatch");
+    }
+}

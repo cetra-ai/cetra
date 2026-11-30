@@ -786,7 +786,6 @@ where
 
 /// Applies `f` with lazy per-worker state initialized once by `init` on the persistent
 /// [`WorkerPool`], returning outputs or the first error in input order.
-#[cfg(test)]
 pub(crate) fn parallel_map_in_order_static_with_init<T, S, R, Init, F>(
     items: Vec<T>,
     threads: usize,
