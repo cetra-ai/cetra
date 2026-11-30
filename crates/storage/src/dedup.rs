@@ -672,6 +672,23 @@ mod tests {
             vec!["live".to_owned(), "deleted-score".to_owned()]
         );
 
+        let all_ones = batch
+            .with_selection(Selection::Mask(Bitmap::from_bools(&[true, true])))
+            .unwrap();
+        let kept_all_ones = latest_scores_batch(&all_ones, false).unwrap();
+        assert!(matches!(kept_all_ones.selection(), Selection::All));
+        assert_eq!(
+            names(&kept_all_ones),
+            vec!["live".to_owned(), "deleted-score".to_owned()]
+        );
+
+        let partial = batch
+            .with_selection(Selection::Mask(Bitmap::from_bools(&[false, true])))
+            .unwrap();
+        let kept_partial = latest_scores_batch(&partial, false).unwrap();
+        assert!(matches!(kept_partial.selection(), Selection::All));
+        assert_eq!(names(&kept_partial), vec!["deleted-score".to_owned()]);
+
         let dropped = latest_scores_batch(&batch, true).unwrap();
         assert!(matches!(dropped.selection(), Selection::All));
         assert_eq!(names(&dropped), vec!["live".to_owned()]);

@@ -2635,9 +2635,9 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
     ])
     .unwrap();
 
-    // > 2 MiB of compressible payloads across >= 1_024 rows triggers multiple 512 KiB L0P2 frames
-    // and parallel RG + frame encoding at write_threads = 4.
-    let n = 1_200usize;
+    // > 4 MiB of compressible payloads across >= 1_024 rows triggers >= 9 512 KiB L0P2 frames
+    // (exceeding batch_cap = 8 at write_threads = 2) and parallel RG + frame encoding.
+    let n = 2_000usize;
     let tids: Vec<[u8; 16]> = (0..n)
         .map(|i| {
             let mut b = [0u8; 16];
@@ -2706,20 +2706,25 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
     };
 
     let bytes_1t = run(1);
+    let bytes_2t = run(2);
     let bytes_4t = run(4);
+    assert_eq!(
+        bytes_1t, bytes_2t,
+        "L0Fast 1T vs 2T output must be bit-exact"
+    );
     assert_eq!(
         bytes_1t, bytes_4t,
         "L0Fast 1T vs 4T output must be bit-exact"
     );
 
-    for (label, bytes) in [("1T", &bytes_1t), ("4T", &bytes_4t)] {
+    for (label, bytes) in [("1T", &bytes_1t), ("2T", &bytes_2t), ("4T", &bytes_4t)] {
         let reader = StatamReader::open(Arc::new(SliceReader::new(bytes.clone())), None).unwrap();
         reader.verify_full().unwrap();
         assert_eq!(reader.meta().rg_dir.len(), 1);
         let codecs = inspect_l0_payload_frame_codecs(bytes, &reader.meta().rg_dir[0]);
         assert!(
-            codecs.len() >= 4,
-            "{label}: expected multiple 512 KiB L0P2 frames, got {}",
+            codecs.len() >= 9,
+            "{label}: expected >= 9 512 KiB L0P2 frames to exercise mid-stream batch_cap flushing, got {}",
             codecs.len()
         );
         for (fid, &codec) in codecs.iter().enumerate() {
@@ -2755,8 +2760,9 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
             .unwrap();
         assert_eq!(
             ilike_hits.iter().map(Batch::num_rows).sum::<usize>(),
-            12,
-            "{label}: expected 12 ILIKE hits"
+            n / 100,
+            "{label}: expected {} ILIKE hits",
+            n / 100
         );
     }
 }
@@ -2794,34 +2800,48 @@ fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
-    opts.payload_cols = vec!["input".to_owned()];
+    let run = |threads: usize| -> Vec<u8> {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts.payload_cols = vec!["input".to_owned()];
+        opts.write_threads = threads;
 
-    let mut out = Vec::new();
-    let mut w = StatamWriter::new(
-        std::io::Cursor::new(&mut out),
-        Arc::clone(&schema),
-        opts,
-        None,
-    )
-    .unwrap();
-    w.write_batch(&batch).unwrap();
-    w.finish().unwrap();
+        let mut out = Vec::new();
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut out),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+        out
+    };
 
-    let reader = StatamReader::open(Arc::new(SliceReader::new(out.clone())), None).unwrap();
-    reader.verify_full().unwrap();
-    assert_eq!(reader.meta().rg_dir.len(), 1);
-    let codecs = inspect_l0_payload_frame_codecs(&out, &reader.meta().rg_dir[0]);
-    assert_eq!(codecs.len(), 1);
-    assert_eq!(codecs[0], default_l1_codec());
+    let bytes_1t = run(1);
+    let bytes_2t = run(2);
+    assert_eq!(
+        bytes_1t, bytes_2t,
+        "L1 without pack 1T vs 2T output must be bit-exact"
+    );
 
-    let scanned = reader.scan(&ScanRequest::default()).unwrap();
-    assert_eq!(scanned.len(), 1);
-    assert_eq!(scanned[0].num_rows(), n);
-    for (idx, exp) in inputs.iter().enumerate() {
-        assert_eq!(
-            scanned[0].column(1).unwrap().get_scalar(idx).unwrap(),
-            ScalarValue::Utf8(exp.clone())
-        );
+    for (label, out) in [("1T", &bytes_1t), ("2T", &bytes_2t)] {
+        let reader = StatamReader::open(Arc::new(SliceReader::new(out.clone())), None).unwrap();
+        reader.verify_full().unwrap();
+        assert_eq!(reader.meta().rg_dir.len(), 1, "{label}");
+        let codecs = inspect_l0_payload_frame_codecs(out, &reader.meta().rg_dir[0]);
+        assert_eq!(codecs.len(), 1, "{label}");
+        assert_eq!(codecs[0], default_l1_codec(), "{label}");
+
+        let scanned = reader.scan(&ScanRequest::default()).unwrap();
+        assert_eq!(scanned.len(), 1, "{label}");
+        assert_eq!(scanned[0].num_rows(), n, "{label}");
+        for (idx, exp) in inputs.iter().enumerate() {
+            assert_eq!(
+                scanned[0].column(1).unwrap().get_scalar(idx).unwrap(),
+                ScalarValue::Utf8(exp.clone()),
+                "{label}"
+            );
+        }
     }
 }

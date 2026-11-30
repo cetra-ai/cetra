@@ -1061,4 +1061,150 @@ mod tests {
         assert_eq!(plan.changes[0].2.day, day());
         assert_eq!(plan.changes[0].2.expires, refresh_ingest + 2 * HOUR_NS);
     }
+
+    #[test]
+    fn fast_path_single_batch_mask_selection_compacts_to_all_with_exact_rows() {
+        use std::sync::OnceLock;
+
+        use cetra_column::Bitmap;
+
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let base = spans_to_batch(&[
+            span(1, 1, noon + 10, noon + 100),
+            span(2, 2, noon + 20, noon + 101),
+            span(3, 3, noon + 30, noon + 102),
+        ])
+        .unwrap();
+
+        let run_with_mask = |mask: &[bool]| -> Vec<i64> {
+            let masked = base
+                .with_selection(Selection::Mask(Bitmap::from_bools(mask)))
+                .unwrap();
+            let mut parts = BTreeMap::new();
+            parts.insert(
+                PartitionKey {
+                    project: project(),
+                    day: day(),
+                },
+                vec![MemBatch {
+                    batch: Arc::new(masked),
+                    min_time: noon + 10,
+                    max_time: noon + 30,
+                    min_ingest_time: noon + 100,
+                    bytes: 0,
+                    partials: Arc::new(OnceLock::new()),
+                }],
+            );
+            let frozen = FrozenView {
+                partitions: Arc::new(parts),
+                max_seq: 1,
+            };
+            let (partitions, plan) = a.partition(&frozen).unwrap();
+            assert!(plan.changes.is_empty());
+            assert_eq!(partitions.len(), 1);
+            assert_eq!(
+                partitions[0].key,
+                PartitionKey {
+                    project: project(),
+                    day: day(),
+                }
+            );
+            assert!(matches!(partitions[0].batch.selection(), Selection::All));
+            let start_col = partitions[0]
+                .batch
+                .column_by_name(spans::START_TIME)
+                .unwrap();
+            (0..partitions[0].batch.num_rows())
+                .map(|row| read_ts(start_col, row).unwrap())
+                .collect()
+        };
+
+        assert_eq!(
+            run_with_mask(&[true, false, true]),
+            vec![noon + 10, noon + 30]
+        );
+        assert_eq!(
+            run_with_mask(&[true, true, true]),
+            vec![noon + 10, noon + 20, noon + 30]
+        );
+    }
+
+    #[test]
+    fn fast_path_bails_when_single_day_group_spans_two_non_midnight_days() {
+        use std::sync::OnceLock;
+
+        let a = anchors();
+        let day1 = day();
+        let day2 = day1.succ_opt().unwrap();
+        let noon1 = at(day1, 12, 0, 0);
+        let noon2 = at(day2, 12, 0, 0);
+
+        let batch = spans_to_batch(&[
+            span(1, 1, noon1, noon1 + NS_PER_SEC),
+            span(2, 2, noon2, noon2 + NS_PER_SEC),
+        ])
+        .unwrap();
+        let mut parts = BTreeMap::new();
+        parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day1,
+            },
+            vec![MemBatch {
+                batch: Arc::new(batch),
+                min_time: noon1,
+                max_time: noon2,
+                min_ingest_time: noon1 + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let frozen = FrozenView {
+            partitions: Arc::new(parts),
+            max_seq: 1,
+        };
+
+        let (partitions, plan) = a.partition(&frozen).unwrap();
+        assert!(plan.changes.is_empty());
+        assert_eq!(partitions.len(), 2);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day1,
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 1);
+        assert_eq!(
+            read_ts(
+                partitions[0]
+                    .batch
+                    .column_by_name(spans::START_TIME)
+                    .unwrap(),
+                0
+            ),
+            Some(noon1)
+        );
+        assert_eq!(
+            partitions[1].key,
+            PartitionKey {
+                project: project(),
+                day: day2,
+            }
+        );
+        assert!(matches!(partitions[1].batch.selection(), Selection::All));
+        assert_eq!(partitions[1].batch.num_rows(), 1);
+        assert_eq!(
+            read_ts(
+                partitions[1]
+                    .batch
+                    .column_by_name(spans::START_TIME)
+                    .unwrap(),
+                0
+            ),
+            Some(noon2)
+        );
+    }
 }

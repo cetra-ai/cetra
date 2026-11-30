@@ -1233,7 +1233,7 @@ mod tests {
 
     #[test]
     fn sort_batch_fast_path_matches_generic_for_spans_traces_scores() {
-        use cetra_column::DictColumn;
+        use cetra_column::{DictColumn, FlatColumn};
         use cetra_core::ids::SpanId;
         use cetra_core::schema::spans;
 
@@ -1259,6 +1259,32 @@ mod tests {
             cols[col_idx] = Arc::new(Column::Dict(
                 DictColumn::try_new(flat, codes, None).unwrap(),
             ));
+            Batch::try_new_shared(
+                Arc::clone(batch.schema()),
+                cols,
+                batch.raw_len(),
+                batch.selection().clone(),
+            )
+            .unwrap()
+        }
+
+        // Wraps a flat sort column with an explicit `Some(Bitmap)` (false only on masked-out rows,
+        // since `FlatColumn::try_new` normalizes all-ones to `None`) so `nulls().is_some()`.
+        fn make_flat_null_bitmap_fallback(table: FileTable, batch: &Batch, mask: &[bool]) -> Batch {
+            let first_sort_col = sort_columns(table)[0];
+            let col_idx = batch.schema().index_of(first_sort_col).unwrap();
+            let flat = match batch.column(col_idx).unwrap() {
+                Column::Flat(flat) => flat,
+                other => panic!("expected flat sort column, got {other:?}"),
+            };
+            let flat_with_nulls =
+                FlatColumn::try_new(flat.data().clone(), Some(Bitmap::from_bools(mask))).unwrap();
+            assert!(
+                flat_with_nulls.nulls().is_some(),
+                "expected non-normalized nulls bitmap to bypass fast path"
+            );
+            let mut cols = batch.columns().to_vec();
+            cols[col_idx] = Arc::new(Column::Flat(flat_with_nulls));
             Batch::try_new_shared(
                 Arc::clone(batch.schema()),
                 cols,
@@ -1322,6 +1348,12 @@ mod tests {
                 col_strings(&generic_masked_sorted, name_col),
                 expected_masked
             );
+
+            // 5. Flat sort column with `nulls().is_some()` falls back to `compare_rows`.
+            let flat_nulls_masked = make_flat_null_bitmap_fallback(table, &masked, mask);
+            let flat_nulls_sorted = sort_batch(table, &flat_nulls_masked).unwrap();
+            assert!(matches!(flat_nulls_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&flat_nulls_sorted, name_col), expected_masked);
         }
 
         let span_with_name = |trace: u16, span: u8, start: i64, name: &str| {
