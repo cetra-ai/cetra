@@ -109,25 +109,83 @@ impl Anchors {
             if refs.is_empty() {
                 continue;
             }
-            let combined = Batch::concat(Arc::clone(&schema), &refs, None)
-                .map_err(AnchorError::from_column)?;
+            let combined = if refs.len() == 1 {
+                if refs[0].schema().as_ref() != schema.as_ref() {
+                    return Err(AnchorError::from_column(ColumnError::InvalidBatch {
+                        reason: "schema mismatch in Batch::concat",
+                    }));
+                }
+                if matches!(refs[0].selection(), Selection::All) {
+                    refs[0].clone()
+                } else {
+                    refs[0].compact(None).map_err(AnchorError::from_column)?
+                }
+            } else {
+                Batch::concat(Arc::clone(&schema), &refs, None).map_err(AnchorError::from_column)?
+            };
             let trace = fixed16_column(&combined, spans::TRACE_ID)?;
             let start = ts_column(&combined, spans::START_TIME)?;
+            let num_rows = combined.num_rows();
+            if num_rows == 0 {
+                continue;
+            }
+            u32::try_from(num_rows - 1).map_err(|_| {
+                AnchorError::from_column(ColumnError::Overflow {
+                    reason: "anchor: too many rows in one flush",
+                })
+            })?;
 
-            let mut by_trace: BTreeMap<[u8; 16], Vec<u32>> = BTreeMap::new();
-            for row in 0..combined.num_rows() {
+            // Fast path: no existing project anchor entries and one input day group,
+            // all rows on the same non-midnight UTC day.
+            let has_project_entries = self.entries.keys().any(|(p, _)| p == project);
+            if !has_project_entries && groups.len() == 1 {
+                let mut single_day: Option<NaiveDate> = None;
+                let mut fast_ok = true;
+                for row in 0..num_rows {
+                    let Some(trace_bytes) = read_fixed16(trace, row) else {
+                        return Err(AnchorError::column(spans::TRACE_ID));
+                    };
+                    TraceId::from_bytes(trace_bytes)
+                        .map_err(|_| AnchorError::column(spans::TRACE_ID))?;
+                    let Some(ts) = read_ts(start, row) else {
+                        return Err(AnchorError::column(spans::START_TIME));
+                    };
+                    if near_midnight(ts, self.window) {
+                        fast_ok = false;
+                        break;
+                    }
+                    let day = day_of_ns(ts);
+                    match single_day {
+                        None => single_day = Some(day),
+                        Some(expected) if expected != day => {
+                            fast_ok = false;
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if fast_ok && let Some(day) = single_day {
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch: combined,
+                    });
+                    continue;
+                }
+            }
+
+            let mut by_trace: HashMap<[u8; 16], Vec<u32>> =
+                HashMap::with_capacity(num_rows.min(1024));
+            for row in 0..num_rows {
                 let Some(trace_bytes) = read_fixed16(trace, row) else {
                     return Err(AnchorError::column(spans::TRACE_ID));
                 };
                 if read_ts(start, row).is_none() {
                     return Err(AnchorError::column(spans::START_TIME));
                 }
-                let index = u32::try_from(row).map_err(|_| {
-                    AnchorError::from_column(ColumnError::Overflow {
-                        reason: "anchor: too many rows in one flush",
-                    })
-                })?;
-                by_trace.entry(trace_bytes).or_default().push(index);
+                by_trace.entry(trace_bytes).or_default().push(row as u32);
             }
 
             let mut assigned: BTreeMap<NaiveDate, Vec<u32>> = BTreeMap::new();
@@ -171,19 +229,41 @@ impl Anchors {
                 }
             }
 
-            for (day, mut indices) in assigned {
-                indices.sort_unstable();
-                let batch = combined
-                    .with_selection(Selection::Indices(indices))
-                    .and_then(|selected| selected.compact(None))
-                    .map_err(AnchorError::from_column)?;
-                partitions.push(AnchorPartition {
-                    key: PartitionKey {
-                        project: *project,
-                        day,
-                    },
-                    batch,
-                });
+            if assigned.len() == 1 {
+                if let Some((day, mut indices)) = assigned.into_iter().next() {
+                    let batch = if indices.len() == num_rows {
+                        // `combined` is guaranteed `Selection::All` and rows are in original order `0..num_rows`.
+                        combined
+                    } else {
+                        indices.sort_unstable();
+                        combined
+                            .with_selection(Selection::Indices(indices))
+                            .and_then(|selected| selected.compact(None))
+                            .map_err(AnchorError::from_column)?
+                    };
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch,
+                    });
+                }
+            } else {
+                for (day, mut indices) in assigned {
+                    indices.sort_unstable();
+                    let batch = combined
+                        .with_selection(Selection::Indices(indices))
+                        .and_then(|selected| selected.compact(None))
+                        .map_err(AnchorError::from_column)?;
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch,
+                    });
+                }
             }
         }
         partitions.sort_by_key(|partition| partition.key);
@@ -818,5 +898,167 @@ mod tests {
         );
         a.commit(plan);
         assert_eq!(a.entries.len(), 1);
+    }
+
+    #[test]
+    fn fast_path_single_day_non_midnight_returns_exact_rows_and_no_changes() {
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let input = [
+            span(2, 3, noon + 20, noon + 100),
+            span(1, 1, noon + 5, noon + 101),
+            span(2, 2, noon + 10, noon + 102),
+        ];
+        let v = view(&input);
+        let (partitions, plan) = a.partition(&v).unwrap();
+        assert!(plan.changes.is_empty());
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day(),
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 3);
+        let start_col = partitions[0]
+            .batch
+            .column_by_name(spans::START_TIME)
+            .unwrap();
+        let starts: Vec<i64> = (0..partitions[0].batch.num_rows())
+            .map(|row| read_ts(start_col, row).unwrap())
+            .collect();
+        assert_eq!(starts, vec![noon + 20, noon + 5, noon + 10]);
+    }
+
+    #[test]
+    fn fast_path_rejects_all_zero_trace_id_and_schema_mismatch() {
+        use std::sync::OnceLock;
+
+        use cetra_column::{Field, FlatColumn, Schema};
+
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let valid = spans_to_batch(&[span(1, 1, noon, noon + NS_PER_SEC)]).unwrap();
+
+        // (a) Single-batch noon view with an all-zero trace_id is rejected on the fast path.
+        let mut zero_cols = valid.columns().to_vec();
+        let trace_idx = valid.schema().index_of(spans::TRACE_ID).unwrap();
+        zero_cols[trace_idx] = Arc::new(Column::Flat(
+            FlatColumn::try_new(FlatData::FixedBytes16(vec![[0_u8; 16]]), None).unwrap(),
+        ));
+        let zero_batch =
+            Batch::try_new_shared(Arc::clone(valid.schema()), zero_cols, 1, Selection::All)
+                .unwrap();
+        let mut zero_parts = BTreeMap::new();
+        zero_parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day(),
+            },
+            vec![MemBatch {
+                batch: Arc::new(zero_batch),
+                min_time: noon,
+                max_time: noon,
+                min_ingest_time: noon + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let zero_view = FrozenView {
+            partitions: Arc::new(zero_parts),
+            max_seq: 1,
+        };
+        assert!(matches!(
+            a.partition(&zero_view),
+            Err(AnchorError::Column {
+                name: spans::TRACE_ID
+            })
+        ));
+
+        // (b) Single-batch view with a mismatched schema (nullable start_time) fails like Batch::concat.
+        let bad_fields: Vec<Field> = valid
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| {
+                if field.name == spans::START_TIME {
+                    Field::new(field.name.clone(), field.data_type.clone(), true)
+                } else {
+                    field.clone()
+                }
+            })
+            .collect();
+        let bad_schema = Arc::new(Schema::try_new(bad_fields).unwrap());
+        let bad_batch =
+            Batch::try_new_shared(bad_schema, valid.columns().to_vec(), 1, Selection::All).unwrap();
+        let mut bad_parts = BTreeMap::new();
+        bad_parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day(),
+            },
+            vec![MemBatch {
+                batch: Arc::new(bad_batch),
+                min_time: noon,
+                max_time: noon,
+                min_ingest_time: noon + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let bad_view = FrozenView {
+            partitions: Arc::new(bad_parts),
+            max_seq: 1,
+        };
+        assert!(matches!(
+            a.partition(&bad_view),
+            Err(AnchorError::Batch(ColumnError::InvalidBatch { .. }))
+        ));
+    }
+
+    #[test]
+    fn general_path_single_day_with_existing_anchor_entry_refreshes_and_preserves_rows() {
+        let mut a = anchors();
+        let early = at(day(), 23, 59, 50);
+        let first_ingest = early + NS_PER_SEC;
+        assert_eq!(
+            flush(&mut a, &[span(1, 1, early, first_ingest)]),
+            vec![(day(), 1)]
+        );
+        assert_eq!(a.entries.len(), 1);
+
+        let noon = at(day(), 12, 0, 0);
+        let refresh_ingest = noon + 5_000;
+        let v = view(&[
+            span(2, 2, noon + 30, refresh_ingest),
+            span(1, 3, noon + 10, refresh_ingest),
+            span(1, 4, noon + 20, refresh_ingest),
+        ]);
+        let (partitions, plan) = a.partition(&v).unwrap();
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day(),
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 3);
+        let start_col = partitions[0]
+            .batch
+            .column_by_name(spans::START_TIME)
+            .unwrap();
+        let starts: Vec<i64> = (0..partitions[0].batch.num_rows())
+            .map(|row| read_ts(start_col, row).unwrap())
+            .collect();
+        assert_eq!(starts, vec![noon + 30, noon + 10, noon + 20]);
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes[0].0, project());
+        assert_eq!(plan.changes[0].1, trace(1));
+        assert_eq!(plan.changes[0].2.day, day());
+        assert_eq!(plan.changes[0].2.expires, refresh_ingest + 2 * HOUR_NS);
     }
 }

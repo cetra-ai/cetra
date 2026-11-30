@@ -4,7 +4,7 @@
 //! frozen partition, a merge deduplicates each chunk of merged rows (spec 03
 //! §2, §5).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::Entry};
 
 use cetra_column::{Batch, Column, DataType, FlatData, ScalarValue, Selection};
 
@@ -33,7 +33,8 @@ pub(crate) fn latest_spans_batch(batch: &Batch) -> Result<Batch, DedupError> {
         .filter(|col| matches!(col.data_type(), DataType::TimestampNs { .. }))
         .ok_or_else(|| DedupError::new("missing identity column"))?;
 
-    let mut best: HashMap<([u8; 16], [u8; 8]), BestSpan> = HashMap::new();
+    let mut best: HashMap<([u8; 16], [u8; 8]), BestSpan> = HashMap::with_capacity(batch.num_rows());
+    let mut had_duplicate = false;
     for_each_active(batch, |pos, phys| {
         let row = phys as usize;
         let Some(trace_bytes) = read_fixed16(trace, row) else {
@@ -46,21 +47,35 @@ pub(crate) fn latest_spans_batch(batch: &Batch) -> Result<Batch, DedupError> {
             return Err(DedupError::new("null span identity"));
         };
         let key = (trace_bytes, span_bytes);
-        match best.get(&key) {
-            Some(kept) if kept.ingest > time => {}
-            _ => {
-                best.insert(
-                    key,
-                    BestSpan {
+        match best.entry(key) {
+            Entry::Vacant(slot) => {
+                slot.insert(BestSpan {
+                    ingest: time,
+                    pos,
+                    phys,
+                });
+            }
+            Entry::Occupied(mut slot) => {
+                had_duplicate = true;
+                if slot.get().ingest <= time {
+                    slot.insert(BestSpan {
                         ingest: time,
                         pos,
                         phys,
-                    },
-                );
+                    });
+                }
             }
         }
         Ok(())
     })?;
+
+    if !had_duplicate {
+        return if matches!(batch.selection(), Selection::All) {
+            Ok(batch.clone())
+        } else {
+            batch.compact(None).map_err(|_| DedupError::new("column"))
+        };
+    }
 
     let mut kept: Vec<(usize, u32)> = best.into_values().map(|b| (b.pos, b.phys)).collect();
     kept.sort_unstable_by_key(|&(pos, _)| pos);
@@ -93,7 +108,10 @@ pub(crate) fn latest_scores_batch(batch: &Batch, drop_deleted: bool) -> Result<B
         .filter(|col| col.data_type() == DataType::Bool)
         .ok_or_else(|| DedupError::new("missing identity column"))?;
 
-    let mut best: HashMap<&str, (i64, i64, usize, u32, bool)> = HashMap::new();
+    let mut best: HashMap<&str, (i64, i64, usize, u32, bool)> =
+        HashMap::with_capacity(batch.num_rows());
+    let mut had_duplicate = false;
+    let mut had_deleted = false;
     for_each_active(batch, |pos, phys| {
         let row = phys as usize;
         let Some(id) = read_str(score_id, row) else {
@@ -108,15 +126,30 @@ pub(crate) fn latest_scores_batch(batch: &Batch, drop_deleted: bool) -> Result<B
         let Some(del) = read_bool(deleted, row) else {
             return Err(DedupError::new("null score identity"));
         };
+        had_deleted |= del;
         let time = (upd, ing);
-        match best.get(id) {
-            Some((kept_u, kept_i, _, _, _)) if (*kept_u, *kept_i) > time => {}
-            _ => {
-                best.insert(id, (upd, ing, pos, phys, del));
+        match best.entry(id) {
+            Entry::Vacant(slot) => {
+                slot.insert((upd, ing, pos, phys, del));
+            }
+            Entry::Occupied(mut slot) => {
+                had_duplicate = true;
+                let &(kept_u, kept_i, _, _, _) = slot.get();
+                if (kept_u, kept_i) <= time {
+                    slot.insert((upd, ing, pos, phys, del));
+                }
             }
         }
         Ok(())
     })?;
+
+    if !had_duplicate && !(drop_deleted && had_deleted) {
+        return if matches!(batch.selection(), Selection::All) {
+            Ok(batch.clone())
+        } else {
+            batch.compact(None).map_err(|_| DedupError::new("column"))
+        };
+    }
 
     let mut kept: Vec<(usize, u32)> = best
         .into_values()
@@ -596,5 +629,51 @@ mod tests {
         .unwrap();
         assert_eq!(latest_scores_batch(&enc, false).unwrap().num_rows(), 2);
         assert_eq!(latest_scores_batch(&enc, true).unwrap().num_rows(), 0);
+    }
+
+    #[test]
+    fn latest_spans_batch_no_duplicates_all_and_masked_selection() {
+        let batch = spans_keyed(&[50, 40, 30], "unique", 1);
+
+        let all = latest_spans_batch(&batch).unwrap();
+        assert!(matches!(all.selection(), Selection::All));
+        assert_eq!(starts(&all), vec![50, 40, 30]);
+
+        let all_ones = batch
+            .with_selection(Selection::Mask(Bitmap::from_bools(&[true, true, true])))
+            .unwrap();
+        let normalized = latest_spans_batch(&all_ones).unwrap();
+        assert!(matches!(normalized.selection(), Selection::All));
+        assert_eq!(starts(&normalized), vec![50, 40, 30]);
+
+        let masked = batch
+            .with_selection(Selection::Mask(Bitmap::from_bools(&[true, false, true])))
+            .unwrap();
+        let kept_masked = latest_spans_batch(&masked).unwrap();
+        assert!(matches!(kept_masked.selection(), Selection::All));
+        assert_eq!(starts(&kept_masked), vec![50, 30]);
+
+        let indexed = batch
+            .with_selection(Selection::Indices(vec![2, 0]))
+            .unwrap();
+        let kept_indexed = latest_spans_batch(&indexed).unwrap();
+        assert!(matches!(kept_indexed.selection(), Selection::All));
+        assert_eq!(starts(&kept_indexed), vec![30, 50]);
+    }
+
+    #[test]
+    fn latest_scores_batch_no_duplicates_respects_drop_deleted() {
+        let batch = score_rows(&[(1, 1, 10, "live"), (2, 2, 20, "deleted-score")]);
+
+        let kept = latest_scores_batch(&batch, false).unwrap();
+        assert!(matches!(kept.selection(), Selection::All));
+        assert_eq!(
+            names(&kept),
+            vec!["live".to_owned(), "deleted-score".to_owned()]
+        );
+
+        let dropped = latest_scores_batch(&batch, true).unwrap();
+        assert!(matches!(dropped.selection(), Selection::All));
+        assert_eq!(names(&dropped), vec!["live".to_owned()]);
     }
 }
