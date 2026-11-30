@@ -375,7 +375,7 @@ impl QeRuntime {
     }
 
     /// Lazily initializes and returns the dedicated L0 flush [`cetra_query::exec::WorkerPool`]
-    /// (`(target_partitions / 2).clamp(1, 8)`), isolating latency-critical memtable flushes
+    /// (`(target_partitions * 3 / 4).clamp(1, 12)`), isolating latency-critical memtable flushes
     /// from background compaction on `bg_workers`.
     pub(crate) fn flush_workers(
         &self,
@@ -390,7 +390,7 @@ impl QeRuntime {
         if let Some(pool) = self.flush_workers.get() {
             return Ok(Arc::clone(pool));
         }
-        let count = (self.target_partitions / 2).clamp(1, 8);
+        let count = (self.target_partitions.saturating_mul(3) / 4).clamp(1, 12);
         let pool = Arc::new(cetra_query::exec::WorkerPool::new(count)?);
         let _ = self.flush_workers.set(Arc::clone(&pool));
         Ok(pool)
@@ -4729,7 +4729,7 @@ mod tests {
     }
 
     #[test]
-    fn flush_workers_is_lazy_bounded_to_eight_and_distinct_from_bg_workers() {
+    fn flush_workers_is_lazy_bounded_to_twelve_and_distinct_from_bg_workers() {
         let make_runtime = |target_partitions: usize| {
             QeRuntime::new(
                 Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
@@ -4747,7 +4747,7 @@ mod tests {
             )
         };
 
-        for (target_partitions, expected_flush, expected_bg) in [(2, 1, 1), (12, 6, 4), (24, 8, 4)]
+        for (target_partitions, expected_flush, expected_bg) in [(2, 1, 1), (12, 9, 4), (24, 12, 4)]
         {
             let runtime = make_runtime(target_partitions);
             assert!(runtime.flush_workers.get().is_none());

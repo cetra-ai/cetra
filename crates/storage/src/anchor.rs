@@ -209,6 +209,7 @@ impl Anchors {
     ///
     /// The state is only read here; [`Self::commit`] applies the plan after the
     /// catalog commit. A failed attempt therefore recomputes the same days.
+    #[cfg(test)]
     pub(crate) fn partition(
         &self,
         view: &FrozenView,

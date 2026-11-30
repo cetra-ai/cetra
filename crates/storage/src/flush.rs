@@ -517,7 +517,7 @@ fn flush_write_parallelism(
     if flush_workers.num_workers() <= 1 {
         return WriteParallelism::default();
     }
-    let write_threads = flush_workers.num_workers().clamp(2, 8);
+    let write_threads = flush_workers.num_workers().clamp(2, 12);
     let executor: Arc<dyn TaskExecutor> = Arc::new(WorkerPoolExecutor::new(
         flush_workers,
         CancelToken::new(),
@@ -545,10 +545,21 @@ fn prepare(
     match table {
         Table::Spans => {
             let anchors = anchors.ok_or_else(|| FlushError::dedup("missing anchor state"))?;
+            let total_batches: usize = view.partitions.values().map(Vec::len).sum();
+            let total_bytes: usize = view
+                .partitions
+                .values()
+                .flat_map(|batches| batches.iter())
+                .fold(0usize, |acc, b| acc.saturating_add(b.bytes));
+            let flush_workers = if total_batches > 1 && total_bytes >= LARGE_FLUSH_MIN_BYTES {
+                qe_runtime.flush_workers().ok()
+            } else {
+                None
+            };
             let (partitions, plan) = anchors
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .partition(view)?;
+                .partition_with_workers(view, flush_workers.as_deref())?;
             anchor_plan = Some(plan);
             let partition_count = partitions.len();
             for partition in partitions {
@@ -1620,7 +1631,7 @@ mod tests {
             }
         }
 
-        // Verify flush_write_parallelism uses flush_workers up to 8 without touching bg_workers.
+        // Verify flush_write_parallelism uses flush_workers up to 12 without touching bg_workers.
         let runtime = QeRuntime::new(
             Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
             Arc::new(engine::metadata_cache::MetadataCache::new(64 << 20)),
@@ -1637,7 +1648,7 @@ mod tests {
         );
         let par_cfg =
             flush_write_parallelism(&runtime, 1, LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS);
-        assert_eq!(par_cfg.write_threads, 8);
+        assert_eq!(par_cfg.write_threads, 12);
         assert!(par_cfg.executor.is_some());
         assert!(format!("{runtime:?}").contains("bg_workers_initialized: false"));
 

@@ -4,7 +4,7 @@
 pub(crate) mod io;
 
 use std::io::{Cursor, Seek, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use cetra_column::{
@@ -137,6 +137,34 @@ pub(crate) struct WriteParallelism {
     pub(crate) executor: Option<Arc<dyn TaskExecutor>>,
 }
 
+const PARALLEL_TAKE_MIN_ROWS: usize = 4_096;
+
+fn non_payload_avg_row_bytes(table: FileTable, batch: &Batch) -> usize {
+    let num_rows = batch.num_rows().max(1);
+    let total_non_payload_bytes =
+        match table {
+            FileTable::Spans => batch.schema().fields().iter().zip(batch.columns()).fold(
+                0usize,
+                |acc, (field, col)| {
+                    let col_bytes = if matches!(
+                        field.name.as_str(),
+                        spans::INPUT
+                            | spans::OUTPUT
+                            | spans::SYSTEM_INSTRUCTIONS
+                            | spans::TOOL_DEFINITIONS
+                    ) {
+                        num_rows.saturating_mul(12)
+                    } else {
+                        col.memory_bytes()
+                    };
+                    acc.saturating_add(col_bytes)
+                },
+            ),
+            FileTable::Traces | FileTable::Scores => batch.memory_bytes(),
+        };
+    total_non_payload_bytes / num_rows
+}
+
 /// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
 ///
 /// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
@@ -182,17 +210,18 @@ pub(crate) fn write_file_batch_with_parallel(
             .map_err(FileWriteError::from_column)?;
         &combined_owned
     };
-    let sorted = sort_batch(table, combined)?;
-    let avg_row_bytes = sorted.memory_bytes() / sorted.num_rows().max(1);
+    let sorted = sort_batch_with_parallel(table, combined, &parallel)?;
+    let avg_row_bytes = non_payload_avg_row_bytes(table, &sorted);
     let mini_block_size = if avg_row_bytes > 1024 {
         Some(((1 << 20) / avg_row_bytes).clamp(64, 8_192))
     } else {
         None
     };
+    let initial_cap = (sorted.memory_bytes() / 2).clamp(64 * 1024, 256 * 1024 * 1024);
     let mut writer = BatchFileWriter::new_with_pack_and_mb(
         table,
         level,
-        Cursor::new(Vec::new()),
+        Cursor::new(Vec::with_capacity(initial_cap)),
         None::<ChunkPackBuilder<Cursor<Vec<u8>>>>,
         mini_block_size,
         parallel,
@@ -308,7 +337,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         if let Some(mb) = mini_block_size {
             opts.mini_block_size = mb;
         }
-        opts.write_threads = parallel.write_threads.clamp(1, 8);
+        opts.write_threads = parallel.write_threads.clamp(1, 12);
         opts.executor = parallel.executor;
         let writer = StatamWriter::new_with_owned_pack(sink, Arc::clone(&col_schema), opts, pack)
             .map_err(FileWriteError::statam)?;
@@ -381,7 +410,16 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
     }
 }
 
+#[cfg(test)]
 fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> {
+    sort_batch_with_parallel(table, batch, &WriteParallelism::default())
+}
+
+fn sort_batch_with_parallel(
+    table: FileTable,
+    batch: &Batch,
+    parallel: &WriteParallelism,
+) -> Result<Batch, FileWriteError> {
     let schema = batch.schema();
     let names = sort_columns(table);
     let mut col_indices = Vec::with_capacity(names.len());
@@ -460,13 +498,73 @@ fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> 
         phys_indices.sort_by(|&a, &b| compare_rows(&key_cols, &keys, a as usize, b as usize));
     }
 
-    if matches!(batch.selection(), Selection::All)
+    if phys_indices.len() == batch.raw_len()
         && phys_indices
             .iter()
             .enumerate()
             .all(|(i, &idx)| idx as usize == i)
     {
-        return Ok(batch.clone());
+        return if matches!(batch.selection(), Selection::All) {
+            Ok(batch.clone())
+        } else {
+            batch
+                .with_selection(Selection::All)
+                .map_err(FileWriteError::from_column)
+        };
+    }
+
+    if parallel.write_threads > 1
+        && phys_indices.len() >= PARALLEL_TAKE_MIN_ROWS
+        && let Some(exec) = &parallel.executor
+    {
+        let indices = Arc::new(phys_indices);
+        let num_cols = batch.columns().len();
+        let mut col_order: Vec<usize> = (0..num_cols).collect();
+        col_order.sort_by(|&a, &b| {
+            batch.columns()[b]
+                .memory_bytes()
+                .cmp(&batch.columns()[a].memory_bytes())
+        });
+        type SortSlot = Mutex<Option<Result<Column, cetra_column::ColumnError>>>;
+        let out_cols: Arc<Vec<SortSlot>> =
+            Arc::new((0..num_cols).map(|_| Mutex::new(None)).collect());
+        let tasks: Vec<Box<dyn FnOnce() + Send + 'static>> = col_order
+            .into_iter()
+            .map(|col_idx| -> Box<dyn FnOnce() + Send + 'static> {
+                let col = Arc::clone(&batch.columns()[col_idx]);
+                let indices = Arc::clone(&indices);
+                let out_cols = Arc::clone(&out_cols);
+                Box::new(move || {
+                    let res = col.take(&indices, None).map(Column::Flat);
+                    *out_cols[col_idx]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(res);
+                })
+            })
+            .collect();
+        if exec.run_batch(tasks).is_ok() {
+            let mut new_cols = Vec::with_capacity(num_cols);
+            let mut missing = false;
+            for slot in out_cols.iter() {
+                let item = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match item {
+                    Some(Ok(col)) => new_cols.push(col),
+                    Some(Err(err)) => return Err(FileWriteError::from_column(err)),
+                    None => {
+                        missing = true;
+                        break;
+                    }
+                }
+            }
+            if !missing {
+                return Batch::try_new_all(Arc::clone(batch.schema()), new_cols, indices.len())
+                    .map_err(FileWriteError::from_column);
+            }
+        }
+        return batch
+            .with_selection(Selection::Indices((*indices).clone()))
+            .and_then(|reordered| reordered.compact(None))
+            .map_err(FileWriteError::from_column);
     }
 
     batch
@@ -1412,5 +1510,65 @@ mod tests {
             &[true, false, true, true],
             &["c50", "c100-second", "c200"],
         );
+    }
+
+    #[test]
+    fn non_payload_avg_row_bytes_excludes_spans_payloads() {
+        let input_payload = "i".repeat(16 * 1024);
+        let output_payload = "o".repeat(16 * 1024);
+        let spans_vec: Vec<_> = (0_u16..8)
+            .map(|i| {
+                let mut s = span_row(i, 0, 1_000 + i64::from(i), 2_000 + i64::from(i));
+                s.input = Some(input_payload.clone());
+                s.output = Some(output_payload.clone());
+                s
+            })
+            .collect();
+        let batch = span_rows(&spans_vec);
+        let num_rows = batch.num_rows();
+        assert!(batch.memory_bytes() / num_rows > 16_000);
+        assert!(non_payload_avg_row_bytes(FileTable::Spans, &batch) < 1024);
+    }
+
+    #[test]
+    fn sort_batch_parallel_take_matches_sequential() {
+        use cetra_core::ids::SpanId;
+        use cetra_query::exec::WorkerPool;
+
+        use crate::engine::WorkerPoolExecutor;
+
+        let rows = 5_000_u16;
+        assert!(usize::from(rows) >= PARALLEL_TAKE_MIN_ROWS);
+        let spans_vec: Vec<_> = (0..rows)
+            .rev()
+            .map(|i| {
+                let mut s = span_row(i, 0, 1_000_000 - i64::from(i), 2_000_000 + i64::from(i));
+                s.span_id = SpanId::from_bytes(u64::from(i + 1).to_be_bytes()).unwrap();
+                s.name = format!("span-{i}");
+                s.input = Some(format!("input-{i}"));
+                s
+            })
+            .collect();
+        let batch = span_rows(&spans_vec);
+
+        let seq = sort_batch(FileTable::Spans, &batch).unwrap();
+        let pool = Arc::new(WorkerPool::new(4).unwrap());
+        let parallel = WriteParallelism {
+            write_threads: 4,
+            executor: Some(Arc::new(WorkerPoolExecutor::new(
+                pool,
+                CancelToken::new(),
+                4,
+            ))),
+        };
+        let par = sort_batch_with_parallel(FileTable::Spans, &batch, &parallel).unwrap();
+
+        assert_eq!(par.schema().fields(), seq.schema().fields());
+        assert_eq!(par.num_rows(), seq.num_rows());
+        assert_eq!(par.selection(), seq.selection());
+        assert_eq!(par.columns().len(), seq.columns().len());
+        for (col_idx, (lc, rc)) in seq.columns().iter().zip(par.columns()).enumerate() {
+            assert!(lc == rc, "column {col_idx} differs");
+        }
     }
 }
