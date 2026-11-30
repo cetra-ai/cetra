@@ -176,6 +176,7 @@ impl MetricsService for GrpcMetrics {
 #[derive(Clone)]
 pub(crate) struct AdmitLayer {
     state: AppState,
+    check_spans_backpressure: bool,
 }
 
 impl<S> Layer<S> for AdmitLayer {
@@ -185,6 +186,7 @@ impl<S> Layer<S> for AdmitLayer {
         Admit {
             inner,
             state: self.state.clone(),
+            check_spans_backpressure: self.check_spans_backpressure,
         }
     }
 }
@@ -195,6 +197,7 @@ impl<S> Layer<S> for AdmitLayer {
 pub(crate) struct Admit<S> {
     inner: S,
     state: AppState,
+    check_spans_backpressure: bool,
 }
 
 impl<S: NamedService> NamedService for Admit<S> {
@@ -226,9 +229,10 @@ where
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let state = self.state.clone();
+        let check_spans_backpressure = self.check_spans_backpressure;
         Box::pin(async move {
             let started = Instant::now();
-            match admit(&state, request.headers()).await {
+            match admit(&state, request.headers(), check_spans_backpressure).await {
                 Ok(admitted) => {
                     request.extensions_mut().insert(admitted);
                     inner.call(request).await
@@ -253,7 +257,11 @@ pub(crate) fn service(state: AppState) -> Admit<TraceServiceServer<GrpcTraces>> 
     })
     .max_decoding_message_size(message_limit(&state))
     .accept_compressed(CompressionEncoding::Gzip);
-    AdmitLayer { state }.layer(inner)
+    AdmitLayer {
+        state,
+        check_spans_backpressure: true,
+    }
+    .layer(inner)
 }
 
 /// The `LogsService` with the trace service's limits and compressions, behind the same
@@ -264,7 +272,11 @@ pub(crate) fn logs_service(state: AppState) -> Admit<LogsServiceServer<GrpcLogs>
     })
     .max_decoding_message_size(message_limit(&state))
     .accept_compressed(CompressionEncoding::Gzip);
-    AdmitLayer { state }.layer(inner)
+    AdmitLayer {
+        state,
+        check_spans_backpressure: false,
+    }
+    .layer(inner)
 }
 
 /// The `MetricsService`, as [`logs_service`].
@@ -274,7 +286,11 @@ pub(crate) fn metrics_service(state: AppState) -> Admit<MetricsServiceServer<Grp
     })
     .max_decoding_message_size(message_limit(&state))
     .accept_compressed(CompressionEncoding::Gzip);
-    AdmitLayer { state }.layer(inner)
+    AdmitLayer {
+        state,
+        check_spans_backpressure: false,
+    }
+    .layer(inner)
 }
 
 fn message_limit(state: &AppState) -> usize {
@@ -282,10 +298,12 @@ fn message_limit(state: &AppState) -> usize {
 }
 
 /// The admission checks, in order: the credential, the key's scope, the project, the org's cap,
-/// then the budget for a message of the largest size. The body is not read.
+/// spans backpressure (when enabled), then the budget for a message of the largest size. The body
+/// is not read.
 async fn admit(
     state: &AppState,
     headers: &axum::http::HeaderMap,
+    check_spans_backpressure: bool,
 ) -> Result<GrpcAdmitted, tonic::Status> {
     let principal = bearer_principal(state, headers)
         .await
@@ -304,6 +322,9 @@ async fn admit(
         .map_err(|error| api_status(&error))?;
     if let Err(cap) = check_cap(state, project.org_id).await {
         return Err(tonic::Status::resource_exhausted(cap.detail));
+    }
+    if check_spans_backpressure && state.storage.spans_backpressured_for(0) {
+        return Err(tonic::Status::unavailable("server is busy, retry later"));
     }
     let reservation = state
         .ingest
@@ -977,5 +998,40 @@ mod tests {
             .await
             .expect_err("no credentials");
         assert_eq!(refused.code(), Code::Unauthenticated);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn grpc_traces_fast_fails_with_unavailable_when_backpressured_while_logs_and_metrics_succeed()
+     {
+        let app = TestApp::new().await;
+        let seeded: Seeded = app.seed().await;
+        app.state
+            .storage
+            .set_spans_memtable_bytes_for_test(u64::MAX / 2);
+
+        let refused = send(&app.state, &[bearer(&seeded.ingest_key)], &traces())
+            .await
+            .expect_err("backpressured trace export fails");
+        assert_eq!(refused.code(), Code::Unavailable);
+
+        let logs_path = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
+        send_signal(
+            logs_service(app.state.clone()),
+            logs_path,
+            &[bearer(&seeded.ingest_key)],
+            &ExportLogsServiceRequest::default(),
+        )
+        .await
+        .expect("logs export still succeeds");
+
+        let metrics_path = "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
+        send_signal(
+            metrics_service(app.state.clone()),
+            metrics_path,
+            &[bearer(&seeded.ingest_key)],
+            &ExportMetricsServiceRequest::default(),
+        )
+        .await
+        .expect("metrics export still succeeds");
     }
 }

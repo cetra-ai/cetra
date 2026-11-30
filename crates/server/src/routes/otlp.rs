@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use cetra_core::ids::ProjectId;
 use cetra_otel::Rejections;
+use cetra_storage::error::AppendError;
 use tracing::Instrument as _;
 
 use crate::auth::roles::KeyScope;
@@ -224,6 +225,11 @@ async fn export_body(
 ) -> Result<Response, IngestError> {
     let format = body_format(headers).map_err(IngestError::Body)?;
     let encoding = body_encoding(headers).map_err(IngestError::Body)?;
+    let max_req = u64::try_from(state.ingest.max_request_bytes()).unwrap_or(u64::MAX);
+    let hint_bytes = content_length(headers).unwrap_or(0).min(max_req);
+    if state.storage.spans_backpressured_for(hint_bytes) {
+        return Err(IngestError::Append(AppendError::Backpressure));
+    }
     let reservation = state.ingest.reserve(content_length(headers))?;
     let raw = read_capped(body, headers, state.ingest.max_request_bytes())
         .await
@@ -320,12 +326,12 @@ fn log_refusal(project: ProjectId, error: &IngestError, started: Instant) {
         IngestError::Decode(_) => "decode",
         IngestError::Busy => "budget",
         IngestError::Append(append) => match append {
-            cetra_storage::error::AppendError::Backpressure => "backpressure",
-            cetra_storage::error::AppendError::WalFailed => "wal_failed",
-            cetra_storage::error::AppendError::ShuttingDown => "shutting_down",
-            cetra_storage::error::AppendError::DiskFull => "disk_full",
-            cetra_storage::error::AppendError::ProjectDropped => "project_dropped",
-            cetra_storage::error::AppendError::InvalidBatch { .. } => return,
+            AppendError::Backpressure => "backpressure",
+            AppendError::WalFailed => "wal_failed",
+            AppendError::ShuttingDown => "shutting_down",
+            AppendError::DiskFull => "disk_full",
+            AppendError::ProjectDropped => "project_dropped",
+            AppendError::InvalidBatch { .. } => return,
         },
         IngestError::Media(media) => match media {
             cetra_storage::error::MediaError::Invalid { .. } => "invalid_media",
@@ -1577,5 +1583,35 @@ mod tests {
             .await;
             assert_eq!(response.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn otlp_http_fast_fails_with_503_before_decoding_when_backpressured() {
+        let app = TestApp::new().await;
+        let seeded = app.seed().await;
+        app.state
+            .storage
+            .set_spans_memtable_bytes_for_test(u64::MAX / 2);
+
+        let response = post_traces(
+            &app,
+            &seeded.ingest_key,
+            "application/x-protobuf",
+            b"not-valid-protobuf".as_slice(),
+        )
+        .send()
+        .await;
+        assert_eq!(response.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.header("retry-after"), Some("1"));
+
+        let unsupported = post_traces(
+            &app,
+            &seeded.ingest_key,
+            "text/plain",
+            b"not-valid-protobuf".as_slice(),
+        )
+        .send()
+        .await;
+        assert_eq!(unsupported.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
 }

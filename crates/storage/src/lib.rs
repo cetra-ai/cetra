@@ -831,6 +831,28 @@ impl Storage {
         self.append(Table::Scores, project, batch).await
     }
 
+    /// Returns `true` when appending a batch of `adding_bytes` to the `spans`
+    /// memtable would fail with [`AppendError::Backpressure`].
+    ///
+    /// When `adding_bytes == 0`, returns `true` once `memtable_bytes >= hard_limit`
+    /// (so any non-empty batch would exceed `hard_limit`). Lock-free
+    /// (`AtomicU64::load`); used by ingest frontends to shed load before reading,
+    /// decompressing, decoding, or normalizing OTLP payloads.
+    pub fn spans_backpressured_for(&self, adding_bytes: u64) -> bool {
+        let current = self.spans.shared().memtable_bytes();
+        if adding_bytes == 0 {
+            current >= self.hard_limit
+        } else {
+            current.saturating_add(adding_bytes) > self.hard_limit
+        }
+    }
+
+    /// Sets the atomic `spans` memtable byte counter for server backpressure tests.
+    #[doc(hidden)]
+    pub fn set_spans_memtable_bytes_for_test(&self, bytes: u64) {
+        self.spans.shared().set_memtable_bytes(bytes);
+    }
+
     /// Admits a query against the shared admission pool, then returns a
     /// [`ProjectQuery`] over the newest published snapshot for `project`.
     ///
@@ -3817,6 +3839,42 @@ mod tests {
                 Err(error) => panic!("{error}"),
             }
         }
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn spans_backpressured_tracks_memtable_hard_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.memtable.hard_limit = ByteSize::mib(16);
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.flush.max_age = Duration::from_secs(60 * 60);
+        let storage = Storage::open(config).await.unwrap();
+        storage.hooks().hold(HookPoint::FlushAfterFreeze);
+
+        let payload = incompressible(1024 * 1024);
+        let mut accepted = 0_i64;
+        let batch_bytes = loop {
+            let batch = spans_named(&[accepted], &payload);
+            let adding = u64::try_from(batch.memory_bytes()).unwrap();
+            match storage.append_spans(project(), batch).await {
+                Ok(_) => accepted += 1,
+                Err(AppendError::Backpressure) => break adding,
+                Err(error) => panic!("{error}"),
+            }
+            assert!(accepted < 64, "backpressure never tripped");
+        };
+        assert!(accepted > 0);
+        assert!(storage.spans_backpressured_for(batch_bytes));
+
+        storage.hooks().release(HookPoint::FlushAfterFreeze);
+        storage.flush_now(Duration::from_secs(30)).await.unwrap();
+        assert!(!storage.spans_backpressured_for(batch_bytes));
+        assert!(!storage.spans_backpressured_for(0));
+        storage
+            .append_spans(project(), spans_at(&[99]))
+            .await
+            .unwrap();
         storage.shutdown().await.unwrap();
     }
 
