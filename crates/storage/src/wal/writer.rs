@@ -80,9 +80,11 @@ pub(crate) struct WriterShared {
     rotate_tx: mpsc::Sender<RotateRequest>,
     /// Wakes the table's flush task once the active memtable reaches `flush.max_bytes`.
     ///
-    /// A notify with no waiter is kept, so a flush that is between waits still
-    /// sees it. A memtable that is already over the threshold at open does not
-    /// notify until the next group; the flush task also reads `active_bytes`.
+    /// [`insert_all`] pre-freezes `active` once it reaches `flush.max_bytes` and
+    /// wakes the flush task. A notify with no waiter is kept, so a flush that is
+    /// between waits still sees it. A memtable that is already over the
+    /// threshold at open does not notify until the next group; the flush task
+    /// also reads `active_bytes` and `has_frozen`.
     pub(crate) flush_notify: Arc<Notify>,
 }
 
@@ -906,10 +908,12 @@ fn insert_all(
             })?;
             memtable.insert(item.project, batch, item.seq)?;
         }
+        let threshold = usize::try_from(flush_max_bytes).unwrap_or(usize::MAX);
+        let pre_froze = memtable.freeze_active_if_over(threshold);
         let bytes = u64::try_from(memtable.bytes()).unwrap_or(u64::MAX);
         let active = u64::try_from(memtable.active_bytes()).unwrap_or(u64::MAX);
         shared.set_memtable_bytes(bytes);
-        active >= flush_max_bytes
+        pre_froze || memtable.has_frozen() || active >= flush_max_bytes
     };
     if notify {
         shared.flush_notify.notify_one();

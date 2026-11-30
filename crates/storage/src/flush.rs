@@ -6,6 +6,7 @@
 //! new file names. Truncation failure is remembered and retried without
 //! writing the files again.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -27,9 +28,7 @@ use crate::deletion::{Tombstones, applicable, drop_covered_batch, to_tombstone_s
 use crate::engine::WorkerPoolExecutor;
 use crate::error::FlushError;
 use crate::hooks::{HookPoint, Hooks};
-#[cfg(test)]
-use crate::memtable::MemBatch;
-use crate::memtable::{FrozenView, Memtable, PartitionKey};
+use crate::memtable::{FrozenView, MemBatch, Memtable, PartitionKey};
 use crate::objects::Objects;
 use crate::partials::partials_from_spans_batch;
 use crate::projects::ProjectStates;
@@ -182,27 +181,153 @@ pub(crate) fn spawn(start: FlushStart) -> FlushHandle {
     }
 }
 
-async fn run(mut params: FlushParams) {
-    let mut pending: Option<u64> = None;
-    let mut backoff = INITIAL_BACKOFF;
-    loop {
-        if let Some(seq) = pending {
-            match truncate_flushed(&params, seq).await {
-                Ok(()) => pending = None,
-                Err(error) => {
-                    log_truncate(params.table, &error);
-                    sleep_backoff(&mut params.stop, &params.notify, backoff).await;
-                    backoff = next_backoff(backoff);
-                    continue;
-                }
+/// Aborts a spawned child task if the owning flush task is dropped/aborted.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> AbortOnDrop<T> {
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    async fn join(mut self) -> Result<T, tokio::task::JoinError> {
+        (&mut self.0).await
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Speculatively prepared `N+1` flush output, validated against the frozen
+/// partitions and published tombstone/project `Arc` identities before reuse.
+struct PrePrepared {
+    max_seq: u64,
+    partitions: Arc<BTreeMap<PartitionKey, Vec<MemBatch>>>,
+    tombstones: Arc<Tombstones>,
+    projects: Arc<ProjectStates>,
+    handle: AbortOnDrop<Result<Prepared, FlushError>>,
+}
+
+#[derive(Clone)]
+struct TruncateCtx {
+    table: Table,
+    dir: PathBuf,
+    shared: Arc<WriterShared>,
+    hooks: Hooks,
+}
+
+async fn reap_finished_truncate(
+    table: Table,
+    truncate_in_flight: &mut Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)>,
+    pending_truncate: &mut Option<u64>,
+    truncate_backoff: &mut Duration,
+) -> bool {
+    if truncate_in_flight
+        .as_ref()
+        .is_some_and(|(_, handle)| handle.is_finished())
+    {
+        let Some((seq, handle)) = truncate_in_flight.take() else {
+            return false;
+        };
+        match handle.join().await {
+            Ok(Ok(())) => {
+                *truncate_backoff = INITIAL_BACKOFF;
+                false
+            }
+            Ok(Err(error)) => {
+                log_truncate(table, &error);
+                *pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                true
+            }
+            Err(_) => {
+                *pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                true
             }
         }
+    } else {
+        false
+    }
+}
+
+fn maybe_spawn_truncate(
+    ctx: &TruncateCtx,
+    truncate_in_flight: &mut Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)>,
+    pending_truncate: &mut Option<u64>,
+) {
+    if truncate_in_flight.is_none()
+        && let Some(seq) = pending_truncate.take()
+    {
+        let ctx = ctx.clone();
+        let handle = tokio::spawn(async move { truncate_flushed(&ctx, seq).await });
+        *truncate_in_flight = Some((seq, AbortOnDrop(handle)));
+    }
+}
+
+async fn run(mut params: FlushParams) {
+    let mut pre_prepared: Option<PrePrepared> = None;
+    let mut truncate_in_flight: Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)> = None;
+    let mut pending_truncate: Option<u64> = None;
+    let mut backoff = INITIAL_BACKOFF;
+    let mut truncate_backoff = INITIAL_BACKOFF;
+    // Production hooks are `Copy`; tests share one value and have to clone it.
+    #[allow(clippy::clone_on_copy)]
+    let hooks = params.hooks.clone();
+    let truncate_ctx = TruncateCtx {
+        table: params.table,
+        dir: params.dir.clone(),
+        shared: Arc::clone(&params.shared),
+        hooks,
+    };
+    loop {
+        let _ = reap_finished_truncate(
+            params.table,
+            &mut truncate_in_flight,
+            &mut pending_truncate,
+            &mut truncate_backoff,
+        )
+        .await;
         let started = std::time::Instant::now();
-        match flush_once(&params).await {
+        match flush_once(&params, &mut pre_prepared).await {
             Ok(None) => {
                 backoff = INITIAL_BACKOFF;
+                let mut truncate_failed = false;
+                if let Some((seq, handle)) = truncate_in_flight.take() {
+                    match handle.join().await {
+                        Ok(Ok(())) => {
+                            truncate_backoff = INITIAL_BACKOFF;
+                        }
+                        Ok(Err(error)) => {
+                            log_truncate(params.table, &error);
+                            pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                            truncate_failed = true;
+                        }
+                        Err(_) => {
+                            pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                            truncate_failed = true;
+                        }
+                    }
+                }
+                if !truncate_failed && let Some(seq) = pending_truncate.take() {
+                    match truncate_flushed(&truncate_ctx, seq).await {
+                        Ok(()) => {
+                            truncate_backoff = INITIAL_BACKOFF;
+                        }
+                        Err(error) => {
+                            log_truncate(params.table, &error);
+                            pending_truncate = Some(seq);
+                            truncate_failed = true;
+                        }
+                    }
+                }
                 if stopping(&params.stop) {
                     break;
+                }
+                if truncate_failed {
+                    sleep_backoff(&mut params.stop, &params.notify, truncate_backoff).await;
+                    truncate_backoff = next_backoff(truncate_backoff);
+                    continue;
                 }
                 wait_until_due(&params).await;
             }
@@ -210,13 +335,19 @@ async fn run(mut params: FlushParams) {
                 backoff = INITIAL_BACKOFF;
                 let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 params.committer.counters().flush_ok(params.table, nanos);
-                match truncate_flushed(&params, seq).await {
-                    Ok(()) => {}
-                    Err(error) => {
-                        log_truncate(params.table, &error);
-                        pending = Some(seq);
-                    }
-                }
+                pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                let _ = reap_finished_truncate(
+                    params.table,
+                    &mut truncate_in_flight,
+                    &mut pending_truncate,
+                    &mut truncate_backoff,
+                )
+                .await;
+                maybe_spawn_truncate(
+                    &truncate_ctx,
+                    &mut truncate_in_flight,
+                    &mut pending_truncate,
+                );
             }
             Err(_) => {
                 params.committer.counters().flush_failed(params.table);
@@ -227,6 +358,20 @@ async fn run(mut params: FlushParams) {
                     && (params.objects.sync_failed() || params.committer.stopped())
                 {
                     break;
+                }
+                let failed = reap_finished_truncate(
+                    params.table,
+                    &mut truncate_in_flight,
+                    &mut pending_truncate,
+                    &mut truncate_backoff,
+                )
+                .await;
+                if !failed {
+                    maybe_spawn_truncate(
+                        &truncate_ctx,
+                        &mut truncate_in_flight,
+                        &mut pending_truncate,
+                    );
                 }
                 sleep_backoff(&mut params.stop, &params.notify, backoff).await;
                 backoff = next_backoff(backoff);
@@ -257,7 +402,7 @@ async fn sleep_backoff(stop: &mut watch::Receiver<bool>, notify: &Notify, backof
 /// A forced flush is due only when there is something to flush (N M2, D-N-18).
 /// Without this check an empty memtable would spin the task.
 fn forced(memtable: &Memtable, shared: &WriterShared) -> bool {
-    // The same emptiness test `Memtable::freeze` makes before it freezes.
+    // The same emptiness test `Memtable::take_front_for_flush` makes before it freezes.
     shared.force_flush() && (memtable.has_frozen() || !memtable.partitions().is_empty())
 }
 
@@ -318,40 +463,48 @@ fn flush_wait(
 }
 
 /// `Some(seq)` was committed. `None` means there was nothing to freeze.
-async fn flush_once(params: &FlushParams) -> Result<Option<u64>, FlushError> {
-    let (fresh, view) = {
+async fn flush_once(
+    params: &FlushParams,
+    pre_prepared: &mut Option<PrePrepared>,
+) -> Result<Option<u64>, FlushError> {
+    let taken = {
         let mut memtable = params
             .shared
             .memtable()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let triggered = flush_due(&memtable, params);
-        let fresh = !memtable.has_frozen();
-        let view = triggered.then(|| memtable.freeze()).flatten();
-        (fresh && view.is_some(), view)
+        triggered.then(|| memtable.take_front_for_flush()).flatten()
     };
-    let Some(view) = view else {
+    let Some((view, fresh)) = taken else {
+        *pre_prepared = None;
         return Ok(None);
     };
     let span = crate::spans::storage_flush(params.table.name());
-    let result = flush_frozen(params, view, fresh, &span)
+    let result = flush_frozen(params, view, fresh, &span, pre_prepared)
         .instrument(span.clone())
         .await;
     span.record(
         crate::spans::OUTCOME,
         if result.is_ok() { "ok" } else { "error" },
     );
+    if result.is_err() {
+        *pre_prepared = None;
+    }
     result.map(Some)
 }
 
-/// [`flush_once`] after the freeze: prepare, stage, write and commit `view` (`fresh`: this
-/// call froze it). Runs in the `storage.flush` span and records its counts there; returns
-/// the committed sequence.
+/// [`flush_once`] after taking the front frozen view: prepare, speculatively
+/// pre-prepare the next frozen entry if anchor-safe, stage, write, and commit
+/// `view` (`fresh`: this attempt has not fired `FlushAfterFreeze` yet). Runs in
+/// the `storage.flush` span and records its counts there; returns the committed
+/// sequence.
 async fn flush_frozen(
     params: &FlushParams,
     view: FrozenView,
     fresh: bool,
     span: &tracing::Span,
+    pre_prepared: &mut Option<PrePrepared>,
 ) -> Result<u64, FlushError> {
     let state = params.published.load();
     let tombstones = Arc::clone(&state.tombstones);
@@ -366,29 +519,91 @@ async fn flush_frozen(
         }
     }
     let table = params.table;
-    let anchors = params.anchors.clone();
-    let qe_runtime = Arc::clone(&params.qe_runtime);
-    let prepared = match tokio::task::spawn_blocking(move || {
-        prepare(
-            table,
-            &view,
-            anchors.as_deref(),
-            &tombstones,
-            &projects,
-            &qe_runtime,
-        )
-    })
-    .await
+    let prepared = if let Some(pp) = pre_prepared.take()
+        && pp.max_seq == view.max_seq
+        && Arc::ptr_eq(&pp.partitions, &view.partitions)
+        && Arc::ptr_eq(&pp.tombstones, &tombstones)
+        && Arc::ptr_eq(&pp.projects, &projects)
     {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
-        Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        match pp.handle.join().await {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
+            Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        }
+    } else {
+        let anchors = params.anchors.clone();
+        let qe_runtime = Arc::clone(&params.qe_runtime);
+        match tokio::task::spawn_blocking(move || {
+            prepare(
+                table,
+                &view,
+                anchors.as_deref(),
+                &tombstones,
+                &projects,
+                &qe_runtime,
+            )
+        })
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
+            Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        }
     };
     let Prepared {
         files,
         sources,
         anchor_plan,
     } = prepared;
+    let anchor_safe = match params.table {
+        Table::Scores => true,
+        Table::Spans => {
+            anchor_plan.as_ref().is_none_or(AnchorPlan::is_empty)
+                && params
+                    .anchors
+                    .as_ref()
+                    .is_some_and(|a| a.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        }
+    };
+    if anchor_safe {
+        let next_view = params
+            .shared
+            .memtable()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peek_second_frozen();
+        if let Some(next_view) = next_view {
+            let next_state = params.published.load();
+            let next_tombstones = Arc::clone(&next_state.tombstones);
+            let next_projects = Arc::clone(&next_state.projects);
+            let next_tombstones_keep = Arc::clone(&next_tombstones);
+            let next_projects_keep = Arc::clone(&next_projects);
+            let next_partitions = Arc::clone(&next_view.partitions);
+            let next_max_seq = next_view.max_seq;
+            let next_anchors = params.anchors.clone();
+            let next_qe_runtime = Arc::clone(&params.qe_runtime);
+            // `pre_prepare(N+1)` holds `anchors.lock()` across `partition_with_workers` on a
+            // blocking thread (`flush_workers`, never Tokio worker threads), so flush `N`'s
+            // `anchors.lock().commit(plan)` is deadlock-free even on `current_thread` runtimes.
+            let handle = tokio::task::spawn_blocking(move || {
+                prepare(
+                    table,
+                    &next_view,
+                    next_anchors.as_deref(),
+                    &next_tombstones,
+                    &next_projects,
+                    &next_qe_runtime,
+                )
+            });
+            *pre_prepared = Some(PrePrepared {
+                max_seq: next_max_seq,
+                partitions: next_partitions,
+                tombstones: next_tombstones_keep,
+                projects: next_projects_keep,
+                handle: AbortOnDrop(handle),
+            });
+        }
+    }
     span.record(crate::spans::FILES, crate::spans::count(files.len()));
     span.record(
         crate::spans::BYTES,
@@ -397,7 +612,7 @@ async fn flush_frozen(
     // A flush left with no file still commits: every row was covered by a
     // pending deletion (spec 03 §7), and the sequence must advance so the WAL
     // segments it covers can go.
-    if !files.is_empty() {
+    let add = if !files.is_empty() {
         let paths: Vec<String> = files.iter().map(|file| file.meta.path.clone()).collect();
         if let Err(error) = params.committer.stage(&paths).await {
             return Err(log_retry(
@@ -413,13 +628,17 @@ async fn flush_frozen(
         if let Err(error) = put_all(&params.objects, &files, params.upload_concurrency).await {
             return Err(log_retry(params.table, partitions, error));
         }
+        let add: Vec<FileMeta> = files.into_iter().map(|file| file.meta).collect();
         params.hooks.pause(HookPoint::FlushAfterWrite);
         if params.hooks.fail(HookPoint::FlushAfterWrite).is_some() {
             return Err(log_retry(params.table, partitions, FlushError::Fault));
         }
-    }
+        add
+    } else {
+        Vec::new()
+    };
     let edit = CatalogEdit {
-        add: files.into_iter().map(|file| file.meta).collect(),
+        add,
         flushed_seq: Some((params.table, max_seq)),
         sources,
         ..CatalogEdit::default()
@@ -916,18 +1135,15 @@ async fn put_chunk(objects: &Arc<Objects>, files: &[PreparedFile]) -> Result<(),
 /// Best effort. A failed rotation is logged and truncation still runs: it deletes
 /// only segments whose records are all flushed, and the open segment is never one
 /// of them.
-async fn rotate_flushed(params: &FlushParams) {
-    match params.shared.rotate().await {
+async fn rotate_flushed(ctx: &TruncateCtx) {
+    match ctx.shared.rotate().await {
         Ok(_) => {}
         Err(RotateError::Stopped) => {
-            tracing::debug!(
-                table = params.table.name(),
-                "WAL writer stopped; not rotating"
-            );
+            tracing::debug!(table = ctx.table.name(), "WAL writer stopped; not rotating");
         }
         Err(error) => {
             tracing::warn!(
-                table = params.table.name(),
+                table = ctx.table.name(),
                 %error,
                 "WAL rotation failed; the drained segment waits for the next flush"
             );
@@ -935,17 +1151,17 @@ async fn rotate_flushed(params: &FlushParams) {
     }
 }
 
-async fn truncate_flushed(params: &FlushParams, seq: u64) -> Result<(), std::io::Error> {
-    rotate_flushed(params).await;
-    params.hooks.pause(HookPoint::FlushAfterRotate);
-    let dir = params.dir.clone();
+async fn truncate_flushed(ctx: &TruncateCtx, seq: u64) -> Result<(), std::io::Error> {
+    rotate_flushed(ctx).await;
+    ctx.hooks.pause(HookPoint::FlushAfterRotate);
+    let dir = ctx.dir.clone();
     let outcome = tokio::task::spawn_blocking(move || truncate_segments(&dir, seq))
         .await
         .map_err(std::io::Error::other)??;
-    params.hooks.pause(HookPoint::FlushAfterTruncate);
-    if let Some(error) = params.hooks.fail(HookPoint::FlushAfterTruncate) {
+    ctx.hooks.pause(HookPoint::FlushAfterTruncate);
+    if let Some(error) = ctx.hooks.fail(HookPoint::FlushAfterTruncate) {
         tracing::warn!(
-            table = params.table.name(),
+            table = ctx.table.name(),
             deleted = outcome.deleted,
             %error,
             "flush truncate hook failed after the directory was updated"
@@ -1737,5 +1953,123 @@ mod tests {
             let par_decoded = statam_rows(par_files[idx].bytes.clone(), None);
             assert_batches_equal(&seq_decoded, &par_decoded);
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pipelined_flush_drains_multiple_prefrozen_memtables_and_deletes_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.memtable.hard_limit = ByteSize::mib(64);
+        let storage = Storage::open(config).await.unwrap();
+        let hooks = storage.hooks().clone();
+        hooks.hold(HookPoint::FlushAfterFreeze);
+
+        let large_input = "x".repeat(1024 * 1024);
+        let mut expected_traces = Vec::new();
+        for trace in 1_u16..=3 {
+            let mut row = crate::test_support::span_row(trace, 0, ingest(), ingest());
+            row.input = Some(large_input.clone());
+            expected_traces.push(*row.trace_id.as_bytes());
+            storage
+                .append_spans(project(), crate::test_support::span_rows(&[row]))
+                .await
+                .unwrap();
+        }
+        wait_for_pause(&hooks, HookPoint::FlushAfterFreeze).await;
+
+        hooks.release(HookPoint::FlushAfterFreeze);
+        storage.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let query = storage
+            .query(project(), QueryOptions::new(None, None))
+            .await
+            .unwrap();
+        let ctx = QueryContext::new(query, None).unwrap();
+        let counted = rows(&ctx, "SELECT count(*) AS n FROM spans").await;
+        assert_eq!(counted[0]["n"].as_i64().unwrap(), 3);
+
+        let mut actual_traces = Vec::new();
+        for file in storage.catalog_files(Table::Spans) {
+            actual_traces.extend(trace_ids_of(&object_rows(dir.path(), &file)));
+        }
+        actual_traces.sort();
+        expected_traces.sort();
+        assert_eq!(actual_traces, expected_traces);
+
+        storage.shutdown().await.unwrap();
+
+        let wal_dir = dir.path().join("wal").join("spans");
+        let entries: Vec<String> = wal_names(&wal_dir);
+        assert_eq!(
+            entries.len(),
+            1,
+            "only the empty open segment remains: {entries:?}"
+        );
+        assert_eq!(
+            std::fs::read(wal_dir.join(&entries[0])).unwrap(),
+            crate::wal::segment::segment_header()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pre_prepared_is_discarded_when_deletion_registers_between_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.memtable.hard_limit = ByteSize::mib(64);
+        config.flush.max_age = Duration::from_secs(3_600);
+        let storage = Storage::open(config).await.unwrap();
+        let hooks = storage.hooks().clone();
+        hooks.hold(HookPoint::FlushAfterFreeze);
+
+        let large_input = "x".repeat(1024 * 1024);
+        let mut row1 = crate::test_support::span_row(1, 0, ingest(), ingest());
+        row1.input = Some(large_input.clone());
+        storage
+            .append_spans(project(), crate::test_support::span_rows(&[row1]))
+            .await
+            .unwrap();
+        wait_for_pause(&hooks, HookPoint::FlushAfterFreeze).await;
+
+        let mut row2 = crate::test_support::span_row(2, 0, ingest(), ingest());
+        row2.input = Some(large_input);
+        let row3 = crate::test_support::span_row(3, 0, ingest(), ingest());
+        storage
+            .append_spans(project(), crate::test_support::span_rows(&[row2, row3]))
+            .await
+            .unwrap();
+
+        hooks.hold(HookPoint::FlushAfterWrite);
+        hooks.release(HookPoint::FlushAfterFreeze);
+        wait_for_pause(&hooks, HookPoint::FlushAfterWrite).await;
+
+        storage
+            .register_deletion(traces_deletion(&[2], ingest()))
+            .await
+            .unwrap();
+
+        hooks.release(HookPoint::FlushAfterWrite);
+        storage.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let mut flushed_traces = Vec::new();
+        for file in storage.catalog_files(Table::Spans) {
+            flushed_traces.extend(trace_ids_of(&object_rows(dir.path(), &file)));
+        }
+        let trace1 = *crate::test_support::span_row(1, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        let trace2 = *crate::test_support::span_row(2, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        let trace3 = *crate::test_support::span_row(3, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        assert!(flushed_traces.contains(&trace1), "trace 1 must be flushed");
+        assert!(!flushed_traces.contains(&trace2), "trace 2 must be dropped");
+        assert!(flushed_traces.contains(&trace3), "trace 3 must be flushed");
+        assert_eq!(flushed_traces.len(), 2);
+
+        storage.shutdown().await.unwrap();
     }
 }

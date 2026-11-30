@@ -4,10 +4,11 @@
 //! The trace anchor (spec 03 § Trace anchor) replaces that in M3; this module
 //! has no anchor map.
 //!
-//! Each table has an active memtable and at most one frozen memtable. The
-//! writer inserts into the active one. The flush task calls `freeze`.
+//! Each table has an active memtable and a bounded FIFO queue of frozen
+//! memtables. The writer inserts into the active one and pre-freezes it once
+//! it reaches `flush.max_bytes`. The flush task takes the oldest frozen entry.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -80,20 +81,30 @@ impl Active {
     }
 }
 
-/// One frozen memtable. A flush retries against this until `drop_frozen`.
+/// Maximum number of pre-frozen memtables queued ahead of the active memtable.
+///
+/// Bounds `snapshot()` iteration cost when `flush.max_bytes` is small relative to
+/// `memtable.hard_limit` (e.g. when a flush is paused); in production
+/// `8 * 128 MiB == 1 GiB == memtable.hard_limit`.
+const MAX_PREFROZEN: usize = 8;
+
+/// One frozen memtable. A flush retries against the front entry until `drop_frozen`.
 #[derive(Debug)]
 struct Frozen {
     partitions: Arc<BTreeMap<PartitionKey, Vec<MemBatch>>>,
     bytes: usize,
     max_seq: u64,
+    /// Whether `flush_frozen` has already fired `HookPoint::FlushAfterFreeze` for this entry.
+    freeze_hook_fired: bool,
 }
 
 impl Frozen {
-    fn from_active(active: Active) -> Self {
+    fn from_active(active: Active, freeze_hook_fired: bool) -> Self {
         Self {
             partitions: Arc::new(active.partitions),
             bytes: active.bytes,
             max_seq: active.max_seq,
+            freeze_hook_fired,
         }
     }
 
@@ -114,12 +125,13 @@ pub(crate) struct FrozenView {
     pub max_seq: u64,
 }
 
-/// Active rows plus at most one frozen memtable.
+/// Active rows plus a FIFO queue of frozen memtables awaiting flush.
 #[derive(Debug)]
 pub(crate) struct Memtable {
     table: Table,
     active: Active,
-    frozen: Option<Frozen>,
+    frozen: VecDeque<Frozen>,
+    frozen_bytes: usize,
 }
 
 /// A cheap copy of the batches a query sees.
@@ -139,7 +151,8 @@ impl Memtable {
         Self {
             table,
             active: Active::default(),
-            frozen: None,
+            frozen: VecDeque::new(),
+            frozen_bytes: 0,
         }
     }
 
@@ -147,9 +160,7 @@ impl Memtable {
     ///
     /// Backpressure compares this with `memtable.hard_limit`.
     pub(crate) fn bytes(&self) -> usize {
-        self.active
-            .bytes
-            .saturating_add(self.frozen.as_ref().map(|frozen| frozen.bytes).unwrap_or(0))
+        self.active.bytes.saturating_add(self.frozen_bytes)
     }
 
     /// Bytes of the active memtable. The size flush trigger compares this with
@@ -166,8 +177,9 @@ impl Memtable {
 
     /// Highest WAL seq held, active or frozen. `0` when the memtable holds nothing.
     pub(crate) fn max_seq(&self) -> u64 {
-        let frozen = self.frozen.as_ref().map_or(0, |frozen| frozen.max_seq);
-        self.active.max_seq.max(frozen)
+        self.frozen
+            .iter()
+            .fold(self.active.max_seq, |acc, f| acc.max(f.max_seq))
     }
 
     /// When the first batch of the active memtable was inserted.
@@ -185,33 +197,87 @@ impl Memtable {
         &self.active.partitions
     }
 
-    /// A frozen memtable is waiting to be flushed.
+    /// At least one frozen memtable is waiting to be flushed.
     pub(crate) fn has_frozen(&self) -> bool {
-        self.frozen.is_some()
+        !self.frozen.is_empty()
+    }
+
+    /// Number of frozen memtables currently queued.
+    #[cfg(test)]
+    pub(crate) fn frozen_len(&self) -> usize {
+        self.frozen.len()
     }
 
     /// Moves a non-empty active memtable to frozen and returns it.
     ///
     /// A second call, while that frozen memtable is still here, returns the
-    /// same view and leaves the active memtable in place. An empty active
+    /// front view and leaves the active memtable in place. An empty active
     /// memtable with nothing frozen returns `None`.
+    #[cfg(test)]
     pub(crate) fn freeze(&mut self) -> Option<FrozenView> {
-        if let Some(frozen) = &self.frozen {
-            return Some(frozen.view());
+        if let Some(front) = self.frozen.front() {
+            return Some(front.view());
         }
         if self.active.partitions.is_empty() {
             return None;
         }
         let active = std::mem::take(&mut self.active);
-        let frozen = Frozen::from_active(active);
+        let frozen = Frozen::from_active(active, false);
         let view = frozen.view();
-        self.frozen = Some(frozen);
+        self.frozen_bytes = self.frozen_bytes.saturating_add(frozen.bytes);
+        self.frozen.push_back(frozen);
         Some(view)
     }
 
-    /// Drops the frozen memtable. The active memtable stays.
+    /// Pre-freezes `active` onto the back of the frozen queue when it has
+    /// reached `max_bytes` and fewer than [`MAX_PREFROZEN`] entries are queued.
+    pub(crate) fn freeze_active_if_over(&mut self, max_bytes: usize) -> bool {
+        if self.active.partitions.is_empty()
+            || self.active.bytes < max_bytes
+            || self.frozen.len() >= MAX_PREFROZEN
+        {
+            return false;
+        }
+        let active = std::mem::take(&mut self.active);
+        let frozen = Frozen::from_active(active, false);
+        self.frozen_bytes = self.frozen_bytes.saturating_add(frozen.bytes);
+        self.frozen.push_back(frozen);
+        true
+    }
+
+    /// Returns the oldest frozen view for flushing along with whether
+    /// `HookPoint::FlushAfterFreeze` should fire for this attempt.
+    ///
+    /// If no frozen entry is queued, a non-empty active memtable is frozen
+    /// immediately with `freeze_hook_fired = true` and `fresh = true`.
+    pub(crate) fn take_front_for_flush(&mut self) -> Option<(FrozenView, bool)> {
+        if let Some(front) = self.frozen.front_mut() {
+            let fresh = !front.freeze_hook_fired;
+            front.freeze_hook_fired = true;
+            return Some((front.view(), fresh));
+        }
+        if self.active.partitions.is_empty() {
+            return None;
+        }
+        let active = std::mem::take(&mut self.active);
+        let frozen = Frozen::from_active(active, true);
+        let view = frozen.view();
+        self.frozen_bytes = self.frozen_bytes.saturating_add(frozen.bytes);
+        self.frozen.push_back(frozen);
+        Some((view, true))
+    }
+
+    /// Peeks the second frozen entry (the one immediately behind the current
+    /// front) for speculative pre-preparation.
+    pub(crate) fn peek_second_frozen(&self) -> Option<FrozenView> {
+        self.frozen.get(1).map(Frozen::view)
+    }
+
+    /// Drops the oldest frozen memtable. Newer frozen entries and active stay.
     pub(crate) fn drop_frozen(&mut self) {
-        self.frozen = None;
+        if let Some(front) = self.frozen.pop_front() {
+            self.frozen_bytes = self.frozen_bytes.saturating_sub(front.bytes);
+        }
     }
 
     /// Appends `batch` under `project`, splitting it when its rows cover more than one day.
@@ -308,16 +374,30 @@ impl Memtable {
         Ok(())
     }
 
-    /// Clones the map of `Arc`s, frozen batches before active ones.
+    /// Clones the map of `Arc`s, oldest-to-newest frozen batches before active ones.
     ///
-    /// Cost follows the number of stored batches. A reader cannot tell the two
-    /// memtables apart.
+    /// Cost follows the number of stored batches. A reader cannot tell the
+    /// memtable generations apart.
     pub(crate) fn snapshot(&self) -> Arc<MemSnapshot> {
-        let mut partitions = self
-            .frozen
-            .as_ref()
-            .map(|frozen| frozen.partitions.as_ref().clone())
-            .unwrap_or_default();
+        if self.frozen.is_empty() {
+            return Arc::new(MemSnapshot {
+                partitions: self.active.partitions.clone(),
+            });
+        }
+        if self.frozen.len() == 1 && self.active.partitions.is_empty() {
+            return Arc::new(MemSnapshot {
+                partitions: self.frozen[0].partitions.as_ref().clone(),
+            });
+        }
+        let mut partitions: BTreeMap<PartitionKey, Vec<MemBatch>> = BTreeMap::new();
+        for frozen in &self.frozen {
+            for (key, batches) in frozen.partitions.iter() {
+                partitions
+                    .entry(*key)
+                    .or_default()
+                    .extend(batches.iter().cloned());
+            }
+        }
         for (key, batches) in &self.active.partitions {
             partitions
                 .entry(*key)
@@ -1008,5 +1088,91 @@ mod tests {
         .unwrap();
         table.insert(other_project(), filtered, seq + 1).unwrap();
         assert_eq!(table.active_bytes(), sum_active_bytes(&table));
+    }
+
+    #[test]
+    fn freeze_active_if_over_queues_bounded_frozen_entries_and_preserves_order() {
+        let mut table = Memtable::new(Table::Spans);
+        let mut expected_bytes = 0usize;
+        for (idx, seq) in [(1_i64, 10_u64), (2, 20), (3, 30)] {
+            let batch = spans_col(&[idx]);
+            let batch_bytes = batch.memory_bytes();
+            table.insert(project(), batch, seq).unwrap();
+            expected_bytes += batch_bytes;
+            assert!(table.freeze_active_if_over(batch_bytes));
+            assert_eq!(table.active_bytes(), 0);
+        }
+        assert_eq!(table.frozen_len(), 3);
+        assert_eq!(table.bytes(), expected_bytes);
+        assert_eq!(table.max_seq(), 30);
+
+        let active_batch = spans_col(&[4]);
+        let active_bytes = active_batch.memory_bytes();
+        table.insert(project(), active_batch, 40).unwrap();
+        assert_eq!(table.bytes(), expected_bytes + active_bytes);
+        assert_eq!(table.max_seq(), 40);
+        assert_eq!(snapshot_times(&table.snapshot()), vec![1, 2, 3, 4]);
+
+        table.drop_frozen();
+        assert_eq!(table.frozen_len(), 2);
+        assert_eq!(snapshot_times(&table.snapshot()), vec![2, 3, 4]);
+
+        table.drop_frozen();
+        assert_eq!(table.frozen_len(), 1);
+        assert_eq!(snapshot_times(&table.snapshot()), vec![3, 4]);
+
+        table.drop_frozen();
+        assert_eq!(table.frozen_len(), 0);
+        assert_eq!(table.bytes(), active_bytes);
+        assert_eq!(snapshot_times(&table.snapshot()), vec![4]);
+    }
+
+    #[test]
+    fn freeze_active_if_over_respects_max_prefrozen_cap() {
+        let mut table = Memtable::new(Table::Spans);
+        for i in 0..(MAX_PREFROZEN + 2) {
+            let seq = u64::try_from(i + 1).unwrap();
+            let batch = spans_col(&[i64::try_from(i).unwrap()]);
+            let threshold = batch.memory_bytes();
+            table.insert(project(), batch, seq).unwrap();
+            let froze = table.freeze_active_if_over(threshold);
+            assert_eq!(froze, i < MAX_PREFROZEN);
+        }
+        assert_eq!(table.frozen_len(), MAX_PREFROZEN);
+        assert!(table.active_bytes() > 0);
+        assert_eq!(
+            snapshot_times(&table.snapshot()),
+            (0..i64::try_from(MAX_PREFROZEN + 2).unwrap()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn take_front_for_flush_fires_fresh_once_for_prefrozen_and_never_on_retry() {
+        let mut table = Memtable::new(Table::Spans);
+        let b0 = spans_col(&[1]);
+        let t0 = b0.memory_bytes();
+        table.insert(project(), b0, 1).unwrap();
+        assert!(table.freeze_active_if_over(t0));
+
+        let b1 = spans_col(&[2]);
+        let t1 = b1.memory_bytes();
+        table.insert(project(), b1, 2).unwrap();
+        assert!(table.freeze_active_if_over(t1));
+
+        let (v0, fresh0) = table.take_front_for_flush().expect("front frozen");
+        assert!(fresh0);
+        assert_eq!(v0.max_seq, 1);
+
+        let (retry0, fresh_retry) = table.take_front_for_flush().expect("retry front");
+        assert!(!fresh_retry);
+        assert!(Arc::ptr_eq(&v0.partitions, &retry0.partitions));
+
+        let second = table.peek_second_frozen().expect("second frozen");
+        assert_eq!(second.max_seq, 2);
+
+        table.drop_frozen();
+        let (v1, fresh1) = table.take_front_for_flush().expect("next front");
+        assert!(fresh1);
+        assert!(Arc::ptr_eq(&v1.partitions, &second.partitions));
     }
 }

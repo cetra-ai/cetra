@@ -180,6 +180,13 @@ pub(crate) struct AnchorPlan {
     max_ingest: i64,
 }
 
+impl AnchorPlan {
+    /// Returns `true` when committing this plan adds or refreshes no anchor entries.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+}
+
 /// One output partition and the exact rows assigned to it.
 pub(crate) struct AnchorPartition {
     pub(crate) key: PartitionKey,
@@ -203,6 +210,11 @@ impl Anchors {
             clock: i64::MIN,
             entries: HashMap::new(),
         }
+    }
+
+    /// Returns `true` when no near-midnight trace anchors are currently tracked.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 
     /// Regroups a frozen spans view by anchor day and plans the entry changes.
