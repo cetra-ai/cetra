@@ -4659,6 +4659,7 @@ pub struct HashAgg {
     unspillable_res: Reservation,
     scratch_rows: Vec<usize>,
     scratch_group_ids: Vec<u32>,
+    scratch_dict_to_gi: Vec<u32>,
 }
 
 impl fmt::Debug for HashAgg {
@@ -4747,6 +4748,7 @@ impl HashAgg {
             unspillable_res,
             scratch_rows: Vec::new(),
             scratch_group_ids: Vec::new(),
+            scratch_dict_to_gi: Vec::new(),
         })
     }
 
@@ -6894,6 +6896,7 @@ impl PushSink for HashAgg {
                 &mut self.table,
                 &mut self.res,
                 &mut self.scratch_group_ids,
+                &mut self.scratch_dict_to_gi,
                 self.max_batch_bytes,
                 workers,
                 &self.ctx,
@@ -7079,6 +7082,7 @@ impl PushSink for HashAgg {
     fn finish(&mut self) -> Result<(), QueryError> {
         self.scratch_rows = Vec::new();
         self.scratch_group_ids = Vec::new();
+        self.scratch_dict_to_gi = Vec::new();
         if self.any_distinct_spilled() {
             for i in 0..self.distinct_spills.len() {
                 if self.distinct_spills[i]
@@ -7510,6 +7514,7 @@ fn resolve_single_group_batch(
     table: &mut GroupTable,
     res: &mut Reservation,
     group_ids: &mut Vec<u32>,
+    dict_to_gi: &mut Vec<u32>,
     max_batch_bytes: usize,
     workers: usize,
     ctx: &ExecContext,
@@ -7527,7 +7532,8 @@ fn resolve_single_group_batch(
             let FlatData::Utf8(u) = values_col.data() else {
                 return Ok(0);
             };
-            let mut dict_to_gi = vec![EMPTY_SLOT; values_col.len()];
+            dict_to_gi.clear();
+            dict_to_gi.resize(values_col.len(), EMPTY_SLOT);
             let mut null_gi: Option<u32> = None;
             let codes = d.codes();
             let code_nulls = d.nulls();
@@ -8367,7 +8373,11 @@ fn fold_batch_aggs_grouped(
         if !handled {
             for (pos, &gi) in group_ids[..resolved_len].iter().enumerate() {
                 let row = active_rows.get(pos);
-                states[gi as usize][agg_idx].fold_row(kind, &agg_inputs[agg_idx], row)?;
+                let st = &mut states[gi as usize][agg_idx];
+                let before = st.spillable_heap_bytes();
+                st.fold_row(kind, &agg_inputs[agg_idx], row)?;
+                let after = st.spillable_heap_bytes();
+                *spillable_bytes = spillable_bytes.saturating_sub(before).saturating_add(after);
             }
         }
     }

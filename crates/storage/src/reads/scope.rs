@@ -616,6 +616,19 @@ pub(crate) fn apply_trace_id_semi_join(
     if can_skip_trace_semi_join(ctx, exec_ctx, params)? {
         return Ok(left.streams);
     }
+    apply_trace_id_semi_join_unchecked(ctx, exec_ctx, left, params)
+}
+
+/// Applies [`trace_id_semi_join`] to `left` without checking [`can_skip_trace_semi_join`].
+///
+/// Callers that already checked `!can_skip_trace_semi_join` use this to avoid repeating the
+/// `may_contain_excluded_traces` scan.
+pub(crate) fn apply_trace_id_semi_join_unchecked(
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+    left: StreamSet,
+    params: &TraceSemiJoinParams<'_>,
+) -> Result<Vec<Box<dyn PartitionStream>>, RunError> {
     let Some(right) = trace_id_semi_join(ctx, exec_ctx, params)? else {
         return Ok(left.streams);
     };

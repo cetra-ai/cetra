@@ -287,6 +287,9 @@ impl TracesSource {
             if exclude_eval
                 && let Some(env_idx) = meta.schema_meta.schema.index_of(traces::ENVIRONMENT)
             {
+                if meta.schema_meta.schema.fields()[env_idx].data_type != DataType::Utf8 {
+                    return Ok(true);
+                }
                 let Some(cd) = meta.col_dir.get(env_idx) else {
                     return Ok(true);
                 };
@@ -316,6 +319,9 @@ impl TracesSource {
             if exclude_experiments
                 && let Some(meta_idx) = meta.schema_meta.schema.index_of(traces::METADATA)
             {
+                if meta.schema_meta.schema.fields()[meta_idx].data_type != DataType::MapUtf8 {
+                    return Ok(true);
+                }
                 if let Some(sm) = meta
                     .schema_meta
                     .shredded_maps
