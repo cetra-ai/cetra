@@ -19,10 +19,10 @@ use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::catalog::{
-    CatalogEdit, Committer, FileId, FileMeta, FileState, FileTable, PackMeta, now_ns,
+    Catalog, CatalogEdit, Committer, FileId, FileMeta, FileState, FileTable, PackMeta, now_ns,
 };
 use crate::compaction::merge::{MergeContext, merge_slice};
-use crate::compaction::plan::{Job, JobKind, Policy, plan};
+use crate::compaction::plan::{Job, JobKind, Policy, plan, plan_l0_pressure};
 use crate::compaction::slice::{slice_count, slices, time_values};
 use crate::counters::CompactionOutcome;
 use crate::deletion::to_tombstone_specs;
@@ -231,6 +231,22 @@ impl Compactor {
         self: &Arc<Self>,
         now: i64,
     ) -> Result<CompactionReport, CompactionError> {
+        self.pass_with_planner(|catalog, claims, policy| plan(catalog, claims, policy, now))
+            .await
+    }
+
+    /// Reactive pass woken by L0 catalog commits: schedules only `L0Merge` jobs
+    /// that have crossed `l0_files` or `l0_bytes` pressure thresholds.
+    pub(crate) async fn pass_l0_pressure(
+        self: &Arc<Self>,
+    ) -> Result<CompactionReport, CompactionError> {
+        self.pass_with_planner(plan_l0_pressure).await
+    }
+
+    async fn pass_with_planner(
+        self: &Arc<Self>,
+        planner: impl FnOnce(&Catalog, &HashSet<FileId>, &Policy) -> Vec<Job> + Send,
+    ) -> Result<CompactionReport, CompactionError> {
         // A stopped store (D-R-6) would only stage rows that cannot commit.
         if self.objects.sync_failed() || self.committer.stopped() {
             tracing::debug!("compaction pass skipped: the store stopped after an I/O error");
@@ -241,7 +257,7 @@ impl Compactor {
         {
             let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
             let policy = *self.policy.lock().unwrap_or_else(PoisonError::into_inner);
-            for job in plan(&catalog, &claims, &policy, now) {
+            for job in planner(&catalog, &claims, &policy) {
                 for file in &job.inputs {
                     claims.insert(file.id);
                 }

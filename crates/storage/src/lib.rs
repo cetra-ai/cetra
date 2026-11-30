@@ -821,6 +821,7 @@ impl Storage {
             Arc::clone(&compactor),
             MediaGc::clone(&media),
             config.compaction.interval,
+            committer.compaction_notify(),
         );
         Ok(Self {
             hard_limit,
