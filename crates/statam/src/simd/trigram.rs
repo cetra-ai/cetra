@@ -231,18 +231,39 @@ impl TrigramBloom {
 
     /// ASCII-lowercases `bytes` and inserts every 3-byte trigram into the filter.
     pub fn insert_bytes(&mut self, bytes: &[u8]) {
+        let _ = self.insert_bytes_detect_fold(bytes);
+    }
+
+    /// Inserts ASCII-lowercased trigrams from `bytes` AND, on non-ASCII inputs containing
+    /// `K` (`U+212A`), `ſ` (`U+017F`), or Church Slavonic `U+1C80..=U+1C88`, also inserts trigrams
+    /// from the folded byte stream (`K -> k`, `ſ -> s`, `U+1C80..=U+1C88 ->` lowercase Cyrillic
+    /// peers) so `ILIKE` needles never false-negative while preserving exact `LIKE` trigrams and
+    /// 0 overhead on ASCII inputs.
+    pub fn insert_bytes_ilike_folded(&mut self, bytes: &[u8]) {
+        let saw_fold_lead = self.insert_bytes_detect_fold(bytes);
+        if saw_fold_lead && contains_kelvin_or_long_s(bytes) {
+            let mut folded = Vec::new();
+            ascii_lowercase_fold_ks_into(bytes, &mut folded);
+            self.insert_bytes(&folded);
+        }
+    }
+
+    /// Inserts ASCII-lowercased trigrams from `bytes`, returning `true` if `bytes.len() >= 3`
+    /// and any byte in `bytes` is a UTF-8 lead byte (`0xC5`, `0xE1`, or `0xE2`) for a foldable
+    /// sequence checked by [`contains_kelvin_or_long_s`].
+    ///
+    /// Returns `false` when `bytes.len() < 3` because every folded replacement is at most as long
+    /// as its UTF-8 source (`folded.len() <= bytes.len() < 3`), so the folded insert would be a no-op.
+    fn insert_bytes_detect_fold(&mut self, bytes: &[u8]) -> bool {
         if bytes.len() < 3 || !self.bits.len().is_power_of_two() {
-            return;
+            return false;
         }
         #[cfg(all(target_arch = "x86_64", not(miri)))]
         {
             if bytes.len() >= 16 && std::arch::is_x86_feature_detected!("avx2") {
                 // SAFETY: `is_x86_feature_detected!("avx2")` verified above and
                 // `self.bits.len()` is a non-zero power of two in `256..=32_768`.
-                unsafe {
-                    self.insert_bytes_avx2(bytes);
-                }
-                return;
+                return unsafe { self.insert_bytes_avx2(bytes) };
             }
         }
         #[cfg(all(
@@ -254,42 +275,28 @@ impl TrigramBloom {
         {
             if bytes.len() >= 16 {
                 // SAFETY: `cfg(target_feature = "neon")` guarantees NEON at compile time.
-                unsafe {
-                    self.insert_bytes_neon(bytes);
-                }
-                return;
+                return unsafe { self.insert_bytes_neon(bytes) };
             }
         }
-        self.insert_bytes_scalar(bytes);
-    }
-
-    /// Inserts ASCII-lowercased trigrams from `bytes` AND, on non-ASCII inputs containing
-    /// `K` (`U+212A`), `ſ` (`U+017F`), or Church Slavonic `U+1C80..=U+1C88`, also inserts trigrams
-    /// from the folded byte stream (`K -> k`, `ſ -> s`, `U+1C80..=U+1C88 ->` lowercase Cyrillic
-    /// peers) so `ILIKE` needles never false-negative while preserving exact `LIKE` trigrams and
-    /// 0 overhead on ASCII inputs.
-    pub fn insert_bytes_ilike_folded(&mut self, bytes: &[u8]) {
-        self.insert_bytes(bytes);
-        if contains_kelvin_or_long_s(bytes) {
-            let mut folded = Vec::new();
-            ascii_lowercase_fold_ks_into(bytes, &mut folded);
-            self.insert_bytes(&folded);
-        }
+        self.insert_bytes_scalar(bytes)
     }
 
     #[inline]
-    fn insert_bytes_scalar(&mut self, bytes: &[u8]) {
+    fn insert_bytes_scalar(&mut self, bytes: &[u8]) -> bool {
         if bytes.len() < 3 || !self.bits.len().is_power_of_two() {
-            return;
+            return false;
         }
         let byte_mask = self.bits.len() - 1;
         let bit_mask = (self.bits.len() * 8) - 1;
         let bits = &mut self.bits;
+        let mut saw_fold_lead = false;
         let mut i = 0usize;
         let end = bytes.len().saturating_sub(2);
         while i < end {
+            let b0 = bytes[i];
+            saw_fold_lead |= matches!(b0, 0xC5 | 0xE1 | 0xE2);
             let h = trigram_hash(
-                bytes[i].to_ascii_lowercase(),
+                b0.to_ascii_lowercase(),
                 bytes[i + 1].to_ascii_lowercase(),
                 bytes[i + 2].to_ascii_lowercase(),
             );
@@ -299,34 +306,20 @@ impl TrigramBloom {
             bits[(p2 >> 3) & byte_mask] |= 1u8 << (p2 & 7);
             i += 1;
         }
+        for &b in &bytes[end..] {
+            saw_fold_lead |= matches!(b, 0xC5 | 0xE1 | 0xE2);
+        }
+        saw_fold_lead
     }
 
     #[cfg(all(target_arch = "x86_64", not(miri)))]
     #[target_feature(enable = "avx2")]
-    unsafe fn insert_bytes_avx2(&mut self, bytes: &[u8]) {
+    unsafe fn insert_bytes_avx2(&mut self, bytes: &[u8]) -> bool {
         use std::arch::x86_64::*;
 
-        #[inline(always)]
-        unsafe fn set_two_lanes(ptr: *mut u8, byte_mask: usize, word: u64) {
-            let idx0 = (word as usize) & byte_mask;
-            let mask0 = (word >> 16) as u8;
-            let idx1 = ((word >> 32) as usize) & byte_mask;
-            let mask1 = (word >> 48) as u8;
-            // SAFETY: caller ensures `byte_mask == bits.len() - 1` and `bits.len()` is a power of two
-            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 32_768`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
-            unsafe {
-                *ptr.add(idx0) |= mask0;
-                *ptr.add(idx1) |= mask1;
-            }
-        }
-
-        // Packed `(idx | mask << 16)` layout requires `idx < 65_536`.
-        const { assert!(MAX_TRIGRAM_BLOOM_BYTES <= 65_536) };
         if !self.bits.len().is_power_of_two() || self.bits.len() > MAX_TRIGRAM_BLOOM_BYTES {
-            self.insert_bytes_scalar(bytes);
-            return;
+            return self.insert_bytes_scalar(bytes);
         }
-        let byte_mask = self.bits.len() - 1;
         let bit_mask = (self.bits.len() * 8) - 1;
         let bits = &mut self.bits;
         let ptr = bits.as_mut_ptr();
@@ -337,21 +330,34 @@ impl TrigramBloom {
         let offset_128 = _mm_set1_epi8(0x3Fi8);
         let upper_128 = _mm_set1_epi8(-102i8);
         let bit20_128 = _mm_set1_epi8(0x20i8);
+        let c5_256 = _mm256_set1_epi8(0xC5u8 as i8);
+        let e1_256 = _mm256_set1_epi8(0xE1u8 as i8);
+        let e2_256 = _mm256_set1_epi8(0xE2u8 as i8);
+        let c5_128 = _mm_set1_epi8(0xC5u8 as i8);
+        let e1_128 = _mm_set1_epi8(0xE1u8 as i8);
+        let e2_128 = _mm_set1_epi8(0xE2u8 as i8);
         let shuf_mask = _mm256_setr_epi8(
             0, 1, 2, -1, 1, 2, 3, -1, 2, 3, 4, -1, 3, 4, 5, -1, 4, 5, 6, -1, 5, 6, 7, -1, 6, 7, 8,
             -1, 7, 8, 9, -1,
         );
         let c1 = _mm256_set1_epi32(0x85eb_ca6bu32 as i32);
         let c2 = _mm256_set1_epi32(0xc2b2_ae35u32 as i32);
-        let mask_v = _mm256_set1_epi32(bit_mask as i32);
-        let ones_v = _mm256_set1_epi32(1);
-        let seven_v = _mm256_set1_epi32(7);
+
+        let mut fold_acc_256 = _mm256_setzero_si256();
+        let mut fold_acc_128 = _mm_setzero_si128();
 
         let mut i = 0usize;
         // Wide 32-byte path: lowercase 32 bytes once and hash 24 trigrams (3 × 8 lanes) interleaved.
         while i + 32 <= bytes.len() {
             // SAFETY: `i + 32 <= bytes.len()`, so unaligned 32-byte load is within bounds.
             let v = unsafe { _mm256_loadu_si256(bytes.as_ptr().add(i) as *const __m256i) };
+            fold_acc_256 = _mm256_or_si256(
+                fold_acc_256,
+                _mm256_or_si256(
+                    _mm256_cmpeq_epi8(v, c5_256),
+                    _mm256_or_si256(_mm256_cmpeq_epi8(v, e1_256), _mm256_cmpeq_epi8(v, e2_256)),
+                ),
+            );
             let shifted = _mm256_add_epi8(v, offset_256);
             let is_upper = _mm256_cmpgt_epi8(upper_256, shifted);
             let lowered = _mm256_or_si256(v, _mm256_and_si256(is_upper, bit20_256));
@@ -380,29 +386,15 @@ impl TrigramBloom {
             x1 = _mm256_xor_si256(x1, _mm256_srli_epi32(x1, 16));
             x2 = _mm256_xor_si256(x2, _mm256_srli_epi32(x2, 16));
 
-            for x in [x0, x1, x2] {
-                let p1_vec = _mm256_and_si256(x, mask_v);
-                let rot16 = _mm256_or_si256(_mm256_srli_epi32(x, 16), _mm256_slli_epi32(x, 16));
-                let p2_vec = _mm256_and_si256(rot16, mask_v);
-                let idx1_vec = _mm256_srli_epi32(p1_vec, 3);
-                let mask1_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p1_vec, seven_v));
-                let idx2_vec = _mm256_srli_epi32(p2_vec, 3);
-                let mask2_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p2_vec, seven_v));
-
-                let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
-                let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
-
-                // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
-                unsafe {
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v1) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v1) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v2) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v2) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v2) as u64);
-                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v2) as u64);
-                }
+            let mut hashes = [0u32; 24];
+            // SAFETY: `hashes` has 24 `u32` elements (96 bytes), so offsets 0, 8, and 16 each
+            // write 8 `u32` elements within bounds; `ptr` and `bit_mask` satisfy
+            // `scatter_trigram_hashes`'s contract.
+            unsafe {
+                _mm256_storeu_si256(hashes.as_mut_ptr() as *mut __m256i, x0);
+                _mm256_storeu_si256(hashes.as_mut_ptr().add(8) as *mut __m256i, x1);
+                _mm256_storeu_si256(hashes.as_mut_ptr().add(16) as *mut __m256i, x2);
+                scatter_trigram_hashes(ptr, bit_mask, &hashes);
             }
             i += 24;
         }
@@ -410,6 +402,13 @@ impl TrigramBloom {
         while i + 16 <= bytes.len() {
             // SAFETY: `i + 16 <= bytes.len()`, so unaligned 16-byte load is within bounds.
             let v = unsafe { _mm_loadu_si128(bytes.as_ptr().add(i) as *const __m128i) };
+            fold_acc_128 = _mm_or_si128(
+                fold_acc_128,
+                _mm_or_si128(
+                    _mm_cmpeq_epi8(v, c5_128),
+                    _mm_or_si128(_mm_cmpeq_epi8(v, e1_128), _mm_cmpeq_epi8(v, e2_128)),
+                ),
+            );
             let shifted = _mm_add_epi8(v, offset_128);
             let is_upper = _mm_cmpgt_epi8(upper_128, shifted);
             let lowered = _mm_or_si128(v, _mm_and_si128(is_upper, bit20_128));
@@ -422,29 +421,20 @@ impl TrigramBloom {
             x = _mm256_mullo_epi32(x, c2);
             x = _mm256_xor_si256(x, _mm256_srli_epi32(x, 16));
 
-            let p1_vec = _mm256_and_si256(x, mask_v);
-            let rot16 = _mm256_or_si256(_mm256_srli_epi32(x, 16), _mm256_slli_epi32(x, 16));
-            let p2_vec = _mm256_and_si256(rot16, mask_v);
-            let idx1_vec = _mm256_srli_epi32(p1_vec, 3);
-            let mask1_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p1_vec, seven_v));
-            let idx2_vec = _mm256_srli_epi32(p2_vec, 3);
-            let mask2_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p2_vec, seven_v));
-
-            let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
-            let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
-
-            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
+            let mut hashes = [0u32; 8];
+            // SAFETY: `hashes` has 8 `u32` elements (32 bytes), matching one 256-bit store;
+            // `ptr` and `bit_mask` satisfy `scatter_trigram_hashes`'s contract.
             unsafe {
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v1) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v1) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v2) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v2) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v2) as u64);
-                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v2) as u64);
+                _mm256_storeu_si256(hashes.as_mut_ptr() as *mut __m256i, x);
+                scatter_trigram_hashes(ptr, bit_mask, &hashes);
             }
             i += 8;
+        }
+
+        let mut saw_fold_lead =
+            (_mm256_movemask_epi8(fold_acc_256) != 0) || (_mm_movemask_epi8(fold_acc_128) != 0);
+        for &b in &bytes[i..] {
+            saw_fold_lead |= matches!(b, 0xC5 | 0xE1 | 0xE2);
         }
 
         let end = bytes.len().saturating_sub(2);
@@ -456,10 +446,11 @@ impl TrigramBloom {
             );
             let p1 = (h as usize) & bit_mask;
             let p2 = (h.rotate_right(16) as usize) & bit_mask;
-            bits[(p1 >> 3) & byte_mask] |= 1u8 << (p1 & 7);
-            bits[(p2 >> 3) & byte_mask] |= 1u8 << (p2 & 7);
+            bits[p1 >> 3] |= 1u8 << (p1 & 7);
+            bits[p2 >> 3] |= 1u8 << (p2 & 7);
             i += 1;
         }
+        saw_fold_lead
     }
 
     #[cfg(all(
@@ -469,22 +460,8 @@ impl TrigramBloom {
         not(miri)
     ))]
     #[target_feature(enable = "neon")]
-    fn insert_bytes_neon(&mut self, bytes: &[u8]) {
+    fn insert_bytes_neon(&mut self, bytes: &[u8]) -> bool {
         use std::arch::aarch64::*;
-
-        #[inline(always)]
-        unsafe fn set_two_lanes(ptr: *mut u8, byte_mask: usize, word: u64) {
-            let idx0 = (word as usize) & byte_mask;
-            let mask0 = (word >> 16) as u8;
-            let idx1 = ((word >> 32) as usize) & byte_mask;
-            let mask1 = (word >> 48) as u8;
-            // SAFETY: caller ensures `byte_mask == bits.len() - 1` and `bits.len()` is a power of two
-            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 32_768`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
-            unsafe {
-                *ptr.add(idx0) |= mask0;
-                *ptr.add(idx1) |= mask1;
-            }
-        }
 
         const SHUF0: [u8; 16] = [0, 1, 2, 255, 1, 2, 3, 255, 2, 3, 4, 255, 3, 4, 5, 255];
         const SHUF1: [u8; 16] = [4, 5, 6, 255, 5, 6, 7, 255, 6, 7, 8, 255, 7, 8, 9, 255];
@@ -492,13 +469,9 @@ impl TrigramBloom {
             8, 9, 10, 255, 9, 10, 11, 255, 10, 11, 12, 255, 11, 12, 13, 255,
         ];
 
-        // Packed `(idx | mask << 16)` layout requires `idx < 65_536`.
-        const { assert!(MAX_TRIGRAM_BLOOM_BYTES <= 65_536) };
         if !self.bits.len().is_power_of_two() || self.bits.len() > MAX_TRIGRAM_BLOOM_BYTES {
-            self.insert_bytes_scalar(bytes);
-            return;
+            return self.insert_bytes_scalar(bytes);
         }
-        let byte_mask = self.bits.len() - 1;
         let bit_mask = (self.bits.len() * 8) - 1;
         let bits = &mut self.bits;
         let ptr = bits.as_mut_ptr();
@@ -506,6 +479,10 @@ impl TrigramBloom {
         let cap_a = vdupq_n_u8(b'A');
         let alpha_len = vdupq_n_u8(26);
         let bit20 = vdupq_n_u8(0x20);
+        let c5 = vdupq_n_u8(0xC5);
+        let e1 = vdupq_n_u8(0xE1);
+        let e2 = vdupq_n_u8(0xE2);
+        let mut fold_acc = vdupq_n_u8(0);
         // SAFETY: `SHUF0`, `SHUF1`, and `SHUF2` are `[u8; 16]`.
         let (shuf0, shuf1, shuf2) = unsafe {
             (
@@ -516,14 +493,15 @@ impl TrigramBloom {
         };
         let c1 = vdupq_n_u32(0x85eb_ca6b);
         let c2 = vdupq_n_u32(0xc2b2_ae35);
-        let mask_v = vdupq_n_u32(bit_mask as u32);
-        let ones_v = vdupq_n_u32(1);
-        let seven_v = vdupq_n_u32(7);
 
         let mut i = 0usize;
         while i + 16 <= bytes.len() {
             // SAFETY: `i + 16 <= bytes.len()`, so unaligned 16-byte load is within bounds.
             let v = unsafe { vld1q_u8(bytes.as_ptr().add(i)) };
+            fold_acc = vorrq_u8(
+                fold_acc,
+                vorrq_u8(vceqq_u8(v, c5), vorrq_u8(vceqq_u8(v, e1), vceqq_u8(v, e2))),
+            );
             let is_upper = vcltq_u8(vsubq_u8(v, cap_a), alpha_len);
             let lowered = vorrq_u8(v, vandq_u8(is_upper, bit20));
 
@@ -547,53 +525,21 @@ impl TrigramBloom {
             x1 = veorq_u32(x1, vshrq_n_u32::<16>(x1));
             x2 = veorq_u32(x2, vshrq_n_u32::<16>(x2));
 
-            let p1_0 = vandq_u32(x0, mask_v);
-            let p1_1 = vandq_u32(x1, mask_v);
-            let p1_2 = vandq_u32(x2, mask_v);
-            let rot16_0 = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(x0)));
-            let rot16_1 = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(x1)));
-            let rot16_2 = vreinterpretq_u32_u16(vrev32q_u16(vreinterpretq_u16_u32(x2)));
-            let p2_0 = vandq_u32(rot16_0, mask_v);
-            let p2_1 = vandq_u32(rot16_1, mask_v);
-            let p2_2 = vandq_u32(rot16_2, mask_v);
-
-            let idx1_0 = vshrq_n_u32::<3>(p1_0);
-            let mask1_0 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p1_0, seven_v)));
-            let idx1_1 = vshrq_n_u32::<3>(p1_1);
-            let mask1_1 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p1_1, seven_v)));
-            let idx1_2 = vshrq_n_u32::<3>(p1_2);
-            let mask1_2 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p1_2, seven_v)));
-
-            let idx2_0 = vshrq_n_u32::<3>(p2_0);
-            let mask2_0 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p2_0, seven_v)));
-            let idx2_1 = vshrq_n_u32::<3>(p2_1);
-            let mask2_1 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p2_1, seven_v)));
-            let idx2_2 = vshrq_n_u32::<3>(p2_2);
-            let mask2_2 = vshlq_u32(ones_v, vreinterpretq_s32_u32(vandq_u32(p2_2, seven_v)));
-
-            let v1_0 = vreinterpretq_u64_u32(vorrq_u32(idx1_0, vshlq_n_u32::<16>(mask1_0)));
-            let v1_1 = vreinterpretq_u64_u32(vorrq_u32(idx1_1, vshlq_n_u32::<16>(mask1_1)));
-            let v1_2 = vreinterpretq_u64_u32(vorrq_u32(idx1_2, vshlq_n_u32::<16>(mask1_2)));
-            let v2_0 = vreinterpretq_u64_u32(vorrq_u32(idx2_0, vshlq_n_u32::<16>(mask2_0)));
-            let v2_1 = vreinterpretq_u64_u32(vorrq_u32(idx2_1, vshlq_n_u32::<16>(mask2_1)));
-            let v2_2 = vreinterpretq_u64_u32(vorrq_u32(idx2_2, vshlq_n_u32::<16>(mask2_2)));
-
-            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
+            let mut hashes = [0u32; 12];
+            // SAFETY: `hashes` has 12 `u32` elements; offsets 0, 4, and 8 each write 4 `u32`
+            // elements within bounds; `ptr` and `bit_mask` satisfy `scatter_trigram_hashes`'s contract.
             unsafe {
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v1_0));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v1_0));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v1_1));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v1_1));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v1_2));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v1_2));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v2_0));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v2_0));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v2_1));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v2_1));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<0>(v2_2));
-                set_two_lanes(ptr, byte_mask, vgetq_lane_u64::<1>(v2_2));
+                vst1q_u32(hashes.as_mut_ptr(), x0);
+                vst1q_u32(hashes.as_mut_ptr().add(4), x1);
+                vst1q_u32(hashes.as_mut_ptr().add(8), x2);
+                scatter_trigram_hashes(ptr, bit_mask, &hashes);
             }
             i += 12;
+        }
+
+        let mut saw_fold_lead = vmaxvq_u8(fold_acc) != 0;
+        for &b in &bytes[i..] {
+            saw_fold_lead |= matches!(b, 0xC5 | 0xE1 | 0xE2);
         }
 
         let end = bytes.len().saturating_sub(2);
@@ -605,10 +551,11 @@ impl TrigramBloom {
             );
             let p1 = (h as usize) & bit_mask;
             let p2 = (h.rotate_right(16) as usize) & bit_mask;
-            bits[(p1 >> 3) & byte_mask] |= 1u8 << (p1 & 7);
-            bits[(p2 >> 3) & byte_mask] |= 1u8 << (p2 & 7);
+            bits[p1 >> 3] |= 1u8 << (p1 & 7);
+            bits[p2 >> 3] |= 1u8 << (p2 & 7);
             i += 1;
         }
+        saw_fold_lead
     }
 
     #[inline]
@@ -690,6 +637,34 @@ impl TrigramBloom {
             out.push(self.bits[i] | self.bits[i + half]);
         }
         Self { bits: out }
+    }
+}
+
+/// Scatters precomputed 32-bit trigram hashes into `ptr[0..=(bit_mask >> 3)]`.
+///
+/// # Safety
+/// Caller must guarantee `bit_mask == bits.len() * 8 - 1` where `bits.len()` is a non-zero
+/// power of two and `ptr` is valid for writes across `bits.len()` bytes.
+#[cfg(any(
+    all(target_arch = "x86_64", not(miri)),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little",
+        not(miri)
+    )
+))]
+#[inline(always)]
+unsafe fn scatter_trigram_hashes(ptr: *mut u8, bit_mask: usize, hashes: &[u32]) {
+    for &h in hashes {
+        let p1 = (h as usize) & bit_mask;
+        let p2 = (h.rotate_right(16) as usize) & bit_mask;
+        // SAFETY: `p1 <= bit_mask == bits.len() * 8 - 1`, so `(p1 >> 3) < bits.len()`,
+        // and likewise `(p2 >> 3) < bits.len()`.
+        unsafe {
+            *ptr.add(p1 >> 3) |= 1u8 << (p1 & 7);
+            *ptr.add(p2 >> 3) |= 1u8 << (p2 & 7);
+        }
     }
 }
 
@@ -1065,5 +1040,117 @@ mod tests {
         long.extend_from_slice("K".as_bytes());
         assert!(contains_kelvin_or_long_s(&long));
         assert!(scalar_oracle(&long));
+    }
+
+    #[test]
+    fn insert_bytes_simd_matches_scalar_across_all_sizes_and_lengths() {
+        let pattern: Vec<u8> = b"AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_{}\"':,."
+            .iter()
+            .copied()
+            .chain("Café_ÜBER_Привет_🚀".bytes())
+            .collect();
+        let mut big_input = Vec::with_capacity(4096);
+        while big_input.len() < 4096 {
+            big_input.extend_from_slice(&pattern);
+        }
+        big_input.truncate(4096);
+
+        let mut lengths: Vec<usize> = (0..=96).collect();
+        lengths.push(4096);
+
+        for &bloom_size in &[256usize, 512, 2048, 8192, 32_768] {
+            for &len in &lengths {
+                let input = &big_input[..len];
+                let mut simd = TrigramBloom::new(bloom_size);
+                let mut scalar = TrigramBloom::new(bloom_size);
+                simd.insert_bytes(input);
+                scalar.insert_bytes_scalar(input);
+                assert_eq!(
+                    simd.as_bytes(),
+                    scalar.as_bytes(),
+                    "mismatch for bloom_size={bloom_size}, len={len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn insert_bytes_ilike_folded_detects_fold_sequences_at_every_tail_offset() {
+        let sequences: &[&[u8]] = &[
+            &[0xC5, 0xBF],       // ſ (U+017F)
+            &[0xE2, 0x84, 0xAA], // K (U+212A)
+            &[0xE1, 0xB2, 0x80], // ᲀ (U+1C80)
+        ];
+        let lengths = [3usize, 4, 15, 16, 17, 18, 24, 31, 32, 33, 34, 35, 48, 65];
+
+        for &seq in sequences {
+            for &len in &lengths {
+                let max_off = len - seq.len();
+                let mut offsets = vec![0usize, max_off / 2, max_off];
+                offsets.sort_unstable();
+                offsets.dedup();
+
+                for off in offsets {
+                    let mut buf = vec![b'A'; len];
+                    for (idx, b) in buf.iter_mut().enumerate() {
+                        *b = b'A' + (idx as u8 % 26);
+                    }
+                    buf[off..off + seq.len()].copy_from_slice(seq);
+
+                    let mut actual = TrigramBloom::new(1024);
+                    actual.insert_bytes_ilike_folded(&buf);
+
+                    let mut expected = TrigramBloom::new(1024);
+                    expected.insert_bytes_scalar(&buf);
+                    let mut folded = Vec::new();
+                    ascii_lowercase_fold_ks_into(&buf, &mut folded);
+                    expected.insert_bytes_scalar(&folded);
+
+                    assert_eq!(
+                        actual.as_bytes(),
+                        expected.as_bytes(),
+                        "folded mismatch for seq={seq:?}, len={len}, off={off}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn insert_bytes_detect_fold_returns_false_for_ascii_and_unrelated_utf8() {
+        let mut bloom = TrigramBloom::new(256);
+
+        // len < 3 must always return false, including 2-byte "ſ".
+        assert!(!bloom.insert_bytes_detect_fold(b""));
+        assert!(!bloom.insert_bytes_detect_fold(b"a"));
+        assert!(!bloom.insert_bytes_detect_fold(b"ab"));
+        assert!(!bloom.insert_bytes_detect_fold("ſ".as_bytes()));
+        assert!(!bloom.insert_bytes_detect_fold(b"\xC5\xBF"));
+
+        // Pure ASCII of various lengths (including multi-block SIMD lengths).
+        let long_ascii = b"Authorization: Bearer TOKEN_12345_ABCDEFGHIJKLMNOPQRSTUVWXYZ".repeat(4);
+        assert!(!bloom.insert_bytes_detect_fold(b"abc"));
+        assert!(!bloom.insert_bytes_detect_fold(&long_ascii));
+
+        // Unrelated UTF-8 without 0xC5 / 0xE1 / 0xE2.
+        assert!(!bloom.insert_bytes_detect_fold("привет".as_bytes()));
+        assert!(!bloom.insert_bytes_detect_fold("café".as_bytes()));
+        assert!(!bloom.insert_bytes_detect_fold("🚀".as_bytes()));
+        let long_utf8 = "привет_café_🚀_".repeat(8).into_bytes();
+        assert!(!bloom.insert_bytes_detect_fold(&long_utf8));
+
+        // Lead byte 0xC5 / 0xE1 / 0xE2 anywhere in len >= 3, including the final 2 bytes.
+        for &lead in &[0xC5u8, 0xE1u8, 0xE2u8] {
+            for &len in &[3usize, 16, 17, 32, 33, 34, 48] {
+                for pos in [0usize, len / 2, len - 2, len - 1] {
+                    let mut buf = vec![b'a'; len];
+                    buf[pos] = lead;
+                    assert!(
+                        bloom.insert_bytes_detect_fold(&buf),
+                        "expected true for lead={lead:#x}, len={len}, pos={pos}"
+                    );
+                }
+            }
+        }
     }
 }
