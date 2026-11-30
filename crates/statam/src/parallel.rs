@@ -37,7 +37,13 @@ thread_local! {
 }
 
 /// RAII guard restoring the thread-local [`TaskExecutor`] on drop.
-pub(crate) struct ExecutorScopeGuard(Option<Arc<dyn TaskExecutor>>);
+pub struct ExecutorScopeGuard(Option<Arc<dyn TaskExecutor>>);
+
+impl std::fmt::Debug for ExecutorScopeGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExecutorScopeGuard").finish_non_exhaustive()
+    }
+}
 
 impl Drop for ExecutorScopeGuard {
     fn drop(&mut self) {
@@ -49,7 +55,7 @@ impl Drop for ExecutorScopeGuard {
 }
 
 /// Scopes `exec` as the active [`TaskExecutor`] for the current thread until the returned guard drops.
-pub(crate) fn enter_executor_scope(exec: Option<&Arc<dyn TaskExecutor>>) -> ExecutorScopeGuard {
+pub fn enter_executor_scope(exec: Option<&Arc<dyn TaskExecutor>>) -> ExecutorScopeGuard {
     let next = exec.cloned();
     let prev = ACTIVE_EXECUTOR.with(|cell| std::mem::replace(&mut *cell.borrow_mut(), next));
     ExecutorScopeGuard(prev)

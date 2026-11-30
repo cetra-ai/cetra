@@ -14383,3 +14383,300 @@ fn l0p2_per_frame_bloom_prunes_non_matching_frames_and_preserves_hits_and_tiny_f
         );
     }
 }
+
+struct CountingL0Reader {
+    data: Bytes,
+    ranges_read: Mutex<Vec<Range<u64>>>,
+}
+
+impl CountingL0Reader {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            data: Bytes::from(data),
+            ranges_read: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_ranges(&self) -> Vec<Range<u64>> {
+        std::mem::take(&mut *self.ranges_read.lock().unwrap())
+    }
+}
+
+impl RangeReader for CountingL0Reader {
+    fn file_len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+        self.ranges_read.lock().unwrap().push(range.clone());
+        Ok(self.data.slice(range.start as usize..range.end as usize))
+    }
+
+    fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+        let mut g = self.ranges_read.lock().unwrap();
+        for r in ranges {
+            g.push(r.clone());
+        }
+        drop(g);
+        Ok(ranges
+            .iter()
+            .map(|r| self.data.slice(r.start as usize..r.end as usize))
+            .collect())
+    }
+}
+
+fn l0_bytes_in_range(ranges: &[Range<u64>], l0_start: u64, l0_end: u64) -> u64 {
+    ranges
+        .iter()
+        .map(|r| {
+            let s = r.start.max(l0_start);
+            let e = r.end.min(l0_end);
+            e.saturating_sub(s)
+        })
+        .sum()
+}
+
+#[test]
+fn take_rows_reads_only_referenced_l0_frames_and_caches_dir() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // 80 rows * ~64 KiB pseudo-random ASCII -> ~5 MiB incompressible L0 payloads across >= 8
+    // distinct 512 KiB L0 `PF` frames in a single Row Group.
+    let n_rows = 80usize;
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut payloads = Vec::with_capacity(n_rows);
+    for i in 0..n_rows {
+        let mut s = String::with_capacity(64 * 1024 + 32);
+        s.push_str(&format!("ROW_{i:04}_"));
+        for _ in 0..(64 * 1024) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            s.push((b'A' + ((rng >> 58) as u8 % 26)) as char);
+        }
+        payloads.push(s);
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 256;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n_rows as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(payloads.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 1);
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_len = u64::from(rg0.l0_payload_len);
+    let l0_end = l0_start + l0_len;
+    assert!(
+        l0_len > 4 * 1024 * 1024,
+        "expected > 4 MiB L0 payload region, got {l0_len}"
+    );
+
+    // Inspect the raw L0P2 directory out-of-band to verify >= 8 frames and locate a row in
+    // frame 0 and a row in frame 7 without touching `reader`'s `L0PayloadDir` cache.
+    let l0_slice = &file_bytes[l0_start as usize..l0_end as usize];
+    let l0_info = L0PayloadDir::parse_header(l0_slice, l0_len).unwrap();
+    let l0_dir = L0PayloadDir::parse_tables(l0_slice, &l0_info, l0_len).unwrap();
+    assert!(
+        l0_dir.frames().len() >= 8,
+        "expected >= 8 L0 frames, got {}",
+        l0_dir.frames().len()
+    );
+    let raw_blk = BlockCacheReader::Slice {
+        base_offset: 0,
+        bytes: Bytes::from(file_bytes),
+    };
+    let mut frame0_row = None;
+    let mut frame7_row = None;
+    for blk in reader.meta().rg_blocks(1, 0) {
+        let raw = raw_blk.read_block(blk).unwrap();
+        let refs = decode_payload_refs_flat(&raw, blk.row_count as usize, MAX_BATCH_DECODED_BYTES)
+            .unwrap();
+        for r in 0..refs.len() {
+            if refs.row_kind(r) == crate::payload::FLAT_REF_CHUNKS {
+                let (_, cids) = refs.chunk_refs(r);
+                let fid = l0_dir.chunks()[cids[0] as usize].frame_id;
+                let global_row = u64::from(blk.first_row) + r as u64;
+                if fid == 0 && frame0_row.is_none() {
+                    frame0_row = Some(global_row);
+                } else if fid == 7 && frame7_row.is_none() {
+                    frame7_row = Some(global_row);
+                }
+            }
+        }
+    }
+    let row0 = frame0_row.expect("expected a row in L0 frame 0");
+    let row7 = frame7_row.expect("expected a row in L0 frame 7");
+
+    // First call: cold `L0PayloadDir` cache, reads dir init + frame 0 only (< l0_len / 2).
+    counting.take_ranges();
+    let b1 = reader
+        .take_rows_with_limits(&[row0], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges1 = counting.take_ranges();
+    let l0_read1 = l0_bytes_in_range(&ranges1, l0_start, l0_end);
+    assert!(
+        l0_read1 > 0 && l0_read1 < l0_len / 2,
+        "expected first take_rows to read dir + 1 frame (< {}), got {l0_read1}",
+        l0_len / 2
+    );
+    let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
+    assert_eq!(c1.num_rows(), 1);
+    let pcol1 = c1.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u1) = pcol1.data() else {
+        panic!("expected Utf8");
+    };
+    assert_eq!(u1.get(0), Some(payloads[row0 as usize].as_str()));
+
+    // Second call: `L0PayloadDir` cache hit — header/directory at `l0_start` is NOT re-read,
+    // only frame 7 is fetched, and exact decoded payload matches.
+    let b2 = reader
+        .take_rows_with_limits(&[row7], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges2 = counting.take_ranges();
+    let l0_read2 = l0_bytes_in_range(&ranges2, l0_start, l0_end);
+    assert!(
+        l0_read2 > 0 && l0_read2 < l0_len / 2,
+        "expected cached take_rows to read only frame 7 (< {}), got {l0_read2}",
+        l0_len / 2
+    );
+    assert!(
+        !ranges2.iter().any(|r| r.start == l0_start),
+        "expected L0PayloadDir cache hit (no re-read starting at l0_start={l0_start}), got ranges {ranges2:?}"
+    );
+    let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
+    assert_eq!(c2.num_rows(), 1);
+    let pcol2 = c2.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u2) = pcol2.data() else {
+        panic!("expected Utf8");
+    };
+    assert_eq!(u2.get(0), Some(payloads[row7 as usize].as_str()));
+}
+
+#[test]
+fn take_rows_skips_l0_reads_when_selected_rows_are_null_or_inline() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    // MB 0 (rows 0..16): alternating null and short inline strings.
+    // MB 1 (rows 16..32): large payloads forcing a populated L0 payload region.
+    let mut vals: Vec<Option<String>> = Vec::with_capacity(32);
+    for i in 0..16usize {
+        if i % 2 == 0 {
+            vals.push(None);
+        } else {
+            vals.push(Some(format!("inline_row_{i}")));
+        }
+    }
+    let big = "X".repeat(64 * 1024);
+    for i in 16..32usize {
+        vals.push(Some(format!("big_l0_{i}_{big}")));
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 64;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let validity: Vec<bool> = vals.iter().map(Option::is_some).collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(FlatColumn::try_new(FlatData::I64((0..32).collect()), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(
+                                vals.iter().map(|v| v.as_deref().unwrap_or("")),
+                            )
+                            .unwrap(),
+                        ),
+                        Some(Bitmap::from_bools(&validity)),
+                    )
+                    .unwrap(),
+                ),
+            ],
+            32,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_end = l0_start + u64::from(rg0.l0_payload_len);
+    assert!(rg0.l0_payload_len > 0);
+
+    counting.take_ranges();
+    let batches = reader
+        .take_rows_with_limits(&[0, 1, 2, 3], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges = counting.take_ranges();
+    let l0_bytes_read = l0_bytes_in_range(&ranges, l0_start, l0_end);
+    assert_eq!(
+        l0_bytes_read, 0,
+        "expected 0 bytes read from L0 region {l0_start}..{l0_end} for null/inline rows, got ranges {ranges:?}"
+    );
+
+    let out = concat_scanned_batches(reader.meta().schema(), &batches);
+    assert_eq!(out.num_rows(), 4);
+    let pcol = out.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u) = pcol.data() else {
+        panic!("expected Utf8");
+    };
+    assert!(pcol.is_null(0));
+    assert_eq!(u.get(1), Some("inline_row_1"));
+    assert!(pcol.is_null(2));
+    assert_eq!(u.get(3), Some("inline_row_3"));
+}

@@ -49,7 +49,7 @@ pub use io::{
     FileReader, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
     SimulatedS3Reader, SliceReader, simulate_wave_latency_ms,
 };
-pub use parallel::TaskExecutor;
+pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
     PayloadRefRow,
     chunker::{
