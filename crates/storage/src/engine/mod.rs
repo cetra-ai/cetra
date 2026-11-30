@@ -2135,9 +2135,10 @@ mod tests {
                 rt.handle().clone(),
             )
             .unwrap();
-            let widening_src = traces_src
-                .clone()
-                .with_list_mode(TraceListMode::Widening { fetch: 10 });
+            let widening_src = traces_src.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 10,
+                descending: true,
+            });
             let schema = traces_src.schema();
             let two_phase_src = traces_src.clone().with_list_mode(TraceListMode::TwoPhase {
                 sort_keys: vec![SortKey {
@@ -2611,9 +2612,10 @@ mod tests {
             assert_eq!(t_lim_rows, 15);
 
             // TracesSource Widening & TwoPhase under P=4:
-            let widening = traces_src
-                .clone()
-                .with_list_mode(TraceListMode::Widening { fetch: 10 });
+            let widening = traces_src.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 10,
+                descending: true,
+            });
             let w1 = collect_trace_map(run_source(&widening, &t_spec, &ctx_1).unwrap());
             let w4 = collect_trace_map(run_source(&widening, &t_spec, &ctx_4).unwrap());
             assert_eq!(w1.len(), 10);

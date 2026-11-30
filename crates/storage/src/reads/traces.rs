@@ -448,8 +448,9 @@ fn prepare_trace_list(
 
     let list_mode = if !ctx.force_range_mode && !has_scores && !has_search {
         match (request.sort, request.order) {
-            (TraceSort::StartTime, SortOrder::Desc) => Some(TraceListMode::Widening {
+            (TraceSort::StartTime, order) => Some(TraceListMode::Widening {
                 fetch: request.limit.saturating_add(1),
+                descending: order == SortOrder::Desc,
             }),
             (TraceSort::CostTotal | TraceSort::Duration | TraceSort::TotalTokens, _) => {
                 let sort_keys = traces_raw_sort_keys(&traces_raw, request.sort, request.order)?;
@@ -459,7 +460,6 @@ fn prepare_trace_list(
                     offset: 0,
                 })
             }
-            (TraceSort::StartTime, SortOrder::Asc) => None,
         }
     } else {
         None
@@ -4321,6 +4321,10 @@ mod tests {
             .await
             .expect("plan list");
         assert!(plan_list.contains("mode=list"), "{plan_list}");
+
+        let asc_req = trace_req(default_req.scope, TraceSort::StartTime, SortOrder::Asc, 50);
+        let plan_asc = trace_list_plan(&ctx, asc_req).await.expect("plan asc");
+        assert!(plan_asc.contains("mode=list"), "{plan_asc}");
 
         let cost_req = trace_req(default_req.scope, TraceSort::CostTotal, SortOrder::Desc, 50);
         let plan_cost = trace_list_plan(&ctx, cost_req).await.expect("plan cost");

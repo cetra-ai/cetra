@@ -59,10 +59,13 @@ const MAX_NEWEST_FIRST_FRONTIER_ROWS: usize = 250_000;
 #[derive(Debug, Clone)]
 pub(crate) enum TraceListMode {
     /// Widening-window 5-slice fast path (`15m / 1h / 6h / 24h / whole-range`)
-    /// returning at most `fetch` traces ordered by `(start_time DESC, trace_id DESC)`.
+    /// returning at most `fetch` traces ordered by `(start_time DESC, trace_id DESC)`
+    /// when `descending` is `true`, or `(start_time ASC, trace_id ASC)` when `false`.
     Widening {
         /// Maximum traces to return.
         fetch: usize,
+        /// `true` for `(start_time DESC, trace_id DESC)`, `false` for `(start_time ASC, trace_id ASC)`.
+        descending: bool,
     },
     /// Two-phase rank→fetch for non-time sorts (`cost_total`, `duration_ns`, `total_tokens`, etc.).
     TwoPhase {
@@ -155,12 +158,13 @@ impl CandidateSource {
 
 struct DiscoveryPlan<'a> {
     window: TimeBounds,
+    descending: bool,
     disc_indices: &'a [usize],
     disc_filters_full: &'a [Expr],
     disc_filters_input: &'a [Expr],
 }
 
-struct NewestFirstState {
+struct OrderedSliceState {
     verified_ids: HashSet<[u8; 16]>,
     frontier: Vec<(i64, [u8; 16])>,
     winners: Vec<WinnerEntry>,
@@ -169,7 +173,7 @@ struct NewestFirstState {
 
 type WinnerEntry = (i64, [u8; 16]);
 
-impl NewestFirstState {
+impl OrderedSliceState {
     fn tracked_bytes(&self) -> usize {
         self.verified_ids
             .len()
@@ -194,8 +198,9 @@ impl NewestFirstState {
     }
 }
 
-struct NewestFirstArgs<'a> {
+struct OrderedSliceArgs<'a> {
     window: TimeBounds,
+    descending: bool,
     slice_files: Vec<Arc<FileMeta>>,
     slice_mems: Vec<MemBatch>,
     effective_fetch: usize,
@@ -206,6 +211,30 @@ struct NewestFirstArgs<'a> {
     p1_map_projections: &'a BTreeMap<String, MapProjection>,
     filters: &'a [Expr],
     list_sort_keys: &'a [SortKey],
+}
+
+#[inline]
+fn source_best_time(src: &CandidateSource, descending: bool) -> i64 {
+    if descending {
+        src.max_time()
+    } else {
+        src.min_time()
+    }
+}
+
+#[inline]
+fn worst_time_sentinel(descending: bool) -> i64 {
+    if descending { i64::MIN } else { i64::MAX }
+}
+
+#[inline]
+fn is_better_time(lhs: i64, rhs: i64, descending: bool) -> bool {
+    if descending { lhs > rhs } else { lhs < rhs }
+}
+
+#[inline]
+fn is_worse_time(lhs: i64, rhs: i64, descending: bool) -> bool {
+    if descending { lhs < rhs } else { lhs > rhs }
 }
 
 impl TracesSource {
@@ -816,6 +845,7 @@ impl TracesSource {
         &self,
         spec: &ScanSpec,
         fetch: usize,
+        descending: bool,
         bounds: TimeBounds,
         trace_ids: Option<&BTreeSet<[u8; 16]>>,
         ctx: &ExecContext,
@@ -836,7 +866,7 @@ impl TracesSource {
         if a > b {
             return Ok(Vec::new());
         }
-        let windows = widening_slices(a, b);
+        let windows = widening_slices_ordered(a, b, descending);
 
         let filter_names = filter_col_names(&self.schema, &spec.filters);
         let phase1_cols = MergeColumns::new(&str_refs(&filter_names));
@@ -856,7 +886,7 @@ impl TracesSource {
                     name: traces::START_TIME.to_owned(),
                     data_type: DataType::timestamp_utc(),
                 },
-                descending: true,
+                descending,
                 nulls_first: false,
             },
             SortKey {
@@ -865,7 +895,7 @@ impl TracesSource {
                     name: traces::TRACE_ID.to_owned(),
                     data_type: DataType::FixedBytes16,
                 },
-                descending: true,
+                descending,
                 nulls_first: false,
             },
         ];
@@ -889,16 +919,17 @@ impl TracesSource {
                 p1_res.free();
                 return Err(QueryError::Cancelled);
             }
-            let nf_winners = if trace_ids.is_none()
+            let ordered_winners = if trace_ids.is_none()
                 && effective_fetch <= MAX_NEWEST_FIRST_CANDIDATES
             {
                 let slice_files = prune_trace_files(&self.files, window, None);
                 let slice_mems =
                     select_mem_batches(self.spans_mem.as_snapshot(), self.project, window);
                 if slice_files.len().saturating_add(slice_mems.len()) >= NEWEST_FIRST_MIN_SOURCES {
-                    self.try_newest_first_slice(
-                        NewestFirstArgs {
+                    self.try_ordered_slice(
+                        OrderedSliceArgs {
                             window,
+                            descending,
                             slice_files,
                             slice_mems,
                             effective_fetch,
@@ -919,7 +950,7 @@ impl TracesSource {
                 None
             };
 
-            if let Some(slice_winners) = nf_winners {
+            if let Some(slice_winners) = ordered_winners {
                 for (start, id) in slice_winners {
                     if seen.insert(id) {
                         candidates.push(Candidate {
@@ -999,7 +1030,11 @@ impl TracesSource {
                 }
             }
 
-            candidates.sort_by(|l, r| r.start.cmp(&l.start).then_with(|| r.id.cmp(&l.id)));
+            if descending {
+                candidates.sort_by(|l, r| r.start.cmp(&l.start).then_with(|| r.id.cmp(&l.id)));
+            } else {
+                candidates.sort_by(|l, r| l.start.cmp(&r.start).then_with(|| l.id.cmp(&r.id)));
+            }
             candidates.truncate(effective_fetch);
             seen = candidates.iter().map(|c| c.id).collect();
             reconcile_res(Some(&mut p1_res), 0, widening_p1_bytes(&seen, &candidates))?;
@@ -1046,7 +1081,7 @@ impl TracesSource {
                     name: traces::START_TIME.to_owned(),
                     data_type: DataType::timestamp_utc(),
                 },
-                descending: true,
+                descending,
                 nulls_first: false,
             },
             SortKey {
@@ -1055,7 +1090,7 @@ impl TracesSource {
                     name: traces::TRACE_ID.to_owned(),
                     data_type: DataType::FixedBytes16,
                 },
-                descending: true,
+                descending,
                 nulls_first: false,
             },
         ];
@@ -1130,8 +1165,8 @@ impl TracesSource {
         &self,
         source: &CandidateSource,
         plan: &DiscoveryPlan<'_>,
-        winner_floor: Option<i64>,
-        state: &mut NewestFirstState,
+        winner_cutoff: Option<i64>,
+        state: &mut OrderedSliceState,
         ctx: &ExecContext,
     ) -> Result<bool, QueryError> {
         let mut drain_stream = |mut stream: Box<dyn PartitionStream>| -> Result<bool, QueryError> {
@@ -1158,7 +1193,9 @@ impl TracesSource {
                 for_each_active_row(&batch, |row| {
                     let start = read_ts_at(start_col, row)
                         .ok_or_else(|| QueryError::internal("discovery start_time null"))?;
-                    if winner_floor.is_some_and(|floor| start < floor) {
+                    if winner_cutoff
+                        .is_some_and(|cutoff| is_worse_time(start, cutoff, plan.descending))
+                    {
                         return Ok(());
                     }
                     let id = read_fixed16_at(id_col, row)
@@ -1231,9 +1268,9 @@ impl TracesSource {
         }
     }
 
-    fn try_newest_first_slice(
+    fn try_ordered_slice(
         &self,
-        args: NewestFirstArgs<'_>,
+        args: OrderedSliceArgs<'_>,
         ctx: &ExecContext,
     ) -> Result<Option<Vec<WinnerEntry>>, QueryError> {
         if args.effective_fetch == 0 {
@@ -1245,17 +1282,21 @@ impl TracesSource {
         sources.extend(args.slice_mems.into_iter().map(CandidateSource::Mem));
         sources.extend(args.slice_files.into_iter().map(CandidateSource::File));
         sources.sort_by(|a, b| {
-            b.max_time()
-                .cmp(&a.max_time())
-                .then_with(|| b.min_time().cmp(&a.min_time()))
-                .then_with(|| match (a, b) {
-                    (CandidateSource::Mem(_), CandidateSource::File(_)) => std::cmp::Ordering::Less,
-                    (CandidateSource::File(_), CandidateSource::Mem(_)) => {
-                        std::cmp::Ordering::Greater
-                    }
-                    (CandidateSource::File(fa), CandidateSource::File(fb)) => fa.path.cmp(&fb.path),
-                    (CandidateSource::Mem(_), CandidateSource::Mem(_)) => std::cmp::Ordering::Equal,
-                })
+            let time_cmp = if args.descending {
+                b.max_time()
+                    .cmp(&a.max_time())
+                    .then_with(|| b.min_time().cmp(&a.min_time()))
+            } else {
+                a.min_time()
+                    .cmp(&b.min_time())
+                    .then_with(|| a.max_time().cmp(&b.max_time()))
+            };
+            time_cmp.then_with(|| match (a, b) {
+                (CandidateSource::Mem(_), CandidateSource::File(_)) => std::cmp::Ordering::Less,
+                (CandidateSource::File(_), CandidateSource::Mem(_)) => std::cmp::Ordering::Greater,
+                (CandidateSource::File(fa), CandidateSource::File(fb)) => fa.path.cmp(&fb.path),
+                (CandidateSource::Mem(_), CandidateSource::Mem(_)) => std::cmp::Ordering::Equal,
+            })
         });
 
         let disc_indices = indices_of_names(&self.schema, &[traces::START_TIME, traces::TRACE_ID])?;
@@ -1270,12 +1311,13 @@ impl TracesSource {
             .collect::<Result<Vec<_>, _>>()?;
         let disc_plan = DiscoveryPlan {
             window: args.window,
+            descending: args.descending,
             disc_indices: &disc_indices,
             disc_filters_full: &disc_filters_full,
             disc_filters_input: &disc_filters_input,
         };
 
-        let mut state = NewestFirstState {
+        let mut state = OrderedSliceState {
             verified_ids: HashSet::new(),
             frontier: Vec::new(),
             winners: Vec::new(),
@@ -1303,14 +1345,27 @@ impl TracesSource {
                 state.frontier.pop();
             }
 
-            let frontier_max = state.frontier.last().map_or(i64::MIN, |&(t, _)| t);
-            let unscanned_max = sources
+            let frontier_best = state
+                .frontier
+                .last()
+                .map_or(worst_time_sentinel(args.descending), |&(t, _)| t);
+            let unscanned_best = sources
                 .get(next_src_idx)
-                .map_or(i64::MIN, CandidateSource::max_time);
-            let remaining_upper_bound = frontier_max.max(unscanned_max);
+                .map_or(worst_time_sentinel(args.descending), |s| {
+                    source_best_time(s, args.descending)
+                });
+            let remaining_bound = if args.descending {
+                frontier_best.max(unscanned_best)
+            } else {
+                frontier_best.min(unscanned_best)
+            };
 
             if state.winners.len() >= args.effective_fetch
-                && state.winners[args.effective_fetch - 1].0 > remaining_upper_bound
+                && is_better_time(
+                    state.winners[args.effective_fetch - 1].0,
+                    remaining_bound,
+                    args.descending,
+                )
             {
                 state.nf_res.free();
                 return Ok(Some(state.winners));
@@ -1321,22 +1376,38 @@ impl TracesSource {
             }
 
             if next_src_idx < sources.len() {
-                let winner_floor = (state.winners.len() >= args.effective_fetch)
+                let winner_cutoff = (state.winners.len() >= args.effective_fetch)
                     .then(|| state.winners[args.effective_fetch - 1].0);
-                if winner_floor.is_some_and(|floor| unscanned_max < floor) {
+                if winner_cutoff
+                    .is_some_and(|cutoff| is_worse_time(unscanned_best, cutoff, args.descending))
+                {
                     next_src_idx = sources.len();
                     continue;
                 }
-                let winners_above = state
+                let winners_better = state
                     .winners
                     .iter()
-                    .take_while(|(t, _)| *t > unscanned_max)
+                    .take_while(|(t, _)| is_better_time(*t, unscanned_best, args.descending))
                     .count();
-                let frontier_above = state.frontier.len()
-                    - state.frontier.partition_point(|&(t, _)| t <= unscanned_max);
+                let frontier_better = if args.descending {
+                    state.frontier.len()
+                        - state
+                            .frontier
+                            .partition_point(|&(t, _)| t <= unscanned_best)
+                } else {
+                    state.frontier.len()
+                        - state
+                            .frontier
+                            .partition_point(|&(t, _)| t >= unscanned_best)
+                };
+                let unscanned_overlaps_top = if args.descending {
+                    unscanned_best >= frontier_best
+                } else {
+                    unscanned_best <= frontier_best
+                };
                 let need_more_sources = state.frontier.is_empty()
-                    || unscanned_max >= frontier_max
-                    || winners_above.saturating_add(frontier_above) < args.effective_fetch;
+                    || unscanned_overlaps_top
+                    || winners_better.saturating_add(frontier_better) < args.effective_fetch;
                 if need_more_sources {
                     let end = (next_src_idx + wave_sources).min(sources.len());
                     let mut scanned_any = false;
@@ -1346,9 +1417,15 @@ impl TracesSource {
                             return Err(QueryError::Cancelled);
                         }
                         let src = &sources[next_src_idx];
-                        // Check `winner_floor` BEFORE `MAX_NEWEST_FIRST_FILES` so we finish
-                        // instead of falling back when remaining sources are already too old.
-                        if winner_floor.is_some_and(|floor| src.max_time() < floor) {
+                        // Check `winner_cutoff` BEFORE `MAX_NEWEST_FIRST_FILES` so we finish
+                        // instead of falling back when remaining sources are already worse.
+                        if winner_cutoff.is_some_and(|cutoff| {
+                            is_worse_time(
+                                source_best_time(src, args.descending),
+                                cutoff,
+                                args.descending,
+                            )
+                        }) {
                             next_src_idx = sources.len();
                             break;
                         }
@@ -1361,7 +1438,7 @@ impl TracesSource {
                         let ok = self.scan_candidate_source(
                             src,
                             &disc_plan,
-                            winner_floor,
+                            winner_cutoff,
                             &mut state,
                             ctx,
                         )?;
@@ -1376,7 +1453,11 @@ impl TracesSource {
                         scanned_any = true;
                     }
                     if scanned_any {
-                        state.frontier.sort_unstable();
+                        if args.descending {
+                            state.frontier.sort_unstable();
+                        } else {
+                            state.frontier.sort_unstable_by(|a, b| b.cmp(a));
+                        }
                     }
                     wave_sources = wave_sources.saturating_mul(2).min(8);
                     continue;
@@ -1492,15 +1573,25 @@ impl TracesSource {
                         Ok(())
                     })?;
                 }
-                state
-                    .winners
-                    .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                if args.descending {
+                    state
+                        .winners
+                        .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                } else {
+                    state
+                        .winners
+                        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+                }
                 state.winners.truncate(args.effective_fetch);
             }
 
             if state.winners.len() >= args.effective_fetch {
-                let floor = state.winners[args.effective_fetch - 1].0;
-                let cut = state.frontier.partition_point(|&(t, _)| t < floor);
+                let cutoff = state.winners[args.effective_fetch - 1].0;
+                let cut = if args.descending {
+                    state.frontier.partition_point(|&(t, _)| t < cutoff)
+                } else {
+                    state.frontier.partition_point(|&(t, _)| t > cutoff)
+                };
                 if cut > 0 {
                     state.frontier.drain(..cut);
                 }
@@ -1860,8 +1951,8 @@ impl ScanSource for TracesSource {
         let trace_ids = self.effective_trace_ids(spec);
 
         match &self.list_mode {
-            Some(TraceListMode::Widening { fetch }) => {
-                self.open_widening_list(spec, *fetch, bounds, trace_ids.as_ref(), ctx)
+            Some(TraceListMode::Widening { fetch, descending }) => {
+                self.open_widening_list(spec, *fetch, *descending, bounds, trace_ids.as_ref(), ctx)
             }
             Some(TraceListMode::TwoPhase {
                 sort_keys,
@@ -4218,34 +4309,56 @@ fn padded_bounds(bounds: TimeBounds, lookback: i64) -> TimeBounds {
     }
 }
 
-fn widening_slices(a: i64, b: i64) -> Vec<TimeBounds> {
-    let raw = [
-        (b.saturating_sub(MIN15), b),
-        (
-            b.saturating_sub(HOUR1),
-            b.saturating_sub(MIN15).saturating_sub(1),
-        ),
-        (
-            b.saturating_sub(HOUR6),
-            b.saturating_sub(HOUR1).saturating_sub(1),
-        ),
-        (
-            b.saturating_sub(HOUR24),
-            b.saturating_sub(HOUR6).saturating_sub(1),
-        ),
-        (a, b.saturating_sub(HOUR24).saturating_sub(1)),
-    ];
-    let mut out = Vec::with_capacity(raw.len());
-    for (lo, hi) in raw {
-        let lo = lo.max(a);
-        let hi = hi.min(b);
-        if lo > hi {
-            break;
+fn widening_slices_ordered(a: i64, b: i64, descending: bool) -> Vec<TimeBounds> {
+    let mut out = Vec::with_capacity(5);
+    if descending {
+        let c1 = b.saturating_sub(MIN15);
+        let c2 = b.saturating_sub(HOUR1);
+        let c3 = b.saturating_sub(HOUR6);
+        let c4 = b.saturating_sub(HOUR24);
+        let raw: [(i64, Option<i64>); 5] = [
+            (c1, Some(b)),
+            (c2, c1.checked_sub(1)),
+            (c3, c2.checked_sub(1)),
+            (c4, c3.checked_sub(1)),
+            (a, c4.checked_sub(1)),
+        ];
+        for (lo, hi_opt) in raw {
+            let Some(hi) = hi_opt else { break };
+            let lo = lo.max(a);
+            let hi = hi.min(b);
+            if lo > hi {
+                break;
+            }
+            out.push(TimeBounds {
+                min: Some(lo),
+                max: Some(hi),
+            });
         }
-        out.push(TimeBounds {
-            min: Some(lo),
-            max: Some(hi),
-        });
+    } else {
+        let c1 = a.saturating_add(MIN15);
+        let c2 = a.saturating_add(HOUR1);
+        let c3 = a.saturating_add(HOUR6);
+        let c4 = a.saturating_add(HOUR24);
+        let raw: [(Option<i64>, i64); 5] = [
+            (Some(a), c1),
+            (c1.checked_add(1), c2),
+            (c2.checked_add(1), c3),
+            (c3.checked_add(1), c4),
+            (c4.checked_add(1), b),
+        ];
+        for (lo_opt, hi) in raw {
+            let Some(lo) = lo_opt else { break };
+            let lo = lo.max(a);
+            let hi = hi.min(b);
+            if lo > hi {
+                break;
+            }
+            out.push(TimeBounds {
+                min: Some(lo),
+                max: Some(hi),
+            });
+        }
     }
     out
 }
@@ -6972,9 +7085,10 @@ mod tests {
         assert_eq!(range_ids, expected_all);
 
         // 2. Widening mode (sorted by start_time DESC): [6 (+60s), 4 (+40s), 3 (+30s), 1 (+10s)].
-        let widening = src
-            .clone()
-            .with_list_mode(TraceListMode::Widening { fetch: 3 });
+        let widening = src.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 3,
+            descending: true,
+        });
         let widening_ids = collect_ids(&widening, &spec);
         assert_eq!(
             widening_ids,
@@ -7566,9 +7680,10 @@ mod tests {
         )
         .unwrap()
         .with_visible_from(Some(visible_cut));
-        let widening_src = range_src
-            .clone()
-            .with_list_mode(TraceListMode::Widening { fetch: 10 });
+        let widening_src = range_src.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 10,
+            descending: true,
+        });
 
         let proj_spec = ScanSpec {
             projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
@@ -7692,9 +7807,10 @@ mod tests {
             rt.handle().clone(),
         )
         .unwrap();
-        let widening_lb0 = range_lb0
-            .clone()
-            .with_list_mode(TraceListMode::Widening { fetch: 10 });
+        let widening_lb0 = range_lb0.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 10,
+            descending: true,
+        });
         assert_eq!(
             collect_rows(&widening_lb0, &exp_spec, &ctx),
             expected_range_topk(&range_lb0, &exp_spec, 10, &ctx)
@@ -7746,9 +7862,13 @@ mod tests {
             rt.handle().clone(),
         )
         .unwrap();
-        let multi_slice_widening = multi_slice_range
-            .clone()
-            .with_list_mode(TraceListMode::Widening { fetch: 6 });
+        let multi_slice_widening =
+            multi_slice_range
+                .clone()
+                .with_list_mode(TraceListMode::Widening {
+                    fetch: 6,
+                    descending: true,
+                });
         assert_eq!(
             collect_rows(&multi_slice_widening, &proj_spec, &ctx),
             expected_range_topk(&multi_slice_range, &proj_spec, 6, &ctx)
@@ -7771,6 +7891,514 @@ mod tests {
         };
         assert_eq!(
             collect_rows(&widening_src, &selective_spec, &ctx),
+            expected_range_topk(&range_src, &selective_spec, 10, &ctx)
+        );
+
+        let tight_ctx = make_ctx(64 * 1024);
+        assert_eq!(
+            collect_rows(&widening_src, &proj_spec, &tight_ctx),
+            expected_range_topk(&range_src, &proj_spec, 10, &tight_ctx)
+        );
+    }
+
+    #[test]
+    fn widening_asc_oldest_first_matches_range_across_many_l0_files_and_cross_file_merges() {
+        use std::collections::HashSet;
+
+        use cetra_core::span::Span;
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use cetra_statam::{SliceReader, StatamFileMeta};
+        use object_store::ObjectStore;
+        use object_store::ObjectStoreExt;
+        use object_store::path::Path as ObjectPath;
+        use uuid::Uuid;
+
+        use crate::catalog::FileId;
+        use crate::memtable::Memtable;
+        use crate::partials::partials_from_spans_batch;
+        use crate::statam_io::write_file_batch;
+        use crate::test_support::{Call, ChaosStore, span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let inner: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chaos = Arc::new(ChaosStore::new(Arc::clone(&inner)));
+        let cache = Arc::new(MetadataCache::new(32 * 1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let base = 20_000 * DAY_NS;
+        let day = day_of_ns(base).unwrap();
+
+        let make_span = |t: u16, s: u8, dt_s: i64, name: &str, cost: f64, meta: &[(&str, &str)]| {
+            let ts = base + dt_s * 1_000_000_000;
+            let mut sp = span_row(t, s, ts, ts + 500);
+            sp.name = name.to_owned();
+            sp.cost_total = Some(cost);
+            for &(k, v) in meta {
+                sp.metadata.insert(k.to_owned(), v.to_owned());
+            }
+            sp
+        };
+
+        let write_l0_file = |idx: usize, spans: Vec<Span>| -> Arc<FileMeta> {
+            let batch = partials_from_spans_batch(&span_rows(&spans)).unwrap();
+            let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
+            let path = format!("tables/traces/of_l0_{idx:02}.statam");
+            let size = written.bytes.len() as u64;
+            rt.block_on(inner.put(
+                &ObjectPath::from(path.as_str()),
+                written.bytes.clone().into(),
+            ))
+            .unwrap();
+            let meta = Arc::new(
+                StatamFileMeta::read_from_with_hint(
+                    &SliceReader::new(written.bytes),
+                    Some(written.footer_size.max(8)),
+                )
+                .unwrap(),
+            );
+            let id = FileId::new_v7();
+            cache.insert_statam(id, meta);
+            Arc::new(FileMeta {
+                id,
+                table: FileTable::Traces,
+                project,
+                day,
+                level: 0,
+                path,
+                size,
+                footer_size: written.footer_size.max(8),
+                rows: written.rows,
+                min_time: written.min_time,
+                max_time: written.max_time,
+                min_ingest_time: written.min_ingest_time,
+                max_ingest_time: written.max_ingest_time,
+                fully_merged: false,
+                deletions_applied_seq: 0,
+                pack: None,
+            })
+        };
+
+        // 20 sequential L0 files (each with >= 20 traces, spanning 200 seconds inside Slice 0):
+        // - file_idx 0..20 covers base + [file_idx*10 .. file_idx*10 + 9] seconds.
+        // - visible_from = base + 5s (cutting file #0).
+        // - Special cases injected:
+        //   * Trace 9001: straddles visible_from — early partial in file #0 (t = 2s < 5s)
+        //     and late partial in file #3 (t = 32s >= 5s) -> rejected by visible_from on merge.
+        //   * Trace 9002: early partial in file #3 (t = 35s, NO cetra.experiment_id) and late
+        //     partial in file #15 (t = 150s, WITH cetra.experiment_id) -> bloom lookback merges
+        //     later partial and rejects it under `metadata['cetra.experiment_id'] IS NULL`.
+        //   * Traces 9003 & 9004: tied start_time at t = 6s across file #0 and file #1
+        //     (verifying strict `<` preserves `trace_id ASC` tie-breaking).
+        //   * Trace 9005: oldest visible trace in file #0 at t = 5s covered by pending deletion.
+        let mut files = Vec::with_capacity(20);
+        for file_idx in 0..20_usize {
+            let mut spans = Vec::with_capacity(22);
+            for j in 0..20_usize {
+                let trace_num = u16::try_from(file_idx * 100 + j + 1).unwrap();
+                let dt_s = i64::try_from(file_idx * 10 + (j % 10)).unwrap();
+                let meta: &[(&str, &str)] = if trace_num % 7 == 0 {
+                    &[("env", "prod"), ("cetra.experiment_id", "exp-bulk")]
+                } else {
+                    &[("env", "prod")]
+                };
+                spans.push(make_span(
+                    trace_num,
+                    0,
+                    dt_s,
+                    &format!("bulk_{trace_num}"),
+                    f64::from(trace_num),
+                    meta,
+                ));
+            }
+            if file_idx == 0 {
+                spans.push(make_span(9001, 0, 2, "straddle_vf", 91.0, &[]));
+                spans.push(make_span(9003, 0, 6, "tie_a", 93.0, &[]));
+                spans.push(make_span(9005, 0, 5, "deleted_oldest", 95.0, &[]));
+            }
+            if file_idx == 1 {
+                spans.push(make_span(9004, 0, 6, "tie_b", 94.0, &[]));
+            }
+            if file_idx == 3 {
+                spans.push(make_span(9001, 1, 32, "straddle_vf", 1.0, &[]));
+                spans.push(make_span(9002, 0, 35, "early_plus_exp", 92.0, &[]));
+            }
+            if file_idx == 15 {
+                spans.push(make_span(
+                    9002,
+                    1,
+                    150,
+                    "early_plus_exp_late",
+                    2.0,
+                    &[("cetra.experiment_id", "exp-cross")],
+                ));
+            }
+            files.push(write_l0_file(file_idx, spans));
+        }
+
+        // Active memtable with oldest visible spans and late span.
+        let mut spans_mt = Memtable::new(Table::Spans);
+        spans_mt
+            .insert(
+                project,
+                span_rows(&[
+                    make_span(9006, 0, 5, "mem_oldest_a", 96.0, &[("env", "prod")]),
+                    make_span(9007, 0, 7, "mem_recent_b", 97.0, &[("env", "prod")]),
+                    make_span(9008, 0, 195, "mem_late", 98.0, &[("env", "prod")]),
+                ]),
+                1,
+            )
+            .unwrap();
+
+        let deleted_id = span_row(9005, 0, base, base).trace_id;
+        let deletions: Arc<[Arc<PendingDeletion>]> = Arc::from([Arc::new(PendingDeletion {
+            id: Uuid::now_v7(),
+            seq: 1,
+            project,
+            cutoff: i64::MAX,
+            registered_at: 0,
+            trace_ids: HashSet::from([*deleted_id.as_bytes()]),
+            users: HashSet::new(),
+            sessions: HashSet::new(),
+        })]);
+
+        let projected_spans = crate::deletion::project_snapshot(
+            Table::Spans,
+            &spans_mt.snapshot(),
+            project,
+            None,
+            &deletions,
+        )
+        .unwrap();
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let make_ctx = |pool_cap: usize| ExecContext {
+            pool: GlobalPool::standalone(pool_cap),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                64 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 2,
+            metrics: ExecMetrics::default(),
+        };
+        let ctx = make_ctx(32 * 1024 * 1024);
+
+        let schema = FileTable::Traces.column_schema();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let name_idx = schema.index_of(traces::NAME).unwrap();
+        let cost_idx = schema.index_of(traces::COST_TOTAL).unwrap();
+        let meta_idx = schema.index_of(traces::METADATA).unwrap();
+
+        type RowTuple = (i64, [u8; 16], Option<String>, Option<f64>);
+
+        let collect_rows =
+            |source: &TracesSource, s: &ScanSpec, run_ctx: &ExecContext| -> Vec<RowTuple> {
+                let streams = source.open_partitions(s, run_ctx).unwrap();
+                let pool = Arc::clone(&run_ctx.pool);
+                let sinks = run_pipeline(
+                    run_ctx,
+                    streams,
+                    |_| Ok(Vec::new()),
+                    move |_| Ok(CollectSink::new(&pool)),
+                )
+                .unwrap();
+                let mut out = Vec::new();
+                for sink in sinks {
+                    for b in sink.into_batches() {
+                        let b = b.compact(None).unwrap();
+                        let ts_col = b.column(0).unwrap();
+                        let id_col = b.column(1).unwrap();
+                        let name_col = b.column(2).unwrap();
+                        let cost_col = b.column(3).unwrap();
+                        for r in 0..b.num_rows() {
+                            let ts = read_ts_at(ts_col, r).unwrap();
+                            let id = read_fixed16_at(id_col, r).unwrap();
+                            let name = read_str_at(name_col, r).map(str::to_owned);
+                            let cost = match cost_col.get_scalar(r).unwrap() {
+                                ScalarValue::F64(v) => Some(v),
+                                ScalarValue::Null(_) => None,
+                                other => panic!("unexpected cost scalar: {other:?}"),
+                            };
+                            out.push((ts, id, name, cost));
+                        }
+                    }
+                }
+                out
+            };
+
+        let expected_range_topk = |source: &TracesSource,
+                                   s: &ScanSpec,
+                                   fetch: usize,
+                                   run_ctx: &ExecContext|
+         -> Vec<RowTuple> {
+            let mut rows = collect_rows(source, s, run_ctx);
+            rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            rows.truncate(fetch);
+            rows
+        };
+
+        let visible_cut = base + 5 * 1_000_000_000; // cuts file #0 at t < 5s
+        let range_src = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            project,
+            files.clone(),
+            projected_spans.clone(),
+            HOUR1,
+            Arc::clone(&deletions),
+            Arc::clone(&cache),
+            suspects.clone(),
+            rt.handle().clone(),
+        )
+        .unwrap()
+        .with_visible_from(Some(visible_cut));
+        let widening_src = range_src.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 10,
+            descending: false,
+        });
+
+        let proj_spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            ..Default::default()
+        };
+
+        // 1. Unfiltered Widening { fetch: 10, descending: false }: bit-for-bit parity + fewer reads.
+        let io_before_range = chaos.count(Call::Get);
+        let range_top10 = expected_range_topk(&range_src, &proj_spec, 10, &ctx);
+        let range_io = chaos.count(Call::Get) - io_before_range;
+
+        let io_before_widening = chaos.count(Call::Get);
+        let widening_top10 = collect_rows(&widening_src, &proj_spec, &ctx);
+        let widening_io = chaos.count(Call::Get) - io_before_widening;
+
+        assert_eq!(widening_top10.len(), 10);
+        assert_eq!(widening_top10, range_top10);
+        assert!(
+            widening_io < range_io && widening_io < 20,
+            "expected oldest-first to prune newer L0 files: widening_io={widening_io}, range_io={range_io}"
+        );
+        // Verify deleted trace 9005 and visible_from-straddling trace 9001 are absent.
+        assert!(!widening_top10.iter().any(|r| r.1 == *deleted_id.as_bytes()));
+        let id_9001 = *span_row(9001, 0, base, base).trace_id.as_bytes();
+        assert!(!widening_top10.iter().any(|r| r.1 == id_9001));
+
+        // 2. Tied start_time cursor `after_expr` at t = 6s (between tie_a and tie_b).
+        let id_9003 = *span_row(9003, 0, base, base).trace_id.as_bytes();
+        let id_9004 = *span_row(9004, 0, base, base).trace_id.as_bytes();
+        let (low_tie, high_tie) = if id_9003 < id_9004 {
+            (id_9003, id_9004)
+        } else {
+            (id_9004, id_9003)
+        };
+        let tie_ts = base + 6 * 1_000_000_000;
+        let start_col_expr = Expr::Column {
+            index: start_time_idx,
+            name: traces::START_TIME.to_owned(),
+            data_type: DataType::timestamp_utc(),
+        };
+        let trace_col_expr = Expr::Column {
+            index: trace_id_idx,
+            name: traces::TRACE_ID.to_owned(),
+            data_type: DataType::FixedBytes16,
+        };
+        let tie_lit = Expr::Literal(ScalarValue::TimestampNs {
+            value: tie_ts,
+            utc: true,
+        });
+        let cursor_pred = Expr::Binary {
+            left: Box::new(Expr::Binary {
+                left: Box::new(start_col_expr.clone()),
+                op: BinaryOp::Gt,
+                right: Box::new(tie_lit.clone()),
+                data_type: DataType::Bool,
+            }),
+            op: BinaryOp::Or,
+            right: Box::new(Expr::Binary {
+                left: Box::new(Expr::Binary {
+                    left: Box::new(start_col_expr.clone()),
+                    op: BinaryOp::Eq,
+                    right: Box::new(tie_lit),
+                    data_type: DataType::Bool,
+                }),
+                op: BinaryOp::And,
+                right: Box::new(Expr::Binary {
+                    left: Box::new(trace_col_expr),
+                    op: BinaryOp::Gt,
+                    right: Box::new(Expr::Literal(ScalarValue::FixedBytes16(low_tie))),
+                    data_type: DataType::Bool,
+                }),
+                data_type: DataType::Bool,
+            }),
+            data_type: DataType::Bool,
+        };
+        let cursor_spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            filters: vec![cursor_pred],
+            ..Default::default()
+        };
+        let widening_after = collect_rows(&widening_src, &cursor_spec, &ctx);
+        let range_after = expected_range_topk(&range_src, &cursor_spec, 10, &ctx);
+        assert_eq!(widening_after, range_after);
+        assert_eq!(widening_after[0].1, high_tie);
+
+        // 3. `metadata['cetra.experiment_id'] IS NULL`: rejects trace 9002 post-merge.
+        let exp_is_null = Expr::Unary {
+            op: cetra_query::UnaryOp::IsNull,
+            expr: Box::new(Expr::MapIndex {
+                map: Box::new(Expr::Column {
+                    index: meta_idx,
+                    name: traces::METADATA.to_owned(),
+                    data_type: DataType::MapUtf8,
+                }),
+                key: Box::new(Expr::Literal(ScalarValue::Utf8(
+                    "cetra.experiment_id".to_owned(),
+                ))),
+            }),
+            data_type: DataType::Bool,
+        };
+        let exp_spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            filters: vec![exp_is_null.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            collect_rows(&widening_src, &exp_spec, &ctx),
+            expected_range_topk(&range_src, &exp_spec, 10, &ctx)
+        );
+        // Also start directly at t >= 34s so trace 9002 (35s in file #3 + 150s in file #15) is
+        // popped in the first batch, merged via bloom lookback, and rejected by `exp_is_null`.
+        let id_9002 = *span_row(9002, 0, base, base).trace_id.as_bytes();
+        let exp_at_35_spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            filters: vec![
+                exp_is_null,
+                Expr::Binary {
+                    left: Box::new(start_col_expr),
+                    op: BinaryOp::GtEq,
+                    right: Box::new(Expr::Literal(ScalarValue::TimestampNs {
+                        value: base + 34 * 1_000_000_000,
+                        utc: true,
+                    })),
+                    data_type: DataType::Bool,
+                },
+            ],
+            ..Default::default()
+        };
+        let exp_at_35_rows = collect_rows(&widening_src, &exp_at_35_spec, &ctx);
+        assert_eq!(
+            exp_at_35_rows,
+            expected_range_topk(&range_src, &exp_at_35_spec, 10, &ctx)
+        );
+        assert!(!exp_at_35_rows.iter().any(|r| r.1 == id_9002));
+
+        // 4. `lookback == 0` across >= 2 files + cross-file partials.
+        let range_lb0 = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            project,
+            files.clone(),
+            projected_spans,
+            0,
+            Arc::clone(&deletions),
+            Arc::clone(&cache),
+            suspects.clone(),
+            rt.handle().clone(),
+        )
+        .unwrap();
+        let widening_lb0 = range_lb0.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 10,
+            descending: false,
+        });
+        assert_eq!(
+            collect_rows(&widening_lb0, &exp_spec, &ctx),
+            expected_range_topk(&range_lb0, &exp_spec, 10, &ctx)
+        );
+
+        // 5. Multi-slice spillover across the `a + 15m` boundary: Slice 0 holds 3 traces,
+        //    Slice 1 holds 7 traces, so fetch=6 continues from Slice 0 into Slice 1.
+        let slice_f0 = write_l0_file(
+            21,
+            vec![
+                make_span(9101, 0, 2_000, "s1_a", 1.0, &[]),
+                make_span(9102, 0, 2_100, "s1_b", 2.0, &[]),
+                make_span(9103, 0, 2_200, "s1_c", 3.0, &[]),
+                make_span(9104, 0, 2_300, "s1_d", 4.0, &[]),
+            ],
+        );
+        let slice_f1 = write_l0_file(
+            22,
+            vec![
+                make_span(9105, 0, 1_900, "s1_e", 5.0, &[]),
+                make_span(9106, 0, 1_800, "s1_f", 6.0, &[]),
+                make_span(9107, 0, 100, "s0_a", 7.0, &[]),
+                make_span(9108, 0, 200, "s0_b", 8.0, &[]),
+            ],
+        );
+        let slice_f2 = write_l0_file(
+            23,
+            vec![
+                make_span(9109, 0, 300, "s0_c", 9.0, &[]),
+                make_span(9110, 0, 2_400, "s1_g", 10.0, &[]),
+            ],
+        );
+        let empty_mem = crate::deletion::project_snapshot(
+            Table::Spans,
+            &Memtable::new(Table::Spans).snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+        let multi_slice_range = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            project,
+            vec![slice_f0, slice_f1, slice_f2],
+            empty_mem,
+            HOUR1,
+            Arc::from([]),
+            Arc::clone(&cache),
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+        let multi_slice_widening =
+            multi_slice_range
+                .clone()
+                .with_list_mode(TraceListMode::Widening {
+                    fetch: 6,
+                    descending: false,
+                });
+        assert_eq!(
+            collect_rows(&multi_slice_widening, &proj_spec, &ctx),
+            expected_range_topk(&multi_slice_range, &proj_spec, 6, &ctx)
+        );
+
+        // 6. Selective late-file filter (exhausting MAX_NEWEST_FIRST_FILES -> fallback)
+        //    AND tight memory pool fallback.
+        let selective_spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            filters: vec![Expr::Binary {
+                left: Box::new(Expr::Column {
+                    index: name_idx,
+                    name: traces::NAME.to_owned(),
+                    data_type: DataType::Utf8,
+                }),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Literal(ScalarValue::Utf8("bulk_1905".to_owned()))),
+                data_type: DataType::Bool,
+            }],
+            ..Default::default()
+        };
+        let selective_rows = collect_rows(&widening_src, &selective_spec, &ctx);
+        assert!(!selective_rows.is_empty());
+        assert_eq!(
+            selective_rows,
             expected_range_topk(&range_src, &selective_spec, 10, &ctx)
         );
 
