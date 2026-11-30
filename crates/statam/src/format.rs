@@ -3194,6 +3194,34 @@ pub fn write_framed_pack_frame(
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
 }
 
+/// Reusable scratch buffer and LZ4 hash tables for pack-frame encoding.
+#[derive(Default)]
+pub(crate) struct Lz4FrameScratch {
+    buf: Vec<u8>,
+    small: Option<lz4_flex::block::CompressTable>,
+    large: Option<lz4_flex::block::CompressTable>,
+}
+
+impl Lz4FrameScratch {
+    pub(crate) fn compress_into(&mut self, raw: &[u8]) -> Result<&[u8], StatamError> {
+        let Self { buf, small, large } = self;
+        let max_dst = lz4_flex::block::get_maximum_output_size(raw.len());
+        if buf.len() < max_dst {
+            buf.resize(max_dst, 0);
+        }
+        let table = if raw.len() < u16::MAX as usize {
+            small.get_or_insert_with(lz4_flex::block::CompressTable::small)
+        } else {
+            large.get_or_insert_with(lz4_flex::block::CompressTable::large)
+        };
+        let comp_len = lz4_flex::block::compress_into_with_table(raw, &mut buf[..max_dst], table)
+            .map_err(|_| StatamError::Corrupt {
+            reason: "lz4 compression failed",
+        })?;
+        Ok(&buf[..comp_len])
+    }
+}
+
 /// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
 /// reusing `lz4_scratch` when `codec == Codec::Lz4 && !raw.is_empty()` to avoid
 /// per-frame allocation and zero-initialization.
@@ -3203,7 +3231,7 @@ pub(crate) fn write_framed_pack_frame_with_scratch(
     flags: u8,
     zstd_level: i32,
     min_savings_pct: u8,
-    lz4_scratch: &mut Vec<u8>,
+    lz4_scratch: &mut Lz4FrameScratch,
     out: &mut Vec<u8>,
 ) -> Result<FramedWriteInfo, StatamError> {
     if flags != 0 {
@@ -3220,16 +3248,8 @@ pub(crate) fn write_framed_pack_frame_with_scratch(
         reason: "pack frame raw_len overflows u32",
     })?;
     if codec == Codec::Lz4 && !raw.is_empty() {
-        let max_dst = lz4_flex::block::get_maximum_output_size(raw.len());
-        if lz4_scratch.len() < max_dst {
-            lz4_scratch.resize(max_dst, 0);
-        }
-        let comp_len =
-            lz4_flex::block::compress_into(raw, &mut lz4_scratch[..max_dst]).map_err(|_| {
-                StatamError::Corrupt {
-                    reason: "lz4 compression failed",
-                }
-            })?;
+        let comp = lz4_scratch.compress_into(raw)?;
+        let comp_len = comp.len();
         let ratio_ok = (raw.len() as u64)
             <= (comp_len as u64)
                 .saturating_mul(MAX_DECOMPRESS_RATIO)
@@ -3241,7 +3261,7 @@ pub(crate) fn write_framed_pack_frame_with_scratch(
             true
         };
         if comp_len.saturating_add(16) < raw.len() && ratio_ok && savings_ok {
-            emit_pack_frame_bytes(raw_len, Codec::Lz4, flags, &lz4_scratch[..comp_len], out)
+            emit_pack_frame_bytes(raw_len, Codec::Lz4, flags, comp, out)
         } else {
             emit_pack_frame_bytes(raw_len, Codec::None, flags, raw, out)
         }

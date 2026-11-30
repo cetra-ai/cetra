@@ -2849,12 +2849,14 @@ fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
 #[test]
 fn write_framed_pack_frame_with_scratch_matches_standard_lz4_and_incompressible() {
     use crate::format::{
-        Codec, write_framed_pack_frame_with_min_savings, write_framed_pack_frame_with_scratch,
+        Codec, Lz4FrameScratch, write_framed_pack_frame_with_min_savings,
+        write_framed_pack_frame_with_scratch,
     };
 
     let empty = Vec::new();
     let small_compressible = vec![b'a'; 512];
     let compressible_64k = b"{\"trace\":\"span_payload_pattern_0123456789\"}".repeat(1500);
+    let compressible_80k = b"{\"trace\":\"span_payload_pattern_0123456789\"}".repeat(2000);
     let mut incompressible_64k = Vec::with_capacity(64 * 1024);
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     for _ in 0..(64 * 1024) {
@@ -2868,8 +2870,8 @@ fn write_framed_pack_frame_with_scratch_matches_standard_lz4_and_incompressible(
     let mut low_savings_4k = incompressible_64k[..3900].to_vec();
     low_savings_4k.resize(4096, b'z');
 
-    let mut scratch = Vec::new();
-    let cases: [(&str, &[u8], Codec, u8); 9] = [
+    let mut scratch = Lz4FrameScratch::default();
+    let cases: [(&str, &[u8], Codec, u8); 10] = [
         ("empty_lz4", &empty, Codec::Lz4, 0),
         ("small_lz4", &small_compressible, Codec::Lz4, 0),
         ("small_lz4_12pct", &small_compressible, Codec::Lz4, 12),
@@ -2880,6 +2882,7 @@ fn write_framed_pack_frame_with_scratch_matches_standard_lz4_and_incompressible(
             Codec::Lz4,
             12,
         ),
+        ("compressible_80k_lz4", &compressible_80k, Codec::Lz4, 0),
         ("incompressible_64k_lz4", &incompressible_64k, Codec::Lz4, 0),
         ("low_savings_4k_lz4_0pct", &low_savings_4k, Codec::Lz4, 0),
         ("low_savings_4k_lz4_12pct", &low_savings_4k, Codec::Lz4, 12),
@@ -2912,5 +2915,81 @@ fn write_framed_pack_frame_with_scratch_matches_standard_lz4_and_incompressible(
 
         assert_eq!(act_info, exp_info, "{label}: FramedWriteInfo mismatch");
         assert_eq!(actual, expected, "{label}: framed bytes mismatch");
+    }
+}
+
+#[test]
+fn l0_payload_reuses_lz4_compress_table_across_frames() {
+    use super::l0_payload::LocalL0PayloadBuilder;
+    use crate::format::{
+        CHUNK_LOC_LEN, ChunkLoc, Codec, MAX_FRAME_RAW_BYTES, PACK_FRAME_HEADER_LEN,
+        read_framed_pack_frame,
+    };
+
+    let make_chunk = |tag: u8, len: usize| -> Vec<u8> {
+        let pattern = format!("{{\"tag\":{tag:03},\"msg\":\"l0_lz4_table_reuse_payload_\"}}");
+        pattern.into_bytes().into_iter().cycle().take(len).collect()
+    };
+
+    let mut chunks = Vec::new();
+    // Alternate small (< 64 KiB) and large (512 KiB) frames repeatedly so both sequential
+    // (write_threads = 1) and parallel (write_threads = 2, batch_cap = 8) workers reuse their
+    // small and large CompressTables across multiple frame-size transitions.
+    for round in 0..4u8 {
+        chunks.push((make_chunk(round * 3 + 1, 4_096), true));
+        chunks.push((make_chunk(round * 3 + 2, 512 * 1024), false));
+        chunks.push((make_chunk(round * 3 + 3, 8_192), true));
+    }
+
+    for write_threads in [1usize, 2] {
+        let mut builder = LocalL0PayloadBuilder::new_with_threads(Codec::Lz4, 1, write_threads);
+        let mut expected_cids = Vec::with_capacity(chunks.len());
+        for (chunk, force_flush) in &chunks {
+            let cid = builder.add_chunk(chunk).unwrap();
+            expected_cids.push(cid);
+            if *force_flush {
+                builder.flush_frame().unwrap();
+            }
+        }
+        let finalized = builder.finalize().unwrap();
+        let mut l0_buf = Vec::new();
+        finalized.write_into(&mut l0_buf).unwrap();
+
+        assert_eq!(&l0_buf[0..4], b"L0P2");
+        let num_frames = u32::from_le_bytes(l0_buf[4..8].try_into().unwrap()) as usize;
+        let num_chunks = u32::from_le_bytes(l0_buf[8..12].try_into().unwrap()) as usize;
+        assert_eq!(num_frames, chunks.len());
+        assert_eq!(num_chunks, chunks.len());
+
+        let mut decoded_frames = Vec::with_capacity(num_frames);
+        for f_idx in 0..num_frames {
+            let base = 16 + f_idx * 16;
+            let rel_off = u64::from_le_bytes(l0_buf[base..base + 8].try_into().unwrap()) as usize;
+            let stored_len =
+                u32::from_le_bytes(l0_buf[base + 8..base + 12].try_into().unwrap()) as usize;
+            let raw_len =
+                u32::from_le_bytes(l0_buf[base + 12..base + 16].try_into().unwrap()) as usize;
+            let frame_slice = &l0_buf[rel_off..rel_off + PACK_FRAME_HEADER_LEN + stored_len];
+            let (codec, _flags, raw_bytes) =
+                read_framed_pack_frame(frame_slice, MAX_FRAME_RAW_BYTES).unwrap();
+            assert_eq!(codec, Codec::Lz4);
+            assert_eq!(raw_bytes.len(), raw_len);
+            decoded_frames.push(raw_bytes);
+        }
+
+        let chunk_dir_base = 16 + num_frames * 16;
+        for (idx, (expected_chunk, _)) in chunks.iter().enumerate() {
+            let cid = expected_cids[idx] as usize;
+            let c_off = chunk_dir_base + cid * CHUNK_LOC_LEN;
+            let loc = ChunkLoc::decode(&l0_buf[c_off..c_off + CHUNK_LOC_LEN]).unwrap();
+            let frame_bytes = &decoded_frames[loc.frame_id as usize];
+            let start = loc.offset_in_frame as usize;
+            let end = start + loc.raw_len as usize;
+            assert_eq!(
+                &frame_bytes[start..end],
+                expected_chunk.as_slice(),
+                "chunk {idx} mismatch for write_threads={write_threads}"
+            );
+        }
     }
 }

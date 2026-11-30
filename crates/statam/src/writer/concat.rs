@@ -476,11 +476,13 @@ const SAMPLE_FIXED_ROWS: usize = 192;
 const SAMPLE_OFFSET_COUNT: usize = 1024;
 const STORED_PROBE_MAX_DEPTH: usize = 16;
 
-/// Reusable scratch buffers for zero-allocation LZ4 stored-size probing.
-#[derive(Debug, Default)]
+/// Reusable scratch buffers and LZ4 hash tables for zero-allocation LZ4 stored-size probing.
+#[derive(Default)]
 pub(super) struct StoredProbeScratch {
     sample: Vec<u8>,
     lz4_out: Vec<u8>,
+    lz4_small: Option<lz4_flex::block::CompressTable>,
+    lz4_large: Option<lz4_flex::block::CompressTable>,
 }
 
 fn compress_sample_len(scratch: &mut StoredProbeScratch) -> usize {
@@ -491,8 +493,21 @@ fn compress_sample_len(scratch: &mut StoredProbeScratch) -> usize {
     if scratch.lz4_out.len() < max_len {
         scratch.lz4_out.resize(max_len, 0);
     }
-    lz4_flex::block::compress_into(&scratch.sample, &mut scratch.lz4_out)
-        .unwrap_or(scratch.sample.len())
+    let table = if scratch.sample.len() < u16::MAX as usize {
+        scratch
+            .lz4_small
+            .get_or_insert_with(lz4_flex::block::CompressTable::small)
+    } else {
+        scratch
+            .lz4_large
+            .get_or_insert_with(lz4_flex::block::CompressTable::large)
+    };
+    lz4_flex::block::compress_into_with_table(
+        &scratch.sample,
+        &mut scratch.lz4_out[..max_len],
+        table,
+    )
+    .unwrap_or(scratch.sample.len())
 }
 
 fn three_windows(start: usize, len: usize, budget: usize) -> [(usize, usize); 3] {

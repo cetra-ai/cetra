@@ -3,7 +3,7 @@
 use crate::StatamError;
 use crate::format::{
     BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES, ChunkLoc,
-    Codec, MAX_BATCH_DECODED_BYTES, MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES,
+    Codec, Lz4FrameScratch, MAX_BATCH_DECODED_BYTES, MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES,
     write_framed_pack_frame_with_scratch,
 };
 use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_init};
@@ -52,7 +52,7 @@ pub(super) struct LocalL0PayloadBuilder {
     pub(super) pending_frames: Vec<PendingL0Frame>,
     pending_chunk_count: usize,
     pending_frame_raw_bytes: usize,
-    lz4_scratch: Vec<u8>,
+    lz4_scratch: Lz4FrameScratch,
 }
 
 impl LocalL0PayloadBuilder {
@@ -75,7 +75,7 @@ impl LocalL0PayloadBuilder {
             pending_frames: Vec::new(),
             pending_chunk_count: 0,
             pending_frame_raw_bytes: 0,
-            lz4_scratch: Vec::new(),
+            lz4_scratch: Lz4FrameScratch::default(),
         }
     }
 
@@ -301,7 +301,7 @@ impl LocalL0PayloadBuilder {
         let encoded = parallel_map_in_order_static_with_init(
             batch,
             self.write_threads,
-            || Ok(Vec::<u8>::new()),
+            || Ok(Lz4FrameScratch::default()),
             move |scratch, (raw, frame_chunks, min_savings_pct)| {
                 let mut framed = Vec::new();
                 let codec = if raw.len() < 1024 {
