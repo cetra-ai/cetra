@@ -86,11 +86,11 @@ it("shows the org home when navigating inside the app", async () => {
 });
 
 it("keeps deep links", async () => {
-  rememberLastProject("acme", { slug: "support-bot", name: "Support bot" });
+  rememberLastProject("acme", { slug: "playground", name: "Playground" });
 
-  const { router } = await renderApp("/acme/playground/sessions");
+  const { router } = await renderApp("/acme/support-bot/sessions");
 
-  expect(router.state.location.pathname).toBe("/acme/playground/sessions");
+  expect(router.state.location.pathname).toBe("/acme/support-bot/sessions");
 });
 
 it("records the project opened from a deep link", async () => {
