@@ -7,7 +7,7 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
 import { type ReactNode, Suspense } from "react";
 import { expect, it } from "vitest";
@@ -42,7 +42,8 @@ it("shows the breadcrumb with the page as the only heading", async () => {
 });
 
 it("shows no page heading on org pages", async () => {
-  await renderApp("/acme");
+  const { router } = await renderApp("/account");
+  await act(() => router.navigate({ to: "/$org", params: { org: "acme" } }));
 
   expect(await screen.findByRole("list", { name: "Projects" })).toBeInTheDocument();
   const crumb = screen.getByRole("navigation", { name: "Breadcrumb" });

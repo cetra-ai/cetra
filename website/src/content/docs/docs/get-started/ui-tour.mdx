@@ -5,9 +5,13 @@ description: Find your way around the cetra web UI, from the sidebar and command
 
 This page shows where things are in the cetra web UI, so you can move around quickly.
 
+## Where you land
+
+When you open cetra, or open an organization from its address (after signing in, or from a bookmark), you land on the traces of the last project you opened in that organization. Your browser remembers that project, one per organization. If the project is gone or you can no longer see it, you land on the organization's first project. An organization without projects opens on its home page.
+
 ## Organization home
 
-Opening an organization shows its home page:
+The organization switcher in the top bar, and Home in the command palette, open the organization's home page:
 
 - A usage strip: this month's units against your plan, the month's spans, scores and judge cost, units per day, and a link to Plan.
 - One card per project you can see. Click a card to open the project's traces. Each card shows its name, slug and your role, and for the last 24 hours: the number of traces, the error rate, the LLM cost, a chart of traces per hour with errors on top, and when the server last received spans for it. That time shows "—" until the project receives spans after the server starts.

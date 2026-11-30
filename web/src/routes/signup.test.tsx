@@ -82,7 +82,7 @@ it("creates an account and opens the app", async () => {
   const { queryClient, router, user } = await renderApp("/signup");
   await fillForm(user, { name: "Bea" });
   await submit(user);
-  await waitFor(() => expect(router.state.location.pathname).toBe("/acme"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/traces"));
   expect(body).toEqual({
     email: "bea@example.com",
     password: "a long enough password",
@@ -113,7 +113,7 @@ it("leaves out a blank name", async () => {
   const { router, user } = await renderApp("/signup");
   await fillForm(user);
   await submit(user);
-  await waitFor(() => expect(router.state.location.pathname).toBe("/acme"));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/support-bot/traces"));
   expect(body).toEqual({ email: "bea@example.com", password: "a long enough password" });
 });
 

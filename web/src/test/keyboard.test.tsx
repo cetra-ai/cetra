@@ -1,12 +1,20 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { expect, it } from "vitest";
 import { renderApp } from "@/test/render";
 
-const PAGES: { url: string; name: string; ready: () => Promise<HTMLElement> }[] = [
+// `inApp`: opened by navigating from another page, as opening the app on `/acme` lands on a
+// project's traces (D-C-33).
+const PAGES: {
+  url: string;
+  name: string;
+  ready: () => Promise<HTMLElement>;
+  inApp?: boolean;
+}[] = [
   {
     url: "/acme",
     name: "projects",
+    inApp: true,
     ready: () => screen.findByRole("list", { name: "Projects" }),
   },
   {
@@ -53,7 +61,10 @@ const PAGES: { url: string; name: string; ready: () => Promise<HTMLElement> }[] 
 
 for (const page of PAGES) {
   it(`tabs through ${page.name} with a focus ring`, async () => {
-    const { user } = await renderApp(page.url);
+    const { user, router } = await renderApp(page.inApp ? "/account" : page.url);
+    if (page.inApp) {
+      await act(() => router.navigate({ href: page.url }));
+    }
     await page.ready();
     const stops = await tabStops(user, 16);
     expect(stops.length).toBeGreaterThan(3);
