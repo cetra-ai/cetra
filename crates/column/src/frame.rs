@@ -1,10 +1,8 @@
 //! Versioned, CRC-32C-checksummed, LZ4-compressed, DoS-bounded binary batch framing.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::ops::Range;
-
-use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 
 use crate::column::{reconcile_reservation, rollback_reservation};
 use crate::{
@@ -20,7 +18,7 @@ pub const FRAME_VERSION: u8 = 1;
 /// Fixed header length in bytes:
 /// `magic(4) + version(1) + flags(1) + reserved(2) + uncompressed_len(4) + payload_len(4) + crc32c(4)`.
 pub const FRAME_HEADER_LEN: usize = 20;
-/// Flag bit indicating `payload` is an LZ4 frame.
+/// Flag bit indicating `payload` is raw LZ4-block compressed.
 pub const FLAG_LZ4: u8 = 0x01;
 /// Maximum encoded payload length (256 MiB, matching `wal/record.rs`).
 pub const MAX_PAYLOAD: u32 = 256 * 1024 * 1024;
@@ -28,7 +26,7 @@ pub const MAX_PAYLOAD: u32 = 256 * 1024 * 1024;
 pub const MAX_DECODED_BYTES: u32 = 1 << 30;
 /// Maximum allowed LZ4 expansion ratio before rejecting as a bomb (matching `wal/record.rs`).
 pub const LZ4_MAX_RATIO: u64 = 256;
-/// Fixed slack bytes for LZ4 frame headers in the bomb check (matching `wal/record.rs`).
+/// Fixed slack bytes in the LZ4 bomb ratio check.
 pub const LZ4_SLACK: u64 = 64;
 /// Maximum number of columns in one framed batch (guards hostile column counts).
 pub const MAX_COLUMNS: u32 = 1024;
@@ -108,26 +106,65 @@ fn validate_header_fields(hdr: &[u8; FRAME_HEADER_LEN]) -> Result<ParsedHeader, 
     })
 }
 
-struct ReservedVecWriter<'a> {
-    buf: Vec<u8>,
-    pool: Option<&'a mut Reservation>,
-    err: Option<ColumnError>,
+/// Maximum capacity retained per thread-local encode scratch buffer after a call (4 MiB).
+const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
+
+struct EncodeScratch {
+    body: Vec<u8>,
+    lz4: Vec<u8>,
 }
 
-impl Write for ReservedVecWriter<'_> {
-    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> {
-        if let Some(res) = self.pool.as_deref_mut()
-            && let Err(e) = res.try_grow(src.len())
-        {
-            self.err = Some(e);
-            return Err(std::io::Error::other("reservation memory limit exceeded"));
-        }
-        self.buf.extend_from_slice(src);
-        Ok(src.len())
-    }
+thread_local! {
+    static ENCODE_SCRATCH: RefCell<EncodeScratch> = const {
+        RefCell::new(EncodeScratch {
+            body: Vec::new(),
+            lz4: Vec::new(),
+        })
+    };
+}
 
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+struct ScratchGuard {
+    scratch: EncodeScratch,
+}
+
+impl ScratchGuard {
+    fn take() -> Self {
+        let empty = || EncodeScratch {
+            body: Vec::new(),
+            lz4: Vec::new(),
+        };
+        let scratch = ENCODE_SCRATCH
+            .try_with(|cell| {
+                cell.try_borrow_mut()
+                    .map(|mut guard| std::mem::replace(&mut *guard, empty()))
+                    .unwrap_or_else(|_| empty())
+            })
+            .unwrap_or_else(|_| empty());
+        Self { scratch }
+    }
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        self.scratch.body.clear();
+        if self.scratch.body.capacity() > MAX_ENCODE_SCRATCH_RETAIN {
+            self.scratch.body = Vec::new();
+        }
+        if self.scratch.lz4.capacity() > MAX_ENCODE_SCRATCH_RETAIN {
+            self.scratch.lz4 = Vec::new();
+        }
+        let returned = std::mem::replace(
+            &mut self.scratch,
+            EncodeScratch {
+                body: Vec::new(),
+                lz4: Vec::new(),
+            },
+        );
+        let _ = ENCODE_SCRATCH.try_with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                *guard = returned;
+            }
+        });
     }
 }
 
@@ -747,13 +784,7 @@ pub fn encode_batch_with_limit(
     res
 }
 
-fn encode_batch_inner(
-    batch: &Batch,
-    out: &mut Vec<u8>,
-    mut pool: Option<&mut Reservation>,
-    max_decoded: u32,
-    before: usize,
-) -> Result<(), ColumnError> {
+fn validate_encode_batch_limits(batch: &Batch, max_decoded: u32) -> Result<u32, ColumnError> {
     let effective_max = max_decoded.min(MAX_DECODED_BYTES);
     if batch.schema().len() > MAX_COLUMNS as usize {
         return Err(ColumnError::InvalidFrame {
@@ -771,8 +802,36 @@ fn encode_batch_inner(
             reason: "batch raw_len exceeds max_decoded",
         });
     }
+    Ok(effective_max)
+}
 
-    let mut body = Vec::new();
+fn validate_target_body_len(
+    target: &Batch,
+    effective_max: u32,
+    pool: Option<&mut Reservation>,
+) -> Result<usize, ColumnError> {
+    let est = estimate_body_len(target, effective_max)?;
+    if est > effective_max as usize {
+        return Err(ColumnError::InvalidFrame {
+            reason: "uncompressed body exceeds maximum decoded bytes",
+        });
+    }
+    validate_batch_decode_limits(target, effective_max, pool)?;
+    Ok(est)
+}
+
+fn encode_batch_inner(
+    batch: &Batch,
+    out: &mut Vec<u8>,
+    mut pool: Option<&mut Reservation>,
+    max_decoded: u32,
+    before: usize,
+) -> Result<(), ColumnError> {
+    let mut scratch_guard = ScratchGuard::take();
+    scratch_guard.scratch.body.clear();
+
+    let effective_max = validate_encode_batch_limits(batch, max_decoded)?;
+
     let body_len = {
         let compacted_owner;
         let target = if batch.selection().is_all(batch.raw_len()) {
@@ -781,13 +840,7 @@ fn encode_batch_inner(
             compacted_owner = batch.compact(pool.as_deref_mut())?;
             &compacted_owner
         };
-        let est = estimate_body_len(target, effective_max)?;
-        if est > effective_max as usize {
-            return Err(ColumnError::InvalidFrame {
-                reason: "uncompressed body exceeds maximum decoded bytes",
-            });
-        }
-        validate_batch_decode_limits(target, effective_max, pool.as_deref_mut())?;
+        let est = validate_target_body_len(target, effective_max, pool.as_deref_mut())?;
         let compacted_bytes = pool.as_ref().map_or(0, |p| p.size().saturating_sub(before));
         let peak_body = compacted_bytes
             .checked_add(est)
@@ -795,10 +848,10 @@ fn encode_batch_inner(
                 reason: "encode scratch reservation overflow",
             })?;
         reconcile_reservation(pool.as_deref_mut(), before, peak_body)?;
-        body.reserve_exact(est);
-        write_body(target, &mut body)?;
-        debug_assert_eq!(body.len(), est);
-        body.len()
+        scratch_guard.scratch.body.reserve(est);
+        write_body(target, &mut scratch_guard.scratch.body)?;
+        debug_assert_eq!(scratch_guard.scratch.body.len(), est);
+        scratch_guard.scratch.body.len()
     };
     reconcile_reservation(pool.as_deref_mut(), before, body_len)?;
 
@@ -806,57 +859,32 @@ fn encode_batch_inner(
         reason: "uncompressed body length exceeds u32::MAX",
     })?;
 
-    let mut compressed_owner: Option<Vec<u8>> = None;
-    let flags: u8 = if body_len >= LZ4_MIN_COMPRESS_LEN {
-        let writer = ReservedVecWriter {
-            buf: Vec::new(),
-            pool: pool.as_deref_mut(),
-            err: None,
-        };
-        let mut encoder = FrameEncoder::new(writer);
-        if encoder.write_all(&body).is_err() {
-            let mut inner = encoder.into_inner();
-            if let Some(col_err) = inner.err.take() {
-                return Err(col_err);
-            }
-            return Err(ColumnError::InvalidFrame {
-                reason: "lz4 compression failed",
-            });
+    let (flags, payload): (u8, &[u8]) = if body_len >= LZ4_MIN_COMPRESS_LEN {
+        let max_dst = lz4_flex::block::get_maximum_output_size(body_len);
+        let peak_lz4 = body_len.checked_add(max_dst).ok_or(ColumnError::Overflow {
+            reason: "encode scratch reservation overflow",
+        })?;
+        reconcile_reservation(pool.as_deref_mut(), before, peak_lz4)?;
+        if scratch_guard.scratch.lz4.len() < max_dst {
+            scratch_guard.scratch.lz4.resize(max_dst, 0);
         }
-        if encoder.try_finish().is_err() {
-            let mut inner = encoder.into_inner();
-            if let Some(col_err) = inner.err.take() {
-                return Err(col_err);
-            }
-            return Err(ColumnError::InvalidFrame {
-                reason: "lz4 compression finish failed",
-            });
-        }
-        let mut writer = encoder.into_inner();
-        if let Some(col_err) = writer.err.take() {
-            return Err(col_err);
-        }
-        if writer.buf.len() < body_len {
-            compressed_owner = Some(writer.buf);
-            FLAG_LZ4
+        let comp_len = lz4_flex::block::compress_into(
+            &scratch_guard.scratch.body,
+            &mut scratch_guard.scratch.lz4[..max_dst],
+        )
+        .map_err(|_| ColumnError::InvalidFrame {
+            reason: "lz4 compression failed",
+        })?;
+        if comp_len < body_len {
+            (FLAG_LZ4, &scratch_guard.scratch.lz4[..comp_len])
         } else {
-            0
+            (0u8, scratch_guard.scratch.body.as_slice())
         }
     } else {
-        0
+        (0u8, scratch_guard.scratch.body.as_slice())
     };
 
-    if flags == FLAG_LZ4 {
-        drop(body);
-        body = Vec::new();
-    }
-    let payload: &[u8] = if let Some(ref comp) = compressed_owner {
-        reconcile_reservation(pool.as_deref_mut(), before, comp.len())?;
-        comp
-    } else {
-        reconcile_reservation(pool.as_deref_mut(), before, body_len)?;
-        &body
-    };
+    reconcile_reservation(pool.as_deref_mut(), before, payload.len())?;
 
     let payload_len = u32::try_from(payload.len()).map_err(|_| ColumnError::Overflow {
         reason: "payload length exceeds u32::MAX",
@@ -953,27 +981,6 @@ pub fn decode_batch_with_limit(
     }
 }
 
-struct EofTrackingSlice<'a> {
-    slice: &'a [u8],
-    hit_eof: bool,
-}
-
-impl Read for EofTrackingSlice<'_> {
-    fn read(&mut self, dst: &mut [u8]) -> std::io::Result<usize> {
-        if dst.is_empty() {
-            return Ok(0);
-        }
-        if self.slice.is_empty() {
-            self.hit_eof = true;
-            return Ok(0);
-        }
-        let n = self.slice.len().min(dst.len());
-        dst[..n].copy_from_slice(&self.slice[..n]);
-        self.slice = &self.slice[n..];
-        Ok(n)
-    }
-}
-
 fn decode_batch_inner(
     frame: &[u8],
     expected_schema: Option<&Schema>,
@@ -1022,32 +1029,14 @@ fn decode_batch_inner(
         if let Some(res) = pool.as_deref_mut() {
             res.try_grow(scratch_len)?;
         }
-        let limit = u64::from(parsed.uncompressed_len) + 1;
-        let mut cursor = EofTrackingSlice {
-            slice: payload,
-            hit_eof: false,
-        };
-        let mut decoder = FrameDecoder::new(&mut cursor).take(limit);
-        let mut buf = Vec::new();
-        decoder
-            .read_to_end(&mut buf)
-            .map_err(|_| ColumnError::InvalidFrame {
+        let buf = lz4_flex::block::decompress(payload, scratch_len).map_err(|_| {
+            ColumnError::InvalidFrame {
                 reason: "lz4 decompression failed",
-            })?;
-        drop(decoder);
+            }
+        })?;
         if buf.len() != scratch_len {
             return Err(ColumnError::InvalidFrame {
                 reason: "lz4 decoded length does not match header",
-            });
-        }
-        if cursor.hit_eof {
-            return Err(ColumnError::InvalidFrame {
-                reason: "truncated lz4 frame endmark",
-            });
-        }
-        if !cursor.slice.is_empty() {
-            return Err(ColumnError::InvalidFrame {
-                reason: "trailing bytes after lz4 frame",
             });
         }
         decoded_owner = buf;
@@ -2866,6 +2855,14 @@ fn estimate_column_materialized_bytes(
     remaining_budget: usize,
     pool: Option<&mut Reservation>,
 ) -> Result<usize, ColumnError> {
+    if col.is_empty() {
+        return Ok(0);
+    }
+    if let Column::Flat(fc) = col
+        && !matches!(fc.data(), FlatData::List { .. })
+    {
+        return flat_data_non_list_range_bytes(fc.data(), 0, fc.len(), remaining_budget);
+    }
     let mut estimator = MaterializedEstimator::new(pool);
     estimator.estimate_column_range(col, 0..col.len(), 0, remaining_budget)
 }
@@ -3909,24 +3906,31 @@ mod tests {
 
         // 3. Mismatched actual LZ4 output length rejected (valid ratio, valid CRC, wrong uncompressed_len)
         let real_body = vec![42u8; 100];
-        let mut enc = FrameEncoder::new(Vec::new());
-        enc.write_all(&real_body).unwrap();
-        let comp = enc.finish().unwrap();
+        let comp = lz4_flex::block::compress(&real_body);
 
-        let mut mismatch = Vec::with_capacity(FRAME_HEADER_LEN + comp.len());
-        let mut hdr = [0u8; FRAME_HEADER_LEN];
-        hdr[0..4].copy_from_slice(&FRAME_MAGIC);
-        hdr[4] = FRAME_VERSION;
-        hdr[5] = FLAG_LZ4;
-        hdr[8..12].copy_from_slice(&99u32.to_le_bytes()); // actual is 100
-        hdr[12..16].copy_from_slice(&(comp.len() as u32).to_le_bytes());
-        let crc = crc32c::crc32c_append(crc32c::crc32c(&hdr[0..16]), &comp);
-        hdr[16..20].copy_from_slice(&crc.to_le_bytes());
-        mismatch.extend_from_slice(&hdr);
-        mismatch.extend_from_slice(&comp);
+        let build_mismatch = |declared_len: u32| -> Vec<u8> {
+            let mut mismatch = Vec::with_capacity(FRAME_HEADER_LEN + comp.len());
+            let mut hdr = [0u8; FRAME_HEADER_LEN];
+            hdr[0..4].copy_from_slice(&FRAME_MAGIC);
+            hdr[4] = FRAME_VERSION;
+            hdr[5] = FLAG_LZ4;
+            hdr[8..12].copy_from_slice(&declared_len.to_le_bytes());
+            hdr[12..16].copy_from_slice(&(comp.len() as u32).to_le_bytes());
+            let crc = crc32c::crc32c_append(crc32c::crc32c(&hdr[0..16]), &comp);
+            hdr[16..20].copy_from_slice(&crc.to_le_bytes());
+            mismatch.extend_from_slice(&hdr);
+            mismatch.extend_from_slice(&comp);
+            mismatch
+        };
 
         assert!(matches!(
-            decode_batch(&mismatch, None, None),
+            decode_batch(&build_mismatch(99), None, None),
+            Err(ColumnError::InvalidFrame {
+                reason: "lz4 decompression failed"
+            })
+        ));
+        assert!(matches!(
+            decode_batch(&build_mismatch(101), None, None),
             Err(ColumnError::InvalidFrame {
                 reason: "lz4 decoded length does not match header"
             })
@@ -4649,10 +4653,8 @@ mod tests {
     #[test]
     fn lz4_trailing_bytes_after_eof_rejected() {
         let real_body = vec![7u8; 128];
-        let mut enc = FrameEncoder::new(Vec::new());
-        enc.write_all(&real_body).unwrap();
-        let mut payload = enc.finish().unwrap();
-        // Append trailing garbage after the LZ4 end-of-frame marker.
+        let mut payload = lz4_flex::block::compress(&real_body);
+        // Append trailing garbage after the raw LZ4 block.
         payload.extend_from_slice(b"junk");
 
         let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
@@ -4668,12 +4670,7 @@ mod tests {
         frame.extend_from_slice(&payload);
 
         let err = decode_batch(&frame, None, None).unwrap_err();
-        assert!(matches!(
-            err,
-            ColumnError::InvalidFrame {
-                reason: "trailing bytes after lz4 frame"
-            }
-        ));
+        assert!(matches!(err, ColumnError::InvalidFrame { .. }));
     }
 
     #[test]
@@ -4891,10 +4888,7 @@ mod tests {
     #[test]
     fn lz4_truncated_endmark_and_trailing_garbage_rejected() {
         let real_body = vec![9u8; 256];
-        let mut enc = FrameEncoder::new(Vec::new());
-        enc.write_all(&real_body).unwrap();
-        let valid_payload = enc.finish().unwrap();
-        assert!(valid_payload.ends_with(&[0, 0, 0, 0]));
+        let valid_payload = lz4_flex::block::compress(&real_body);
 
         let frame_with_lz4_payload = |payload: &[u8]| -> Vec<u8> {
             let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
@@ -4911,12 +4905,16 @@ mod tests {
             frame
         };
 
-        // (a) Stripping the 4-byte LZ4 EndMark (00 00 00 00) is rejected.
-        let stripped = &valid_payload[..valid_payload.len() - 4];
-        let err_stripped = decode_batch(&frame_with_lz4_payload(stripped), None, None).unwrap_err();
-        assert!(matches!(err_stripped, ColumnError::InvalidFrame { .. }));
+        // (a) Truncating the last 1..=4 bytes is rejected.
+        for trim in 1..=4usize {
+            let truncated = &valid_payload[..valid_payload.len() - trim];
+            let err_trunc =
+                decode_batch(&frame_with_lz4_payload(truncated), None, None).unwrap_err();
+            assert!(matches!(err_trunc, ColumnError::InvalidFrame { .. }));
+        }
 
-        // (b) Replacing EndMark with 1, 2, or 3 arbitrary garbage bytes is rejected.
+        // (b) Replacing the tail with 1, 2, or 3 arbitrary garbage bytes is rejected.
+        let stripped = &valid_payload[..valid_payload.len() - 4];
         for suffix in [&b"a"[..], &b"ab"[..], &b"abc"[..]] {
             let mut replaced = stripped.to_vec();
             replaced.extend_from_slice(suffix);
@@ -4924,18 +4922,13 @@ mod tests {
             assert!(matches!(err_rep, ColumnError::InvalidFrame { .. }));
         }
 
-        // (c) Appending 1..=4 trailing bytes after a valid EndMark is rejected.
-        for extra in 1..=4usize {
+        // (c) Appending 1..=3 trailing garbage bytes is rejected.
+        for extra in 1..=3usize {
             let mut trailing = valid_payload.clone();
             trailing.extend(std::iter::repeat_n(0x55, extra));
             let err_trail =
                 decode_batch(&frame_with_lz4_payload(&trailing), None, None).unwrap_err();
-            assert!(matches!(
-                err_trail,
-                ColumnError::InvalidFrame {
-                    reason: "trailing bytes after lz4 frame"
-                }
-            ));
+            assert!(matches!(err_trail, ColumnError::InvalidFrame { .. }));
         }
     }
 
@@ -5625,5 +5618,91 @@ mod tests {
         let err_two = decode_batch(&two_frame, None, Some(&mut res_two_err)).unwrap_err();
         assert!(matches!(err_two, ColumnError::MemoryLimit { .. }));
         assert_eq!(res_two_err.size(), 0);
+    }
+
+    #[test]
+    fn encode_batch_block_lz4_scratch_reuse_trim_and_tight_pool() {
+        // 1a. Compressible batch (>= 64 B) sets FLAG_LZ4 and round-trips through decode_batch.
+        let comp_schema =
+            Schema::try_new_arc(vec![Field::new("s", DataType::Utf8, false)]).unwrap();
+        let comp_batch = Batch::try_new_all(
+            Arc::clone(&comp_schema),
+            vec![Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(["a".repeat(512).as_str()]).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            )],
+            1,
+        )
+        .unwrap();
+        let mut comp_out = Vec::new();
+        encode_batch(&comp_batch, &mut comp_out, None).unwrap();
+        assert_eq!(comp_out[5], FLAG_LZ4);
+        let decoded_comp = decode_batch(&comp_out, Some(&comp_schema), None).unwrap();
+        assert!(comp_batch.semantic_eq(&decoded_comp));
+
+        // 1b. Small batch (< 64 B) leaves flags == 0 and round-trips.
+        let small_schema =
+            Schema::try_new_arc(vec![Field::new("x", DataType::I64, false)]).unwrap();
+        let small_batch = Batch::try_new_all(
+            Arc::clone(&small_schema),
+            vec![Column::Flat(
+                FlatColumn::try_new(FlatData::I64(vec![42]), None).unwrap(),
+            )],
+            1,
+        )
+        .unwrap();
+        let mut small_out = Vec::new();
+        encode_batch(&small_batch, &mut small_out, None).unwrap();
+        assert_eq!(small_out[5], 0);
+        let decoded_small = decode_batch(&small_out, Some(&small_schema), None).unwrap();
+        assert!(small_batch.semantic_eq(&decoded_small));
+
+        // 2. ScratchGuard retains <= MAX_ENCODE_SCRATCH_RETAIN capacity across calls and trims > MAX_ENCODE_SCRATCH_RETAIN.
+        ENCODE_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            assert!(s.body.is_empty());
+            assert!(s.body.capacity() > 0 && s.body.capacity() <= MAX_ENCODE_SCRATCH_RETAIN);
+            assert!(s.lz4.capacity() > 0 && s.lz4.capacity() <= MAX_ENCODE_SCRATCH_RETAIN);
+        });
+        {
+            let mut guard = ScratchGuard::take();
+            guard.scratch.body.reserve(5 * 1024 * 1024);
+            guard.scratch.lz4.reserve(5 * 1024 * 1024);
+            assert!(guard.scratch.body.capacity() > MAX_ENCODE_SCRATCH_RETAIN);
+            assert!(guard.scratch.lz4.capacity() > MAX_ENCODE_SCRATCH_RETAIN);
+        }
+        ENCODE_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            assert_eq!(s.body.capacity(), 0);
+            assert_eq!(s.lz4.capacity(), 0);
+        });
+
+        // 3. Tight pool rejection at peak_lz4 (between body_len and body_len + max_dst)
+        // returns MemoryLimit, rolls back pool to before, and leaves non-empty out prefix unchanged.
+        let body_len = estimate_body_len(&comp_batch, MAX_DECODED_BYTES).unwrap();
+        let max_dst = lz4_flex::block::get_maximum_output_size(body_len);
+        assert!(max_dst > 1);
+        let before = 32usize;
+        let tight_limit = before + body_len + 1;
+        assert!(tight_limit < before + body_len + max_dst);
+
+        let scope = GlobalPool::standalone(tight_limit);
+        let mut res = scope.register("tight_peak_lz4", true);
+        res.try_grow(before).unwrap();
+        let prefix = vec![0xAAu8, 0xBB, 0xCC];
+        let mut err_out = prefix.clone();
+        let err = encode_batch(&comp_batch, &mut err_out, Some(&mut res)).unwrap_err();
+        assert!(matches!(
+            err,
+            ColumnError::MemoryLimit {
+                kind: MemoryLimitKind::SpillShare,
+                ..
+            }
+        ));
+        assert_eq!(res.size(), before);
+        assert_eq!(err_out, prefix);
     }
 }

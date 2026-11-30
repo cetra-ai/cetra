@@ -614,11 +614,9 @@ mod tests {
     fn decode_frame_body(frame: &[u8]) -> Vec<u8> {
         let flags = frame[5];
         let payload = &frame[cetra_column::frame::FRAME_HEADER_LEN..];
+        let uncompressed_len = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
         if flags & cetra_column::frame::FLAG_LZ4 != 0 {
-            let mut decoder = lz4_flex::frame::FrameDecoder::new(payload);
-            let mut body = Vec::new();
-            std::io::Read::read_to_end(&mut decoder, &mut body).unwrap();
-            body
+            lz4_flex::block::decompress(payload, uncompressed_len).unwrap()
         } else {
             payload.to_vec()
         }
