@@ -23,8 +23,8 @@ use cetra_statam::format::BLOCK_FLAG_HAS_NAN;
 use cetra_statam::simd::bloom::BloomIndex;
 use cetra_statam::{
     BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
-    PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
-    StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
+    PackResolver, PackToc, Predicate, RangeReader, ScanRequest, StatamError, StatamFileMeta,
+    StatamReader, StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
     statam_bloom_hash, zone_map_may_match,
 };
 use chrono::NaiveDate;
@@ -894,7 +894,7 @@ fn make_query_executor(
     }
 }
 
-fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> QueryError {
+pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> QueryError {
     if err.is_corrupt() {
         suspects.report_corrupt(file_id);
         return QueryError::CorruptData("corrupt statam file".to_owned());
@@ -908,6 +908,32 @@ fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> Que
         StatamError::Column(c) => QueryError::Column(c),
         _ => QueryError::internal("statam read failed"),
     }
+}
+
+/// Cached Statam file metadata paired with an optional already-opened `RangeReader` on miss.
+pub(super) type LoadedStatamMeta = (Arc<StatamFileMeta>, Option<Arc<dyn RangeReader>>);
+
+/// Loads Statam footer metadata from `metadata_cache`, opening a `RangeReader` only on a cache
+/// miss and returning it so callers can reuse the reader without a second open.
+pub(super) fn load_cached_statam_meta(
+    io: &StorageIo,
+    file: &FileMeta,
+    metadata_cache: &MetadataCache,
+    suspects: &Suspects,
+    runtime: &tokio::runtime::Handle,
+    cancel: &CancelToken,
+) -> Result<LoadedStatamMeta, QueryError> {
+    if let Some(cached) = metadata_cache.get_statam(file.id) {
+        return Ok((cached, None));
+    }
+    let rr = open_range_reader(io, &file.path, file.size, runtime.clone(), cancel.clone())
+        .map_err(|e| map_statam_err(suspects, file.id, e))?;
+    let loaded =
+        guard_sync(|| StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size)))
+            .map_err(|e| map_statam_err(suspects, file.id, e))?;
+    let meta = Arc::new(loaded);
+    metadata_cache.insert_statam(file.id, Arc::clone(&meta));
+    Ok((meta, Some(rr)))
 }
 
 impl ScanSource for StatamSource {
@@ -2771,27 +2797,14 @@ impl StatamPartitionStream {
                 }));
             }
 
-            let rr = open_range_reader(
+            let (meta, maybe_rr) = load_cached_statam_meta(
                 &self.io,
-                &file.path,
-                file.size,
-                self.runtime.clone(),
-                cancel.clone(),
-            )
-            .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-
-            let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
-                cached
-            } else {
-                let loaded = guard_sync(|| {
-                    StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
-                })
-                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-                let meta = Arc::new(loaded);
-                self.metadata_cache
-                    .insert_statam(file.id, Arc::clone(&meta));
-                meta
-            };
+                &file,
+                &self.metadata_cache,
+                &self.suspects,
+                &self.runtime,
+                cancel,
+            )?;
             let pack_id = file.pack.as_ref().map(|p| p.id);
             let mut refresh_guard = ActiveWeightsGuard {
                 cache: &self.metadata_cache,
@@ -2811,6 +2824,18 @@ impl StatamPartitionStream {
             let Some(mut classified) = classify_file_filters(&self.plan, &self.schema, &meta)
             else {
                 continue 'next_file;
+            };
+
+            let rr = match maybe_rr {
+                Some(rr) => rr,
+                None => open_range_reader(
+                    &self.io,
+                    &file.path,
+                    file.size,
+                    self.runtime.clone(),
+                    cancel.clone(),
+                )
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?,
             };
 
             let file_deletions = applicable(

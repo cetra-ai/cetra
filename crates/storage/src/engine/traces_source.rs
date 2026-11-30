@@ -12,7 +12,8 @@ use cetra_column::{
 };
 use cetra_core::enums::SpanStatus;
 use cetra_core::ids::ProjectId;
-use cetra_core::schema::traces;
+use cetra_core::names::{environment, metadata_key};
+use cetra_core::schema::{spans, traces};
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::streaming::TopKSink;
 use cetra_query::exec::{
@@ -20,6 +21,8 @@ use cetra_query::exec::{
     ScanSpec, SortKey, TimeRangeHint, collect_expr_map_projections, run_pipeline,
 };
 use cetra_query::{BinaryOp, EvalContext, Expr, QueryError, eval_filter};
+use cetra_statam::format::{BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION};
+use cetra_statam::{Encoding, ZonePred, ZoneValue, zone_map_may_match};
 use chrono::NaiveDate;
 
 use crate::catalog::{FileMeta, FileTable};
@@ -30,7 +33,7 @@ use crate::partials::MergeColumns;
 use crate::verify::Suspects;
 
 use super::metadata_cache::MetadataCache;
-use super::statam_source::StatamSource;
+use super::statam_source::{StatamSource, load_cached_statam_meta, map_statam_err};
 
 use super::{
     BufferedBatchStream, DAY_NS, HashPartitionedSortSink, TimeBounds, apply_tombstones_and_filters,
@@ -45,6 +48,7 @@ const MIN15: i64 = 15 * 60 * 1_000_000_000;
 const HOUR1: i64 = 60 * 60 * 1_000_000_000;
 const HOUR6: i64 = 6 * HOUR1;
 const HOUR24: i64 = 24 * HOUR1;
+const MAX_ZERO_EXCLUDED_CHECK_FILES: usize = 256;
 
 /// Execution mode override for [`TracesSource`].
 #[derive(Debug, Clone)]
@@ -167,6 +171,182 @@ impl TracesSource {
     pub(crate) fn with_visible_from(mut self, visible_from: Option<i64>) -> Self {
         self.visible_from = visible_from;
         self
+    }
+
+    /// Returns `true` iff this source has zero pending deletions attached.
+    pub(crate) fn has_no_deletions(&self) -> bool {
+        self.deletions.is_empty()
+    }
+
+    /// Sound whole-project existence check (unbounded in time, ignoring `visible_from`):
+    /// returns `Ok(false)` ONLY when it is mathematically proven that ZERO `traces` files
+    /// and ZERO `spans_mem` memtable batches in this project can contain:
+    /// - any `environment IN environment::RESERVED` (when `exclude_eval`), OR
+    /// - any `metadata['cetra.experiment_id']` entry (when `exclude_experiments`).
+    ///
+    /// Returning `Ok(true)` is always safe (caller runs the normal `LeftSemi` join).
+    pub(crate) fn may_contain_excluded_traces(
+        &self,
+        exclude_eval: bool,
+        exclude_experiments: bool,
+        cancel: &CancelToken,
+    ) -> Result<bool, QueryError> {
+        if !exclude_eval && !exclude_experiments {
+            return Ok(false);
+        }
+
+        for (key, batches) in &self.spans_mem.as_snapshot().partitions {
+            if key.project != self.project {
+                continue;
+            }
+            for batch in batches {
+                if batch.batch.num_rows() == 0 {
+                    continue;
+                }
+                if exclude_eval
+                    && let Some(env_idx) = batch.batch.schema().index_of(spans::ENVIRONMENT)
+                {
+                    let Some(col) = batch.batch.column(env_idx) else {
+                        return Ok(true);
+                    };
+                    for r in 0..batch.batch.raw_len() {
+                        if let Some(env) = read_str_at(col, r)
+                            && environment::RESERVED.contains(&env)
+                        {
+                            return Ok(true);
+                        }
+                    }
+                }
+                if exclude_experiments
+                    && let Some(meta_idx) = batch.batch.schema().index_of(spans::METADATA)
+                {
+                    let Some(col) = batch.batch.column(meta_idx) else {
+                        return Ok(true);
+                    };
+                    match col {
+                        Column::Flat(f) => match f.data() {
+                            FlatData::MapUtf8(map) => {
+                                let keys = map.keys();
+                                for i in 0..keys.len() {
+                                    if keys.get(i) == Some(metadata_key::EXPERIMENT_ID) {
+                                        return Ok(true);
+                                    }
+                                }
+                            }
+                            _ => return Ok(true),
+                        },
+                        Column::Const {
+                            value: ScalarValue::Null(_),
+                            ..
+                        } => {}
+                        Column::Const {
+                            value: ScalarValue::MapUtf8(entries),
+                            ..
+                        } => {
+                            if entries
+                                .iter()
+                                .any(|(k, _)| k == metadata_key::EXPERIMENT_ID)
+                            {
+                                return Ok(true);
+                            }
+                        }
+                        _ => return Ok(true),
+                    }
+                }
+            }
+        }
+
+        let active_count = self.files.iter().filter(|f| f.rows > 0).count();
+        if active_count > MAX_ZERO_EXCLUDED_CHECK_FILES {
+            return Ok(true);
+        }
+
+        let env_pred = ZonePred::In(
+            environment::RESERVED
+                .iter()
+                .map(|s| ZoneValue::Bytes(s.as_bytes().to_vec()))
+                .collect(),
+        );
+
+        for file in &self.files {
+            if file.rows == 0 {
+                continue;
+            }
+            if cancel.is_cancelled() {
+                return Err(QueryError::Cancelled);
+            }
+            let (meta, _) = load_cached_statam_meta(
+                &self.io,
+                file,
+                &self.metadata_cache,
+                &self.suspects,
+                &self.runtime,
+                cancel,
+            )?;
+
+            if exclude_eval
+                && let Some(env_idx) = meta.schema_meta.schema.index_of(traces::ENVIRONMENT)
+            {
+                let Some(cd) = meta.col_dir.get(env_idx) else {
+                    return Ok(true);
+                };
+                if u64::from(cd.null_count_total) < meta.postscript.row_count {
+                    let dict = meta
+                        .hot_dict(env_idx)
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                    let start = cd.first_block_idx as usize;
+                    let end = start.saturating_add(cd.num_blocks as usize);
+                    let Some(blocks) = meta.block_dir.get(start..end) else {
+                        return Ok(true);
+                    };
+                    for blk in blocks {
+                        if zone_map_may_match(
+                            blk,
+                            &DataType::Utf8,
+                            cd.col_flags,
+                            &env_pred,
+                            dict.as_ref(),
+                        ) {
+                            return Ok(true);
+                        }
+                    }
+                }
+            }
+
+            if exclude_experiments
+                && let Some(meta_idx) = meta.schema_meta.schema.index_of(traces::METADATA)
+            {
+                if let Some(sm) = meta
+                    .schema_meta
+                    .shredded_maps
+                    .iter()
+                    .find(|s| usize::from(s.logical_col_idx) == meta_idx)
+                    && sm.keys.iter().any(|k| k.key == metadata_key::EXPERIMENT_ID)
+                {
+                    return Ok(true);
+                }
+                let Some(cd) = meta.col_dir.get(meta_idx) else {
+                    return Ok(true);
+                };
+                let start = cd.first_block_idx as usize;
+                let end = start.saturating_add(cd.num_blocks as usize);
+                let Some(blocks) = meta.block_dir.get(start..end) else {
+                    return Ok(true);
+                };
+                for blk in blocks {
+                    let clean_block = blk.row_count == 0
+                        || blk.null_count == blk.row_count
+                        || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+                        || (blk.encoding == Encoding::Const
+                            && (blk.block_flags & BLOCK_FLAG_CONST_EMPTY_COLLECTION) != 0);
+                    if !clean_block {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+
+        Ok(false)
     }
 
     fn effective_bounds(&self, spec: &ScanSpec) -> TimeBounds {
@@ -6297,5 +6477,316 @@ mod tests {
         });
         let tp_ids = collect_ids(&two_phase, &spec);
         assert_eq!(tp_ids, vec![expected_id(3), expected_id(4)]);
+    }
+
+    #[test]
+    fn traces_source_may_contain_excluded_traces_memtable_l0_and_l1() {
+        use std::collections::HashSet;
+
+        use object_store::ObjectStoreExt;
+        use object_store::path::Path as ObjectPath;
+        use uuid::Uuid;
+
+        use crate::catalog::FileId;
+        use crate::memtable::Memtable;
+        use crate::partials::partials_from_spans_batch;
+        use crate::statam_io::write_file_batch;
+        use crate::test_support::{span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store: Arc<dyn object_store::ObjectStore> =
+            Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let base = 20_000 * DAY_NS;
+        let day = day_of_ns(base).unwrap();
+
+        let make_span = |t: u16, s: u8, dt_s: i64, env: Option<&str>, meta: &[(&str, &str)]| {
+            let ts = base + dt_s * 1_000_000_000;
+            let mut sp = span_row(t, s, ts, ts + 500);
+            sp.environment = env.map(str::to_owned);
+            for &(k, v) in meta {
+                sp.metadata.insert(k.to_owned(), v.to_owned());
+            }
+            sp
+        };
+
+        let write_trace_file = |path: &str, level: u8, batch: Batch| -> Arc<FileMeta> {
+            let written = write_file_batch(FileTable::Traces, level, &[Arc::new(batch)]).unwrap();
+            let size = written.bytes.len() as u64;
+            rt.block_on(store.put(&ObjectPath::from(path), written.bytes.into()))
+                .unwrap();
+            Arc::new(FileMeta {
+                id: FileId::new_v7(),
+                table: FileTable::Traces,
+                project,
+                day,
+                level,
+                path: path.to_owned(),
+                size,
+                footer_size: written.footer_size.max(8),
+                rows: written.rows,
+                min_time: written.min_time,
+                max_time: written.max_time,
+                min_ingest_time: written.min_ingest_time,
+                max_ingest_time: written.max_ingest_time,
+                fully_merged: level > 0,
+                deletions_applied_seq: 0,
+                pack: None,
+            })
+        };
+
+        // L0 clean prod file (empty metadata, environment = "production")
+        let l0_clean = write_trace_file(
+            "tables/traces/l0_clean.statam",
+            0,
+            partials_from_spans_batch(&span_rows(&[make_span(1, 0, 10, Some("production"), &[])]))
+                .unwrap(),
+        );
+        // L1 compacted clean file with shredded non-experiment metadata + empty residual
+        let l1_clean = write_trace_file(
+            "tables/traces/l1_clean.statam",
+            1,
+            partials_from_spans_batch(&span_rows(&[
+                make_span(2, 0, 20, Some("production"), &[("team", "core")]),
+                make_span(3, 0, 30, None, &[("team", "infra")]),
+            ]))
+            .unwrap(),
+        );
+
+        let mut clean_mt = Memtable::new(Table::Spans);
+        clean_mt
+            .insert(
+                project,
+                span_rows(&[make_span(4, 0, 40, Some("staging"), &[("tier", "api")])]),
+                1,
+            )
+            .unwrap();
+        let clean_mem = crate::deletion::project_snapshot(
+            Table::Spans,
+            &clean_mt.snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+
+        let cancel = CancelToken::new();
+        let make_source = |files: Vec<Arc<FileMeta>>, mem, deletions| {
+            TracesSource::new(
+                StorageIo::from_store(Arc::clone(&store)),
+                project,
+                files,
+                mem,
+                0,
+                deletions,
+                Arc::clone(&cache),
+                suspects.clone(),
+                rt.handle().clone(),
+            )
+            .unwrap()
+        };
+
+        // 1. Clean memtable + L0 + shredded L1 -> false for both flags.
+        let clean_src = make_source(
+            vec![Arc::clone(&l0_clean), Arc::clone(&l1_clean)],
+            clean_mem.clone(),
+            Arc::from([]),
+        );
+        assert!(clean_src.has_no_deletions());
+        assert!(
+            !clean_src
+                .may_contain_excluded_traces(true, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !clean_src
+                .may_contain_excluded_traces(true, false, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !clean_src
+                .may_contain_excluded_traces(false, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !clean_src
+                .may_contain_excluded_traces(false, false, &cancel)
+                .unwrap()
+        );
+
+        // 2. Pending deletion attached -> has_no_deletions() == false.
+        let del_src = make_source(
+            vec![Arc::clone(&l0_clean)],
+            clean_mem.clone(),
+            Arc::from([Arc::new(PendingDeletion {
+                id: Uuid::now_v7(),
+                seq: 1,
+                project,
+                cutoff: i64::MAX,
+                registered_at: 0,
+                trace_ids: HashSet::new(),
+                users: HashSet::from(["u1".to_owned()]),
+                sessions: HashSet::new(),
+            })]),
+        );
+        assert!(!del_src.has_no_deletions());
+
+        // 3. Eval span in memtable -> true iff exclude_eval.
+        let mut eval_mt = Memtable::new(Table::Spans);
+        eval_mt
+            .insert(
+                project,
+                span_rows(&[make_span(5, 0, 50, Some("cetra-eval"), &[])]),
+                1,
+            )
+            .unwrap();
+        let eval_mem = crate::deletion::project_snapshot(
+            Table::Spans,
+            &eval_mt.snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+        let eval_mem_src = make_source(vec![Arc::clone(&l0_clean)], eval_mem, Arc::from([]));
+        assert!(
+            eval_mem_src
+                .may_contain_excluded_traces(true, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            eval_mem_src
+                .may_contain_excluded_traces(true, false, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !eval_mem_src
+                .may_contain_excluded_traces(false, true, &cancel)
+                .unwrap()
+        );
+
+        // 4. Eval span on disk (L0) -> true iff exclude_eval.
+        let l0_eval = write_trace_file(
+            "tables/traces/l0_eval.statam",
+            0,
+            partials_from_spans_batch(&span_rows(&[make_span(
+                6,
+                0,
+                60,
+                Some("cetra-playground"),
+                &[],
+            )]))
+            .unwrap(),
+        );
+        let eval_disk_src = make_source(
+            vec![Arc::clone(&l0_clean), l0_eval],
+            clean_mem.clone(),
+            Arc::from([]),
+        );
+        assert!(
+            eval_disk_src
+                .may_contain_excluded_traces(true, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            eval_disk_src
+                .may_contain_excluded_traces(true, false, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !eval_disk_src
+                .may_contain_excluded_traces(false, true, &cancel)
+                .unwrap()
+        );
+
+        // 5. Experiment span in memtable -> true iff exclude_experiments.
+        let mut exp_mt = Memtable::new(Table::Spans);
+        exp_mt
+            .insert(
+                project,
+                span_rows(&[make_span(
+                    7,
+                    0,
+                    70,
+                    Some("production"),
+                    &[("cetra.experiment_id", "exp-mem")],
+                )]),
+                1,
+            )
+            .unwrap();
+        let exp_mem =
+            crate::deletion::project_snapshot(Table::Spans, &exp_mt.snapshot(), project, None, &[])
+                .unwrap();
+        let exp_mem_src = make_source(vec![Arc::clone(&l1_clean)], exp_mem, Arc::from([]));
+        assert!(
+            exp_mem_src
+                .may_contain_excluded_traces(true, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            exp_mem_src
+                .may_contain_excluded_traces(false, true, &cancel)
+                .unwrap()
+        );
+        assert!(
+            !exp_mem_src
+                .may_contain_excluded_traces(true, false, &cancel)
+                .unwrap()
+        );
+
+        // 6. Experiment span on disk (L0 unshredded + L1 shredded) -> true iff exclude_experiments.
+        let l0_exp = write_trace_file(
+            "tables/traces/l0_exp.statam",
+            0,
+            partials_from_spans_batch(&span_rows(&[make_span(
+                8,
+                0,
+                80,
+                Some("production"),
+                &[("cetra.experiment_id", "exp-l0")],
+            )]))
+            .unwrap(),
+        );
+        let l1_exp = write_trace_file(
+            "tables/traces/l1_exp.statam",
+            1,
+            partials_from_spans_batch(&span_rows(&[make_span(
+                9,
+                0,
+                90,
+                Some("production"),
+                &[("cetra.experiment_id", "exp-l1")],
+            )]))
+            .unwrap(),
+        );
+        for disk_exp in [l0_exp, l1_exp] {
+            let exp_disk_src = make_source(
+                vec![Arc::clone(&l1_clean), disk_exp],
+                clean_mem.clone(),
+                Arc::from([]),
+            );
+            assert!(
+                exp_disk_src
+                    .may_contain_excluded_traces(true, true, &cancel)
+                    .unwrap()
+            );
+            assert!(
+                exp_disk_src
+                    .may_contain_excluded_traces(false, true, &cancel)
+                    .unwrap()
+            );
+            assert!(
+                !exp_disk_src
+                    .may_contain_excluded_traces(true, false, &cancel)
+                    .unwrap()
+            );
+        }
     }
 }

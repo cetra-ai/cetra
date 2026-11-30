@@ -29,7 +29,10 @@ use crate::reads::context::{
     spans_view_schema, traces_raw_schema, traces_view_projection, traces_view_schema,
 };
 use crate::reads::present;
-use crate::reads::scope::{TraceSemiJoinParams, apply_trace_id_semi_join, scoped_traces_spec};
+use crate::reads::scope::{
+    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, can_skip_trace_semi_join,
+    scoped_traces_spec,
+};
 use crate::reads::scores_join::{apply_compiled_filter, compile_filter, compile_optional_filter};
 use crate::views::{QueryContext, TimeWindow};
 
@@ -880,8 +883,18 @@ fn prepare_widget_streams(
                     spec.filters.push(rewritten);
                     populate_id_lookups(&mut spec);
                 }
-                let need_semi_join =
-                    !(dashboard_text.is_none() && include_eval && include_experiments);
+                let semi_params = TraceSemiJoinParams {
+                    lookback_ns: BucketWidth::D1.ns(),
+                    ends_after_from: true,
+                    scope: ListScope {
+                        window: Some(window),
+                        include_eval,
+                        include_experiments,
+                    },
+                    references_environment: filters.references_environment,
+                    dashboard_filter: dashboard_text,
+                };
+                let need_semi_join = !can_skip_trace_semi_join(ctx, exec_ctx, &semi_params)?;
                 let needed = collect_needed_raw_cols(
                     &raw_schema,
                     plan,
@@ -903,19 +916,19 @@ fn prepare_widget_streams(
                     .spans
                     .open_partitions(&spec, exec_ctx)
                     .map_err(query_err_to_run)?;
-                let streams = apply_widget_trace_semi_join(
-                    ctx,
-                    exec_ctx,
-                    raw_streams,
-                    &proj_schema,
-                    &SemiJoinScope {
-                        window,
-                        include_eval,
-                        include_experiments,
-                        references_environment: filters.references_environment,
-                        dashboard_text,
-                    },
-                )?;
+                let streams = if need_semi_join {
+                    apply_trace_id_semi_join(
+                        ctx,
+                        exec_ctx,
+                        StreamSet {
+                            streams: raw_streams,
+                            schema: Arc::clone(&proj_schema),
+                        },
+                        &semi_params,
+                    )?
+                } else {
+                    raw_streams
+                };
                 (streams, proj_schema, true)
             }
         }
@@ -1133,7 +1146,7 @@ fn apply_widget_trace_semi_join(
         references_environment,
         dashboard_text,
     } = *scope;
-    let left = crate::reads::scope::StreamSet {
+    let left = StreamSet {
         streams: left_streams,
         schema: Arc::clone(left_schema),
     };

@@ -557,6 +557,54 @@ pub(crate) fn trace_id_semi_join(
     }
 }
 
+/// Returns `Ok(true)` when `apply_trace_id_semi_join` can be skipped soundly without
+/// scanning `traces` or reading `left.trace_id`:
+/// - `params.dashboard_filter` is absent/blank, AND
+/// - either both `include_eval` and `include_experiments` are `true` (skipping lookback
+///   validation, matching `trace_id_semi_join` line 416), OR
+/// - after validating `window.from().checked_sub(lookback_ns)` and `TimeWindow::new`:
+///   `ctx.visible_from.is_none()`, `ctx.traces.has_no_deletions()`, and
+///   `!ctx.traces.may_contain_excluded_traces(exclude_eval, exclude_experiments, &exec_ctx.eval.cancel)?`.
+pub(crate) fn can_skip_trace_semi_join(
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+    params: &TraceSemiJoinParams<'_>,
+) -> Result<bool, RunError> {
+    let TraceSemiJoinParams {
+        lookback_ns,
+        ends_after_from: _,
+        scope,
+        references_environment,
+        dashboard_filter,
+    } = *params;
+    let Some(window) = scope.window else {
+        return Err(RunError::InvalidRequest(
+            "time window is required".to_owned(),
+        ));
+    };
+    if crate::reads::present(dashboard_filter).is_some() {
+        return Ok(false);
+    }
+    if scope.include_eval && scope.include_experiments {
+        return Ok(true);
+    }
+    let start = window
+        .from()
+        .checked_sub(lookback_ns)
+        .ok_or_else(|| RunError::InvalidRequest("from is out of range".to_owned()))?;
+    let _ = TimeWindow::new(start, window.to())?;
+    if ctx.visible_from.is_some() || !ctx.traces.has_no_deletions() {
+        return Ok(false);
+    }
+    let exclude_eval = !(scope.include_eval || references_environment);
+    let exclude_experiments = !scope.include_experiments;
+    let may_have_excluded = ctx
+        .traces
+        .may_contain_excluded_traces(exclude_eval, exclude_experiments, &exec_ctx.eval.cancel)
+        .map_err(crate::reads::context::query_err_to_run)?;
+    Ok(!may_have_excluded)
+}
+
 /// Applies [`trace_id_semi_join`] to `left` using `JoinType::LeftSemi` on `trace_id`,
 /// always preserving `left.schema` (harmonizing `right` to `left`'s `trace_id` type).
 pub(crate) fn apply_trace_id_semi_join(
@@ -565,6 +613,9 @@ pub(crate) fn apply_trace_id_semi_join(
     left: StreamSet,
     params: &TraceSemiJoinParams<'_>,
 ) -> Result<Vec<Box<dyn PartitionStream>>, RunError> {
+    if can_skip_trace_semi_join(ctx, exec_ctx, params)? {
+        return Ok(left.streams);
+    }
     let Some(right) = trace_id_semi_join(ctx, exec_ctx, params)? else {
         return Ok(left.streams);
     };
@@ -1660,6 +1711,179 @@ mod tests {
             .await
             .expect("strict filter modes");
         assert_eq!(in_mem_kept, 1);
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn can_skip_trace_semi_join_respects_visible_from_deletions_filter_and_underflow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+        let t0 = 1_700_000_000_000_000_000_i64;
+        let prod_span = span_row(1, 0, t0 + 10_000, t0 + 20_000);
+        storage
+            .append_spans(project, span_rows(&[prod_span]))
+            .await
+            .expect("append prod span");
+
+        let clean_window = TimeWindow::new(t0, t0 + 100_000).expect("window");
+
+        // 1. Clean project, no visible_from, no deletions, no dashboard_filter -> true.
+        let ctx_clean =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("ctx");
+        let ctx_c = ctx_clean.clone();
+        let can_skip = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("clean skip")
+            .0;
+        assert!(can_skip);
+
+        // 2. dashboard_filter present -> false.
+        let ctx_c = ctx_clean.clone();
+        let with_filter = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: Some("name = 'x'"),
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("filter")
+            .0;
+        assert!(!with_filter);
+
+        // 3. Lookback underflow on i64::MIN when !(include_eval && include_experiments) -> Err.
+        let ctx_c = ctx_clean.clone();
+        let underflow_err = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(TimeWindow::new(i64::MIN, 0).expect("win")),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect_err("underflow");
+        match underflow_err {
+            RunError::InvalidRequest(msg) => assert_eq!(msg, "from is out of range"),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 4. visible_from.is_some() -> false.
+        let ctx_vf =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, Some(t0)))
+                .expect("ctx vf");
+        let ctx_c = ctx_vf.clone();
+        let with_vf = ctx_vf
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("visible_from")
+            .0;
+        assert!(!with_vf);
+
+        // 5. Pending DeletionScope::User -> false.
+        storage
+            .register_deletion(crate::Deletion {
+                id: "018f6b4e-7c1a-7c1a-8c1a-0000000000d2".parse().expect("did"),
+                project,
+                cutoff: i64::MAX,
+                scope: crate::DeletionScope::User {
+                    user_id: "erased-user".to_owned(),
+                    trace_ids: Vec::new(),
+                    session_ids: Vec::new(),
+                },
+            })
+            .await
+            .expect("register deletion");
+        let ctx_del =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("ctx del");
+        let ctx_c = ctx_del.clone();
+        let with_del = ctx_del
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("deletion")
+            .0;
+        assert!(!with_del);
 
         let _ = storage.shutdown().await;
     }
