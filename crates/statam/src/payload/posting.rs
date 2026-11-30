@@ -1799,6 +1799,31 @@ impl PostingBuilder {
         }
     }
 
+    /// Appends one chunk-edge byte slice for `unit_id`, applying SIMD ASCII lowercasing plus
+    /// conditional `K`/`ſ` folding (matching [`extract_frame_trigram_keys`] and
+    /// [`TrigramBloom::insert_bytes_ilike_folded`]).
+    pub(crate) fn push_bytes_ilike_folded(&mut self, unit_id: u32, bytes: &[u8]) {
+        if bytes.len() < 3 {
+            return;
+        }
+        let shard_mask = usize::from(MAX_POSTING_BUCKETS) - 1;
+        let mut push_folded = |folded: &[u8]| {
+            for w in folded.windows(3) {
+                let key = trigram_key_u24(w[0], w[1], w[2]);
+                let shard = (trigram_hash_key(key) as usize) & shard_mask;
+                self.shards[shard].push((u64::from(key) << 32) | u64::from(unit_id));
+            }
+        };
+        let mut lowered = Vec::new();
+        ascii_lowercase_into(bytes, &mut lowered);
+        push_folded(&lowered);
+        if contains_kelvin_or_long_s(bytes) {
+            let mut ks_folded = Vec::new();
+            ascii_lowercase_fold_ks_into(bytes, &mut ks_folded);
+            push_folded(&ks_folded);
+        }
+    }
+
     /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across `write_threads`.
     pub(crate) fn finish(
         self,
@@ -1808,28 +1833,72 @@ impl PostingBuilder {
         pack_bloom_bytes: usize,
         write_threads: usize,
     ) -> Result<(Vec<u8>, PostingIndexMeta, Option<TrigramBloom>), StatamError> {
-        let empty_meta = PostingIndexMeta {
+        self.finish_with_buckets(
+            unit_count,
+            frame_count,
+            chunk_to_frame,
+            pack_bloom_bytes,
+            write_threads,
+            None,
+        )
+    }
+
+    /// Sorts, deduplicates, hybrid-downgrades, and encodes all buckets in parallel across
+    /// `write_threads`, optionally forcing an exact power-of-two `forced_buckets` count.
+    pub(crate) fn finish_with_buckets(
+        self,
+        unit_count: u32,
+        frame_count: u32,
+        chunk_to_frame: &[u32],
+        pack_bloom_bytes: usize,
+        write_threads: usize,
+        forced_buckets: Option<u16>,
+    ) -> Result<(Vec<u8>, PostingIndexMeta, Option<TrigramBloom>), StatamError> {
+        if let Some(nb) = forced_buckets
+            && (!nb.is_power_of_two() || !(1..=MAX_POSTING_BUCKETS).contains(&nb))
+        {
+            return Err(StatamError::Corrupt {
+                reason: "invalid forced posting bucket count",
+            });
+        }
+        let unindexed_meta = PostingIndexMeta {
             granularity: self.granularity,
             unit_count,
             num_buckets: 0,
             bucket_offsets: Vec::new(),
         };
-        if unit_count == 0 || self.shards.iter().all(Vec::is_empty) {
+        if self.shards.iter().all(Vec::is_empty) {
+            let empty_meta = match forced_buckets {
+                Some(nb) => PostingIndexMeta {
+                    granularity: self.granularity,
+                    unit_count,
+                    num_buckets: nb,
+                    bucket_offsets: vec![0u32; usize::from(nb) + 1],
+                },
+                None => unindexed_meta,
+            };
             return Ok((Vec::new(), empty_meta, None));
         }
-
-        let mut sample_keys = Vec::new();
-        for shard in self.shards.iter().take(16) {
-            for &pair in shard {
-                sample_keys.push((pair >> 32) as u32);
-            }
+        if unit_count == 0 {
+            return Ok((Vec::new(), unindexed_meta, None));
         }
-        sample_keys.sort_unstable();
-        sample_keys.dedup();
-        let est_unique_keys = sample_keys.len().saturating_mul(64);
-        let num_buckets = (est_unique_keys / 192)
-            .next_power_of_two()
-            .clamp(16, usize::from(MAX_POSTING_BUCKETS)) as u16;
+
+        let num_buckets = if let Some(nb) = forced_buckets {
+            nb
+        } else {
+            let mut sample_keys = Vec::new();
+            for shard in self.shards.iter().take(16) {
+                for &pair in shard {
+                    sample_keys.push((pair >> 32) as u32);
+                }
+            }
+            sample_keys.sort_unstable();
+            sample_keys.dedup();
+            let est_unique_keys = sample_keys.len().saturating_mul(64);
+            (est_unique_keys / 192)
+                .next_power_of_two()
+                .clamp(16, usize::from(MAX_POSTING_BUCKETS)) as u16
+        };
 
         let nb = usize::from(num_buckets);
         let buckets: Vec<Vec<u64>> = if nb == usize::from(MAX_POSTING_BUCKETS) {
@@ -1880,7 +1949,7 @@ impl PostingBuilder {
 
         let total_bytes: usize = results.iter().map(|(b, _)| b.len()).sum();
         if total_bytes > MAX_POSTING_INDEX_BYTES {
-            return Ok((Vec::new(), empty_meta, None));
+            return Ok((Vec::new(), unindexed_meta, None));
         }
 
         let mut posting_bytes = Vec::with_capacity(total_bytes);

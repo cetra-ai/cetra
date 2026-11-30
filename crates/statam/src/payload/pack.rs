@@ -116,6 +116,12 @@ impl FlatEdgeTable {
 const TS03_HEADER_LEN: usize = 28;
 /// `TS03` flag bit: body is Zstd-compressed.
 const TS03_FLAG_ZSTD: u16 = 0x0001;
+/// `TS03` flag bit: `EB01` boundary-only chunk-level edge posting directory & buckets are present.
+const TS03_FLAG_HAS_EDGE_POSTING: u16 = 0x0002;
+/// Bitmask of all known `TS03` header flags.
+const TS03_KNOWN_FLAGS: u16 = TS03_FLAG_ZSTD | TS03_FLAG_HAS_EDGE_POSTING;
+/// Fixed bucket count for `EB01` tail and head boundary posting indexes.
+const EB01_NUM_BUCKETS: u16 = 16;
 /// Minimum compressed frame length required to count a frame toward adaptive prose density (`>= 1`).
 const MIN_FRAME_FOR_TRIGRAM: usize = 1;
 /// Adapted target raw bytes per `.stpk` frame for unique high-entropy prose streams (16 KiB).
@@ -1259,7 +1265,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             } else {
                 1_024
             };
-            let (p_bytes, posting_meta, pack_bloom) = builder.finish(
+            let (mut p_bytes, posting_meta, pack_bloom) = builder.finish(
                 unit_count,
                 frame_count,
                 &chunk_to_frame,
@@ -1285,21 +1291,68 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                     .saturating_add(actual_pack_bloom_bytes)
                     .saturating_add(offsets_bytes)
                     .saturating_add(unindexed_bytes);
+                struct BuiltEdgePosting {
+                    min_middle_chunk_raw_len: u32,
+                    tail_p_bytes: Vec<u8>,
+                    tail_meta: PostingIndexMeta,
+                    head_p_bytes: Vec<u8>,
+                    head_meta: PostingIndexMeta,
+                }
                 let mut raw_body = Vec::with_capacity(raw_body_cap);
+                let mut eb01_built: Option<BuiltEdgePosting> = None;
                 if edge_bytes > 0 {
                     let mut edge_tail_bloom = TrigramBloom::new(edge_bytes);
                     let mut edge_head_bloom = TrigramBloom::new(edge_bytes);
+                    let mut tail_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
+                    let mut head_pb = PostingBuilder::new(PackPostingGranularity::Chunk);
+                    let mut min_middle_chunk_raw_len = u32::MAX;
                     for (cid, (head, tail)) in self.edges.iter().enumerate() {
                         let flags = self.boundary_edges.get(cid).copied().unwrap_or(0);
-                        if !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0 {
+                        let is_tail = !self.track_boundary_chunks || (flags & EDGE_TAIL) != 0;
+                        let is_head = !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0;
+                        if is_tail {
                             edge_tail_bloom.insert_bytes_ilike_folded(tail.as_slice());
+                            tail_pb.push_bytes_ilike_folded(cid as u32, tail.as_slice());
                         }
-                        if !self.track_boundary_chunks || (flags & EDGE_HEAD) != 0 {
+                        if is_head {
                             edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
+                            head_pb.push_bytes_ilike_folded(cid as u32, head.as_slice());
+                        }
+                        if is_tail
+                            && is_head
+                            && !tail.as_slice().is_empty()
+                            && !head.as_slice().is_empty()
+                        {
+                            min_middle_chunk_raw_len =
+                                min_middle_chunk_raw_len.min(self.chunk_locs[cid].raw_len);
                         }
                     }
                     raw_body.extend_from_slice(edge_tail_bloom.as_bytes());
                     raw_body.extend_from_slice(edge_head_bloom.as_bytes());
+
+                    let (tail_p_bytes, tail_meta, _) = tail_pb.finish_with_buckets(
+                        chunk_count,
+                        frame_count,
+                        &chunk_to_frame,
+                        0,
+                        self.options.write_threads,
+                        Some(EB01_NUM_BUCKETS),
+                    )?;
+                    let (head_p_bytes, head_meta, _) = head_pb.finish_with_buckets(
+                        chunk_count,
+                        frame_count,
+                        &chunk_to_frame,
+                        0,
+                        self.options.write_threads,
+                        Some(EB01_NUM_BUCKETS),
+                    )?;
+                    eb01_built = Some(BuiltEdgePosting {
+                        min_middle_chunk_raw_len,
+                        tail_p_bytes,
+                        tail_meta,
+                        head_p_bytes,
+                        head_meta,
+                    });
                 }
                 if let Some(ref bloom) = pack_bloom {
                     raw_body.extend_from_slice(bloom.as_bytes());
@@ -1317,6 +1370,44 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                     raw_body.extend_from_slice(&fid.to_le_bytes());
                 }
 
+                let mut has_edge_posting = false;
+                if let Some(BuiltEdgePosting {
+                    min_middle_chunk_raw_len,
+                    tail_p_bytes,
+                    tail_meta,
+                    head_p_bytes,
+                    head_meta,
+                }) = eb01_built
+                {
+                    let eb01_dir_len = 16 + (usize::from(EB01_NUM_BUCKETS) + 1) * 8;
+                    if tail_meta.num_buckets == EB01_NUM_BUCKETS
+                        && head_meta.num_buckets == EB01_NUM_BUCKETS
+                        && p_bytes
+                            .len()
+                            .saturating_add(tail_p_bytes.len())
+                            .saturating_add(head_p_bytes.len())
+                            <= MAX_POSTING_INDEX_BYTES
+                        && raw_body.len().saturating_add(eb01_dir_len) <= MAX_BLOOM_BYTES
+                    {
+                        let edge_tail_base_rel = p_bytes.len() as u32;
+                        p_bytes.extend_from_slice(&tail_p_bytes);
+                        let edge_head_base_rel = p_bytes.len() as u32;
+                        p_bytes.extend_from_slice(&head_p_bytes);
+                        raw_body.extend_from_slice(&min_middle_chunk_raw_len.to_le_bytes());
+                        raw_body.extend_from_slice(&edge_tail_base_rel.to_le_bytes());
+                        raw_body.extend_from_slice(&tail_meta.num_buckets.to_le_bytes());
+                        raw_body.extend_from_slice(&head_meta.num_buckets.to_le_bytes());
+                        raw_body.extend_from_slice(&edge_head_base_rel.to_le_bytes());
+                        for &off in &tail_meta.bucket_offsets {
+                            raw_body.extend_from_slice(&off.to_le_bytes());
+                        }
+                        for &off in &head_meta.bucket_offsets {
+                            raw_body.extend_from_slice(&off.to_le_bytes());
+                        }
+                        has_edge_posting = true;
+                    }
+                }
+
                 if raw_body.len() > MAX_BLOOM_BYTES {
                     (0u64, 0u32, 0u32)
                 } else {
@@ -1324,18 +1415,23 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                         u32::try_from(raw_body.len()).map_err(|_| StatamError::BoundsExceeded {
                             reason: "TS03 uncompressed body length overflows u32",
                         })?;
+                    let eb01_flag = if has_edge_posting {
+                        TS03_FLAG_HAS_EDGE_POSTING
+                    } else {
+                        0u16
+                    };
                     #[cfg(not(miri))]
                     let (ts_flags, stored_body) = {
                         let (c, s) =
                             compress_guarded(&raw_body, Codec::Zstd, self.options.zstd_level)?;
                         if c == Codec::Zstd {
-                            (TS03_FLAG_ZSTD, s)
+                            (TS03_FLAG_ZSTD | eb01_flag, s)
                         } else {
-                            (0u16, raw_body)
+                            (eb01_flag, raw_body)
                         }
                     };
                     #[cfg(miri)]
-                    let (ts_flags, stored_body) = (0u16, raw_body);
+                    let (ts_flags, stored_body) = (eb01_flag, raw_body);
 
                     let total_len = TS03_HEADER_LEN
                         .checked_add(stored_body.len())
@@ -2206,6 +2302,8 @@ pub struct PackToc {
     pub(crate) trigram_init: Mutex<()>,
     /// Shared lazily-loaded `PB02` posting buckets across readers sharing this `Arc<PackToc>`.
     pub(crate) posting_buckets: Mutex<HashMap<u16, Arc<PostingBucket>>>,
+    /// Shared lazily-loaded `EB01` edge posting buckets `(is_tail, bucket_id)` across readers.
+    pub(crate) edge_posting_buckets: Mutex<HashMap<(bool, u16), Arc<PostingBucket>>>,
     /// Shared lazily-loaded Zstd decoder dictionary across readers sharing this `Arc<PackToc>`.
     pub(crate) dict_cache: OnceLock<Arc<PackDecoderDict>>,
     pub(crate) dict_init: Mutex<()>,
@@ -2221,6 +2319,11 @@ impl fmt::Debug for PackToc {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .len();
+        let cached_edge_posting_buckets = self
+            .edge_posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
         f.debug_struct("PackToc")
             .field("postscript", &self.postscript)
             .field("frame_count", &self.frames.len())
@@ -2231,6 +2334,7 @@ impl fmt::Debug for PackToc {
             .field("dict_loaded", &self.dict_cache.get().is_some())
             .field("edge_table_loaded", &self.edge_table_cache.get().is_some())
             .field("cached_posting_buckets", &cached_posting_buckets)
+            .field("cached_edge_posting_buckets", &cached_edge_posting_buckets)
             .finish()
     }
 }
@@ -2258,6 +2362,7 @@ impl Clone for PackToc {
             trigram_cache,
             trigram_init: Mutex::new(()),
             posting_buckets: Mutex::new(HashMap::new()),
+            edge_posting_buckets: Mutex::new(HashMap::new()),
             dict_cache,
             dict_init: Mutex::new(()),
             edge_table_cache,
@@ -2341,14 +2446,27 @@ impl PackToc {
         if self.dict_cache.get().is_some() {
             bytes = bytes.saturating_add(self.postscript.dict_len as usize);
         }
-        let buckets = self
-            .posting_buckets
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        for bucket in buckets.values() {
-            bytes = bytes
-                .saturating_add(size_of::<Arc<PostingBucket>>())
-                .saturating_add(bucket.memory_bytes());
+        {
+            let buckets = self
+                .posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for bucket in buckets.values() {
+                bytes = bytes
+                    .saturating_add(size_of::<Arc<PostingBucket>>())
+                    .saturating_add(bucket.memory_bytes());
+            }
+        }
+        {
+            let edge_buckets = self
+                .edge_posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for bucket in edge_buckets.values() {
+                bytes = bytes
+                    .saturating_add(size_of::<Arc<PostingBucket>>())
+                    .saturating_add(bucket.memory_bytes());
+            }
         }
         bytes
     }
@@ -2555,6 +2673,7 @@ fn read_toc_and_tail(
         trigram_cache: OnceLock::new(),
         trigram_init: Mutex::new(()),
         posting_buckets: Mutex::new(HashMap::new()),
+        edge_posting_buckets: Mutex::new(HashMap::new()),
         dict_cache: OnceLock::new(),
         dict_init: Mutex::new(()),
         edge_table_cache: OnceLock::new(),
@@ -2563,12 +2682,27 @@ fn read_toc_and_tail(
     Ok((toc, tail_start, tail, data_end))
 }
 
+pub(crate) type EdgePostingBuckets = (Vec<Arc<PostingBucket>>, Vec<Arc<PostingBucket>>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct EdgePostingMeta {
+    /// Minimum raw byte length of any chunk having BOTH `EDGE_HEAD` and `EDGE_TAIL`
+    /// (`u32::MAX` if no chunk is a middle chunk). Allows `tiny_middle_sound` checks
+    /// on S3 with 0 `FlatEdgeTable` downloads!
+    pub(crate) min_middle_chunk_raw_len: u32,
+    pub(crate) tail_base_rel: u32,
+    pub(crate) tail_meta: PostingIndexMeta,
+    pub(crate) head_base_rel: u32,
+    pub(crate) head_meta: PostingIndexMeta,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct TrigramSectionData {
     pub(crate) edge_blooms: Option<(TrigramBloom, TrigramBloom)>,
     pub(crate) pack_bloom: Option<TrigramBloom>,
     pub(crate) posting_meta: Option<PostingIndexMeta>,
     pub(crate) unindexed_frames: Vec<u32>,
+    pub(crate) edge_posting: Option<EdgePostingMeta>,
 }
 
 impl TrigramSectionData {
@@ -2582,10 +2716,16 @@ impl TrigramSectionData {
             .posting_meta
             .as_ref()
             .map_or(0, |m| m.bucket_offsets.capacity() * size_of::<u32>());
+        let edge_posting_bytes = self.edge_posting.as_ref().map_or(0, |ep| {
+            size_of::<EdgePostingMeta>()
+                .saturating_add(ep.tail_meta.bucket_offsets.capacity() * size_of::<u32>())
+                .saturating_add(ep.head_meta.bucket_offsets.capacity() * size_of::<u32>())
+        });
         edge_bytes
             .saturating_add(pack_bytes)
             .saturating_add(meta_bytes)
             .saturating_add(self.unindexed_frames.capacity() * size_of::<u32>())
+            .saturating_add(edge_posting_bytes)
     }
 }
 
@@ -4171,6 +4311,217 @@ impl ChunkPackReader {
         Ok(out.into_iter().flatten().collect())
     }
 
+    /// Returns `true` if `FlatEdgeTable` is already decoded and cached on `PackToc`.
+    pub(crate) fn edge_table_is_cached(&self) -> bool {
+        self.toc.edge_table_cache.get().is_some()
+    }
+
+    /// Loads and caches the requested `EB01` tail and head `PB02` edge posting buckets
+    /// in a single coalesced range-read wave.
+    pub(crate) fn load_edge_posting_buckets_both(
+        &self,
+        tail_bids: &[u16],
+        head_bids: &[u16],
+    ) -> Result<EdgePostingBuckets, StatamError> {
+        if tail_bids.is_empty() && head_bids.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let ts = self.trigram_section_cached()?;
+        let Some(ref ep) = ts.edge_posting else {
+            return Err(StatamError::Corrupt {
+                reason: "EB01 edge posting index missing from pack",
+            });
+        };
+        for &bid in tail_bids {
+            if usize::from(bid) >= usize::from(ep.tail_meta.num_buckets) {
+                return Err(StatamError::Corrupt {
+                    reason: "EB01 tail posting bucket id out of range",
+                });
+            }
+        }
+        for &bid in head_bids {
+            if usize::from(bid) >= usize::from(ep.head_meta.num_buckets) {
+                return Err(StatamError::Corrupt {
+                    reason: "EB01 head posting bucket id out of range",
+                });
+            }
+        }
+        let ps = &self.toc.postscript;
+        let posting_off = ps
+            .trigram_off
+            .checked_sub(u64::from(ps.posting_len))
+            .ok_or(StatamError::Corrupt {
+                reason: "pack posting_off underflows trigram_off",
+            })?;
+
+        struct MissingEdgeBucket {
+            key: (bool, u16),
+            range: Range<u64>,
+            rel_start: u32,
+            rel_end: u32,
+        }
+
+        let mut tail_out: Vec<Option<Arc<PostingBucket>>> = vec![None; tail_bids.len()];
+        let mut head_out: Vec<Option<Arc<PostingBucket>>> = vec![None; head_bids.len()];
+        let mut missing: Vec<MissingEdgeBucket> = Vec::new();
+        let mut seen_missing: Vec<(bool, u16)> = Vec::new();
+        {
+            let mut cache = self
+                .toc
+                .edge_posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let mut plan_side = |is_tail: bool,
+                                 bids: &[u16],
+                                 base_rel: u32,
+                                 meta: &PostingIndexMeta,
+                                 out: &mut [Option<Arc<PostingBucket>>]|
+             -> Result<(), StatamError> {
+                for (i, &bid) in bids.iter().enumerate() {
+                    let key = (is_tail, bid);
+                    if let Some(cached) = cache.get(&key) {
+                        out[i] = Some(Arc::clone(cached));
+                        continue;
+                    }
+                    let b_start = meta.bucket_offsets[usize::from(bid)];
+                    let b_end = meta.bucket_offsets[usize::from(bid) + 1];
+                    if b_start == b_end {
+                        let empty = Arc::new(PostingBucket::empty());
+                        cache.insert(key, Arc::clone(&empty));
+                        out[i] = Some(empty);
+                        continue;
+                    }
+                    if !seen_missing.contains(&key) {
+                        seen_missing.push(key);
+                        let rel_start =
+                            base_rel
+                                .checked_add(b_start)
+                                .ok_or(StatamError::BoundsExceeded {
+                                    reason: "EB01 posting bucket start offset overflow",
+                                })?;
+                        let rel_end =
+                            base_rel
+                                .checked_add(b_end)
+                                .ok_or(StatamError::BoundsExceeded {
+                                    reason: "EB01 posting bucket end offset overflow",
+                                })?;
+                        let start = posting_off.checked_add(u64::from(rel_start)).ok_or(
+                            StatamError::BoundsExceeded {
+                                reason: "EB01 posting bucket file start overflow",
+                            },
+                        )?;
+                        let end = posting_off.checked_add(u64::from(rel_end)).ok_or(
+                            StatamError::BoundsExceeded {
+                                reason: "EB01 posting bucket file end overflow",
+                            },
+                        )?;
+                        missing.push(MissingEdgeBucket {
+                            key,
+                            range: start..end,
+                            rel_start,
+                            rel_end,
+                        });
+                    }
+                }
+                Ok(())
+            };
+            plan_side(
+                true,
+                tail_bids,
+                ep.tail_base_rel,
+                &ep.tail_meta,
+                &mut tail_out,
+            )?;
+            plan_side(
+                false,
+                head_bids,
+                ep.head_base_rel,
+                &ep.head_meta,
+                &mut head_out,
+            )?;
+        }
+
+        if !missing.is_empty() {
+            let mut decoded_missing: Vec<((bool, u16), Arc<PostingBucket>)> =
+                Vec::with_capacity(missing.len());
+            if let Some(ref inline) = self.inline_posting {
+                for m in missing {
+                    let slice = inline.get(m.rel_start as usize..m.rel_end as usize).ok_or(
+                        StatamError::Corrupt {
+                            reason: "inline EB01 posting bucket out of bounds",
+                        },
+                    )?;
+                    let bucket = if slice.is_empty() {
+                        PostingBucket::empty()
+                    } else {
+                        PostingBucket::decode(slice)?
+                    };
+                    decoded_missing.push((m.key, Arc::new(bucket)));
+                }
+            } else {
+                let ranges: Vec<Range<u64>> = missing.iter().map(|m| m.range.clone()).collect();
+                let raw_slices = if self.reader.is_remote() && missing.len() > 1 {
+                    self.read_ranges_remote_coalesced(&ranges)?
+                } else {
+                    self.reader.read_ranges(&ranges)?
+                };
+                if raw_slices.len() != missing.len() {
+                    return Err(StatamError::Corrupt {
+                        reason: "read_ranges returned wrong EB01 posting bucket count",
+                    });
+                }
+                for (m, raw) in missing.into_iter().zip(raw_slices) {
+                    let expected = (m.range.end - m.range.start) as usize;
+                    if raw.len() != expected {
+                        return Err(StatamError::Corrupt {
+                            reason: "short read on EB01 posting bucket",
+                        });
+                    }
+                    let bucket = if raw.is_empty() {
+                        PostingBucket::empty()
+                    } else {
+                        PostingBucket::decode(&raw)?
+                    };
+                    decoded_missing.push((m.key, Arc::new(bucket)));
+                }
+            }
+
+            let mut cache = self
+                .toc
+                .edge_posting_buckets
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for (key, bucket) in decoded_missing {
+                cache.entry(key).or_insert(bucket);
+            }
+            for (i, slot) in tail_out.iter_mut().enumerate() {
+                if slot.is_none() {
+                    let cached = cache
+                        .get(&(true, tail_bids[i]))
+                        .ok_or(StatamError::Corrupt {
+                            reason: "EB01 tail posting bucket cache missing after decode",
+                        })?;
+                    *slot = Some(Arc::clone(cached));
+                }
+            }
+            for (i, slot) in head_out.iter_mut().enumerate() {
+                if slot.is_none() {
+                    let cached = cache
+                        .get(&(false, head_bids[i]))
+                        .ok_or(StatamError::Corrupt {
+                            reason: "EB01 head posting bucket cache missing after decode",
+                        })?;
+                    *slot = Some(Arc::clone(cached));
+                }
+            }
+        }
+
+        Ok((
+            tail_out.into_iter().flatten().collect(),
+            head_out.into_iter().flatten().collect(),
+        ))
+    }
+
     pub(crate) fn trigram_section_cached(&self) -> Result<&TrigramSectionData, StatamError> {
         if let Some(cached) = self.toc.trigram_cache.get() {
             return Ok(cached);
@@ -4202,6 +4553,7 @@ impl ChunkPackReader {
                 pack_bloom: None,
                 posting_meta: None,
                 unindexed_frames: Vec::new(),
+                edge_posting: None,
             });
         }
         if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
@@ -4249,11 +4601,12 @@ impl ChunkPackReader {
         }
 
         let flags = read_u16_le(&section, 4);
-        if (flags & !TS03_FLAG_ZSTD) != 0 {
+        if (flags & !TS03_KNOWN_FLAGS) != 0 {
             return Err(StatamError::Corrupt {
                 reason: "unknown TS03 trigram section flags",
             });
         }
+        let has_edge_posting = (flags & TS03_FLAG_HAS_EDGE_POSTING) != 0;
         let granularity =
             PackPostingGranularity::from_u8(section[6]).ok_or(StatamError::Corrupt {
                 reason: "unknown TS03 posting granularity",
@@ -4363,29 +4716,42 @@ impl ChunkPackReader {
             None
         };
 
-        let mut bucket_offsets = Vec::with_capacity(offsets_count);
-        for _ in 0..offsets_count {
-            bucket_offsets.push(read_u32_le(&body, pos));
-            pos += 4;
-        }
-        if bucket_offsets[0] != 0 {
+        if has_edge_posting && edge_bytes == 0 {
             return Err(StatamError::Corrupt {
-                reason: "TS03 initial bucket_offset must be zero",
+                reason: "TS03 EB01 flag set with zero edge_bytes",
             });
         }
-        for w in bucket_offsets.windows(2) {
-            if w[1] < w[0] {
-                return Err(StatamError::Corrupt {
-                    reason: "TS03 bucket_offsets are not monotonic",
-                });
-            }
-            if ((w[1] - w[0]) as usize) > MAX_POSTING_BUCKET_STORED_BYTES {
-                return Err(StatamError::BoundsExceeded {
-                    reason: "TS03 posting bucket exceeds MAX_POSTING_BUCKET_STORED_BYTES",
-                });
-            }
-        }
-        if *bucket_offsets.last().unwrap_or(&0) != ps.posting_len {
+
+        let parse_pb02_offsets =
+            |body: &[u8], pos: &mut usize, count: usize| -> Result<Vec<u32>, StatamError> {
+                let mut offs = Vec::with_capacity(count);
+                for _ in 0..count {
+                    offs.push(read_u32_le(body, *pos));
+                    *pos += 4;
+                }
+                if offs[0] != 0 {
+                    return Err(StatamError::Corrupt {
+                        reason: "TS03 initial bucket_offset must be zero",
+                    });
+                }
+                for w in offs.windows(2) {
+                    if w[1] < w[0] {
+                        return Err(StatamError::Corrupt {
+                            reason: "TS03 bucket_offsets are not monotonic",
+                        });
+                    }
+                    if ((w[1] - w[0]) as usize) > MAX_POSTING_BUCKET_STORED_BYTES {
+                        return Err(StatamError::BoundsExceeded {
+                            reason: "TS03 posting bucket exceeds MAX_POSTING_BUCKET_STORED_BYTES",
+                        });
+                    }
+                }
+                Ok(offs)
+            };
+
+        let bucket_offsets = parse_pb02_offsets(&body, &mut pos, offsets_count)?;
+        let main_end = *bucket_offsets.last().unwrap_or(&0);
+        if !has_edge_posting && main_end != ps.posting_len {
             return Err(StatamError::Corrupt {
                 reason: "TS03 final bucket_offset does not match posting_len",
             });
@@ -4398,13 +4764,25 @@ impl ChunkPackReader {
                 reason: "TS03 unindexed_count exceeds pack frame_count",
             });
         }
-        let expected_total = unindexed_count
+        let expected_base_total = unindexed_count
             .checked_mul(4)
             .and_then(|n| fixed_len.checked_add(n))
             .ok_or(StatamError::BoundsExceeded {
                 reason: "TS03 body length overflow",
             })?;
-        if body.len() != expected_total {
+        if has_edge_posting {
+            let min_eb01_len =
+                expected_base_total
+                    .checked_add(16)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "TS03 EB01 body length overflow",
+                    })?;
+            if body.len() < min_eb01_len {
+                return Err(StatamError::Corrupt {
+                    reason: "truncated TS03 EB01 directory",
+                });
+            }
+        } else if body.len() != expected_base_total {
             return Err(StatamError::Corrupt {
                 reason: "TS03 body length mismatch",
             });
@@ -4429,6 +4807,77 @@ impl ChunkPackReader {
             unindexed_frames.push(fid);
         }
 
+        let edge_posting = if has_edge_posting {
+            let min_middle_chunk_raw_len = read_u32_le(&body, pos);
+            pos += 4;
+            let tail_base_rel = read_u32_le(&body, pos);
+            pos += 4;
+            let tail_nb = read_u16_le(&body, pos);
+            pos += 2;
+            let head_nb = read_u16_le(&body, pos);
+            pos += 2;
+            let head_base_rel = read_u32_le(&body, pos);
+            pos += 4;
+
+            if !(1..=MAX_POSTING_BUCKETS).contains(&tail_nb)
+                || !tail_nb.is_power_of_two()
+                || !(1..=MAX_POSTING_BUCKETS).contains(&head_nb)
+                || !head_nb.is_power_of_two()
+            {
+                return Err(StatamError::Corrupt {
+                    reason: "invalid TS03 EB01 num_buckets",
+                });
+            }
+            let tail_offsets_count = usize::from(tail_nb) + 1;
+            let head_offsets_count = usize::from(head_nb) + 1;
+            let expected_total = tail_offsets_count
+                .checked_add(head_offsets_count)
+                .and_then(|n| n.checked_mul(4))
+                .and_then(|n| expected_base_total.checked_add(16 + n))
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "TS03 EB01 body length overflow",
+                })?;
+            if body.len() != expected_total {
+                return Err(StatamError::Corrupt {
+                    reason: "TS03 EB01 body length mismatch",
+                });
+            }
+
+            let tail_offsets = parse_pb02_offsets(&body, &mut pos, tail_offsets_count)?;
+            let head_offsets = parse_pb02_offsets(&body, &mut pos, head_offsets_count)?;
+            let tail_end = *tail_offsets.last().unwrap_or(&0);
+            let head_end = *head_offsets.last().unwrap_or(&0);
+
+            if tail_base_rel != main_end
+                || tail_base_rel.checked_add(tail_end) != Some(head_base_rel)
+                || head_base_rel.checked_add(head_end) != Some(ps.posting_len)
+            {
+                return Err(StatamError::Corrupt {
+                    reason: "TS03 EB01 base_rel or final offset mismatch with posting_len",
+                });
+            }
+
+            Some(EdgePostingMeta {
+                min_middle_chunk_raw_len,
+                tail_base_rel,
+                tail_meta: PostingIndexMeta {
+                    granularity: PackPostingGranularity::Chunk,
+                    unit_count: ps.chunk_count,
+                    num_buckets: tail_nb,
+                    bucket_offsets: tail_offsets,
+                },
+                head_base_rel,
+                head_meta: PostingIndexMeta {
+                    granularity: PackPostingGranularity::Chunk,
+                    unit_count: ps.chunk_count,
+                    num_buckets: head_nb,
+                    bucket_offsets: head_offsets,
+                },
+            })
+        } else {
+            None
+        };
+
         Ok(TrigramSectionData {
             edge_blooms,
             pack_bloom,
@@ -4439,6 +4888,7 @@ impl ChunkPackReader {
                 bucket_offsets,
             }),
             unindexed_frames,
+            edge_posting,
         })
     }
 
@@ -4699,25 +5149,39 @@ impl ChunkPackReader {
         }
         if ps.trigram_len > 0 {
             let ts = self.read_trigram_section_uncached(true)?;
-            if let Some(ref meta) = ts.posting_meta {
-                let posting_off = ps
-                    .trigram_off
-                    .checked_sub(u64::from(ps.posting_len))
-                    .ok_or(StatamError::Corrupt {
-                        reason: "pack posting_off underflows trigram_off during verify_full",
-                    })?;
+            let posting_off = ps
+                .trigram_off
+                .checked_sub(u64::from(ps.posting_len))
+                .ok_or(StatamError::Corrupt {
+                    reason: "pack posting_off underflows trigram_off during verify_full",
+                })?;
+            let verify_buckets = |base_rel: u32,
+                                  meta: &PostingIndexMeta|
+             -> Result<(), StatamError> {
                 for b in 0..usize::from(meta.num_buckets) {
                     let b_start = meta.bucket_offsets[b];
                     let b_end = meta.bucket_offsets[b + 1];
                     if b_start == b_end {
                         continue;
                     }
-                    let start = posting_off.checked_add(u64::from(b_start)).ok_or(
+                    let rel_start =
+                        base_rel
+                            .checked_add(b_start)
+                            .ok_or(StatamError::BoundsExceeded {
+                                reason: "posting bucket start offset overflow during verify_full",
+                            })?;
+                    let rel_end =
+                        base_rel
+                            .checked_add(b_end)
+                            .ok_or(StatamError::BoundsExceeded {
+                                reason: "posting bucket end offset overflow during verify_full",
+                            })?;
+                    let start = posting_off.checked_add(u64::from(rel_start)).ok_or(
                         StatamError::BoundsExceeded {
                             reason: "posting bucket start overflow during verify_full",
                         },
                     )?;
-                    let end = posting_off.checked_add(u64::from(b_end)).ok_or(
+                    let end = posting_off.checked_add(u64::from(rel_end)).ok_or(
                         StatamError::BoundsExceeded {
                             reason: "posting bucket end overflow during verify_full",
                         },
@@ -4731,6 +5195,14 @@ impl ChunkPackReader {
                     let bucket = PostingBucket::decode(&raw)?;
                     bucket.verify_all_entries(meta.unit_count, ps.frame_count, meta.granularity)?;
                 }
+                Ok(())
+            };
+            if let Some(ref meta) = ts.posting_meta {
+                verify_buckets(0, meta)?;
+            }
+            if let Some(ref ep) = ts.edge_posting {
+                verify_buckets(ep.tail_base_rel, &ep.tail_meta)?;
+                verify_buckets(ep.head_base_rel, &ep.head_meta)?;
             }
         }
         if ps.edge_table_len > 0 {
@@ -5530,8 +6002,8 @@ pub(crate) mod tests {
         let frame_total = PACK_FRAME_HEADER_LEN + fe.stored_len as usize;
         let frame_off = fe.offset as usize;
         let old_post_off = (ps.trigram_off - u64::from(ps.posting_len)) as usize;
-        let old_post_end = ps.trigram_off as usize;
-        let posting_slice = &pack_bytes[old_post_off..old_post_end];
+        let main_post_len = *meta.bucket_offsets.last().unwrap_or(&0) as usize;
+        let posting_slice = &pack_bytes[old_post_off..old_post_off + main_post_len];
         let post_off = frame_off + frame_total;
         let ts_off = post_off + posting_slice.len();
         let mut crafted = vec![0u8; ts_off + ts_8k.len()];
@@ -5551,6 +6023,7 @@ pub(crate) mod tests {
 
         ps.flags = hdr.flags;
         ps.hash_table_off = 0;
+        ps.posting_len = main_post_len as u32;
         ps.trigram_off = ts_off as u64;
         ps.trigram_len = ts_8k.len() as u32;
         ps.edge_table_off = 0;
@@ -8104,7 +8577,7 @@ pub(crate) mod tests {
         // 3b. Unknown flags bit.
         assert!(matches!(
             mutate_ts(&|sec| {
-                sec[4..6].copy_from_slice(&0x0002u16.to_le_bytes());
+                sec[4..6].copy_from_slice(&0x0004u16.to_le_bytes());
             }),
             Err(StatamError::Corrupt { .. })
         ));
@@ -8205,6 +8678,7 @@ pub(crate) mod tests {
                 let delta = (sec.len() as i64) - (ps1.trigram_len as i64);
                 patched.extend_from_slice(&p1_bytes[old_end..toc_body_end]);
                 let mut ps_bad = ps1;
+                ps_bad.posting_len = *meta1.bucket_offsets.last().unwrap_or(&0);
                 ps_bad.trigram_off = new_off;
                 ps_bad.trigram_len = sec.len() as u32;
                 if ps_bad.edge_table_len > 0 {
@@ -9558,5 +10032,245 @@ pub(crate) mod tests {
             0,
             "new_streaming with max_frame_raw_bytes_cap <= 32 KiB must train a Zstd dictionary"
         );
+    }
+
+    #[test]
+    fn eb01_ts03_corrupt_offsets_and_empty_side_handling() {
+        // 1. Empty head side (2-byte right boundary chunk) + non-empty tail side roundtrip & verify_full.
+        let pack_id = [0xEBu8; 16];
+        let opts = PackWriteOptions {
+            codec: Codec::None,
+            zstd_level: 0,
+            target_frame_raw_bytes: 16 * 1024,
+            enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: Some(16 * 1024),
+            compress_toc_lz4: false,
+            write_threads: 1,
+            emit_hash_table: false,
+        };
+        let mut pb = ChunkPackBuilder::new(pack_id, opts);
+        pb.enable_boundary_tracking();
+        for i in 0..40u32 {
+            let s = format!("single_chunk_row_{i:03}_alpha_beta_gamma");
+            let _ = pb.intern_chunk(s.as_bytes()).unwrap();
+        }
+        let cid_tail = pb
+            .intern_chunk(format!("{}boundary_tail_token", "p".repeat(80)).as_bytes())
+            .unwrap();
+        let cid_head = pb.intern_chunk(b"xy").unwrap();
+        pb.mark_boundary_chunks(&[cid_tail, cid_head]);
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
+        reader.verify_full(pack_id).unwrap();
+        let ts = reader.trigram_section_cached().unwrap();
+        let ep = ts.edge_posting.as_ref().expect("EB01 must be present");
+        assert_eq!(ep.tail_meta.num_buckets, EB01_NUM_BUCKETS);
+        assert_eq!(ep.head_meta.num_buckets, EB01_NUM_BUCKETS);
+        assert_eq!(ep.min_middle_chunk_raw_len, u32::MAX);
+        assert!(ep.tail_meta.bucket_offsets.last().copied().unwrap_or(0) > 0);
+        assert_eq!(ep.head_meta.bucket_offsets, vec![0u32; 17]);
+
+        let all_bids: Vec<u16> = (0..EB01_NUM_BUCKETS).collect();
+        let (tail_b, head_b) = reader
+            .load_edge_posting_buckets_both(&all_bids, &all_bids)
+            .unwrap();
+        assert_eq!(tail_b.len(), usize::from(EB01_NUM_BUCKETS));
+        assert_eq!(head_b.len(), usize::from(EB01_NUM_BUCKETS));
+        assert!(head_b.iter().all(|b| b.as_ref() == &PostingBucket::empty()));
+
+        // 2. Corrupt EB01 TS03 directories are rejected by parse_trigram_section_v3.
+        let ps = *reader.postscript();
+        let main_meta = ts.posting_meta.as_ref().unwrap();
+        let (edge_t, edge_h) = ts.edge_blooms.as_ref().unwrap();
+        let pack_b = ts.pack_bloom.as_ref().unwrap();
+
+        let build_eb01_ts03 = |edge_bytes_hdr: u32,
+                               tail_base_rel: u32,
+                               tail_nb: u16,
+                               head_nb: u16,
+                               head_base_rel: u32,
+                               tail_offs: &[u32],
+                               head_offs: &[u32],
+                               extra_truncate: usize|
+         -> Vec<u8> {
+            let mut body = Vec::new();
+            if edge_bytes_hdr > 0 {
+                body.extend_from_slice(edge_t.as_bytes());
+                body.extend_from_slice(edge_h.as_bytes());
+            }
+            body.extend_from_slice(pack_b.as_bytes());
+            for &o in &main_meta.bucket_offsets {
+                body.extend_from_slice(&o.to_le_bytes());
+            }
+            body.extend_from_slice(&0u32.to_le_bytes()); // unindexed_count
+            body.extend_from_slice(&u32::MAX.to_le_bytes());
+            body.extend_from_slice(&tail_base_rel.to_le_bytes());
+            body.extend_from_slice(&tail_nb.to_le_bytes());
+            body.extend_from_slice(&head_nb.to_le_bytes());
+            body.extend_from_slice(&head_base_rel.to_le_bytes());
+            for &o in tail_offs {
+                body.extend_from_slice(&o.to_le_bytes());
+            }
+            for &o in head_offs {
+                body.extend_from_slice(&o.to_le_bytes());
+            }
+            if extra_truncate > 0 {
+                body.truncate(body.len().saturating_sub(extra_truncate));
+            }
+            let mut sec = Vec::new();
+            sec.extend_from_slice(&PACK_TRIGRAM_V3_MAGIC);
+            sec.extend_from_slice(&TS03_FLAG_HAS_EDGE_POSTING.to_le_bytes());
+            sec.push(main_meta.granularity as u8);
+            sec.push(0u8);
+            sec.extend_from_slice(&edge_bytes_hdr.to_le_bytes());
+            sec.extend_from_slice(&(pack_b.as_bytes().len() as u32).to_le_bytes());
+            sec.extend_from_slice(&main_meta.unit_count.to_le_bytes());
+            sec.extend_from_slice(&main_meta.num_buckets.to_le_bytes());
+            sec.extend_from_slice(&0u16.to_le_bytes());
+            sec.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            sec.extend_from_slice(&body);
+            let crc = crc32c::crc32c(&sec);
+            sec.extend_from_slice(&crc.to_le_bytes());
+            sec
+        };
+
+        let splice_ts = |sec: &[u8]| -> ChunkPackReader {
+            let old_off = ps.trigram_off as usize;
+            let old_end = old_off + ps.trigram_len as usize;
+            let toc_body_end = pack_bytes.len() - PACK_POSTSCRIPT_LEN;
+            let mut patched = pack_bytes[..old_off].to_vec();
+            patched.extend_from_slice(sec);
+            let delta = (sec.len() as i64) - (ps.trigram_len as i64);
+            patched.extend_from_slice(&pack_bytes[old_end..toc_body_end]);
+            let mut ps_bad = ps;
+            ps_bad.trigram_len = sec.len() as u32;
+            if ps_bad.edge_table_len > 0 {
+                ps_bad.edge_table_off = (ps_bad.edge_table_off as i64 + delta) as u64;
+            }
+            if ps_bad.dict_len > 0 {
+                ps_bad.dict_off = (ps_bad.dict_off as i64 + delta) as u64;
+            }
+            patched.extend_from_slice(&ps_bad.encode());
+            ChunkPackReader::open(Arc::new(SliceReader::new(patched))).unwrap()
+        };
+
+        let eb_len = edge_t.as_bytes().len() as u32;
+        let t_offs = &ep.tail_meta.bucket_offsets;
+        let h_offs = &ep.head_meta.bucket_offsets;
+
+        // (a) TS03_FLAG_HAS_EDGE_POSTING with edge_bytes == 0 rejected.
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                0,
+                ep.tail_base_rel,
+                16,
+                16,
+                ep.head_base_rel,
+                t_offs,
+                h_offs,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (b) Truncated EB01 directory rejected.
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel,
+                16,
+                16,
+                ep.head_base_rel,
+                t_offs,
+                h_offs,
+                8
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (c) Non-power-of-two bucket count rejected.
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel,
+                3,
+                16,
+                ep.head_base_rel,
+                &[0; 4],
+                h_offs,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (d) Non-monotonic tail_offsets rejected.
+        let mut non_mono = t_offs.clone();
+        non_mono[1] = non_mono[2] + 1;
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel,
+                16,
+                16,
+                ep.head_base_rel,
+                &non_mono,
+                h_offs,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (e) Mismatched tail_base_rel != main_end rejected.
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel.saturating_sub(1),
+                16,
+                16,
+                ep.head_base_rel,
+                t_offs,
+                h_offs,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (f) Mismatched head_base_rel != tail_base_rel + tail_end rejected.
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel,
+                16,
+                16,
+                ep.head_base_rel + 1,
+                t_offs,
+                h_offs,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
+        // (g) Mismatched head_base_rel + head_end != ps.posting_len rejected.
+        let mut short_h = h_offs.clone();
+        if let Some(last) = short_h.last_mut() {
+            *last = 1;
+        }
+        assert!(matches!(
+            splice_ts(&build_eb01_ts03(
+                eb_len,
+                ep.tail_base_rel,
+                16,
+                16,
+                ep.head_base_rel,
+                t_offs,
+                &short_h,
+                0
+            ))
+            .read_trigram_section_uncached(true),
+            Err(StatamError::Corrupt { .. })
+        ));
     }
 }
