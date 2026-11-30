@@ -25,7 +25,7 @@ use cetra_query::{BinaryOp, CompiledFilter, Expr, FilterView, QueryError};
 
 use crate::engine::statam_source::{ROW_COORD_FILE_COL, ROW_COORD_ROW_COL};
 use crate::engine::traces_source::TraceListMode;
-use crate::engine::{BufferedBatchStream, apply_visible_from};
+use crate::engine::{BufferedBatchStream, apply_visible_from, tighten_time_range_from_exprs};
 use crate::query_error::RunError;
 use crate::reads::columns::{
     active_rows, decimal_to_f64_at, i64_at, internal, raw_f64_at, raw_i64_at, raw_string_at,
@@ -1381,6 +1381,13 @@ async fn run_span_list_attempt(
                     spec.filters.push(after);
                 }
                 populate_id_lookups(&mut spec);
+                if !tighten_time_range_from_exprs(
+                    &mut spec.time_range,
+                    &spec.filters,
+                    spans::START_TIME,
+                ) {
+                    return Ok(Vec::new());
+                }
 
                 let raw_proj = span_list_raw_indices(&spans_raw, true).map_err(run_err_to_query)?;
 
@@ -1488,6 +1495,8 @@ async fn run_span_list_attempt(
                             if exec_ctx.eval.cancel.is_cancelled() {
                                 return Err(QueryError::Cancelled);
                             }
+                            let mut wave_spec_override: Option<ScanSpec> = None;
+                            let mut stop_kth: Option<i64> = None;
                             if distinct_needed > 0
                                 && combined_distinct_times.len() >= distinct_needed
                             {
@@ -1499,9 +1508,47 @@ async fn run_span_list_attempt(
                                 if can_stop {
                                     break;
                                 }
+                                stop_kth = Some(kth_time);
+                                // Wave overlaps `kth_time`: tighten inclusive `time_range` so intra-file
+                                // RG/mini-block zone maps prune rows strictly worse than `kth_time` while
+                                // preserving exact `kth_time` ties for `(span_id, trace_id, ingest_time)` ordering.
+                                let mut tightened = p1_spec.clone();
+                                match order {
+                                    SortOrder::Desc => {
+                                        tightened.time_range.min_ns = Some(
+                                            tightened
+                                                .time_range
+                                                .min_ns
+                                                .map_or(kth_time, |cur| cur.max(kth_time)),
+                                        );
+                                    }
+                                    SortOrder::Asc => {
+                                        tightened.time_range.max_ns = Some(
+                                            tightened
+                                                .time_range
+                                                .max_ns
+                                                .map_or(kth_time, |cur| cur.min(kth_time)),
+                                        );
+                                    }
+                                }
+                                wave_spec_override = Some(tightened);
                             }
 
-                            let end = (idx + wave_size).min(kept_files.len());
+                            let mut end = (idx + wave_size).min(kept_files.len());
+                            if let Some(kth_time) = stop_kth {
+                                while end > idx + 1 {
+                                    let f = &kept_files[end - 1].1;
+                                    let past_kth = match order {
+                                        SortOrder::Desc => kth_time > f.max_time,
+                                        SortOrder::Asc => kth_time < f.min_time,
+                                    };
+                                    if past_kth {
+                                        end -= 1;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                            }
                             let wave_files = kept_files[idx..end].to_vec();
                             let wave_rows: u64 = wave_files
                                 .iter()
@@ -1511,7 +1558,11 @@ async fn run_span_list_attempt(
                             let remaining = kept_files.len() - idx;
 
                             let (mut wave_streams, p1_coord_schema) = spans_statam
-                                .open_with_row_coords_for_files(&p1_spec, wave_files, exec_ctx)?;
+                                .open_with_row_coords_for_files(
+                                    wave_spec_override.as_ref().unwrap_or(&p1_spec),
+                                    wave_files,
+                                    exec_ctx,
+                                )?;
                             let wave_empty = if wave_streams.is_empty() {
                                 true
                             } else if let Some(sf) = &strict_filter {
@@ -1779,6 +1830,19 @@ async fn run_span_list_attempt(
                     exec_ctx,
                 )
             } else {
+                if sort == SpanSort::StartTime
+                    && let Some(cur) = &cursor_c
+                {
+                    let after = cursor::after_expr(cur, &spans_raw, sort_col, SPAN_TIES)
+                        .map_err(run_err_to_query)?;
+                    if !tighten_time_range_from_exprs(
+                        &mut spec.time_range,
+                        std::slice::from_ref(&after),
+                        spans::START_TIME,
+                    ) {
+                        return Ok(Vec::new());
+                    }
+                }
                 let mut streams = ctx_c.spans.open_partitions(&spec, exec_ctx)?;
                 if streams.is_empty() {
                     return Ok(Vec::new());
@@ -6965,6 +7029,180 @@ mod tests {
             assert_eq!(r2.len(), 50);
             assert_eq!(r2, r1, "parity mismatch for {sort:?}");
             assert_eq!(p2.next_cursor, p1.next_cursor);
+        }
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn span_list_cursor_pagination_prunes_already_paged_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cfg = test_config(dir.path());
+        cfg.compaction.l0_files = 10;
+        cfg.compaction.interval = Duration::from_secs(3_600);
+        let storage = Storage::open(cfg).await.expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000014".parse().expect("pid");
+
+        let t_base = parse_rfc3339("2026-01-12T12:00:00Z").expect("ts");
+        let sec = 1_000_000_000_i64;
+        let mk = |trace: u16, span: u8, s: i64| {
+            let mut row = span_row(trace, span, t_base + s * sec, t_base + s * sec + 1_000);
+            row.project_id = project;
+            row.name = format!("span-{s}-{span}");
+            row
+        };
+
+        // Six time-ordered L0 files:
+        // f0: [10s]
+        // f1: [20s(10)]
+        // f2: [20s(20), 30s] (tie at 20s adjacent to f1 for Asc cursor tie-breaking)
+        // f3: [40s, 50s(10)] (tie at 50s adjacent to f4 for Desc cursor tie-breaking)
+        // f4: [50s(20)]
+        // f5: [60s]
+        let batches = [
+            vec![mk(1, 1, 10)],
+            vec![mk(2, 10, 20)],
+            vec![mk(3, 20, 20), mk(4, 1, 30)],
+            vec![mk(5, 1, 40), mk(6, 10, 50)],
+            vec![mk(7, 20, 50)],
+            vec![mk(8, 1, 60)],
+        ];
+        for batch in batches {
+            storage
+                .append_spans(project, span_rows(&batch))
+                .await
+                .expect("append");
+            storage.flush_now(TIMEOUT).await.expect("flush");
+        }
+
+        let mut files = storage.catalog_files(crate::wal::Table::Spans);
+        files.sort_by_key(|f| (f.min_time, f.max_time));
+        assert_eq!(files.len(), 6);
+
+        let win = TimeWindow::new(t_base, t_base + 100 * sec).expect("win");
+        let scope = ListScope {
+            window: Some(win),
+            include_eval: false,
+            include_experiments: false,
+        };
+        let eng_2p = EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+            .expect("2p");
+        let mut eng_1p = eng_2p.clone();
+        eng_1p.set_force_range_mode(true);
+        let ctx_2p = QueryContext::from_engine(eng_2p);
+        let ctx_1p = QueryContext::from_engine(eng_1p);
+
+        for order in [SortOrder::Desc, SortOrder::Asc] {
+            let req_p1 = SpanListRequest {
+                filter: None,
+                search: None,
+                scope,
+                strict_exclusions: false,
+                sort: SpanSort::StartTime,
+                order,
+                limit: 2,
+                cursor: None,
+                timeout: TIMEOUT,
+            };
+            let page1 = span_list(&ctx_2p, req_p1).await.expect("page 1");
+            let cur1 = page1.next_cursor.expect("page 1 cursor");
+
+            for f in &files {
+                storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+            }
+
+            let req_p2 = SpanListRequest {
+                filter: None,
+                search: None,
+                scope,
+                strict_exclusions: false,
+                sort: SpanSort::StartTime,
+                order,
+                limit: 2,
+                cursor: Some(&cur1),
+                timeout: TIMEOUT,
+            };
+            let page2_2p = span_list(&ctx_2p, req_p2.clone()).await.expect("page 2 2p");
+            let page2_1p = span_list(&ctx_1p, req_p2).await.expect("page 2 1p");
+            let rows2_2p = qe_rows(&page2_2p.batches);
+            assert_eq!(rows2_2p, qe_rows(&page2_1p.batches));
+            assert_eq!(page2_2p.next_cursor, page2_1p.next_cursor);
+
+            match order {
+                SortOrder::Desc => {
+                    assert_eq!(rows2_2p[0]["name"], "span-50-10");
+                    assert_eq!(rows2_2p[1]["name"], "span-40-1");
+                    assert!(
+                        storage
+                            .qe_runtime
+                            .metadata_cache
+                            .get_statam(files[5].id)
+                            .is_none(),
+                        "Desc page 2 must prune already-paged newer file f5"
+                    );
+                }
+                SortOrder::Asc => {
+                    assert_eq!(rows2_2p[0]["name"], "span-20-20");
+                    assert_eq!(rows2_2p[1]["name"], "span-30-1");
+                    assert!(
+                        storage
+                            .qe_runtime
+                            .metadata_cache
+                            .get_statam(files[0].id)
+                            .is_none(),
+                        "Asc page 2 must prune already-paged older file f0"
+                    );
+                }
+            }
+
+            // Verify page 3 also prunes all earlier-paged strictly-past files.
+            let cur2 = page2_2p.next_cursor.expect("page 2 cursor");
+            for f in &files {
+                storage.qe_runtime.metadata_cache.invalidate_file(f.id);
+            }
+            let req_p3 = SpanListRequest {
+                filter: None,
+                search: None,
+                scope,
+                strict_exclusions: false,
+                sort: SpanSort::StartTime,
+                order,
+                limit: 2,
+                cursor: Some(&cur2),
+                timeout: TIMEOUT,
+            };
+            let page3_2p = span_list(&ctx_2p, req_p3.clone()).await.expect("page 3 2p");
+            let page3_1p = span_list(&ctx_1p, req_p3).await.expect("page 3 1p");
+            assert_eq!(qe_rows(&page3_2p.batches), qe_rows(&page3_1p.batches));
+            assert_eq!(page3_2p.next_cursor, page3_1p.next_cursor);
+            match order {
+                SortOrder::Desc => {
+                    for skipped in [&files[4], &files[5]] {
+                        assert!(
+                            storage
+                                .qe_runtime
+                                .metadata_cache
+                                .get_statam(skipped.id)
+                                .is_none(),
+                            "Desc page 3 must prune {}",
+                            skipped.path
+                        );
+                    }
+                }
+                SortOrder::Asc => {
+                    for skipped in [&files[0], &files[1]] {
+                        assert!(
+                            storage
+                                .qe_runtime
+                                .metadata_cache
+                                .get_statam(skipped.id)
+                                .is_none(),
+                            "Asc page 3 must prune {}",
+                            skipped.path
+                        );
+                    }
+                }
+            }
         }
 
         let _ = storage.shutdown().await;
