@@ -49,10 +49,9 @@ The limits are set in the server configuration.
 | `403` | The credential is not a key with the `ingest` scope. |
 | `413` | The request is over a limit above. |
 | `415` | Unknown `Content-Type` or `Content-Encoding`. |
-| `429` | The org's ingest rate limit; wait for `Retry-After`. |
 | `503` | The server is overloaded, out of disk space or shutting down; retry after `Retry-After`. |
 
-Error bodies are `application/problem+json` as described in the [REST API](https://cetra.sh/docs/reference/api/overview/#errors), not an OTLP status message. gRPC uses the matching status codes: `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` for the units cap and `UNAVAILABLE` for overload and the rate limit.
+Error bodies are `application/problem+json` as described in the [REST API](https://cetra.sh/docs/reference/api/overview/#errors), not an OTLP status message. gRPC uses the matching status codes: `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` for the units cap and `UNAVAILABLE` for overload.
 
 When the units cap is reached, the cetra SDKs stop sending until the reset time instead of retrying.
 
