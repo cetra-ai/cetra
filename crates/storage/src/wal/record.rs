@@ -76,16 +76,26 @@ fn encode_payload_within(batch: &Batch, max_decoded: u32) -> Result<Vec<u8>, Wal
     Ok(payload)
 }
 
-/// Appends the 17-byte WAL record header (`len`, `crc32c(seq, kind, payload)`, `seq`, `kind`)
-/// followed by `payload` to `out`. Caller guarantees `payload.len() <= MAX_PAYLOAD`.
-pub(crate) fn append_framed(seq: u64, payload: &[u8], out: &mut Vec<u8>) {
+/// Encodes the 17-byte WAL record header (`len`, `crc32c(seq, kind, payload)`, `seq`, `kind`).
+/// Caller guarantees `payload.len() <= MAX_PAYLOAD`.
+pub(crate) fn encode_header(seq: u64, payload: &[u8]) -> [u8; HEADER_LEN] {
     let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);
     let crc = checksum(seq, KIND_BATCH, payload);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr[0..4].copy_from_slice(&len.to_le_bytes());
+    hdr[4..8].copy_from_slice(&crc.to_le_bytes());
+    hdr[8..16].copy_from_slice(&seq.to_le_bytes());
+    hdr[16] = KIND_BATCH;
+    hdr
+}
+
+/// Appends the 17-byte WAL record header (`len`, `crc32c(seq, kind, payload)`, `seq`, `kind`)
+/// followed by `payload` to `out`. Caller guarantees `payload.len() <= MAX_PAYLOAD`.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn append_framed(seq: u64, payload: &[u8], out: &mut Vec<u8>) {
+    let hdr = encode_header(seq, payload);
     out.reserve(HEADER_LEN + payload.len());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.push(KIND_BATCH);
+    out.extend_from_slice(&hdr);
     out.extend_from_slice(payload);
 }
 
