@@ -265,6 +265,136 @@ pub struct OrgMonthUsage {
     pub notice: UsageNotice,
 }
 
+/// `GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct OrgOffers {
+    /// Free first, then the plans on sale, in display order.
+    pub plans: Vec<PlanOffer>,
+    /// The plan cetra-control marks Recommended. Omitted for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_plan: Option<String>,
+    pub add_ons: Vec<AddOnOffer>,
+    /// Omitted while cetra-control sells no credits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<CreditsOffer>,
+    /// cetra-control's comparison rows, one cell per plan in `plans` order.
+    pub comparison: Vec<ComparisonRow>,
+    /// The org's billing page on cetra-control: card, invoices, credit balance.
+    pub billing_url: String,
+    /// Whether the caller may buy (an org owner). The checkout links are omitted otherwise.
+    pub can_buy: bool,
+}
+
+/// A plan on sale, or Free.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct PlanOffer {
+    pub id: String,
+    pub name: String,
+    /// USD cents a month, tax excluded; 0 for Free.
+    pub price_cents: u64,
+    /// False for Free.
+    pub paid: bool,
+    pub limits: OfferLimits,
+    /// The cell features the plan grants; names the cell does not know are dropped.
+    pub features: Vec<Feature>,
+    /// cetra-control's feature lines.
+    pub points: Vec<String>,
+    /// Omitted for Free and when `can_buy` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_url: Option<String>,
+}
+
+/// A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:
+/// not `ingest_burst` nor `audit_retention_days` (the cards do not show them).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OfferLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_included: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units_cap: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingest_spans_per_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_access_days: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_seats: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_projects: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_alert_rules: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active_online_rules: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_active_issue_sources: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_annotation_queues: Option<u64>,
+}
+
+/// An add-on on sale.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct AddOnOffer {
+    pub id: String,
+    pub name: String,
+    /// USD cents a month, tax excluded.
+    pub price_cents: u64,
+    /// The plan ids it can be added to.
+    pub plans: Vec<String>,
+    pub features: Vec<Feature>,
+    pub points: Vec<String>,
+    /// Omitted when `can_buy` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_url: Option<String>,
+}
+
+/// The usage credits on sale.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CreditsOffer {
+    /// The usage price's tiers above the included units, in order; the last has no `up_to`.
+    pub tiers: Vec<CreditTier>,
+    /// cetra-control's texts of `tiers`, one per tier.
+    pub rows: Vec<CreditTierRow>,
+    pub min_dollars: u64,
+    pub max_dollars: u64,
+    /// The amount picker on cetra-control. Omitted when `can_buy` is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_url: Option<String>,
+}
+
+/// One usage price tier.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+pub struct CreditTier {
+    /// The month's total units this tier ends at. Omitted: no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_to: Option<u64>,
+    /// US cents per 1,000 units.
+    pub cents_per_1000: f64,
+}
+
+/// The text of one credit tier.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreditTierRow {
+    /// "Up to 10M".
+    pub range: String,
+    /// "$0.04 per 1,000".
+    pub price: String,
+}
+
+/// One row of the plan comparison.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ComparisonRow {
+    pub key: String,
+    pub label: String,
+    /// One cell per plan, in the order of `plans`.
+    pub cells: Vec<ComparisonCell>,
+}
+
+/// One comparison cell.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ComparisonCell {
+    pub plan: String,
+    pub text: String,
+}
+
 /// `GET /api/v1/orgs/{org}/entitlements` (D-P-15).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OrgEntitlements {

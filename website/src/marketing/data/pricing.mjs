@@ -15,7 +15,9 @@
  * @property {string | null} projects
  * @property {string} rules
  * @property {string | null} support
- * @property {string} cta the button label; the button goes to CLOUD.signup
+ * @property {string} cta the button label
+ * @property {string} signupQuery appended to CLOUD.signup: `?plan=<id>` makes sign-up continue to
+ *   Stripe Checkout for that plan (D-Q-180 in cetra-control); empty for Free
  * @property {string} blurb
  */
 
@@ -43,6 +45,7 @@ export const PLANS = [
     rules: "1 alert rule, 1 online evaluation rule, 1 annotation queue and 1 issue source",
     support: null,
     cta: "Start free",
+    signupQuery: "",
     blurb: "For trying cetra on a side project.",
   },
   {
@@ -56,7 +59,8 @@ export const PLANS = [
     projects: null,
     rules: "20 alert rules, 10 online evaluation rules, 3 annotation queues and 3 issue sources",
     support: null,
-    cta: "Start free",
+    cta: "Get Starter",
+    signupQuery: "?plan=starter",
     blurb: "For a team shipping its first LLM features.",
   },
   {
@@ -70,7 +74,8 @@ export const PLANS = [
     projects: null,
     rules: "Unlimited rules",
     support: "Priority support",
-    cta: "Start free",
+    cta: "Get Pro",
+    signupQuery: "?plan=pro",
     blurb: "For production apps: long history, retention controls, higher ingest limits.",
   },
 ];
@@ -79,6 +84,9 @@ export const TEAMS_ADDON = {
   name: "Teams add-on",
   priceMonthly: 300,
   requires: "Pro",
+  /** One Checkout for Pro and the add-on (D-Q-180). */
+  cta: "Get Pro + Teams",
+  signupQuery: "?plan=pro&addons=teams",
   features: [
     "Single sign-on through your OpenID Connect provider, such as Okta",
     "Enforce single sign-on for your domains",

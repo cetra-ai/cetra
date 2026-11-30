@@ -12,8 +12,7 @@ import { type Option, SelectField } from "@/components/alerts/select-field";
 import { FormError } from "@/components/form/form-error";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -92,7 +91,6 @@ export function RuleForm(props: {
 }) {
   const { org, project, rule, initial, onSaved, onCancel } = props;
   const queryClient = useQueryClient();
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const create = $api.useMutation("post", "/api/v1/projects/{project}/alert-rules");
   const update = $api.useMutation("patch", "/api/v1/projects/{project}/alert-rules/{id}");
   const [form, setForm] = useState<RuleFormValues>(() =>
@@ -453,13 +451,19 @@ export function RuleForm(props: {
         {resetsState ? (
           <p className="text-body">Saving a new condition resets the rule to OK.</p>
         ) : null}
-        <FormError message={formError} />
         {planLimited ? (
-          <p className="text-caption">
-            Upgrade your plan, disable another rule, or save this one disabled.
-          </p>
-        ) : null}
-        {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
+          <PlanLimitPrompt
+            org={org}
+            limit="max_alert_rules"
+            detail={problemMessage(
+              create.error ?? update.error,
+              "Your plan does not allow another enabled alert rule.",
+            )}
+            hint="Disable another rule, or save this one disabled."
+          />
+        ) : (
+          <FormError message={formError} />
+        )}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="outline" disabled={pending} onClick={onCancel}>
             Cancel

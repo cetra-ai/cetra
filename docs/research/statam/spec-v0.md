@@ -245,7 +245,9 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
   followed by optional `EB01` lazy boundary-only chunk-level edge posting buckets (16 tail + 16 head buckets
   indexing only multi-chunk directional boundary edges `EDGE_HEAD` / `EDGE_TAIL`); fetched lazily per bucket
   and cached in `PackToc`)
-[EdgeTable] (`PF`-framed Zstd-3 compressed payload capped at `MAX_BLOCK_RAW_BYTES = 64 MiB`: per unique chunk [u8 head_len, head_bytes (<=63), u8 tail_len, tail_bytes (<=63)];
+[EdgeTable] (1 or more back-to-back `PF`-framed Zstd-3 compressed payloads, each capped at `MAX_BLOCK_RAW_BYTES = 64 MiB` raw,
+  with total frames and stored bytes bounded by `max_edge_table_frames(chunk_count)` / `max_edge_table_stored_bytes(chunk_count)`:
+  per unique chunk [u8 head_len, head_bytes (<=63), u8 tail_len, tail_bytes (<=63)];
   with directional boundary tracking (`EDGE_HEAD`/`EDGE_TAIL`), omitted (`edge_table_len = 0`) if all rows are single-chunk,
   and non-boundary chunks store zero-length edges on mixed packs; avoided on S3 when `EB01` is present)
 [DictSection] (auto-trained when `max_frame_raw_bytes_cap <= 32 KiB` or opt-in via `ChunkPackBuilder::new_with_dict`,

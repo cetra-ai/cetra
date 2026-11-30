@@ -41,6 +41,7 @@ use super::alerts::{
     IssueAlertPreview, IssueAlertPreviewParams, LatencyTarget, NotificationChannel,
     ScoreAggregation, UpdateAlertRuleRequest, UpdateChannelRequest,
 };
+use super::analytics::{AnalyticsEventInput, AnalyticsEventsRequest};
 use super::annotation_queues::{
     AddQueueItems, AddedQueueItems, AnnotationQueue, AnnotationQueueItem,
     AnnotationQueueItemListParams, AnnotationQueueListParams, CreateAnnotationQueue,
@@ -90,8 +91,9 @@ use super::device::{
     DevicePurpose, DeviceRequest, DeviceTokenRequest, InternalDeviceCode,
 };
 use super::entitlements::{
-    Feature, OrgEntitlements, OrgLimits, OrgMonthUsage, OrgPlan, PlanSource, PlanStatus,
-    PutOrgTokenRequest, UsageNotice,
+    AddOnOffer, ComparisonCell, ComparisonRow, CreditTier, CreditTierRow, CreditsOffer, Feature,
+    OfferLimits, OrgEntitlements, OrgLimits, OrgMonthUsage, OrgOffers, OrgPlan, PlanOffer,
+    PlanSource, PlanStatus, PutOrgTokenRequest, UsageNotice,
 };
 use super::eval_jobs::{
     EvalJob, EvalJobKind, EvalJobListParams, EvalJobStatus, RunEvaluatorRequest,
@@ -240,6 +242,8 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert::<MetricsBucket>();
     set.insert::<MetricsGroupBy>();
     set.insert::<AuthConfig>();
+    set.insert::<AnalyticsEventsRequest>();
+    set.insert::<AnalyticsEventInput>();
     set.insert::<SetupRequest>();
     set.insert::<SetupResponse>();
     set.insert::<LoginRequest>();
@@ -274,6 +278,15 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert::<InstallLicenseRequest>();
     set.insert::<LicenseKeySource>();
     set.insert::<OrgEntitlements>();
+    set.insert::<OrgOffers>();
+    set.insert::<PlanOffer>();
+    set.insert::<OfferLimits>();
+    set.insert::<AddOnOffer>();
+    set.insert::<CreditsOffer>();
+    set.insert::<CreditTier>();
+    set.insert::<CreditTierRow>();
+    set.insert::<ComparisonRow>();
+    set.insert::<ComparisonCell>();
     set.insert::<OrgMonthUsage>();
     set.insert::<UsageNotice>();
     set.insert::<OrgUsage>();
@@ -702,6 +715,7 @@ pub fn openapi() -> OpenApi {
                 "auth",
                 "Login, logout, sign-up, password reset, the current user, and first-run setup.",
             ),
+            tag("analytics", "Product analytics events from the web UI (session only)."),
             tag(
                 "admin",
                 "Instance administrators: accounts and the effective settings.",
@@ -1072,6 +1086,7 @@ fn paths() -> Paths {
     let paths = PathsBuilder::new();
     let paths = auth_paths(paths);
     let paths = admin_paths(paths);
+    let paths = analytics_paths(paths);
     let paths = invite_paths(paths);
     let paths = org_sso_paths(paths);
     let paths = scim_paths(paths);
@@ -1502,6 +1517,27 @@ fn admin_paths(paths: PathsBuilder) -> PathsBuilder {
             "/api/v1/admin/settings/test-email",
             PathItem::new(HttpMethod::Post, test_email),
         )
+}
+
+fn analytics_paths(paths: PathsBuilder) -> PathsBuilder {
+    let events = operation("post_analytics_events", "analytics", "Send product analytics events")
+        .description(Some(
+            "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
+        ))
+        .securities(Some(vec![SecurityRequirement::new("session", [] as [&str; 0])]))
+        .request_body(Some(json_body("AnalyticsEventsRequest")))
+        .responses(responses(
+            "204",
+            ResponseBuilder::new()
+                .description("Accepted, whatever the body held.")
+                .build(),
+            &[401, 403],
+        ))
+        .build();
+    paths.path(
+        "/api/v1/analytics/events",
+        PathItem::new(HttpMethod::Post, events),
+    )
 }
 
 fn auth_paths(paths: PathsBuilder) -> PathsBuilder {
@@ -2502,6 +2538,17 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         AUTH_ERRORS,
     ))
     .build();
+    let get_offers = operation("get_org_offers", "orgs", "Read the plans the org can buy")
+        .description(Some(
+            "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
+        ))
+        .parameters(Some(vec![path_string("org", "Org UUID or slug.")]))
+        .responses(responses(
+            "200",
+            json_of::<OrgOffers>("The plans the org can buy."),
+            &[401, 403, 404, 429, 503],
+        ))
+        .build();
     let get_usage = operation("get_org_usage", "orgs", "Read the org's usage by day")
         .description(Some(
             "Units, bytes and judge usage per UTC day, summed over the org's projects (D-P-42). `from` and `to` are inclusive days; the default is this month to today, and `to - from` is at most 365 days. Today's row counts flushed usage only, up to 10 seconds behind. Any org member.",
@@ -2751,6 +2798,10 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         .path(
             "/api/v1/orgs/{org}/entitlements",
             PathItem::new(HttpMethod::Get, get_entitlements),
+        )
+        .path(
+            "/api/v1/orgs/{org}/offers",
+            PathItem::new(HttpMethod::Get, get_offers),
         )
         .path(
             "/api/v1/orgs/{org}/usage",

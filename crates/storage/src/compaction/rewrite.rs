@@ -413,7 +413,7 @@ async fn check_and_rewrite(
                     kind = "rewrite",
                     inputs = 1,
                     error = error.label(),
-                    source = error.read_source(),
+                    source = error.source_label(),
                     "compaction job failed"
                 );
             }

@@ -580,9 +580,9 @@ it("explains a project past the plan limit and offers an upgrade", async () => {
   await user.click(within(dialog).getByRole("button", { name: "Create project" }));
 
   expect(await within(dialog).findByText("Your plan allows 1 project.")).toBeInTheDocument();
-  expect(await within(dialog).findByRole("link", { name: "Upgrade" })).toHaveAttribute(
+  expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
     "href",
-    entitlementsFixture.upgrade_url,
+    "/acme/settings/plan",
   );
   expect(
     within(dialog).queryByText("Only admins and owners can create projects."),
@@ -625,5 +625,32 @@ it("disables New project for a member", async () => {
   expect(button).toBeDisabled();
   expect(button.parentElement).toHaveAccessibleDescription(
     "Only admins and owners can create projects",
+  );
+});
+
+it("names the Starter plan and its project limit", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, id: "starter", name: "Starter" },
+        limits: { ...entitlementsFixture.limits, max_projects: 3 },
+      }),
+    ),
+    http.post("/api/v1/orgs/:org/projects", () =>
+      problemResponse(403, "plan_limit", { detail: "Your plan allows 3 projects." }),
+    ),
+  );
+
+  const { user } = await renderApp("/acme");
+  await user.click(screen.getByRole("button", { name: "New project" }));
+  const dialog = await screen.findByRole("dialog", { name: "New project" });
+  await user.type(within(dialog).getByLabelText("Name"), "New bot");
+  await user.click(within(dialog).getByRole("button", { name: "Create project" }));
+
+  expect(await within(dialog).findByText("Starter includes 3 projects.")).toBeInTheDocument();
+  expect(await within(dialog).findByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    "/acme/settings/plan",
   );
 });

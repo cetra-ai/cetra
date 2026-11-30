@@ -26,8 +26,7 @@ import { Forbidden } from "@/components/forbidden";
 import { FormError } from "@/components/form/form-error";
 import { TraceLayoutControls } from "@/components/layout-switcher";
 import { PageToolbar } from "@/components/page-toolbar";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { TimeText } from "@/components/time-text";
 import { Filmstrip } from "@/components/trace/filmstrip";
@@ -87,7 +86,6 @@ function AlertsPage() {
   const navigate = Route.useNavigate();
   const query = useQuery(alertRulesQuery(org, project));
   const channels = useQuery(channelsQuery(org, project));
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const events = $api.useInfiniteQuery(
     "get",
     "/api/v1/projects/{project}/alert-events",
@@ -415,7 +413,6 @@ function AlertsPage() {
                                         project={project}
                                         rule={rule}
                                         canManage={canManage}
-                                        upgradeUrl={upgradeUrl}
                                       />
                                     </TableCell>
                                   </TableRow>
@@ -715,13 +712,11 @@ function EnabledSwitch({
   project,
   rule,
   canManage,
-  upgradeUrl,
 }: {
   org: string;
   project: string;
   rule: Schema<"AlertRule">;
   canManage: boolean;
-  upgradeUrl: string | undefined;
 }) {
   const queryClient = useQueryClient();
   const update = $api.useMutation("patch", "/api/v1/projects/{project}/alert-rules/{id}");
@@ -756,13 +751,16 @@ function EnabledSwitch({
         />
       </DisabledReason>
       {update.error ? (
-        <>
+        planLimited ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_alert_rules"
+            detail={problemMessage(update.error, "Could not update the rule.")}
+            hint="Disable another rule."
+          />
+        ) : (
           <FormError message={problemMessage(update.error, "Could not update the rule.")} />
-          {planLimited ? (
-            <p className="text-caption">Upgrade your plan or disable another rule.</p>
-          ) : null}
-          {planLimited ? <UpgradeButton url={upgradeUrl} /> : null}
-        </>
+        )
       ) : null}
     </div>
   );

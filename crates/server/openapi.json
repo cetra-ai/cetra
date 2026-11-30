@@ -3,7 +3,7 @@
   "info": {
     "title": "cetra API",
     "description": "The cetra REST API: traces, spans, sessions, users, scores, evaluation, datasets, experiments, alerts and administration. Authenticate with an API key (`sk-cetra-…`) or a personal access token (`pat-cetra-…`) as a bearer token.",
-    "version": "0.1.0-rc.2"
+    "version": "0.1.0-rc.4"
   },
   "paths": {
     "/api/auth/authorize/{provider}": {
@@ -3707,6 +3707,56 @@
           },
           "429": {
             "description": "Too many requests.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/analytics/events": {
+      "post": {
+        "tags": [
+          "analytics"
+        ],
+        "summary": "Send product analytics events",
+        "description": "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
+        "operationId": "post_analytics_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsEventsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Accepted, whatever the body held."
+          },
+          "401": {
+            "description": "No credentials, or the credentials are invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this operation, or the organization's plan does not include it (code plan_required).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7508,6 +7558,89 @@
           },
           "429": {
             "description": "Too many requests.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/orgs/{org}/offers": {
+      "get": {
+        "tags": [
+          "orgs"
+        ],
+        "summary": "Read the plans the org can buy",
+        "description": "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
+        "operationId": "get_org_offers",
+        "parameters": [
+          {
+            "name": "org",
+            "in": "path",
+            "description": "Org UUID or slug.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The plans the org can buy.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgOffers"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or the credentials are invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this operation, or the organization's plan does not include it (code plan_required).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is busy or a dependency is unavailable. Retry later.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -29113,6 +29246,55 @@
           }
         }
       },
+      "AddOnOffer": {
+        "type": "object",
+        "description": "An add-on on sale.",
+        "required": [
+          "id",
+          "name",
+          "price_cents",
+          "plans",
+          "features",
+          "points"
+        ],
+        "properties": {
+          "checkout_url": {
+            "type": "string",
+            "description": "Omitted when `can_buy` is false."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The plan ids it can be added to."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "USD cents a month, tax excluded.",
+            "minimum": 0
+          }
+        }
+      },
       "AddOrgSsoDomain": {
         "type": "object",
         "description": "`POST /api/v1/orgs/{org}/sso/domains`.",
@@ -29825,6 +30007,47 @@
           "6h",
           "24h"
         ]
+      },
+      "AnalyticsEventInput": {
+        "type": "object",
+        "description": "One web event. The server keeps it only when `name` is a web event of the catalog with\nvalid properties, and the user can read `org` and `project`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "A web event name of the catalog, e.g. `page.viewed`."
+          },
+          "org": {
+            "type": "string",
+            "description": "The page's org, as in the URL (slug or id). Resolved by the server, never stored."
+          },
+          "project": {
+            "type": "string",
+            "description": "The page's project, as in the URL (slug or id). Resolved by the server, never stored."
+          },
+          "properties": {
+            "type": "object",
+            "description": "The event's properties; unknown keys are dropped."
+          }
+        }
+      },
+      "AnalyticsEventsRequest": {
+        "type": "object",
+        "description": "`POST /api/v1/analytics/events`. At most 50 events are read; the rest are dropped.",
+        "required": [
+          "events"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsEventInput"
+            },
+            "description": "Catalog events of the web UI."
+          }
+        }
       },
       "AnnotationQueue": {
         "type": "object",
@@ -30853,9 +31076,14 @@
           "smtp_enabled",
           "email_verification_required",
           "org_create_allowed",
-          "sso_discovery"
+          "sso_discovery",
+          "analytics"
         ],
         "properties": {
+          "analytics": {
+            "type": "boolean",
+            "description": "Product analytics are on: the UI sends its catalog events to\n`POST /api/v1/analytics/events` (track TL M6, D-TL-14). True only when the PostHog sink\nruns (`[analytics]` set, not restore mode); self-hosted installs send no events."
+          },
           "email_verification_required": {
             "type": "boolean",
             "description": "New accounts must verify their email before signing in."
@@ -31467,6 +31695,46 @@
           },
           "input": {
             "description": "Any JSON value."
+          }
+        }
+      },
+      "ComparisonCell": {
+        "type": "object",
+        "description": "One comparison cell.",
+        "required": [
+          "plan",
+          "text"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "ComparisonRow": {
+        "type": "object",
+        "description": "One row of the plan comparison.",
+        "required": [
+          "key",
+          "label",
+          "cells"
+        ],
+        "properties": {
+          "cells": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComparisonCell"
+            },
+            "description": "One cell per plan, in the order of `plans`."
+          },
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
           }
         }
       },
@@ -32535,6 +32803,84 @@
           "token": {
             "$ref": "#/components/schemas/ScimToken",
             "description": "The stored token, without the secret."
+          }
+        }
+      },
+      "CreditTier": {
+        "type": "object",
+        "description": "One usage price tier.",
+        "required": [
+          "cents_per_1000"
+        ],
+        "properties": {
+          "cents_per_1000": {
+            "type": "number",
+            "format": "double",
+            "description": "US cents per 1,000 units."
+          },
+          "up_to": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The month's total units this tier ends at. Omitted: no end.",
+            "minimum": 0
+          }
+        }
+      },
+      "CreditTierRow": {
+        "type": "object",
+        "description": "The text of one credit tier.",
+        "required": [
+          "range",
+          "price"
+        ],
+        "properties": {
+          "price": {
+            "type": "string",
+            "description": "\"$0.04 per 1,000\"."
+          },
+          "range": {
+            "type": "string",
+            "description": "\"Up to 10M\"."
+          }
+        }
+      },
+      "CreditsOffer": {
+        "type": "object",
+        "description": "The usage credits on sale.",
+        "required": [
+          "tiers",
+          "rows",
+          "min_dollars",
+          "max_dollars"
+        ],
+        "properties": {
+          "buy_url": {
+            "type": "string",
+            "description": "The amount picker on cetra-control. Omitted when `can_buy` is false."
+          },
+          "max_dollars": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "min_dollars": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditTierRow"
+            },
+            "description": "cetra-control's texts of `tiers`, one per tier."
+          },
+          "tiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditTier"
+            },
+            "description": "The usage price's tiers above the included units, in order; the last has no `up_to`."
           }
         }
       },
@@ -37503,6 +37849,62 @@
           }
         }
       },
+      "OfferLimits": {
+        "type": "object",
+        "description": "A plan's limits. An omitted limit is unlimited. The ten limits cetra-control publishes:\nnot `ingest_burst` nor `audit_retention_days` (the cards do not show them).",
+        "properties": {
+          "data_access_days": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ingest_spans_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_active_issue_sources": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_active_online_rules": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_alert_rules": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_annotation_queues": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_projects": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "max_seats": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "units_cap": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "units_included": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "OnlineRule": {
         "type": "object",
         "description": "An online rule. Spec 09 § Evaluation & alerts.",
@@ -37981,6 +38383,55 @@
             "format": "int64",
             "description": "Units so far this month, flushed or not.",
             "minimum": 0
+          }
+        }
+      },
+      "OrgOffers": {
+        "type": "object",
+        "description": "`GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page.",
+        "required": [
+          "plans",
+          "add_ons",
+          "comparison",
+          "billing_url",
+          "can_buy"
+        ],
+        "properties": {
+          "add_ons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AddOnOffer"
+            }
+          },
+          "billing_url": {
+            "type": "string",
+            "description": "The org's billing page on cetra-control: card, invoices, credit balance."
+          },
+          "can_buy": {
+            "type": "boolean",
+            "description": "Whether the caller may buy (an org owner). The checkout links are omitted otherwise."
+          },
+          "comparison": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComparisonRow"
+            },
+            "description": "cetra-control's comparison rows, one cell per plan in `plans` order."
+          },
+          "credits": {
+            "$ref": "#/components/schemas/CreditsOffer",
+            "description": "Omitted while cetra-control sells no credits."
+          },
+          "plans": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlanOffer"
+            },
+            "description": "Free first, then the plans on sale, in display order."
+          },
+          "recommended_plan": {
+            "type": "string",
+            "description": "The plan cetra-control marks Recommended. Omitted for none."
           }
         }
       },
@@ -38549,6 +39000,58 @@
           "read",
           "write"
         ]
+      },
+      "PlanOffer": {
+        "type": "object",
+        "description": "A plan on sale, or Free.",
+        "required": [
+          "id",
+          "name",
+          "price_cents",
+          "paid",
+          "limits",
+          "features",
+          "points"
+        ],
+        "properties": {
+          "checkout_url": {
+            "type": "string",
+            "description": "Omitted for Free and when `can_buy` is false."
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            },
+            "description": "The cell features the plan grants; names the cell does not know are dropped."
+          },
+          "id": {
+            "type": "string"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/OfferLimits"
+          },
+          "name": {
+            "type": "string"
+          },
+          "paid": {
+            "type": "boolean",
+            "description": "False for Free."
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "cetra-control's feature lines."
+          },
+          "price_cents": {
+            "type": "integer",
+            "format": "int64",
+            "description": "USD cents a month, tax excluded; 0 for Free.",
+            "minimum": 0
+          }
+        }
       },
       "PlanSource": {
         "type": "string",
@@ -44129,6 +44632,10 @@
     {
       "name": "auth",
       "description": "Login, logout, sign-up, password reset, the current user, and first-run setup."
+    },
+    {
+      "name": "analytics",
+      "description": "Product analytics events from the web UI (session only)."
     },
     {
       "name": "admin",

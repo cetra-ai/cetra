@@ -7,10 +7,12 @@ use serde::Deserialize;
 use sqlx::SqliteConnection;
 use uuid::Uuid;
 
-use crate::api::entitlements::{OrgEntitlements, OrgMonthUsage, PutOrgTokenRequest};
+use crate::api::account::OrgRole;
+use crate::api::entitlements::{OrgEntitlements, OrgMonthUsage, OrgOffers, PutOrgTokenRequest};
 use crate::audit::catalog::OrgAction;
 use crate::audit::{self, Event};
 use crate::auth::roles::OrgPerm;
+use crate::entitlements::offers::org_offers;
 use crate::entitlements::tokens::{OrgGrant, OrgTokenError, grant_from_token};
 use crate::entitlements::{self, Limits, units};
 use crate::http::AppState;
@@ -23,7 +25,7 @@ use crate::meta::orgs::org_by_id_tx;
 use crate::usage::month_bounds;
 use cetra_core::ids::OrgId;
 
-/// `GET /api/v1/orgs/{org}/entitlements`; `PUT /api/internal/v1/orgs/{org_id}/entitlements`.
+/// `GET /api/v1/orgs/{org}/entitlements`, `GET /api/v1/orgs/{org}/offers`; `PUT /api/internal/v1/orgs/{org_id}/entitlements`.
 pub(crate) fn routes() -> Vec<RouteDef> {
     vec![
         RouteDef {
@@ -35,6 +37,16 @@ pub(crate) fn routes() -> Vec<RouteDef> {
             },
             documented: true,
             handler: get(get_entitlements),
+        },
+        RouteDef {
+            method: axum::http::Method::GET,
+            path: "/api/v1/orgs/{org}/offers",
+            access: Access::Org {
+                perm: OrgPerm::View,
+                session_only: false,
+            },
+            documented: true,
+            handler: get(get_offers),
         },
         RouteDef {
             method: axum::http::Method::PUT,
@@ -68,6 +80,30 @@ async fn get_entitlements(
         usage,
         upgrade_url: entitlements::upgrade_url(&state, org),
     }))
+}
+
+/// `GET /api/v1/orgs/{org}/offers` (D-P-77): 404 without a plan list source, 503 while the list
+/// cannot be read.
+async fn get_offers(
+    State(state): State<AppState>,
+    Extension(access): Extension<OrgAccess>,
+) -> Result<error::Json<OrgOffers>, ApiError> {
+    let now = state.clock.now_ns();
+    let Some(base) = state.offers.base() else {
+        return Err(ApiError::NotFound);
+    };
+    let Some(list) = state.offers.get(now).await else {
+        return Err(ApiError::Unavailable {
+            detail: "The plan list is not available right now.",
+        });
+    };
+    Ok(error::Json(org_offers(
+        &list,
+        base,
+        &state.config.public_url,
+        &access.org,
+        access.role == OrgRole::Owner,
+    )))
 }
 
 #[derive(Debug, Deserialize)]
@@ -272,6 +308,10 @@ mod tests {
         TestApp, TestResponse, capture_logs, license_key, org_token, set_limits, sign_token,
     };
     use cetra_core::ids::OrgId;
+    use url::Url;
+
+    use crate::entitlements::offers::LIST_JSON;
+    use crate::entitlements::offers::stub::{Reply, serve};
 
     /// Signs in a new user and returns its id and session cookie.
     async fn signed_in(app: &TestApp, email: &str) -> (Uuid, String) {
@@ -895,5 +935,122 @@ mod tests {
         );
         let (_, body) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/entitlements").await;
         assert_eq!(body["usage"]["notice"], json!("reached"));
+    }
+
+    /// An app whose cetra-control is `base`.
+    async fn app_with_offers(base: &str) -> TestApp {
+        let base = base.to_owned();
+        TestApp::with_config(move |c| {
+            c.entitlements.control_plane = true;
+            c.entitlements.upgrade_url = Some("http://localhost:8080/orgs/{org}/billing".into());
+            c.entitlements.control_plane_url = Some(base);
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn offers_route_answers_404_on_self_hosted() {
+        let app = TestApp::new().await;
+        let seeded = app.seed().await;
+        let (status, _) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 404);
+    }
+
+    #[tokio::test]
+    async fn offers_route_answers_503_while_unreachable() {
+        let app = app_with_offers("http://127.0.0.1:1").await;
+        let seeded = app.seed().await;
+        let (status, _) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 503);
+    }
+
+    #[tokio::test]
+    async fn offers_route_gives_owners_checkout_links() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        let app = app_with_offers(&stub.base).await;
+        let seeded = app.seed().await;
+        let (status, body) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["can_buy"], json!(true));
+        assert!(
+            body["plans"][0]["checkout_url"].is_null(),
+            "Free has no link"
+        );
+        let link = body["plans"][2]["checkout_url"].as_str().unwrap();
+        let url = Url::parse(link).unwrap();
+        assert_eq!(url.origin().ascii_serialization(), stub.base);
+        assert_eq!(url.path(), format!("/orgs/{}/checkout", seeded.org_id));
+        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        let return_url = app.state.config.public_url.join("/acme/settings/plan");
+        assert_eq!(
+            query,
+            vec![("plan".into(), "pro".into()), ("return".into(), return_url)]
+        );
+        assert!(body["add_ons"][0]["checkout_url"].is_string());
+        assert!(body["credits"]["buy_url"].is_string());
+    }
+
+    #[tokio::test]
+    async fn a_return_over_180_characters_is_left_out() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        let long = format!("https://{0}.{0}.{0}.example.com", "a".repeat(60));
+        let app = TestApp::with_config(move |c| {
+            c.entitlements.control_plane = true;
+            c.entitlements.upgrade_url = Some("http://localhost:8080/orgs/{org}/billing".into());
+            c.entitlements.control_plane_url = Some(stub.base.clone());
+            c.public_url = serde_json::from_value(json!(long)).unwrap();
+        })
+        .await;
+        let seeded = app.seed().await;
+        let (status, body) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 200);
+        let url = Url::parse(body["plans"][2]["checkout_url"].as_str().unwrap()).unwrap();
+        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(query, vec![("plan".into(), "pro".into())]);
+    }
+
+    #[tokio::test]
+    async fn a_return_of_exactly_180_characters_is_kept() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        // "/acme/settings/plan" is 19 bytes, so an origin of 161 bytes makes a 180-byte return.
+        let host = format!("{}.{}.{}", "a".repeat(60), "a".repeat(60), "a".repeat(31));
+        let public = format!("https://{host}");
+        let app = TestApp::with_config(move |c| {
+            c.entitlements.control_plane = true;
+            c.entitlements.upgrade_url = Some("http://localhost:8080/orgs/{org}/billing".into());
+            c.entitlements.control_plane_url = Some(stub.base.clone());
+            c.public_url = serde_json::from_value(json!(public)).unwrap();
+        })
+        .await;
+        let return_url = app.state.config.public_url.join("/acme/settings/plan");
+        assert_eq!(return_url.len(), 180);
+        let seeded = app.seed().await;
+        let (status, body) = get_json(&app, &seeded.cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 200);
+        let url = Url::parse(body["plans"][2]["checkout_url"].as_str().unwrap()).unwrap();
+        let query: Vec<(String, String)> = url.query_pairs().into_owned().collect();
+        assert_eq!(
+            query,
+            vec![("plan".into(), "pro".into()), ("return".into(), return_url)]
+        );
+    }
+
+    #[tokio::test]
+    async fn offers_route_gives_admins_no_links() {
+        let stub = serve(Reply::json(200, LIST_JSON)).await;
+        let app = app_with_offers(&stub.base).await;
+        let seeded = app.seed().await;
+        let (admin, cookie) = signed_in(&app, "admin@example.com").await;
+        add_member(&app, seeded.org_id, admin, OrgRole::Admin).await;
+        let (status, body) = get_json(&app, &cookie, "/api/v1/orgs/acme/offers").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["can_buy"], json!(false));
+        assert!(body["plans"][2]["checkout_url"].is_null());
+        assert!(body["add_ons"][0]["checkout_url"].is_null());
+        assert!(body["credits"]["buy_url"].is_null());
+        assert_eq!(
+            body["billing_url"],
+            json!(format!("{}/orgs/{}/billing", stub.base, seeded.org_id))
+        );
     }
 }

@@ -15,6 +15,7 @@ import {
   resolveTheme,
   ThemeProvider,
 } from "@/components/theme-provider";
+import { installAnalytics } from "@/lib/analytics-install";
 import { createAppRouter } from "@/router";
 import "./styles.css";
 
@@ -102,20 +103,13 @@ async function main(): Promise<void> {
 
   const queryClient = createAppQueryClient();
   const router = createAppRouter({ queryClient });
+  void installAnalytics(router, queryClient);
 
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <RouterProvider router={router} />
-          {import.meta.env.MODE === "demo" ? (
-            <div
-              role="status"
-              className="pointer-events-none fixed bottom-3 left-1/2 z-50 -translate-x-1/2 rounded-full border bg-muted px-3 py-1 text-caption text-muted-foreground shadow-sm"
-            >
-              Demo, sample data
-            </div>
-          ) : null}
         </ThemeProvider>
       </QueryClientProvider>
     </StrictMode>,

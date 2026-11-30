@@ -31,7 +31,7 @@ export function TimeRangePicker({
 }) {
   const zone = useTimeZone();
   const { org } = useParams({ from: "/$org" });
-  const { query, upgradeUrl } = useOrgEntitlements(org);
+  const { query } = useOrgEntitlements(org);
   const windowDays = query.data?.limits.data_access_days;
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
@@ -128,7 +128,7 @@ export function TimeRangePicker({
             />
           ))}
           {lockedPresets && windowDays !== undefined ? (
-            <WindowNote windowDays={windowDays} upgradeUrl={upgradeUrl} />
+            <WindowNote windowDays={windowDays} org={org} />
           ) : null}
         </div>
         <form
@@ -158,7 +158,7 @@ export function TimeRangePicker({
           />
           {typedError ? <p className="text-caption text-destructive">{TYPED_HINT}</p> : null}
           {typedWindowError && windowDays !== undefined ? (
-            <WindowNote windowDays={windowDays} upgradeUrl={upgradeUrl} error />
+            <WindowNote windowDays={windowDays} org={org} error />
           ) : null}
         </form>
         <form
@@ -206,7 +206,7 @@ export function TimeRangePicker({
             <p className="text-caption text-destructive">From must be before to.</p>
           ) : null}
           {customWindowError && windowDays !== undefined ? (
-            <WindowNote windowDays={windowDays} upgradeUrl={upgradeUrl} error />
+            <WindowNote windowDays={windowDays} org={org} error />
           ) : null}
           <Button type="submit" size="xs" variant="secondary">
             Apply
@@ -247,11 +247,11 @@ function PresetRow({
 /** The data-window note: under the presets when some are locked, under a form it refused. */
 function WindowNote({
   windowDays,
-  upgradeUrl,
+  org,
   error = false,
 }: {
   windowDays: number;
-  upgradeUrl: string | undefined;
+  org: string;
   error?: boolean;
 }) {
   const span = windowDays === 1 ? "1 day" : `${windowDays} days`;
@@ -262,7 +262,7 @@ function WindowNote({
     >
       <Lock className="size-3" aria-hidden="true" />
       Data older than {span}: available on a paid plan.
-      <UpgradeButton url={upgradeUrl} />
+      <UpgradeButton org={org} />
     </p>
   );
 }

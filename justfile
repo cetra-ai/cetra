@@ -600,9 +600,10 @@ check-capture: capture-tools capture-harness-sync capture-py-sync capture-ts-syn
 notices: js-install
     tools/packaging/notices.sh
 
-# Build the release archive of one target into target/dist; Linux targets also stage the image context (D-N-1, D-N-16)
-dist target: js-install
-    tools/packaging/dist.sh {{target}}
+# Build the release archive of one target into target/dist; Linux targets also stage the image context (D-N-1, D-N-16).
+# `just dist <target> debug` builds the dev profile, which trusts the public dev-1 key: test stacks only (D-N-39)
+dist target profile="release": js-install
+    tools/packaging/dist.sh {{target}} {{profile}}
 
 # Stage target/dist/image/linux-<arch> from a Linux release archive (D-N-3)
 image-context archive arch:
@@ -623,6 +624,14 @@ image tag="cetra:dev":
 # Run an image with a fresh volume and smoke-test it, healthcheck included (D-N-13)
 image-smoke tag="cetra:dev":
     tools/packaging/image-smoke.sh {{tag}}
+
+# Check an image's build profile by the dev-1 licence: `trusted` for a -debug image, `refused` otherwise (D-N-39)
+license-smoke tag expect:
+    tools/packaging/license-smoke.sh {{tag}} {{expect}}
+
+# Print the per-commit image reference <image>:sha-<commit>[-debug] of a 40-hex commit (D-N-39)
+commit-image-tag image commit profile:
+    tools/packaging/commit-image-tag.sh {{image}} {{commit}} {{profile}}
 
 # Run deploy/install.sh against target/dist served on loopback (D-N-15)
 install-smoke:
@@ -660,6 +669,7 @@ release-notes version:
 # Cheap packaging checks: versions, chart, compose files, Biome on tools/packaging (CI's packaging job, D-N-13)
 check-packaging-lint: versions-check helm-check js-install
     pnpm exec biome check tools/packaging
+    tools/packaging/telemetry-off-check.sh
     cd deploy/compose && docker compose config --quiet
     cd deploy/compose && GARAGE_RPC_SECRET=x GARAGE_ADMIN_TOKEN=x GARAGE_ACCESS_KEY_ID=x GARAGE_SECRET_ACCESS_KEY=x docker compose -f compose.yaml -f compose.s3.yaml config --quiet
 
@@ -670,5 +680,6 @@ check-packaging: check-packaging-lint
     just install-smoke
     just image cetra:dev
     just image-smoke cetra:dev
+    just license-smoke cetra:dev refused
     just compose-smoke cetra:dev
     just compose-smoke cetra:dev s3

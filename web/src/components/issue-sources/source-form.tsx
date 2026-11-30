@@ -13,8 +13,7 @@ import { DisabledReason } from "@/components/disabled-reason";
 import { SubmitButton } from "@/components/form/submit-button";
 import { TextField } from "@/components/form/text-field";
 import { KIND_LABELS } from "@/components/issue-sources/source-list";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -58,7 +57,7 @@ const PERIOD_LABELS: Record<Period, string> = { day: "Per day", month: "Per mont
 interface FormProblem {
   message: string;
   hint?: string;
-  /** A plan limit: the alert also links to the upgrade page (D-P-15). */
+  /** A plan limit: shown with the upgrade prompt (D-P-76). */
   upgrade?: boolean;
 }
 
@@ -406,7 +405,6 @@ export function SourceForm({
   const [formError, setFormError] = useState<FormProblem | undefined>();
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [scoreDraft, setScoreDraft] = useState("");
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const connections = $api.useQuery(
     "get",
     "/api/v1/orgs/{org}/llm-connections",
@@ -919,15 +917,17 @@ export function SourceForm({
           <Label htmlFor="source-enabled">Enabled</Label>
         </div>
 
-        {formError ? (
+        {formError?.upgrade ? (
+          <PlanLimitPrompt
+            org={org}
+            limit="max_active_issue_sources"
+            detail={formError.message}
+            hint={formError.hint}
+          />
+        ) : formError ? (
           <div role="alert" className="flex flex-col gap-1 text-body text-destructive">
             <p>{formError.message}</p>
             {formError.hint ? <p>{formError.hint}</p> : null}
-            {formError.upgrade ? (
-              <div>
-                <UpgradeButton url={upgradeUrl} />
-              </div>
-            ) : null}
           </div>
         ) : null}
         <div className="flex items-center justify-end gap-2">

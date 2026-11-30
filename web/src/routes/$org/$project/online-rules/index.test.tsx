@@ -9,6 +9,7 @@ import backfillsFixture from "../../../../../../fixtures/api/static/backfills.js
 import ruleFixture from "../../../../../../fixtures/api/static/online-rule.json";
 import onlineRuleStatsFixture from "../../../../../../fixtures/api/static/online-rule-stats.json";
 import onlineRulesFixture from "../../../../../../fixtures/api/static/online-rules.json";
+import entitlementsFixture from "../../../../../../fixtures/api/static/org-entitlements.json";
 import projectFixture from "../../../../../../fixtures/api/static/project.json";
 
 const PAGE = "/acme/support-bot/online-rules";
@@ -204,6 +205,34 @@ it("sends the enabled flag when the switch is toggled, without opening the row",
 
   await waitFor(() => expect(body).toEqual({ enabled: false }));
   expect(router.state.location.search.rule).toBeUndefined();
+});
+
+it("names the Free plan's active-rule limit when enabling is refused", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { ...entitlementsFixture.plan, name: "Free" },
+        limits: { max_active_online_rules: 1 },
+      }),
+    ),
+    http.patch("/api/v1/projects/:project/online-rules/:id", () =>
+      problemResponse(403, "plan_limit", { detail: "Your plan allows 1 active online rule." }),
+    ),
+  );
+
+  const { user } = await renderApp(PAGE);
+  const table = await screen.findByRole("table", { name: "Online rules" });
+  await user.click(within(table).getByRole("switch", { name: "Enable Relevance on answers" }));
+
+  expect(
+    await within(table).findByText("Free includes 1 active online evaluation rule."),
+  ).toBeInTheDocument();
+  expect(within(table).getByText("Disable another rule.")).toBeInTheDocument();
+  expect(within(table).getByRole("link", { name: "Upgrade for more" })).toHaveAttribute(
+    "href",
+    "/acme/settings/plan",
+  );
 });
 
 it("deletes a rule from its actions menu after confirming", async () => {

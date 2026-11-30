@@ -439,6 +439,16 @@
     "file": "static/org-entitlements.json"
   },
   {
+    "operation_id": "get_org_offers",
+    "path_params": {
+      "org": "acme"
+    },
+    "query": {},
+    "status": 200,
+    "content_type": "application/json",
+    "file": "static/org-offers.json"
+  },
+  {
     "operation_id": "get_org_scim",
     "path_params": {
       "org": "acme"

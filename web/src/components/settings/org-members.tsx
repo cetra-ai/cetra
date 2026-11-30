@@ -10,8 +10,7 @@ import type { Schema } from "@/api/types";
 import { DataTable, type DataTableColumn } from "@/components/data-table/data-table";
 import { DangerZone } from "@/components/deletions/danger-zone";
 import { DisabledReason } from "@/components/disabled-reason";
-import { UpgradeButton } from "@/components/plan/upgrade-button";
-import { useOrgEntitlements } from "@/components/plan/use-org-entitlements";
+import { PlanLimitPrompt } from "@/components/plan/plan-limit-prompt";
 import { RelativeTime } from "@/components/relative-time";
 import { SettingsFormCard } from "@/components/settings/settings-card";
 import {
@@ -316,7 +315,6 @@ function RoleForm({
   actorRole: OrgRole | undefined;
 }) {
   const change = useChangeRole(org);
-  const upgradeUrl = useOrgEntitlements(org).upgradeUrl;
   const [role, setRole] = useState<OrgRole>(member.role);
   const roleItems = grantableRoles(actorRole);
   const items = roleItems.includes(member.role) ? roleItems : [member.role, ...roleItems];
@@ -337,9 +335,13 @@ function RoleForm({
       dirty={role !== member.role}
       pending={change.isPending}
       saved={change.isSuccess}
-      error={change.error ? roleErrorMessage(change.error) : undefined}
+      error={!planLimited && change.error ? roleErrorMessage(change.error) : undefined}
       disabledReason={roleReason}
-      footerExtra={planLimited ? <UpgradeButton url={upgradeUrl} /> : undefined}
+      footerExtra={
+        planLimited ? (
+          <PlanLimitPrompt org={org} limit="max_seats" detail={roleErrorMessage(change.error)} />
+        ) : undefined
+      }
       onSubmit={() => {
         change.mutate({ params: { path: { org, user: member.user.id } }, body: { role } });
       }}

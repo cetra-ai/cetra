@@ -199,11 +199,9 @@ function RetentionCard() {
       error={error}
       disabledReason={canEdit ? undefined : REASON}
       onSubmit={onSubmit}
-      footerExtra={planRefused ? <UpgradeButton url={entitlements.upgradeUrl} /> : undefined}
+      footerExtra={planRefused ? <UpgradeButton org={org} /> : undefined}
     >
-      {locked ? (
-        <LockedFeature feature="retention_management" upgradeUrl={entitlements.upgradeUrl} />
-      ) : null}
+      {locked ? <LockedFeature feature="retention_management" org={org} /> : null}
       <TextField
         id="project-retention"
         type="number"

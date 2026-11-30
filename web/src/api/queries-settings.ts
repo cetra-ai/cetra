@@ -71,6 +71,18 @@ export function orgEntitlementsQuery(org: string) {
   return $api.queryOptions("get", "/api/v1/orgs/{org}/entitlements", orgInit(org));
 }
 
+/**
+ * The plans the org can buy, on a cloud cell (D-P-77). Not retried: a 404 or 503 means the
+ * Plan page shows its own view instead.
+ */
+export function orgOffersQuery(org: string) {
+  return {
+    ...$api.queryOptions("get", "/api/v1/orgs/{org}/offers", orgInit(org)),
+    retry: false,
+    staleTime: 5 * 60_000,
+  };
+}
+
 export function orgUsageQuery(org: string) {
   return $api.queryOptions("get", "/api/v1/orgs/{org}/usage", orgInit(org));
 }

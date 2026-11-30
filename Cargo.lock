@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "addr2line"
+version = "0.27.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e567177890eb1617b1f774005b66b26b2377afd138a2ca37aae7d8f0c81429d4"
+dependencies = [
+ "gimli",
+]
+
+[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -165,7 +174,7 @@ version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "73cd58deff2140a0a8eae87e417bd01db68a33e148aa93d1e8cd837e55e312b6"
 dependencies = [
- "object",
+ "object 0.39.1",
 ]
 
 [[package]]
@@ -479,6 +488,21 @@ dependencies = [
  "pin-project-lite",
  "tower-layer",
  "tower-service",
+]
+
+[[package]]
+name = "backtrace"
+version = "0.3.77"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42f4220217f3288537b83684130f42fad43320b1c3b805f1910d683d52ded24f"
+dependencies = [
+ "addr2line",
+ "cfg-if",
+ "libc",
+ "miniz_oxide",
+ "object 0.40.0",
+ "rustc-demangle",
+ "windows-link",
 ]
 
 [[package]]
@@ -915,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-capture"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -938,7 +962,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-cli"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -950,6 +974,7 @@ dependencies = [
  "chrono",
  "clap",
  "dirs",
+ "flate2",
  "insta",
  "mimalloc",
  "opentelemetry-proto",
@@ -964,12 +989,11 @@ dependencies = [
  "toml_edit 0.25.19+spec-1.1.0",
  "tonic",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
 name = "cetra-column"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "crc32c",
  "lz4_flex",
@@ -979,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-core"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "cetra-column",
  "chrono",
@@ -995,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-demo"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "axum",
  "chrono",
@@ -1013,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-eval"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "axum",
  "bytes",
@@ -1042,7 +1066,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-license-tool"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64 0.23.1",
  "cetra-token",
@@ -1054,7 +1078,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-otel"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64 0.23.1",
  "cetra-core",
@@ -1070,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-query"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "cetra-column",
  "chrono",
@@ -1086,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-saml"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64 0.23.1",
  "bergshamra",
@@ -1102,12 +1126,13 @@ dependencies = [
 
 [[package]]
 name = "cetra-server"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "aes-gcm",
  "argon2",
  "axum",
  "axum-extra",
+ "backtrace",
  "base64 0.23.1",
  "bytes",
  "bytesize",
@@ -1138,7 +1163,10 @@ dependencies = [
  "minijinja",
  "oauth2",
  "openidconnect",
+ "opentelemetry",
+ "opentelemetry-appender-tracing",
  "opentelemetry-proto",
+ "opentelemetry_sdk",
  "prometheus-client",
  "prost",
  "rand 0.10.4",
@@ -1153,12 +1181,14 @@ dependencies = [
  "sqlx",
  "strum",
  "subtle",
+ "sysinfo",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tonic",
  "tower",
  "tracing",
+ "tracing-opentelemetry",
  "tracing-subscriber",
  "unicode-normalization",
  "url",
@@ -1169,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-statam"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "arrow",
  "blake3",
@@ -1190,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-storage"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "arbitrary",
  "async-trait",
@@ -1229,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-token"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1242,7 +1272,7 @@ dependencies = [
 
 [[package]]
 name = "cetra-ui"
-version = "0.1.0-rc.2"
+version = "0.1.0-rc.4"
 dependencies = [
  "axum",
  "flate2",
@@ -1710,9 +1740,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2014,7 +2044,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ebaa1a2bf1290ab3bfe5a7b771d050ebffab2711c19a81691c683a5144a25de"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "ed25519 3.0.0",
  "rand_core 0.10.1",
  "serde",
@@ -2453,6 +2483,12 @@ checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
  "polyval",
 ]
+
+[[package]]
+name = "gimli"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1033caf0b349c518623b5396bfb2cf0bddf44f0306d543a250e5743297aafd10"
 
 [[package]]
 name = "group"
@@ -3949,6 +3985,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "object"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dd229a0361b9d0d4396176e02d65897f487eebeab7caa6d443855ee152ca0b9c"
+dependencies = [
+ "memchr",
+]
+
+[[package]]
 name = "object_store"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4051,6 +4096,18 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "opentelemetry-appender-tracing"
+version = "0.33.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f01f1c53c46ce80e5fd8cb7a646f13766fd8f315a8a5b75b9bad59a08d2c5c7"
+dependencies = [
+ "opentelemetry",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -5052,6 +5109,12 @@ dependencies = [
  "spki 0.8.1",
  "zeroize",
 ]
+
+[[package]]
+name = "rustc-demangle"
+version = "0.1.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b74b56ffa8bb2830709a538c2cbcae9aa062db0d2a42563bfb09bdaae44020eb"
 
 [[package]]
 name = "rustc-hash"
@@ -6087,7 +6150,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -6506,6 +6569,20 @@ dependencies = [
  "log",
  "once_cell",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-opentelemetry"
+version = "0.34.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0a904802a1b902f43638b677ff2a650847e3b4404101b6c586d648e8c1e3e8fe"
+dependencies = [
+ "js-sys",
+ "opentelemetry",
+ "tracing",
+ "tracing-core",
+ "tracing-subscriber",
+ "web-time",
 ]
 
 [[package]]
@@ -7215,7 +7292,7 @@ version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
 dependencies = [
- "curve25519-dalek 5.0.0",
+ "curve25519-dalek 5.1.0",
  "rand_core 0.10.1",
  "zeroize",
 ]

@@ -16,6 +16,7 @@ use crate::meta::entitlements::window_ends_since;
 use crate::meta::{MetaDb, MetaError};
 
 pub(crate) mod notices;
+pub(crate) mod offers;
 pub(crate) mod rate;
 pub(crate) mod tokens;
 pub(crate) mod units;
