@@ -18,6 +18,10 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - Upgrade buttons lead to the Plan page in the same tab instead of opening the upgrade URL.
 
+### Fixed
+
+- curve25519-dalek 5.1.0 fixes RUSTSEC-2026-0620.
+
 ## [0.1.0-rc.3] - 2026-11-28
 
 ### Upgrade notes
