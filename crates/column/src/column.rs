@@ -2725,8 +2725,8 @@ impl FlatColumn {
         self.data.memory_bytes() + self.nulls.as_ref().map_or(0, Bitmap::memory_bytes)
     }
 
-    #[cfg(test)]
-    pub(crate) fn concat(
+    /// Concatenates flat columns of identical `data_type` totaling `total_rows` rows.
+    pub fn concat(
         data_type: &DataType,
         parts: &[&Self],
         total_rows: usize,
