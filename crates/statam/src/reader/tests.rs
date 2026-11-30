@@ -10040,6 +10040,38 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     let mut p_small2_vals: Vec<Vec<u8>> = Vec::with_capacity(n);
     let mut p_mix_vals: Vec<String> = Vec::with_capacity(n);
     let mut p_nulls = Bitmap::new_ones(n);
+    let mut seed: u64 = 0x517cc1b727220a95;
+    fn next_u64(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    let make_incompressible_utf8 = |prefix: String, target_len: usize, seed: &mut u64| -> String {
+        const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = prefix;
+        s.reserve(target_len.saturating_sub(s.len()));
+        while s.len() < target_len {
+            let mut x = next_u64(seed);
+            for _ in 0..10 {
+                if s.len() >= target_len {
+                    break;
+                }
+                s.push(ALPHA[(x & 63) as usize] as char);
+                x >>= 6;
+            }
+        }
+        s
+    };
+    let make_incompressible_bytes = |len: usize, seed: &mut u64| -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            out.extend_from_slice(&next_u64(seed).to_le_bytes());
+        }
+        out.truncate(len);
+        out
+    };
     for i in 0..n {
         if i >= non_null_rows {
             let _ = p_nulls.set(i, false);
@@ -10050,21 +10082,29 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         } else {
             // ~12 KiB per row -> 128 rows = ~1.5 MiB (single-copy Stage B reconstruction, well above the 64 KiB parallel threshold).
             p_big_vals.push(format!("BIG_{i:03}_") + &"B".repeat(12 * 1024));
-            // Mix ~240 B inline payloads (<= INLINE_PAYLOAD_THRESHOLD = 256 B) + ~2 KiB chunked
-            // payloads so `PayloadRefs` raw_len exceeds `MIN_PARALLEL_WORK_BYTES` (48 KiB) while
-            // Stage B small cols exceed `64 KiB` (genuinely exercising both parallel paths).
+            // Mix ~240 B incompressible inline payloads (<= INLINE_PAYLOAD_THRESHOLD = 256 B) +
+            // ~2 KiB chunked payloads so `PayloadRefs` raw_len exceeds `MIN_PARALLEL_WORK_BYTES`
+            // (48 KiB) under SplitInline LZ4 while Stage B small cols exceed `64 KiB`.
             if i % 3 == 0 {
-                p_small1_vals.push(format!("INLINE_S1_{i:03}_") + &"s".repeat(226));
+                p_small1_vals.push(make_incompressible_utf8(
+                    format!("INLINE_S1_{i:03}_"),
+                    240,
+                    &mut seed,
+                ));
             } else {
                 p_small1_vals.push(format!("SMALL1_{i:03}_") + &"S".repeat(2 * 1024));
             }
             if i % 3 == 1 {
-                p_small2_vals.push(vec![(i as u8).wrapping_mul(13); 240]);
+                p_small2_vals.push(make_incompressible_bytes(240, &mut seed));
             } else {
                 p_small2_vals.push(vec![(i as u8).wrapping_mul(13); 2 * 1024]);
             }
             if i % 2 == 0 {
-                p_mix_vals.push(format!("inline_row_{i:03}_") + &"m".repeat(225));
+                p_mix_vals.push(make_incompressible_utf8(
+                    format!("inline_row_{i:03}_"),
+                    240,
+                    &mut seed,
+                ));
             } else {
                 p_mix_vals.push(format!("CHUNK_MIX_{i:03}_") + &"M".repeat(2 * 1024));
             }

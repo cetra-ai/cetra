@@ -1309,6 +1309,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     } else {
                         0
                     } | mb.extra_flags;
+                    let min_inline = split_inline_min_inline(&mb.encoded);
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: cur_first,
                         row_count: mb.mb_len,
@@ -1322,7 +1323,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline_len: 0,
                         max_inline_len: 0,
                         reserved: [0; 3],
-                        min_inline: [0; 16],
+                        min_inline,
                         max_inline: [0; 16],
                     });
                     self.phys_col_meta[cidx].has_non_dict_data_block = true;
@@ -1590,6 +1591,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 } else {
                     0
                 };
+                let min_inline = split_inline_min_inline(&encoded);
                 self.phys_blocks[cidx].push(BlockEntry {
                     first_row: mb_first_row,
                     row_count: mb_len as u16,
@@ -1603,7 +1605,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     min_inline_len: 0,
                     max_inline_len: 0,
                     reserved: [0; 3],
-                    min_inline: [0; 16],
+                    min_inline,
                     max_inline: [0; 16],
                 });
                 self.phys_col_meta[cidx].has_non_dict_data_block = true;
@@ -2936,9 +2938,23 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
     Some(bloom.as_bytes().to_vec())
 }
 
+fn split_inline_min_inline(encoded: &EncodedPayloadRefs) -> [u8; 16] {
+    let mut min_inline = [0u8; 16];
+    if let EncodedPayloadRefs::SplitInline {
+        inline_prefix_len, ..
+    } = encoded
+    {
+        min_inline[0..4].copy_from_slice(&inline_prefix_len.to_le_bytes());
+    }
+    min_inline
+}
+
 pub(super) fn encoded_payload_refs_trigram_len(encoded: &EncodedPayloadRefs) -> usize {
     match encoded {
         EncodedPayloadRefs::Raw(b) | EncodedPayloadRefs::Subchunked(b) => b.len(),
+        EncodedPayloadRefs::SplitInline {
+            uncompressed_len, ..
+        } => *uncompressed_len,
     }
 }
 
@@ -2949,7 +2965,7 @@ fn write_encoded_payload_refs_block(
     out: &mut Vec<u8>,
 ) -> Result<FramedWriteInfo, StatamError> {
     match encoded {
-        EncodedPayloadRefs::Subchunked(raw) => {
+        EncodedPayloadRefs::Subchunked(raw) | EncodedPayloadRefs::SplitInline { body: raw, .. } => {
             write_framed_block(Encoding::PayloadRefs, raw, Codec::None, zstd_level, out)
         }
         EncodedPayloadRefs::Raw(raw) => {

@@ -923,6 +923,29 @@ impl StatamFileMeta {
                 }
                 let header = ChunkRowIndexHeader::parse(inline, section_len)?;
                 (header, Some(inline.clone()))
+            } else if let Some((hdr_idx, hdr_entry)) =
+                self.lazy_dir.iter().enumerate().find(|(_, e)| {
+                    e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id as usize == cidx
+                })
+                && let Some(hdr_bytes) = self.inline_lazy.get(&hdr_idx)
+            {
+                if hdr_bytes.len() != hdr_entry.len as usize {
+                    return Err(StatamError::Corrupt {
+                        reason: "cr01 inline header length mismatch",
+                    });
+                }
+                if crc32c::crc32c(hdr_bytes) != hdr_entry.crc32c {
+                    return Err(StatamError::ChecksumMismatch {
+                        context: "cr01 inline header",
+                    });
+                }
+                let header = ChunkRowIndexHeader::parse(hdr_bytes, section_len)?;
+                if hdr_bytes.len() != header.payloads_rel_off {
+                    return Err(StatamError::Corrupt {
+                        reason: "cr01 inline header payloads_rel_off mismatch",
+                    });
+                }
+                (header, None)
             } else {
                 let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
                 let hdr_end = entry.offset.checked_add(fetch_len as u64).ok_or(
@@ -1141,7 +1164,7 @@ impl StatamReader {
                 }
                 guard.dicts.insert(pidx, dict);
             }
-            LazyIndexKind::ChunkRowIndex => {}
+            LazyIndexKind::ChunkRowIndex | LazyIndexKind::ChunkRowHeader => {}
         }
         Ok(())
     }

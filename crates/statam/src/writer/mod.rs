@@ -1939,7 +1939,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         sec_blooms.sort_unstable_by_key(|(cidx, bytes, _)| (bytes.len(), *cidx));
 
         let max_lazy_overhead =
-            (trigram_items.len() + cr01_items.len() + dict_items.len() + sec_blooms.len() + 1)
+            (trigram_items.len() + cr01_items.len() * 2 + dict_items.len() + sec_blooms.len() + 1)
                 .saturating_mul(LAZY_INDEX_ENTRY_LEN);
         let fixed_overhead = POSTSCRIPT_LEN
             .saturating_add(base_compressed_len)
@@ -1960,7 +1960,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         decide_hot_tail_placement(
             base_compressed_len,
             base_dirs_len,
-            trigram_items.len() + cr01_items.len(),
+            trigram_items.len() + cr01_items.len() * 2,
             &mut primary_bloom,
             &mut dict_items,
             &mut sec_blooms,

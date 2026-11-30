@@ -240,6 +240,10 @@ pub const MAX_POSTING_BUCKET_STORED_BYTES: usize = 12 + MAX_POSTING_BUCKET_RAW_B
 pub const MAX_CHUNK_ROW_INDEX_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum uncompressed body length of a single `CR01` bucket (`16 MiB`).
 pub const MAX_CR01_BUCKET_RAW_BYTES: usize = 16 * 1024 * 1024;
+/// Minimum byte length of a `SplitInline` framed prefix (`BLOCK_FRAME_HEADER_LEN + 14 + 4`).
+pub(crate) const SPLIT_INLINE_MIN_PREFIX_LEN: usize = BLOCK_FRAME_HEADER_LEN + 18;
+/// Maximum byte length of a `LazyIndexKind::ChunkRowHeader` entry (`CR01` 16 B header + 65*4 B offsets + 4 B CRC).
+pub(crate) const MAX_CR01_HEADER_BYTES: usize = 280;
 
 /// Table kind stored in a `.statam` file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -396,6 +400,8 @@ pub enum LazyIndexKind {
     NarrowTrigram = 3,
     /// `CR01` bucketed `chunk_id -> file-global row_ids` inverted index.
     ChunkRowIndex = 4,
+    /// `CR01` header + 64-bucket offset table prefix (`<= 280 B`) for 1-RTT cold S3 lookup.
+    ChunkRowHeader = 5,
 }
 
 impl LazyIndexKind {
@@ -406,6 +412,7 @@ impl LazyIndexKind {
             2 => Ok(Self::Dict),
             3 => Ok(Self::NarrowTrigram),
             4 => Ok(Self::ChunkRowIndex),
+            5 => Ok(Self::ChunkRowHeader),
             _ => Err(StatamError::Corrupt {
                 reason: "unknown lazy index kind",
             }),
@@ -1544,7 +1551,7 @@ impl BlockEntry {
         let mut max_inline = [0u8; 16];
         max_inline.copy_from_slice(&buf[48..64]);
 
-        Ok(Self {
+        let entry = Self {
             first_row: read_u32_le(buf, 0),
             row_count,
             null_count,
@@ -1559,7 +1566,40 @@ impl BlockEntry {
             reserved,
             min_inline,
             max_inline,
-        })
+        };
+        entry.payload_split_inline_prefix_len()?;
+        Ok(entry)
+    }
+
+    /// Returns the framed byte prefix length for a `PAYLOAD_REFS_MODE_SPLIT_INLINE` block,
+    /// or `None` if this block is not a split-inline `PayloadRefs` block.
+    pub(crate) fn payload_split_inline_prefix_len(&self) -> Result<Option<u32>, StatamError> {
+        if self.encoding != Encoding::PayloadRefs
+            || (self.block_flags & BLOCK_FLAG_MIN_MAX_VALID) != 0
+            || self.min_inline[0..4] == [0; 4]
+        {
+            return Ok(None);
+        }
+        let prefix_len = u32::from_le_bytes([
+            self.min_inline[0],
+            self.min_inline[1],
+            self.min_inline[2],
+            self.min_inline[3],
+        ]);
+        let max_prefix = BLOCK_FRAME_HEADER_LEN.saturating_add(self.stored_len as usize);
+        if self.codec != Codec::None
+            || (self.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0
+            || self.min_inline_len != 0
+            || self.min_inline[4..16] != [0; 12]
+            || self.raw_len != self.stored_len
+            || (prefix_len as usize) < SPLIT_INLINE_MIN_PREFIX_LEN
+            || (prefix_len as usize) > max_prefix
+        {
+            return Err(StatamError::Corrupt {
+                reason: "invalid split-inline prefix_len in block entry",
+            });
+        }
+        Ok(Some(prefix_len))
     }
 }
 
@@ -1749,6 +1789,7 @@ impl LazyIndexEntry {
             LazyIndexKind::Dict => MAX_DICT_BYTES,
             LazyIndexKind::NarrowTrigram => MAX_BLOCK_RAW_BYTES,
             LazyIndexKind::ChunkRowIndex => MAX_CHUNK_ROW_INDEX_BYTES,
+            LazyIndexKind::ChunkRowHeader => MAX_CR01_HEADER_BYTES,
         };
         if (len as usize) > max_len {
             return Err(StatamError::BoundsExceeded {

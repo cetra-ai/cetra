@@ -19,8 +19,8 @@ pub(crate) const CR01_FLAG_ZSTD: u16 = 0x0001;
 /// Minimum supported `CR01` bucket count (power of two).
 pub(crate) const CR01_MIN_BUCKETS: usize = 16;
 /// Maximum supported `CR01` bucket count (power of two).
-pub(crate) const CR01_MAX_BUCKETS: usize = 256;
-/// Maximum header + offset table + CRC byte size (`16 + (256 + 1) * 4 + 4 = 1048`).
+pub(crate) const CR01_MAX_BUCKETS: usize = 64;
+/// Maximum header + offset table + CRC byte size (`16 + (64 + 1) * 4 + 4 = 280`).
 pub(crate) const CR01_MAX_HEADER_BYTES: usize = CR01_HEADER_LEN + (CR01_MAX_BUCKETS + 1) * 4 + 4;
 /// Fixed per-non-empty-bucket prefix length (`codec(1) + raw_len(4) + bucket_crc32c(4)`).
 pub(crate) const CR01_BUCKET_HEADER_LEN: usize = 9;
@@ -34,7 +34,7 @@ pub(crate) fn cr01_bucket_for_chunk(pack_idx: u16, cid: u32, num_buckets: usize)
     ((pack_idx as usize).wrapping_mul(0x9e37) ^ (cid as usize)) & (num_buckets - 1)
 }
 
-/// Chooses a power-of-two `CR01` bucket count in `16..=256` from the estimated entry count.
+/// Chooses a power-of-two `CR01` bucket count in `16..=64` from the estimated entry count.
 #[inline]
 pub(crate) fn choose_cr01_num_buckets(entry_hint: usize) -> usize {
     (entry_hint / 256)

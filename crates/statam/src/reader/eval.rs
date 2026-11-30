@@ -37,7 +37,8 @@ use crate::payload::search::{
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, decode_payload_refs_selected,
-    scan_payload_refs_inline_substring,
+    scan_payload_refs_inline_substring, scan_split_inline_body_substring,
+    scan_split_inline_prefix_substring,
 };
 use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
@@ -1574,53 +1575,186 @@ impl StatamReader {
             return Ok((Vec::new(), read_block.clone()));
         }
 
-        let surviving_blks: Vec<BlockEntry> = surviving.iter().map(|&(_, _, blk, _)| blk).collect();
-        let on_demand = self.load_blocks_on_demand(&surviving_blks, read_block)?;
+        struct SurvivingInlineBlock {
+            pos: usize,
+            mb_row_count: usize,
+            blk: BlockEntry,
+            mask: Bitmap,
+            split_prefix_end: Option<u64>,
+            cached_full: bool,
+        }
 
-        if threads > 1 && surviving.len() >= 2 {
+        let mut plan_items = Vec::with_capacity(surviving.len());
+        let mut full_blks = Vec::new();
+        let mut partial_ranges: Vec<std::ops::Range<u64>> = Vec::new();
+
+        for (pos, mb_row_count, blk, mask) in surviving {
+            let split_prefix = blk.payload_split_inline_prefix_len()?;
+            if let Some(prefix_len) = split_prefix {
+                let prefix_end = blk.offset.checked_add(u64::from(prefix_len)).ok_or(
+                    StatamError::BoundsExceeded {
+                        reason: "split-inline prefix end overflow",
+                    },
+                )?;
+                let is_cached = match read_block {
+                    BlockCacheReader::Slice { .. } => true,
+                    BlockCacheReader::Map {
+                        primary,
+                        fallback,
+                        overflow_reason,
+                        ..
+                    } => {
+                        let total = (BLOCK_FRAME_HEADER_LEN as u64)
+                            .checked_add(u64::from(blk.stored_len))
+                            .ok_or(StatamError::BoundsExceeded {
+                                reason: overflow_reason,
+                            })?;
+                        let full_end =
+                            blk.offset
+                                .checked_add(total)
+                                .ok_or(StatamError::BoundsExceeded {
+                                    reason: overflow_reason,
+                                })?;
+                        let key = (blk.offset, full_end);
+                        primary.contains_key(&key)
+                            || fallback.as_ref().is_some_and(|fb| fb.contains_key(&key))
+                    }
+                };
+                if !is_cached {
+                    partial_ranges.push(blk.offset..prefix_end);
+                }
+                plan_items.push(SurvivingInlineBlock {
+                    pos,
+                    mb_row_count,
+                    blk,
+                    mask,
+                    split_prefix_end: Some(prefix_end),
+                    cached_full: is_cached,
+                });
+            } else {
+                full_blks.push(blk);
+                plan_items.push(SurvivingInlineBlock {
+                    pos,
+                    mb_row_count,
+                    blk,
+                    mask,
+                    split_prefix_end: None,
+                    cached_full: false,
+                });
+            }
+        }
+
+        let on_demand = self.load_blocks_on_demand(&full_blks, read_block)?;
+
+        let mut partial_map: HashMap<(u64, u64), Bytes> = HashMap::new();
+        if !partial_ranges.is_empty() {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(StatamError::Cancelled);
+            }
+            partial_ranges.sort_unstable_by_key(|r| (r.start, r.end));
+            partial_ranges.dedup();
+            let fetched = self.reader.read_ranges(&partial_ranges)?;
+            if fetched.len() != partial_ranges.len() {
+                return Err(StatamError::Corrupt {
+                    reason: "short range count on split-inline prefix read",
+                });
+            }
+            partial_map.reserve(partial_ranges.len());
+            for (range, bytes) in partial_ranges.into_iter().zip(fetched) {
+                if bytes.len() as u64 != range.end - range.start {
+                    return Err(StatamError::Corrupt {
+                        reason: "short range read on split-inline prefix",
+                    });
+                }
+                partial_map.insert((range.start, range.end), bytes);
+            }
+        }
+
+        let eval_item = |item: SurvivingInlineBlock,
+                         block_reader: &BlockCacheReader,
+                         partial_map: &HashMap<(u64, u64), Bytes>,
+                         counts: &[usize],
+                         edges: &[bool],
+                         matcher: &mut NeedleMatcher|
+         -> Result<(usize, Bitmap), StatamError> {
+            let bm = if let Some(prefix_end) = item.split_prefix_end {
+                if item.cached_full {
+                    let raw = block_reader.read_block(&item.blk)?;
+                    scan_split_inline_body_substring(
+                        &raw,
+                        item.mb_row_count,
+                        &item.mask,
+                        counts,
+                        edges,
+                        |bytes| matcher.matches(bytes),
+                    )?
+                } else {
+                    let framed_prefix = partial_map.get(&(item.blk.offset, prefix_end)).ok_or(
+                        StatamError::Corrupt {
+                            reason: "missing split-inline prefix slice",
+                        },
+                    )?;
+                    scan_split_inline_prefix_substring(
+                        framed_prefix,
+                        &item.blk,
+                        item.mb_row_count,
+                        &item.mask,
+                        counts,
+                        edges,
+                        |bytes| matcher.matches(bytes),
+                    )?
+                }
+            } else {
+                let raw = block_reader.read_block(&item.blk)?;
+                scan_payload_refs_inline_substring(
+                    &raw,
+                    item.mb_row_count,
+                    &item.mask,
+                    counts,
+                    edges,
+                    |bytes| matcher.matches(bytes),
+                )?
+            };
+            Ok((item.pos, bm))
+        };
+
+        if threads > 1 && plan_items.len() >= 2 {
             let needle_arc: Arc<[u8]> = Arc::from(needle);
             let counts_arc = Arc::new(pack_chunk_counts.to_vec());
             let edges_arc = Arc::new(pack_has_edges.to_vec());
             let block_reader = on_demand.clone();
+            let partial_arc = Arc::new(partial_map);
             let cancel_opt = cancel.cloned();
-            let out = parallel_map_in_order_static(
-                surviving,
-                threads,
-                move |(pos, mb_row_count, blk, mask)| {
-                    if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
-                        return Err(StatamError::Cancelled);
-                    }
-                    let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
-                    let raw = block_reader.read_block(&blk)?;
-                    let bm = scan_payload_refs_inline_substring(
-                        &raw,
-                        mb_row_count,
-                        &mask,
-                        &counts_arc,
-                        &edges_arc,
-                        |bytes| matcher.matches(bytes),
-                    )?;
-                    Ok((pos, bm))
-                },
-            )?;
+            let out = parallel_map_in_order_static(plan_items, threads, move |item| {
+                if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                    return Err(StatamError::Cancelled);
+                }
+                let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
+                eval_item(
+                    item,
+                    &block_reader,
+                    &partial_arc,
+                    &counts_arc,
+                    &edges_arc,
+                    &mut matcher,
+                )
+            })?;
             Ok((out, on_demand))
         } else {
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-            let mut out = Vec::with_capacity(surviving.len());
-            for (pos, mb_row_count, blk, mask) in surviving {
+            let mut out = Vec::with_capacity(plan_items.len());
+            for item in plan_items {
                 if cancel.is_some_and(CancelToken::is_cancelled) {
                     return Err(StatamError::Cancelled);
                 }
-                let raw = on_demand.read_block(&blk)?;
-                let bm = scan_payload_refs_inline_substring(
-                    &raw,
-                    mb_row_count,
-                    &mask,
+                out.push(eval_item(
+                    item,
+                    &on_demand,
+                    &partial_map,
                     pack_chunk_counts,
                     pack_has_edges,
-                    |bytes| matcher.matches(bytes),
-                )?;
-                out.push((pos, bm));
+                    &mut matcher,
+                )?);
             }
             Ok((out, on_demand))
         }
@@ -2850,12 +2984,26 @@ fn eval_flat_pred(
     Ok(bm)
 }
 
-fn eval_ord_slice<T: Ord + Copy>(
+fn eval_ord_slice<T: Ord + Copy + std::hash::Hash + Eq>(
     vals: &[T],
     pred: &ZonePred,
     extract: impl Fn(&ZoneValue) -> Option<T>,
 ) -> Bitmap {
     let mut out = Bitmap::new_zeroed(vals.len());
+    if let ZonePred::In(vs) = pred
+        && vs.len() > 8
+    {
+        let set: HashSet<T> = vs.iter().filter_map(&extract).collect();
+        if set.is_empty() {
+            return out;
+        }
+        for (r, &v) in vals.iter().enumerate() {
+            if set.contains(&v) {
+                let _ = out.set(r, true);
+            }
+        }
+        return out;
+    }
     for (r, &v) in vals.iter().enumerate() {
         if eval_ord_val(v, pred, &extract) {
             let _ = out.set(r, true);
@@ -2891,6 +3039,28 @@ fn eval_bytes_rows<'a>(
     pred: &ZonePred,
 ) -> Bitmap {
     let mut out = Bitmap::new_zeroed(n);
+    if let ZonePred::In(vs) = pred
+        && vs.len() > 8
+    {
+        let set: HashSet<&[u8]> = vs
+            .iter()
+            .filter_map(|v| match v {
+                ZoneValue::Bytes(t) => Some(t.as_slice()),
+                _ => None,
+            })
+            .collect();
+        if set.is_empty() {
+            return out;
+        }
+        for r in 0..n {
+            if let Some(b) = get(r)
+                && set.contains(b)
+            {
+                let _ = out.set(r, true);
+            }
+        }
+        return out;
+    }
     for r in 0..n {
         let Some(b) = get(r) else {
             continue;
@@ -5961,5 +6131,329 @@ mod tests {
             })
             .unwrap_err();
         assert!(matches!(err, StatamError::MissingPack { pack_id: pid } if pid == mp_pack_id));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn cr01_inline_header_and_split_inline_s3_1_rtt_and_partial_read() {
+        use crate::{StatamError, ZonePred, ZoneValue};
+        use cetra_column::{
+            Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
+        };
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct RecordingReader {
+            data: bytes::Bytes,
+            ranges: std::sync::Mutex<Vec<(u64, u64)>>,
+            calls: AtomicUsize,
+        }
+
+        impl crate::io::RangeReader for RecordingReader {
+            fn file_len(&self) -> u64 {
+                self.data.len() as u64
+            }
+            fn is_remote(&self) -> bool {
+                true
+            }
+            fn read_range(&self, range: std::ops::Range<u64>) -> Result<bytes::Bytes, StatamError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                self.ranges.lock().unwrap().push((range.start, range.end));
+                Ok(self.data.slice(range.start as usize..range.end as usize))
+            }
+            fn read_ranges(
+                &self,
+                ranges: &[std::ops::Range<u64>],
+            ) -> Result<Vec<bytes::Bytes>, StatamError> {
+                self.calls.fetch_add(1, Ordering::Relaxed);
+                {
+                    let mut guard = self.ranges.lock().unwrap();
+                    for r in ranges {
+                        guard.push((r.start, r.end));
+                    }
+                }
+                Ok(ranges
+                    .iter()
+                    .map(|r| self.data.slice(r.start as usize..r.end as usize))
+                    .collect())
+            }
+        }
+
+        // Build an L1Compact file whose CR01 section is > 100 KiB (pushed outside DEFAULT_TAIL_HINT's
+        // 192 KiB inline window for the full CR01 section, while ChunkRowHeader stays inside!)
+        // and whose PayloadRefs MBs mix inline + large unique external payloads (`SplitInline`).
+        let schema = Arc::new(
+            Schema::try_new(vec![
+                Field::new("id", DataType::I64, false),
+                Field::new("trace_tag", DataType::Utf8, false),
+                Field::new("day", DataType::Date, false),
+                Field::new("input", DataType::Utf8, true),
+            ])
+            .unwrap(),
+        );
+
+        let n = 65_536usize;
+        let mut ids = Vec::with_capacity(n);
+        let mut tags = Vec::with_capacity(n);
+        let mut days = Vec::with_capacity(n);
+        let mut inputs = Vec::with_capacity(n);
+        let pad_300 = "payload_pad_".repeat(24);
+        let pad_10k = "payload_pad_".repeat(832);
+
+        for i in 0..n {
+            ids.push(i as i64);
+            tags.push(format!("trace_{:04}", i % 64));
+            days.push((i % 30) as i32);
+            if i % 16 == 0 {
+                // Inline row (<= 256 B) with hits in MB 0 and MB 4 so `surviving_mbs.len() >= 2`
+                // and Wave 1 defers PayloadRefs blocks to `eval_inline_fast_path_blocks`.
+                if i == 2_048 || i == 32_768 {
+                    inputs.push("$inline~prefix@hit#marker!".to_owned());
+                } else {
+                    inputs.push(format!("in_{i:05}"));
+                }
+            } else if i == 1 {
+                // Multi-chunk compressible payload so `edge_table_len > 0` and W4 bypass stays off.
+                inputs.push(format!("EXT_CR01_HIT_MARKER_{pad_10k}"));
+            } else {
+                // Unique compressible >256 B payload -> distinct chunk -> >100 KiB CR01.
+                inputs.push(format!("row_{i:06}_{pad_300}"));
+            }
+        }
+
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(FlatColumn::try_new(FlatData::Date(days), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0x91u8; 16];
+        let mut pb =
+            crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
+        let mut opts = crate::writer::WriteOptions::for_table(
+            crate::format::TableKind::Spans,
+            crate::WriteProfile::L1Compact,
+        );
+        opts.pack_id = Some(pack_id);
+        opts.mini_block_size = 8_192;
+        opts.row_group_size = 65_536;
+        let mut statam_bytes = Vec::new();
+        {
+            let mut w = crate::writer::StatamWriter::new(
+                std::io::Cursor::new(&mut statam_bytes),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+        }
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        let mut resolver = crate::reader::InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_bytes.clone()).unwrap();
+
+        let rr = Arc::new(RecordingReader {
+            data: bytes::Bytes::from(statam_bytes),
+            ranges: std::sync::Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        });
+        let reader = Arc::new(
+            crate::reader::StatamReader::open(
+                Arc::clone(&rr) as Arc<dyn crate::io::RangeReader>,
+                Some(Arc::new(resolver)),
+            )
+            .unwrap(),
+        );
+
+        // (d) Cold open fit in 1 GET (`DEFAULT_TAIL_HINT`), and full CR01 > 100 KiB spilled from
+        // inline_lazy while ChunkRowHeader stayed in inline_lazy!
+        assert_eq!(rr.calls.load(Ordering::Relaxed), 1);
+        let cr01_idx = reader
+            .meta()
+            .lazy_dir
+            .iter()
+            .position(|e| {
+                e.kind == crate::format::LazyIndexKind::ChunkRowIndex && e.phys_col_id == 3
+            })
+            .unwrap();
+        let cr01_entry = &reader.meta().lazy_dir[cr01_idx];
+        assert!(
+            cr01_entry.len > 100 * 1024,
+            "expected CR01 > 100 KiB, got {}",
+            cr01_entry.len
+        );
+        assert!(
+            !reader.meta().inline_lazy.contains_key(&cr01_idx),
+            "expected full CR01 ({} B) to spill outside DEFAULT_TAIL_HINT inline_lazy",
+            cr01_entry.len
+        );
+        let hdr_idx = reader
+            .meta()
+            .lazy_dir
+            .iter()
+            .position(|e| {
+                e.kind == crate::format::LazyIndexKind::ChunkRowHeader && e.phys_col_id == 3
+            })
+            .unwrap();
+        let inline_hdr = reader.meta().inline_lazy.get(&hdr_idx).unwrap();
+        let parsed_hdr = crate::payload::chunk_row_index::ChunkRowIndexHeader::parse(
+            inline_hdr,
+            cr01_entry.len as usize,
+        )
+        .unwrap();
+        assert!(parsed_hdr.num_buckets <= 64);
+
+        let blk = reader.meta().rg_blocks(3, 0)[0];
+        let prefix_len = blk
+            .payload_split_inline_prefix_len()
+            .unwrap()
+            .expect("expected SplitInline PayloadRefs block");
+        assert!(
+            u64::from(prefix_len) * 5 < u64::from(blk.stored_len),
+            "expected split_inline_prefix_len ({prefix_len}) << stored_len ({})",
+            blk.stored_len
+        );
+
+        // (a) Cold CR01 lookup uses 0 header GETs (served from ChunkRowHeader in inline_lazy).
+        let calls_before_cr01 = rr.calls.load(Ordering::Relaxed);
+        let cr01_cache = reader
+            .meta()
+            .chunk_row_index(3, rr.as_ref())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rr.calls.load(Ordering::Relaxed), calls_before_cr01);
+        assert!(
+            cr01_cache
+                .lookup_rows_in_rg(rr.as_ref(), 0, &[], 0, n as u32)
+                .unwrap()
+                .is_empty()
+        );
+
+        // (b) `eval_inline_fast_path_blocks` on a fresh uncached reader reads ONLY `prefix_len` bytes!
+        let rr2 = Arc::new(RecordingReader {
+            data: rr.data.clone(),
+            ranges: std::sync::Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        });
+        let mut resolver2 = crate::reader::InMemoryPackResolver::new();
+        resolver2.insert_bytes(pack_id, pack_bytes).unwrap();
+        let reader2 = crate::reader::StatamReader::open(
+            Arc::clone(&rr2) as Arc<dyn crate::io::RangeReader>,
+            Some(Arc::new(resolver2)),
+        )
+        .unwrap();
+        rr2.ranges.lock().unwrap().clear();
+        rr2.calls.store(0, Ordering::Relaxed);
+
+        let hits = reader2
+            .scan(&crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![crate::reader::SubstringQuery::ilike(
+                    "input",
+                    "$inline~prefix@hit#marker!",
+                )]],
+                ..crate::reader::ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(collect_i64_ids(&hits), vec![2_048, 32_768]);
+        let recorded = rr2.ranges.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|&(s, e)| s == blk.offset && e == blk.offset + u64::from(prefix_len)),
+            "expected partial prefix range read ({}..{}), got {recorded:?}",
+            blk.offset,
+            blk.offset + u64::from(prefix_len)
+        );
+        assert!(
+            !recorded.iter().any(|&(s, e)| s == blk.offset
+                && e == blk.offset
+                    + crate::format::BLOCK_FRAME_HEADER_LEN as u64
+                    + u64::from(blk.stored_len)),
+            "did not expect full PayloadRefs block read: {recorded:?}"
+        );
+        let ext_hits = reader2
+            .scan(&crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![crate::reader::SubstringQuery::ilike(
+                    "input",
+                    "EXT_CR01_HIT_MARKER_",
+                )]],
+                ..crate::reader::ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(collect_i64_ids(&ext_hits), vec![1]);
+
+        // (c) `ZonePred::In` with > 8 bytes & i64 & Date values matches exact results.
+        let tag_set: Vec<ZoneValue> = (0..12)
+            .map(|k| ZoneValue::Bytes(format!("trace_{k:04}").into_bytes()))
+            .collect();
+        let date_set: Vec<ZoneValue> = (0..10).map(ZoneValue::Date).collect();
+        let i64_set: Vec<ZoneValue> = (0..12).map(|v| ZoneValue::I64(v * 64)).collect();
+        let in_batches = reader2
+            .scan(&crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                predicates: vec![
+                    crate::reader::Predicate::new("trace_tag", ZonePred::In(tag_set)),
+                    crate::reader::Predicate::new("day", ZonePred::In(date_set)),
+                    crate::reader::Predicate::new("id", ZonePred::In(i64_set)),
+                ],
+                ..crate::reader::ScanRequest::default()
+            })
+            .unwrap();
+        let expected_in_ids: Vec<i64> = (0..12)
+            .map(|v| v * 64)
+            .filter(|&id| (id as usize % 64) < 12 && (id as usize % 30) < 10)
+            .collect();
+        assert_eq!(collect_i64_ids(&in_batches), expected_in_ids);
+
+        // Point lookup fits in 1 GET on a cold reader when CR01 header is inlined and payload fits.
+        let rr3 = Arc::new(RecordingReader {
+            data: rr.data.clone(),
+            ranges: std::sync::Mutex::new(Vec::new()),
+            calls: AtomicUsize::new(0),
+        });
+        let reader3 = crate::reader::StatamReader::open(
+            Arc::clone(&rr3) as Arc<dyn crate::io::RangeReader>,
+            None,
+        )
+        .unwrap();
+        assert_eq!(rr3.calls.load(Ordering::Relaxed), 1);
+        let pruned_empty = reader3
+            .scan(&crate::reader::ScanRequest {
+                projection: Some(vec![0]),
+                predicates: vec![crate::reader::Predicate::new(
+                    "id",
+                    ZonePred::Eq(ZoneValue::I64(999_999)),
+                )],
+                ..crate::reader::ScanRequest::default()
+            })
+            .unwrap();
+        assert!(collect_i64_ids(&pruned_empty).is_empty());
+        assert_eq!(rr3.calls.load(Ordering::Relaxed), 1);
     }
 }
