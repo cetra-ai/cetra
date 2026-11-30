@@ -23,7 +23,7 @@ pub use bitmap::Bitmap;
 pub use cancel::{CancelGuard, CancelToken};
 pub use column::{
     BinaryData, Column, DictColumn, EventsData, FlatColumn, FlatData, LinksData, MapData,
-    RleColumn, Utf8Data,
+    RleColumn, Utf8Data, Utf8DataBuilder,
 };
 pub use error::{ColumnError, MemoryLimitKind};
 pub use memory::{GlobalPool, Reservation, ScopedPool};

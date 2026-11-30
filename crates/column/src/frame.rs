@@ -112,6 +112,8 @@ const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 struct EncodeScratch {
     body: Vec<u8>,
     lz4: Vec<u8>,
+    lz4_small: Option<lz4_flex::block::CompressTable>,
+    lz4_large: Option<lz4_flex::block::CompressTable>,
 }
 
 thread_local! {
@@ -119,6 +121,8 @@ thread_local! {
         RefCell::new(EncodeScratch {
             body: Vec::new(),
             lz4: Vec::new(),
+            lz4_small: None,
+            lz4_large: None,
         })
     };
 }
@@ -132,6 +136,8 @@ impl ScratchGuard {
         let empty = || EncodeScratch {
             body: Vec::new(),
             lz4: Vec::new(),
+            lz4_small: None,
+            lz4_large: None,
         };
         let scratch = ENCODE_SCRATCH
             .try_with(|cell| {
@@ -158,6 +164,8 @@ impl Drop for ScratchGuard {
             EncodeScratch {
                 body: Vec::new(),
                 lz4: Vec::new(),
+                lz4_small: None,
+                lz4_large: None,
             },
         );
         let _ = ENCODE_SCRATCH.try_with(|cell| {
@@ -868,9 +876,21 @@ fn encode_batch_inner(
         if scratch_guard.scratch.lz4.len() < max_dst {
             scratch_guard.scratch.lz4.resize(max_dst, 0);
         }
-        let comp_len = lz4_flex::block::compress_into(
+        let table = if body_len < u16::MAX as usize {
+            scratch_guard
+                .scratch
+                .lz4_small
+                .get_or_insert_with(lz4_flex::block::CompressTable::small)
+        } else {
+            scratch_guard
+                .scratch
+                .lz4_large
+                .get_or_insert_with(lz4_flex::block::CompressTable::large)
+        };
+        let comp_len = lz4_flex::block::compress_into_with_table(
             &scratch_guard.scratch.body,
             &mut scratch_guard.scratch.lz4[..max_dst],
+            table,
         )
         .map_err(|_| ColumnError::InvalidFrame {
             reason: "lz4 compression failed",
@@ -5704,5 +5724,46 @@ mod tests {
         ));
         assert_eq!(res.size(), before);
         assert_eq!(err_out, prefix);
+    }
+
+    #[test]
+    fn encode_batch_reuses_lz4_tables_across_small_and_large_batches() {
+        let schema = Schema::try_new_arc(vec![Field::new("s", DataType::Utf8, false)]).unwrap();
+        let make_batch = |payload: &str| {
+            Batch::try_new_all(
+                Arc::clone(&schema),
+                vec![Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices([payload]).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                )],
+                1,
+            )
+            .unwrap()
+        };
+
+        let small1 = make_batch(&"small-payload-".repeat(64));
+        let large = make_batch(&"large-payload-0123456789abcdef-".repeat(3000));
+        let small2 = make_batch(&"second-small-".repeat(80));
+
+        assert!(estimate_body_len(&small1, MAX_DECODED_BYTES).unwrap() < u16::MAX as usize);
+        assert!(estimate_body_len(&large, MAX_DECODED_BYTES).unwrap() >= u16::MAX as usize);
+        assert!(estimate_body_len(&small2, MAX_DECODED_BYTES).unwrap() < u16::MAX as usize);
+
+        for batch in [&small1, &large, &small2] {
+            let mut framed = Vec::new();
+            encode_batch(batch, &mut framed, None).unwrap();
+            assert_eq!(framed[5], FLAG_LZ4);
+            let decoded = decode_batch(&framed, Some(&schema), None).unwrap();
+            assert!(batch.semantic_eq(&decoded));
+        }
+
+        ENCODE_SCRATCH.with(|cell| {
+            let s = cell.borrow();
+            assert!(s.lz4_small.is_some());
+            assert!(s.lz4_large.is_some());
+        });
     }
 }

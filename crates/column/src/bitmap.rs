@@ -26,6 +26,14 @@ fn clear_trailing_bits(words: &mut [u64], len: usize) {
 }
 
 impl Bitmap {
+    /// Creates an empty bitmap with capacity for at least `bits` bits.
+    pub fn with_capacity(bits: usize) -> Self {
+        Self {
+            words: Vec::with_capacity(bits.div_ceil(64)),
+            len: 0,
+        }
+    }
+
     /// Creates an all-zero bitmap of `len` bits.
     pub fn new_zeroed(len: usize) -> Self {
         let words_len = len.div_ceil(64);
@@ -312,6 +320,26 @@ mod tests {
             assert!(inverted.all_zeros());
             assert_eq!(Bitmap::from_bytes(&ones.to_bytes(), len).unwrap(), ones);
             assert!(Bitmap::from_bytes(&[0u8; 32], len).is_err() || len.div_ceil(8) == 32);
+        }
+    }
+
+    #[test]
+    fn with_capacity_pushes_and_matches_from_bools() {
+        for n in [0, 1, 64, 65, 200] {
+            let bools: Vec<bool> = (0..n).map(|i| (i * 7 + 3) % 5 < 2).collect();
+            let mut bm = Bitmap::with_capacity(n);
+            assert!(bm.is_empty());
+            for &b in &bools {
+                bm.push(b);
+            }
+            assert_eq!(bm, Bitmap::from_bools(&bools));
+            if n > 0 {
+                let rem = n % 64;
+                if rem != 0 {
+                    let mask = (1u64 << rem) - 1;
+                    assert_eq!(bm.words[(n - 1) / 64] & !mask, 0);
+                }
+            }
         }
     }
 

@@ -434,6 +434,78 @@ impl Utf8Data {
     }
 }
 
+/// Incremental builder for [`Utf8Data`] that accepts `&str` values directly,
+/// preserving UTF-8 and char-boundary invariants by construction without re-scanning.
+pub struct Utf8DataBuilder {
+    offsets: Vec<u32>,
+    bytes: String,
+}
+
+impl fmt::Debug for Utf8DataBuilder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Utf8DataBuilder")
+            .field("len", &self.len())
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl Utf8DataBuilder {
+    /// Creates a builder pre-sized for `rows` values and `byte_cap` UTF-8 bytes.
+    pub fn with_capacity(rows: usize, byte_cap: usize) -> Self {
+        let mut offsets = Vec::with_capacity(rows.saturating_add(1));
+        offsets.push(0);
+        Self {
+            offsets,
+            bytes: String::with_capacity(byte_cap),
+        }
+    }
+
+    /// Appends a UTF-8 string value.
+    pub fn push(&mut self, value: &str) -> Result<(), ColumnError> {
+        let next = self
+            .bytes
+            .len()
+            .checked_add(value.len())
+            .ok_or(ColumnError::Overflow {
+                reason: "utf8 buffer length overflow",
+            })?;
+        let next_u32 = u32::try_from(next).map_err(|_| ColumnError::Overflow {
+            reason: "utf8 offset exceeds u32::MAX",
+        })?;
+        self.bytes.push_str(value);
+        self.offsets.push(next_u32);
+        Ok(())
+    }
+
+    /// Appends an empty string value (used for empty strings and null placeholders).
+    #[inline]
+    pub fn push_empty(&mut self) {
+        let last = *self.offsets.last().unwrap_or(&0);
+        self.offsets.push(last);
+    }
+
+    /// Number of values appended so far.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// Returns `true` if no values have been appended.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Consumes the builder and returns the finished [`Utf8Data`].
+    pub fn finish(self) -> Utf8Data {
+        Utf8Data {
+            offsets: self.offsets,
+            bytes: self.bytes,
+        }
+    }
+}
+
 /// Contiguous binary buffer (`offsets.len() == len + 1`, `offsets[0] == 0`, monotonic,
 /// `*offsets.last() as usize == bytes.len()`). `Debug` prints only row count and byte length.
 #[derive(Clone, PartialEq, Eq)]
@@ -5499,5 +5571,37 @@ mod tests {
             }
             other => panic!("expected Utf8, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn utf8_data_builder_matches_try_new_ascii_and_multibyte() {
+        let empty = Utf8DataBuilder::with_capacity(0, 0);
+        assert!(empty.is_empty());
+        assert_eq!(empty.len(), 0);
+        assert_eq!(empty.finish(), Utf8Data::empty());
+
+        let mut builder = Utf8DataBuilder::with_capacity(5, 32);
+        builder.push("secret-ascii-token").unwrap();
+        builder.push_empty();
+        builder.push("héllo 🦀 世界").unwrap();
+        builder.push("").unwrap();
+        builder.push("tail").unwrap();
+        assert!(!builder.is_empty());
+        assert_eq!(builder.len(), 5);
+
+        let dbg = format!("{builder:?}");
+        assert!(!dbg.contains("secret-ascii-token"));
+        assert!(!dbg.contains("héllo"));
+        assert!(dbg.contains("len: 5"));
+
+        let built = builder.finish();
+        let expected =
+            Utf8Data::try_from_slices(["secret-ascii-token", "", "héllo 🦀 世界", "", "tail"])
+                .unwrap();
+        assert_eq!(built, expected);
+        assert_eq!(
+            Utf8Data::try_new(built.offsets().to_vec(), built.bytes().to_vec()).unwrap(),
+            built
+        );
     }
 }
