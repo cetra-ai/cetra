@@ -58,12 +58,12 @@
     "check": "biome check . && pnpm typecheck && pnpm test && pnpm build && pnpm check:package"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "1.11.0",
+    "@anthropic-ai/sdk": "1.12.0",
     "@arethetypeswrong/cli": "0.18.5",
-    "@arizeai/openinference-instrumentation-anthropic": "1.0.4",
-    "@arizeai/openinference-instrumentation-langchain": "4.2.2",
-    "@arizeai/openinference-instrumentation-openai": "4.6.0",
-    "@langchain/core": "1.4.2",
+    "@arizeai/openinference-instrumentation-anthropic": "1.0.6",
+    "@arizeai/openinference-instrumentation-langchain": "4.2.4",
+    "@arizeai/openinference-instrumentation-openai": "4.7.1",
+    "@langchain/core": "1.5.0",
     "@opentelemetry/api": "1.9.1",
     "@types/node": "26.6.6",
     "openai": "7.62.0",
