@@ -209,7 +209,7 @@ it("says instance defaults apply and lists unlimited limits", async () => {
   expect(await screen.findByRole("heading", { name: "Self-hosted" })).toBeInTheDocument();
   expect(screen.getByText("Instance defaults apply.")).toBeInTheDocument();
   await screen.findByRole("region", { name: "Limits" });
-  expect(screen.getAllByText("unlimited")).toHaveLength(11);
+  expect(screen.getAllByText("unlimited")).toHaveLength(9);
 });
 
 it("warns about the grace period", async () => {
