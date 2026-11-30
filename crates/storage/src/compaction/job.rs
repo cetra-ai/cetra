@@ -569,6 +569,7 @@ impl Compactor {
             }
 
             let (target, file) = self.objects.create_output(&path).await?;
+            let file = std::io::BufWriter::with_capacity(1 << 20, file);
             let (summary, rows, size, pack_meta, partials) = if let Some((pack_uuid, pack_path)) =
                 pack_plan
             {
@@ -579,19 +580,22 @@ impl Compactor {
                         return Err(error.into());
                     }
                 };
+                let pack_file = std::io::BufWriter::with_capacity(1 << 20, pack_file);
                 let pack_id = *pack_uuid.as_bytes();
-                let pack_builder = match ChunkPackBuilder::new_streaming(
-                    pack_id,
-                    PackWriteOptions::default(),
-                    pack_file,
-                ) {
-                    Ok(pb) => pb,
-                    Err(error) => {
-                        let _ = self.objects.discard_output(target).await;
-                        let _ = self.objects.discard_output(pack_target).await;
-                        return Err(FileWriteError::statam(error).into());
-                    }
+                let pack_executor = write_parallel.executor.clone();
+                let pack_opts = PackWriteOptions {
+                    write_threads: write_parallel.write_threads.clamp(1, 12),
+                    ..PackWriteOptions::default()
                 };
+                let pack_builder =
+                    match ChunkPackBuilder::new_streaming(pack_id, pack_opts, pack_file) {
+                        Ok(pb) => pb,
+                        Err(error) => {
+                            let _ = self.objects.discard_output(target).await;
+                            let _ = self.objects.discard_output(pack_target).await;
+                            return Err(FileWriteError::statam(error).into());
+                        }
+                    };
                 let writer = match BatchFileWriter::new_with_pack_parallel(
                     job.table,
                     level,
@@ -641,10 +645,18 @@ impl Compactor {
                 } = merged;
                 let finished = tokio::task::spawn_blocking(move || {
                     let (file, summary, pb_opt) = writer.finish()?;
+                    let file = file
+                        .into_inner()
+                        .map_err(|e| FileWriteError::statam(StatamError::Io(e.into_error())))?;
                     let pack_done = match pb_opt {
                         Some(pb) if pb.chunk_count() > 0 => {
+                            let _exec_guard =
+                                cetra_statam::enter_executor_scope(pack_executor.as_ref());
                             let (pf, pstats) =
                                 pb.finish_into_inner().map_err(FileWriteError::statam)?;
+                            let pf = pf.into_inner().map_err(|e| {
+                                FileWriteError::statam(StatamError::Io(e.into_error()))
+                            })?;
                             Some((pf, pstats))
                         }
                         _ => None,
@@ -726,6 +738,9 @@ impl Compactor {
                 } = merged;
                 let finished = tokio::task::spawn_blocking(move || {
                     let (file, summary, _pack) = writer.finish()?;
+                    let file = file
+                        .into_inner()
+                        .map_err(|e| FileWriteError::statam(StatamError::Io(e.into_error())))?;
                     Ok::<_, CompactionError>((file, summary))
                 })
                 .await

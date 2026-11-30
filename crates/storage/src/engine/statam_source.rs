@@ -2300,21 +2300,27 @@ fn filter_expr_may_be_false_in_meta(
     }
 }
 
-/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
+/// Visits surviving mini-blocks using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
 /// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
-fn pre_prune_rgs_in_memory(
+fn visit_surviving_mbs(
     meta: &StatamFileMeta,
     table: FileTable,
     schema: &Schema,
     plan: &CompiledScanSpec,
-) -> Result<Vec<usize>, StatamError> {
+    stop_after_first_mb_per_rg: bool,
+    mut on_mb: impl FnMut(usize, &BlockEntry),
+) -> Result<(), StatamError> {
     let num_rgs = meta.rg_dir.len();
-    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_range.is_empty() {
-        return Ok(Vec::new());
+    if num_rgs == 0
+        || meta.postscript.row_count == 0
+        || plan.time_range.is_empty()
+        || meta.col_dir.is_empty()
+    {
+        return Ok(());
     }
     let file_schema = &meta.schema_meta.schema;
     let Some(classified) = classify_file_filters(plan, schema, meta) else {
-        return Ok(Vec::new());
+        return Ok(());
     };
 
     // Hot blooms ONLY (in-memory Hot Tail slice; returns Ok(None) for Lazy blooms -> 0 I/O).
@@ -2322,13 +2328,13 @@ fn pre_prune_rgs_in_memory(
     let mut lookup_zpreds: Vec<(usize, ZonePred)> = Vec::new();
     for lk in &classified.id_lookups {
         if lk.values.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if let Some(cidx) = file_schema.index_of(&lk.column) {
             let hashes: Vec<u64> = lk.values.iter().map(|v| statam_bloom_hash(v)).collect();
             if let Some(bloom) = meta.hot_bloom(cidx)? {
                 if !bloom.contains_any_hash(&hashes) {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 hot_blooms.push((cidx, bloom, hashes));
             }
@@ -2395,7 +2401,6 @@ fn pre_prune_rgs_in_memory(
         ZoneValue::TimestampNs(plan.time_range.max_ns),
     );
 
-    let mut surviving_rgs = Vec::with_capacity(num_rgs);
     let fields = file_schema.fields();
 
     'rg: for rg_idx in 0..num_rgs {
@@ -2404,12 +2409,11 @@ fn pre_prune_rgs_in_memory(
                 continue 'rg;
             }
         }
-        let mb_count = rg_blocks_in_meta(meta, 0, rg_idx).len();
-        if mb_count == 0 {
+        let col0_blocks = rg_blocks_in_meta(meta, 0, rg_idx);
+        if col0_blocks.is_empty() {
             continue;
         }
-        let mut any_mb_survives = false;
-        'mb: for mb_idx in 0..mb_count {
+        'mb: for (mb_idx, col0_blk) in col0_blocks.iter().enumerate() {
             if let Some(tc) = time_col_idx {
                 let blk = &rg_blocks_in_meta(meta, tc, rg_idx)[mb_idx];
                 if !zone_map_may_match(
@@ -2456,15 +2460,54 @@ fn pre_prune_rgs_in_memory(
                     continue 'mb;
                 }
             }
-            any_mb_survives = true;
-            break;
-        }
-        if any_mb_survives {
-            surviving_rgs.push(rg_idx);
+            on_mb(rg_idx, col0_blk);
+            if stop_after_first_mb_per_rg {
+                break;
+            }
         }
     }
 
+    Ok(())
+}
+
+/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
+/// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
+fn pre_prune_rgs_in_memory(
+    meta: &StatamFileMeta,
+    table: FileTable,
+    schema: &Schema,
+    plan: &CompiledScanSpec,
+) -> Result<Vec<usize>, StatamError> {
+    let mut surviving_rgs = Vec::with_capacity(meta.rg_dir.len());
+    visit_surviving_mbs(meta, table, schema, plan, true, |rg_idx, _| {
+        surviving_rgs.push(rg_idx);
+    })?;
     Ok(surviving_rgs)
+}
+
+/// Pre-prunes mini-blocks using **strictly in-memory** `StatamFileMeta` and merges contiguous
+/// surviving mini-block row ranges into a `VecDeque<(u64, u64)>` for `FileScanCursor::TakeRows`.
+fn pre_prune_mb_row_ranges_in_memory(
+    meta: &StatamFileMeta,
+    table: FileTable,
+    schema: &Schema,
+    plan: &CompiledScanSpec,
+) -> Result<VecDeque<(u64, u64)>, StatamError> {
+    let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
+    visit_surviving_mbs(meta, table, schema, plan, false, |_, blk| {
+        let mb_start = u64::from(blk.first_row);
+        let mb_end = mb_start.saturating_add(u64::from(blk.row_count));
+        if mb_start < mb_end {
+            if let Some((_, prev_end)) = ranges.back_mut()
+                && *prev_end == mb_start
+            {
+                *prev_end = mb_end;
+            } else {
+                ranges.push_back((mb_start, mb_end));
+            }
+        }
+    })?;
+    Ok(ranges)
 }
 
 /// Returns `true` iff `file` can be counted directly from `FileMeta::rows` with **0 disk / 0 S3 I/O**.
@@ -3113,13 +3156,11 @@ impl StatamPartitionStream {
                     .all(|mode| matches!(mode, MapReadMode::Full));
 
             let cursor = if use_take_rows {
-                let mut ranges = VecDeque::new();
-                for rg in &meta.rg_dir {
-                    let start = u64::from(rg.first_row);
-                    let end = start.saturating_add(u64::from(rg.row_count));
-                    if start < end {
-                        ranges.push_back((start, end));
-                    }
+                let ranges =
+                    pre_prune_mb_row_ranges_in_memory(&meta, self.table, &self.schema, &self.plan)
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                if ranges.is_empty() {
+                    continue 'next_file;
                 }
                 FileScanCursor::TakeRows {
                     reader,
@@ -6431,6 +6472,171 @@ pub(crate) mod tests {
             "found {} bidirectional parity mismatches:\n{}",
             mismatches.len(),
             mismatches.join("\n")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn take_rows_prunes_out_of_range_mini_blocks() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        // 4 mini-blocks of 16 rows each (all in 1 RG) with disjoint `start_time` windows:
+        // MB 0: rows 0..16  -> t = 100..116
+        // MB 1: rows 16..32 -> t = 200..216
+        // MB 2: rows 32..48 -> t = 300..316
+        // MB 3: rows 48..64 -> t = 400..416
+        let mut spans_vec = Vec::with_capacity(64);
+        for mb in 0..4_i64 {
+            let base = (mb + 1) * 100;
+            for offset in 0..16_i64 {
+                let start = ns(5, base + offset);
+                let mut s = span_row(
+                    1,
+                    u8::try_from(mb * 16 + offset + 1).unwrap(),
+                    start,
+                    start + 1,
+                );
+                s.name = format!("mb{mb}-row{offset}");
+                spans_vec.push(s);
+            }
+        }
+        let batch = span_rows(&spans_vec);
+        let schema = FileTable::Spans.column_schema();
+
+        let mut opts = cetra_statam::WriteOptions::for_table(
+            cetra_statam::TableKind::Spans,
+            cetra_statam::WriteProfile::L0Fast,
+        );
+        opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
+        opts.row_group_size = 64;
+        opts.mini_block_size = 16;
+        let mut writer = cetra_statam::StatamWriter::new(
+            Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cursor, stats, _) = writer.finish_into_inner().unwrap();
+        let bytes = Bytes::from(cursor.into_inner());
+        let (path, id) =
+            crate::objects::Objects::table_file_path(FileTable::Spans, project(), day(5), 0);
+        store
+            .put(
+                &ObjectPath::from(path.as_str()),
+                PutPayload::from(bytes.clone()),
+            )
+            .await
+            .unwrap();
+
+        let rr = Arc::new(SliceReader::new(bytes.clone()));
+        let reader = StatamReader::open(rr, None).unwrap();
+        let meta = reader.meta().clone();
+        assert_eq!(meta.rg_dir.len(), 1);
+        assert_eq!(rg_blocks_in_meta(&meta, 0, 0).len(), 4);
+
+        let file = Arc::new(FileMeta {
+            id,
+            table: FileTable::Spans,
+            project: project(),
+            day: day(5),
+            level: 0,
+            path,
+            size: bytes.len() as u64,
+            footer_size: u64::from(stats.hot_tail_bytes),
+            rows: 64,
+            min_time: ns(5, 100),
+            max_time: ns(5, 415),
+            min_ingest_time: ns(5, 101),
+            max_ingest_time: ns(5, 416),
+            fully_merged: false,
+            deletions_applied_seq: 0,
+            pack: None,
+        });
+
+        let start_col_idx = schema.index_of(spans::START_TIME).unwrap();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+        let lo = ns(5, 205);
+        let hi_excl = ns(5, 210);
+        let spec = ScanSpec {
+            projection: Some(vec![start_col_idx, name_idx]),
+            time_range: TimeRangeHint {
+                min_ns: Some(lo),
+                max_ns: Some(hi_excl - 1),
+                around_ns: None,
+            },
+            filters: vec![
+                Expr::Binary {
+                    left: Box::new(Expr::Column {
+                        index: start_col_idx,
+                        name: spans::START_TIME.to_owned(),
+                        data_type: DataType::TimestampNs { utc: true },
+                    }),
+                    op: BinaryOp::GtEq,
+                    right: Box::new(Expr::Literal(ScalarValue::TimestampNs {
+                        value: lo,
+                        utc: true,
+                    })),
+                    data_type: DataType::Bool,
+                },
+                Expr::Binary {
+                    left: Box::new(Expr::Column {
+                        index: start_col_idx,
+                        name: spans::START_TIME.to_owned(),
+                        data_type: DataType::TimestampNs { utc: true },
+                    }),
+                    op: BinaryOp::Lt,
+                    right: Box::new(Expr::Literal(ScalarValue::TimestampNs {
+                        value: hi_excl,
+                        utc: true,
+                    })),
+                    data_type: DataType::Bool,
+                },
+            ],
+            ..ScanSpec::default()
+        };
+
+        let compiled =
+            CompiledScanSpec::compile(FileTable::Spans, &schema, Arc::clone(&schema), &spec, false)
+                .unwrap();
+        let pruned_ranges =
+            pre_prune_mb_row_ranges_in_memory(&meta, FileTable::Spans, &schema, &compiled).unwrap();
+        assert_eq!(
+            pruned_ranges,
+            VecDeque::from([(16, 32)]),
+            "only mini-block 1 (rows 16..32) overlaps [205, 210)"
+        );
+
+        let cache = Arc::new(MetadataCache::new(4 * 1024 * 1024));
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            cache,
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        )
+        .with_chunk_to_batch_size();
+        // `batch_size = 4 < max_mb_rows = 16`, forcing `FileScanCursor::TakeRows`.
+        let mut ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+        ctx.batch_size = 4;
+
+        let batches = drain_source(&source, &spec, &ctx).unwrap();
+        let mut got_names: Vec<String> = Vec::new();
+        for b in &batches {
+            let dense = b.compact(None).unwrap();
+            let col = dense.column(1).unwrap();
+            for r in 0..dense.num_rows() {
+                let ScalarValue::Utf8(name) = col.get_scalar(r).unwrap() else {
+                    panic!("expected utf8 span name");
+                };
+                got_names.push(name);
+            }
+        }
+        assert_eq!(
+            got_names,
+            vec!["mb1-row5", "mb1-row6", "mb1-row7", "mb1-row8", "mb1-row9"]
         );
     }
 }

@@ -238,272 +238,281 @@ pub(crate) async fn merge_slice<
         });
     }
 
-    let initial = pull_all_initial(&workers, &scoped_pool, &cancel, raw_streams).await?;
+    let covered = covered.cloned();
+    let merge_cancel = cancel.clone();
+    tokio::task::spawn_blocking(move || -> Result<MergedSlice<W, PW>, CompactionError> {
+        let initial = pull_all_initial(&workers, &scoped_pool, &merge_cancel, raw_streams)?;
 
-    let mut streams: Vec<StreamState> = Vec::with_capacity(initial.len());
-    let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(initial.len());
-    for (input_index, stream, mut res, batch_opt) in initial {
-        let Some(batch) = batch_opt else {
-            res.free();
-            continue;
-        };
-        if batch.num_rows() == 0 {
-            res.free();
-            continue;
-        }
-        let key_cols = Arc::new(extract_key_cols(table, &batch)?);
-        let active_rows = batch
-            .selection()
-            .to_indices(batch.raw_len())
-            .map_err(CompactionError::from)?;
-        let Some(&first_phys) = active_rows.first() else {
-            res.free();
-            continue;
-        };
-        let stream_idx = streams.len();
-        heap.push(HeapEntry {
-            stream_idx,
-            input_index,
-            phys_row: first_phys,
-            key_cols: Arc::clone(&key_cols),
-            sort_keys: Arc::clone(&sort_keys),
-        });
-        streams.push(StreamState {
-            input_index,
-            stream,
-            res,
-            batch: Some(batch),
-            key_cols,
-            active_rows,
-            cursor: 0,
-        });
-    }
-
-    let mut writer = writer;
-    let mut partials: Vec<Arc<Batch>> = Vec::new();
-    let mut rows = 0_u64;
-
-    let mut pending: Option<Batch> = None;
-    let mut pending_res = scoped_pool.register("merge_pending", false);
-    let mut chunk_pieces: Vec<Batch> = Vec::new();
-    let mut chunk_res = scoped_pool.register("merge_chunk", false);
-    let mut scratch_res = scoped_pool.register("merge_scratch", false);
-    let mut chunk_picks: Vec<(usize, u32)> = Vec::with_capacity(batch_size);
-    let mut buffered_rows = 0_usize;
-
-    while let Some(top) = heap.pop() {
-        let stream_idx = top.stream_idx;
-        chunk_picks.push((stream_idx, top.phys_row));
-        buffered_rows += 1;
-
-        streams[stream_idx].cursor += 1;
-        if let Some(next_phys) = streams[stream_idx].current_phys_row() {
+        let mut streams: Vec<StreamState> = Vec::with_capacity(initial.len());
+        let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(initial.len());
+        for (input_index, stream, mut res, batch_opt) in initial {
+            let Some(batch) = batch_opt else {
+                res.free();
+                continue;
+            };
+            if batch.num_rows() == 0 {
+                res.free();
+                continue;
+            }
+            let key_cols = Arc::new(extract_key_cols(table, &batch)?);
+            let active_rows = batch
+                .selection()
+                .to_indices(batch.raw_len())
+                .map_err(CompactionError::from)?;
+            let Some(&first_phys) = active_rows.first() else {
+                res.free();
+                continue;
+            };
+            let stream_idx = streams.len();
             heap.push(HeapEntry {
                 stream_idx,
-                input_index: streams[stream_idx].input_index,
-                phys_row: next_phys,
-                key_cols: Arc::clone(&streams[stream_idx].key_cols),
+                input_index,
+                phys_row: first_phys,
+                key_cols: Arc::clone(&key_cols),
                 sort_keys: Arc::clone(&sort_keys),
             });
-        } else {
-            // Stream's current batch is exhausted: materialize any picks referencing it
-            // before dropping its batch and pulling the next one.
-            if let Some(piece) = flush_picks(
-                &schema,
-                &streams,
-                &mut chunk_picks,
-                &mut chunk_res,
-                &mut scratch_res,
-            )? {
-                chunk_pieces.push(piece);
-            }
-            let st = &mut streams[stream_idx];
-            st.batch = None;
-            st.active_rows.clear();
-            st.cursor = 0;
-            let pulled = pull_stream_next(
-                &workers,
-                std::mem::replace(&mut st.stream, Box::new(EmptyStream)),
-                cancel.clone(),
-                std::mem::replace(&mut st.res, scoped_pool.register("merge_empty", false)),
-            )
-            .await?;
-            st.stream = pulled.0;
-            st.res = pulled.1;
-            if let Some(next_batch) = pulled.2
-                && next_batch.num_rows() > 0
-            {
-                let key_cols = Arc::new(extract_key_cols(table, &next_batch)?);
-                let active_rows = next_batch
-                    .selection()
-                    .to_indices(next_batch.raw_len())
-                    .map_err(CompactionError::from)?;
-                if let Some(&first_phys) = active_rows.first() {
-                    st.key_cols = Arc::clone(&key_cols);
-                    st.active_rows = active_rows;
-                    st.batch = Some(next_batch);
-                    heap.push(HeapEntry {
-                        stream_idx,
-                        input_index: st.input_index,
-                        phys_row: first_phys,
-                        key_cols,
-                        sort_keys: Arc::clone(&sort_keys),
-                    });
-                } else {
-                    st.res.free();
-                }
-            }
+            streams.push(StreamState {
+                input_index,
+                stream,
+                res,
+                batch: Some(batch),
+                key_cols,
+                active_rows,
+                cursor: 0,
+            });
         }
 
-        if buffered_rows >= batch_size || heap.is_empty() {
-            if let Some(piece) = flush_picks(
-                &schema,
-                &streams,
-                &mut chunk_picks,
-                &mut chunk_res,
-                &mut scratch_res,
-            )? {
-                chunk_pieces.push(piece);
-            }
-            if chunk_pieces.is_empty() && pending.is_none() {
-                buffered_rows = 0;
-                continue;
-            }
-            let combined = combine_pending_and_pieces(
-                &schema,
-                pending.take(),
-                &mut pending_res,
-                &mut chunk_pieces,
-                &mut chunk_res,
-                &mut scratch_res,
-            )?;
-            buffered_rows = 0;
-            if combined.num_rows() == 0 {
-                scratch_res.free();
-                continue;
-            }
+        let mut writer = writer;
+        let mut partials: Vec<Arc<Batch>> = Vec::new();
+        let mut rows = 0_u64;
 
-            let last = combined.num_rows() - 1;
-            let same_as_next = match heap.peek() {
-                Some(next) => same_group_with_heap_top(table, &combined, last, next)?,
-                None => false,
-            };
+        let mut pending: Option<Batch> = None;
+        let mut pending_res = scoped_pool.register("merge_pending", false);
+        let mut chunk_pieces: Vec<Batch> = Vec::new();
+        let mut chunk_res = scoped_pool.register("merge_chunk", false);
+        let mut scratch_res = scoped_pool.register("merge_scratch", false);
+        let mut chunk_picks: Vec<(usize, u32)> = Vec::with_capacity(batch_size);
+        let mut buffered_rows = 0_usize;
 
-            if !same_as_next {
-                // Entire `combined` ends on a group boundary: transfer its reservation
-                // from `scratch_res` to `chunk_res` without double-charging the pool.
-                std::mem::swap(&mut chunk_res, &mut scratch_res);
-                let (next_writer, next_partials, written) = emit_chunk(
-                    table,
-                    drop_deleted,
-                    covered,
-                    writer,
-                    combined,
-                    partials,
-                    &eval_ctx,
+        while let Some(top) = heap.pop() {
+            if merge_cancel.is_cancelled() {
+                return Err(CompactionError::from(QueryError::Cancelled));
+            }
+            let stream_idx = top.stream_idx;
+            chunk_picks.push((stream_idx, top.phys_row));
+            buffered_rows += 1;
+
+            streams[stream_idx].cursor += 1;
+            if let Some(next_phys) = streams[stream_idx].current_phys_row() {
+                heap.push(HeapEntry {
+                    stream_idx,
+                    input_index: streams[stream_idx].input_index,
+                    phys_row: next_phys,
+                    key_cols: Arc::clone(&streams[stream_idx].key_cols),
+                    sort_keys: Arc::clone(&sort_keys),
+                });
+            } else {
+                // Stream's current batch is exhausted: materialize any picks referencing it
+                // before dropping its batch and pulling the next one.
+                if let Some(piece) = flush_picks(
+                    &schema,
+                    &streams,
+                    &mut chunk_picks,
                     &mut chunk_res,
                     &mut scratch_res,
-                )
-                .await?;
-                writer = next_writer;
-                partials = next_partials;
-                rows = rows.saturating_add(written);
-                chunk_res.free();
-                scratch_res.free();
-            } else {
-                // Current group continues into `heap.peek()`: split off completed prefix groups.
-                let mut split = last;
-                while split > 0 && same_group(table, &combined, split - 1, last)? {
-                    split -= 1;
+                )? {
+                    chunk_pieces.push(piece);
                 }
-                if split > 0 {
-                    let chunk = combined
-                        .slice(0, split, None)
+                let st = &mut streams[stream_idx];
+                st.batch = None;
+                st.active_rows.clear();
+                st.cursor = 0;
+                let pulled = pull_stream_next(
+                    &workers,
+                    std::mem::replace(&mut st.stream, Box::new(EmptyStream)),
+                    &merge_cancel,
+                    std::mem::replace(&mut st.res, scoped_pool.register("merge_empty", false)),
+                )?;
+                st.stream = pulled.0;
+                st.res = pulled.1;
+                if let Some(next_batch) = pulled.2
+                    && next_batch.num_rows() > 0
+                {
+                    let key_cols = Arc::new(extract_key_cols(table, &next_batch)?);
+                    let active_rows = next_batch
+                        .selection()
+                        .to_indices(next_batch.raw_len())
                         .map_err(CompactionError::from)?;
-                    let tail = combined
-                        .slice(split, combined.num_rows() - split, None)
-                        .map_err(CompactionError::from)?;
-                    drop(combined);
+                    if let Some(&first_phys) = active_rows.first() {
+                        st.key_cols = Arc::clone(&key_cols);
+                        st.active_rows = active_rows;
+                        st.batch = Some(next_batch);
+                        heap.push(HeapEntry {
+                            stream_idx,
+                            input_index: st.input_index,
+                            phys_row: first_phys,
+                            key_cols,
+                            sort_keys: Arc::clone(&sort_keys),
+                        });
+                    } else {
+                        st.res.free();
+                    }
+                }
+            }
 
-                    let tail_bytes = tail.memory_bytes();
-                    let chunk_bytes = chunk.memory_bytes();
-                    crate::engine::transfer_or_grow(&mut scratch_res, &mut pending_res, tail_bytes)
-                        .map_err(CompactionError::from)?;
-                    pending = Some(tail);
-
-                    let chunk_transfer = crate::engine::transfer_or_grow(
-                        &mut scratch_res,
-                        &mut chunk_res,
-                        chunk_bytes,
-                    );
+            if buffered_rows >= batch_size || heap.is_empty() {
+                if let Some(piece) = flush_picks(
+                    &schema,
+                    &streams,
+                    &mut chunk_picks,
+                    &mut chunk_res,
+                    &mut scratch_res,
+                )? {
+                    chunk_pieces.push(piece);
+                }
+                if chunk_pieces.is_empty() && pending.is_none() {
+                    buffered_rows = 0;
+                    continue;
+                }
+                let combined = combine_pending_and_pieces(
+                    &schema,
+                    pending.take(),
+                    &mut pending_res,
+                    &mut chunk_pieces,
+                    &mut chunk_res,
+                    &mut scratch_res,
+                )?;
+                buffered_rows = 0;
+                if combined.num_rows() == 0 {
                     scratch_res.free();
-                    chunk_transfer.map_err(CompactionError::from)?;
+                    continue;
+                }
+
+                let last = combined.num_rows() - 1;
+                let same_as_next = match heap.peek() {
+                    Some(next) => same_group_with_heap_top(table, &combined, last, next)?,
+                    None => false,
+                };
+
+                if !same_as_next {
+                    // Entire `combined` ends on a group boundary: transfer its reservation
+                    // from `scratch_res` to `chunk_res` without double-charging the pool.
+                    std::mem::swap(&mut chunk_res, &mut scratch_res);
                     let (next_writer, next_partials, written) = emit_chunk(
                         table,
                         drop_deleted,
-                        covered,
+                        covered.as_ref(),
                         writer,
-                        chunk,
+                        combined,
                         partials,
                         &eval_ctx,
                         &mut chunk_res,
                         &mut scratch_res,
-                    )
-                    .await?;
+                    )?;
                     writer = next_writer;
                     partials = next_partials;
                     rows = rows.saturating_add(written);
                     chunk_res.free();
                     scratch_res.free();
                 } else {
-                    // Entire `combined` belongs to one straddling group.
-                    let pending_bytes = combined.memory_bytes();
-                    let transfer = crate::engine::transfer_or_grow(
-                        &mut scratch_res,
-                        &mut pending_res,
-                        pending_bytes,
-                    );
-                    scratch_res.free();
-                    transfer.map_err(CompactionError::from)?;
-                    pending = Some(combined);
+                    // Current group continues into `heap.peek()`: split off completed prefix groups.
+                    let mut split = last;
+                    while split > 0 && same_group(table, &combined, split - 1, last)? {
+                        split -= 1;
+                    }
+                    if split > 0 {
+                        let chunk = combined
+                            .slice(0, split, None)
+                            .map_err(CompactionError::from)?;
+                        let tail = combined
+                            .slice(split, combined.num_rows() - split, None)
+                            .map_err(CompactionError::from)?;
+                        drop(combined);
+
+                        let tail_bytes = tail.memory_bytes();
+                        let chunk_bytes = chunk.memory_bytes();
+                        crate::engine::transfer_or_grow(
+                            &mut scratch_res,
+                            &mut pending_res,
+                            tail_bytes,
+                        )
+                        .map_err(CompactionError::from)?;
+                        pending = Some(tail);
+
+                        let chunk_transfer = crate::engine::transfer_or_grow(
+                            &mut scratch_res,
+                            &mut chunk_res,
+                            chunk_bytes,
+                        );
+                        scratch_res.free();
+                        chunk_transfer.map_err(CompactionError::from)?;
+                        let (next_writer, next_partials, written) = emit_chunk(
+                            table,
+                            drop_deleted,
+                            covered.as_ref(),
+                            writer,
+                            chunk,
+                            partials,
+                            &eval_ctx,
+                            &mut chunk_res,
+                            &mut scratch_res,
+                        )?;
+                        writer = next_writer;
+                        partials = next_partials;
+                        rows = rows.saturating_add(written);
+                        chunk_res.free();
+                        scratch_res.free();
+                    } else {
+                        // Entire `combined` belongs to one straddling group.
+                        let pending_bytes = combined.memory_bytes();
+                        let transfer = crate::engine::transfer_or_grow(
+                            &mut scratch_res,
+                            &mut pending_res,
+                            pending_bytes,
+                        );
+                        scratch_res.free();
+                        transfer.map_err(CompactionError::from)?;
+                        pending = Some(combined);
+                    }
                 }
             }
         }
-    }
 
-    if let Some(tail) = pending.take()
-        && tail.num_rows() > 0
-    {
-        let (next_writer, next_partials, written) = emit_chunk(
-            table,
-            drop_deleted,
-            covered,
+        if let Some(tail) = pending.take()
+            && tail.num_rows() > 0
+        {
+            let (next_writer, next_partials, written) = emit_chunk(
+                table,
+                drop_deleted,
+                covered.as_ref(),
+                writer,
+                tail,
+                partials,
+                &eval_ctx,
+                &mut pending_res,
+                &mut scratch_res,
+            )?;
+            writer = next_writer;
+            partials = next_partials;
+            rows = rows.saturating_add(written);
+        }
+
+        pending_res.free();
+        chunk_res.free();
+        scratch_res.free();
+        for st in &mut streams {
+            st.batch = None;
+            st.res.free();
+        }
+
+        Ok(MergedSlice {
             writer,
-            tail,
             partials,
-            &eval_ctx,
-            &mut pending_res,
-            &mut scratch_res,
-        )
-        .await?;
-        writer = next_writer;
-        partials = next_partials;
-        rows = rows.saturating_add(written);
-    }
-
-    pending_res.free();
-    chunk_res.free();
-    scratch_res.free();
-    for st in &mut streams {
-        st.batch = None;
-        st.res.free();
-    }
-
-    Ok(MergedSlice {
-        writer,
-        partials,
-        rows,
+            rows,
+        })
     })
+    .await
+    .map_err(join_error)?
 }
 
 /// Sentinel empty stream used during `std::mem::replace`.
@@ -520,87 +529,76 @@ impl PartitionStream for EmptyStream {
 }
 
 type InitialStreamOut = (usize, Box<dyn PartitionStream>, Reservation, Option<Batch>);
+type NextStreamOut = (Box<dyn PartitionStream>, Reservation, Option<Batch>);
 
-async fn pull_all_initial(
+fn pull_all_initial(
     workers: &Arc<WorkerPool>,
     scoped_pool: &Arc<ScopedPool>,
     cancel: &CancelToken,
     raw_streams: Vec<(usize, Box<dyn PartitionStream>)>,
 ) -> Result<Vec<InitialStreamOut>, CompactionError> {
-    let workers = Arc::clone(workers);
-    let scoped_pool = Arc::clone(scoped_pool);
-    let cancel = cancel.clone();
-    tokio::task::spawn_blocking(move || {
-        let tasks: Vec<_> = raw_streams
-            .into_iter()
-            .map(|(input_index, mut stream)| {
-                let pool = Arc::clone(&scoped_pool);
-                let cancel = cancel.clone();
-                move |_worker_idx: usize| -> Result<InitialStreamOut, QueryError> {
-                    let mut res = pool.register("merge_stream", false);
-                    let mut batch_out = None;
-                    loop {
-                        res.free();
-                        match stream.next_batch(&cancel, Some(&mut res))? {
-                            Some(b) if b.is_empty() => continue,
-                            Some(b) => {
-                                batch_out = Some(b);
-                                break;
-                            }
-                            None => {
-                                res.free();
-                                break;
-                            }
+    let tasks: Vec<_> = raw_streams
+        .into_iter()
+        .map(|(input_index, mut stream)| {
+            let pool = Arc::clone(scoped_pool);
+            let cancel = cancel.clone();
+            move |_worker_idx: usize| -> Result<InitialStreamOut, QueryError> {
+                let mut res = pool.register("merge_stream", false);
+                let mut batch_out = None;
+                loop {
+                    res.free();
+                    match stream.next_batch(&cancel, Some(&mut res))? {
+                        Some(b) if b.is_empty() => continue,
+                        Some(b) => {
+                            batch_out = Some(b);
+                            break;
+                        }
+                        None => {
+                            res.free();
+                            break;
                         }
                     }
-                    Ok((input_index, stream, res, batch_out))
                 }
-            })
-            .collect();
-        workers
-            .run_scoped(&cancel, tasks)
-            .map_err(CompactionError::from)
-    })
-    .await
-    .map_err(join_error)?
+                Ok((input_index, stream, res, batch_out))
+            }
+        })
+        .collect();
+    workers
+        .run_scoped(cancel, tasks)
+        .map_err(CompactionError::from)
 }
 
-async fn pull_stream_next(
+fn pull_stream_next(
     workers: &Arc<WorkerPool>,
     mut stream: Box<dyn PartitionStream>,
-    cancel: CancelToken,
+    cancel: &CancelToken,
     mut res: Reservation,
-) -> Result<(Box<dyn PartitionStream>, Reservation, Option<Batch>), CompactionError> {
-    let workers = Arc::clone(workers);
-    tokio::task::spawn_blocking(move || {
-        let task_cancel = cancel.clone();
-        let mut out = workers
-            .run_scoped(
-                &cancel,
-                vec![move |_worker_idx| {
-                    let mut batch_out = None;
-                    loop {
-                        res.free();
-                        match stream.next_batch(&task_cancel, Some(&mut res))? {
-                            Some(b) if b.is_empty() => continue,
-                            Some(b) => {
-                                batch_out = Some(b);
-                                break;
-                            }
-                            None => {
-                                res.free();
-                                break;
-                            }
+) -> Result<NextStreamOut, CompactionError> {
+    let task_cancel = cancel.clone();
+    let mut out = workers
+        .run_scoped(
+            cancel,
+            vec![move |_worker_idx| {
+                let mut batch_out = None;
+                loop {
+                    res.free();
+                    match stream.next_batch(&task_cancel, Some(&mut res))? {
+                        Some(b) if b.is_empty() => continue,
+                        Some(b) => {
+                            batch_out = Some(b);
+                            break;
+                        }
+                        None => {
+                            res.free();
+                            break;
                         }
                     }
-                    Ok((stream, res, batch_out))
-                }],
-            )
-            .map_err(CompactionError::from)?;
-        out.pop().ok_or(CompactionError::Task)
-    })
-    .await
-    .map_err(join_error)?
+                }
+                Ok((stream, res, batch_out))
+            }],
+        )
+        .map_err(CompactionError::from)?;
+    out.pop().ok_or(CompactionError::Task)
 }
 
 /// Gathers `indices` directly from `batch.columns()` into a `Selection::All` batch,
@@ -1067,14 +1065,13 @@ fn read_ts(col: &Column, row: usize) -> Option<i64> {
 
 /// Deduplicates one chunk and writes it, computing the trace partials for
 /// spans. Covered rows are dropped first (spec 03 §7): a chunk left with no
-/// row writes nothing and pushes no partial. The blocking write runs on
-/// `spawn_blocking`.
+/// row writes nothing and pushes no partial.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-async fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'static>(
+fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'static>(
     table: FileTable,
     drop_deleted: bool,
     covered: Option<&Expr>,
-    writer: BatchFileWriter<W, PW>,
+    mut writer: BatchFileWriter<W, PW>,
     chunk: Batch,
     mut partials: Vec<Arc<Batch>>,
     eval_ctx: &EvalContext,
@@ -1109,7 +1106,7 @@ async fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let partial = partials_from_spans_batch(&rows)?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            let writer = blocking_write(writer, rows).await?;
+            writer.write(&rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             partials.push(Arc::new(partial));
             Ok((writer, partials, written))
@@ -1124,7 +1121,7 @@ async fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 
             }
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            let writer = blocking_write(writer, rows).await?;
+            writer.write(&rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             Ok((writer, partials, written))
         }
@@ -1152,16 +1149,6 @@ fn reconcile_chunk_to_scratch(
         chunk_res.free();
         transfer.map_err(CompactionError::from)
     }
-}
-
-async fn blocking_write<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'static>(
-    mut writer: BatchFileWriter<W, PW>,
-    rows: Batch,
-) -> Result<BatchFileWriter<W, PW>, CompactionError> {
-    tokio::task::spawn_blocking(move || writer.write(&rows).map(|()| writer))
-        .await
-        .map_err(join_error)?
-        .map_err(CompactionError::Write)
 }
 
 fn join_error(_: tokio::task::JoinError) -> CompactionError {
