@@ -27,8 +27,8 @@ use super::validate::parse_and_validate_sql;
 
 /// Parses, validates, binds `{name:Type}` parameters, and optimizes `sql` synchronously.
 ///
-/// All `sqlparser::Parser` (`Rc`) state is dropped before returning, making the returned
-/// [`LogicalPlan`] `Send + Sync` for async callers.
+/// All parser state is dropped before returning, making the returned [`LogicalPlan`]
+/// `Send + Sync` for async callers.
 pub fn prepare_sql_plan(
     catalog: &SqlCatalog,
     sql: &str,

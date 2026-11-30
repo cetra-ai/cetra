@@ -5846,7 +5846,8 @@ mod tests {
     #[test]
     fn wired_dispatch_and_reservation_postconditions() {
         use crate::bind::bind_expr;
-        use crate::text::{SQL_LIMITS, TextKind, expect_end, parse_failure, parser, tokenize};
+        use crate::syntax::parse_expr;
+        use crate::text::{SQL_LIMITS, TextKind};
         use cetra_column::Interval;
 
         let schema = Schema::try_new_arc(vec![
@@ -5913,13 +5914,7 @@ mod tests {
             .unwrap();
 
         let parse_bind = |sql: &str| {
-            let toks = tokenize(sql, &SQL_LIMITS, TextKind::Sql).unwrap();
-            let mut p = parser(toks);
-            let ast = p
-                .parse_expr()
-                .map_err(|e| parse_failure(e, &p, sql))
-                .unwrap();
-            expect_end(&mut p, sql).unwrap();
+            let ast = parse_expr(sql, &SQL_LIMITS, TextKind::Sql).unwrap();
             bind_expr(&ast, &schema).unwrap()
         };
 

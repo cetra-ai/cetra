@@ -5,88 +5,33 @@
 
 use std::collections::HashSet;
 
-use sqlparser::ast::{
-    AccessExpr, CaseWhen, ConnectByKind, DescribeAlias, Distinct, Expr, FunctionArg,
-    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, GroupByExpr, HavingBound, Ident,
-    InTarget, Join, JoinConstraint, JoinOperator, JsonPathElem, LimitClause, ListAggOnOverflow,
-    NamedWindowExpr, ObjectName, ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderBySort,
-    Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator,
-    SetQuantifier, Spanned, Statement, Subscript, TableAlias, TableFactor, TopQuantity,
-    WildcardAdditionalOptions, WindowFrame, WindowFrameBound, WindowFrameUnits, WindowSpec,
-    WindowType,
+use crate::error::InvalidQuery;
+use crate::syntax::ast::{
+    Expr, ExprKind, FunctionArg, Ident, Join, JoinConstraint, NamedWindowExpr, OrderByExpr, Query,
+    Select, SelectItem, SetExpr, SetOp, Statement, TableAlias, TableFactor, WindowFrame,
+    WindowFrameBound, WindowFrameUnits, WindowSpec, WindowType,
 };
-use sqlparser::tokenizer::{Span, Token};
-
-use crate::error::{InvalidQuery, Position};
-use crate::text::{
-    DENIED_FUNCTIONS, SQL_LIMITS, TextKind, expect_end, parse_failure, parser, position_of,
-    tokenize,
-};
+use crate::syntax::lexer::tokenize;
+use crate::syntax::parse_sql_tokens;
+use crate::syntax::span::Span;
+use crate::text::{DENIED_FUNCTIONS, SQL_LIMITS, TextKind};
 
 use super::params::{Placeholder, bind_placeholders};
 
-/// Maximum tables one statement may read (D-A2-1). Each `INTERSECT`, `EXCEPT`, or `MINUS`
+/// Maximum tables one statement may read (D-A2-1). Each `INTERSECT` or `EXCEPT`
 /// counts as one more; `UNION` / `UNION ALL` do not.
 pub const MAX_TABLES: usize = 32;
 
-/// Tokenizes, rewrites `{name:Type}` placeholders, parses a single statement, and validates it
+/// Tokenizes, indexes `{name:Type}` placeholders, parses a single statement, and validates it
 /// against the Shape B SQL sandbox and `registered` view names.
-///
-/// The non-`Send` `sqlparser::Parser` is dropped before returning.
 pub fn parse_and_validate_sql(
     text: &str,
     registered: &HashSet<String>,
 ) -> Result<(Statement, Vec<Placeholder>), InvalidQuery> {
-    let tokens = tokenize(text, &SQL_LIMITS, TextKind::Sql)?;
-    let (tokens, placeholders) = bind_placeholders(tokens)?;
-    if let Some(pipe) = tokens
-        .iter()
-        .find(|token| token.token == Token::VerticalBarRightAngleBracket)
-    {
-        return Err(InvalidQuery::new(
-            "pipe syntax (`|>`) is not allowed",
-            Some(position_of(pipe.span.start.line, pipe.span.start.column)),
-        ));
-    }
-    for token in &tokens {
-        if let Token::Word(w) = &token.token {
-            if w.quote_style.is_some() && w.value.is_empty() {
-                return Err(InvalidQuery::new(
-                    "empty identifier is not allowed",
-                    Some(position_of(token.span.start.line, token.span.start.column)),
-                ));
-            }
-            if w.value.contains('\0') {
-                return Err(InvalidQuery::new(
-                    "identifier must not contain NUL byte",
-                    Some(position_of(token.span.start.line, token.span.start.column)),
-                ));
-            }
-        }
-    }
-
-    let mut parsed = parser(tokens);
-    let start = parsed.peek_token();
-    let statement = parsed
-        .parse_statement()
-        .map_err(|error| parse_failure(error, &parsed, text))?;
-    if parsed.consume_token(&Token::SemiColon) {
-        let trailing = parsed.peek_token_ref();
-        if !matches!(trailing.token, Token::EOF) {
-            return Err(InvalidQuery::new(
-                "only one statement is allowed",
-                Some(position_of(
-                    trailing.span.start.line,
-                    trailing.span.start.column,
-                )),
-            ));
-        }
-    }
-    expect_end(&mut parsed, text)?;
-    drop(parsed);
-
-    let start_pos = position_of(start.span.start.line, start.span.start.column);
-    validate_statement(&statement, registered, text, Some(start_pos))?;
+    let mut tokens = tokenize(text, &SQL_LIMITS, TextKind::Sql)?;
+    let placeholders = bind_placeholders(&mut tokens)?;
+    let statement = parse_sql_tokens(tokens)?;
+    validate_statement(&statement, registered)?;
     Ok((statement, placeholders))
 }
 
@@ -94,55 +39,14 @@ pub fn parse_and_validate_sql(
 pub fn validate_statement(
     statement: &Statement,
     registered: &HashSet<String>,
-    text: &str,
-    statement_start: Option<Position>,
 ) -> Result<(), InvalidQuery> {
     let query = match statement {
-        Statement::Query(query) => query,
-        Statement::Explain {
-            describe_alias,
-            analyze,
-            verbose,
-            query_plan,
-            estimate,
-            statement,
-            format,
-            options,
-        } if *describe_alias == DescribeAlias::Explain
-            && !analyze
-            && !verbose
-            && !query_plan
-            && !estimate
-            && format.is_none()
-            && options.is_none() =>
-        {
-            let Statement::Query(query) = statement.as_ref() else {
-                return Err(InvalidQuery::new(
-                    "only plain EXPLAIN of a query is allowed",
-                    statement_start,
-                ));
-            };
-            query
-        }
-        Statement::Explain { .. } => {
-            return Err(InvalidQuery::new(
-                "only plain EXPLAIN of a query is allowed",
-                statement_start,
-            ));
-        }
-        _ => {
-            return Err(InvalidQuery::new(
-                "only SELECT queries are allowed",
-                statement_start,
-            ));
-        }
+        Statement::Query(query) | Statement::Explain(query) => query,
     };
-
     let ctes = collect_ctes(query);
     let mut walk = Walk {
         registered,
         ctes,
-        text,
         tables: 0,
     };
     walk.run(query)
@@ -156,7 +60,7 @@ struct CteNames {
 
 impl CteNames {
     fn insert(&mut self, ident: &Ident) {
-        if ident.quote_style.is_some() {
+        if ident.quoted {
             self.exact.insert(ident.value.clone());
         } else {
             self.folded.insert(ident.value.to_ascii_lowercase());
@@ -164,7 +68,7 @@ impl CteNames {
     }
 
     fn contains(&self, ident: &Ident) -> bool {
-        if ident.quote_style.is_some() {
+        if ident.quoted {
             self.exact.contains(&ident.value)
         } else {
             self.folded.contains(&ident.value.to_ascii_lowercase())
@@ -175,13 +79,12 @@ impl CteNames {
 enum WorkItem<'a> {
     Query(&'a Query),
     SetExpr(&'a SetExpr),
+    CountTable(Span),
     Select(&'a Select),
     TableFactor(&'a TableFactor),
     Join(&'a Join),
     Expr(&'a Expr),
-    OrderBy(&'a OrderBy),
     OrderByExpr(&'a OrderByExpr),
-    LimitClause(&'a LimitClause),
     WindowSpec(&'a WindowSpec),
 }
 
@@ -191,31 +94,18 @@ fn collect_ctes(query: &Query) -> CteNames {
     while let Some(item) = stack.pop() {
         match item {
             WorkItem::Query(q) => {
-                if let Some(with) = &q.with {
-                    for cte in &with.cte_tables {
-                        names.insert(&cte.alias.name);
-                    }
+                for cte in &q.with {
+                    names.insert(&cte.name);
                 }
                 push_query_children(q, &mut stack);
             }
-            WorkItem::SetExpr(mut body) => {
-                let mut rhs = Vec::new();
-                while let SetExpr::SetOperation { left, right, .. } = body {
-                    rhs.push(right.as_ref());
-                    body = left.as_ref();
-                }
-                for r in rhs {
-                    stack.push(WorkItem::SetExpr(r));
-                }
-                push_set_expr_leaf_children(body, &mut stack);
-            }
+            WorkItem::SetExpr(body) => push_set_expr_children(body, &mut stack),
+            WorkItem::CountTable(_) => {}
             WorkItem::Select(s) => push_select_children(s, &mut stack),
             WorkItem::TableFactor(tf) => push_table_factor_children(tf, &mut stack),
             WorkItem::Join(j) => push_join_children(j, &mut stack),
             WorkItem::Expr(e) => push_expr_children(e, &mut stack),
-            WorkItem::OrderBy(ob) => push_order_by_children(ob, &mut stack),
-            WorkItem::OrderByExpr(obe) => push_order_by_expr_children(obe, &mut stack),
-            WorkItem::LimitClause(lc) => push_limit_clause_children(lc, &mut stack),
+            WorkItem::OrderByExpr(obe) => stack.push(WorkItem::Expr(&obe.expr)),
             WorkItem::WindowSpec(ws) => push_window_spec_children(ws, &mut stack),
         }
     }
@@ -225,7 +115,6 @@ fn collect_ctes(query: &Query) -> CteNames {
 struct Walk<'a> {
     registered: &'a HashSet<String>,
     ctes: CteNames,
-    text: &'a str,
     tables: usize,
 }
 
@@ -237,7 +126,7 @@ impl<'a> Walk<'a> {
                 format!(
                     "the query reads more than {MAX_TABLES} tables (each INTERSECT or EXCEPT counts as one)"
                 ),
-                at(span),
+                span.position(),
             ));
         }
         Ok(())
@@ -248,25 +137,19 @@ impl<'a> Walk<'a> {
         while let Some(item) = stack.pop() {
             match item {
                 WorkItem::Query(query) => self.visit_query(query, &mut stack)?,
-                WorkItem::SetExpr(body) => self.visit_set_expr(body, &mut stack)?,
+                WorkItem::SetExpr(body) => self.visit_set_expr(body, &mut stack),
+                WorkItem::CountTable(span) => self.count_table(span)?,
                 WorkItem::Select(select) => self.visit_select(select, &mut stack)?,
                 WorkItem::TableFactor(factor) => self.visit_table_factor(factor, &mut stack)?,
                 WorkItem::Join(join) => self.visit_join(join, &mut stack)?,
                 WorkItem::Expr(expr) => self.visit_expr(expr, &mut stack)?,
-                WorkItem::OrderBy(ob) => push_order_by_children(ob, &mut stack),
-                WorkItem::OrderByExpr(obe) => {
-                    if matches!(obe.options.sort, Some(OrderBySort::Using(_))) {
-                        return Err(InvalidQuery::new(
-                            "ORDER BY ... USING is not supported",
-                            at(obe.span()),
-                        ));
-                    }
-                    push_order_by_expr_children(obe, &mut stack);
-                }
-                WorkItem::LimitClause(lc) => push_limit_clause_children(lc, &mut stack),
+                WorkItem::OrderByExpr(obe) => stack.push(WorkItem::Expr(&obe.expr)),
                 WorkItem::WindowSpec(ws) => {
-                    if let Some(wn) = &ws.window_name {
+                    if let Some(wn) = &ws.base_window {
                         validate_ident(wn)?;
+                    }
+                    if let Some(frame) = &ws.frame {
+                        validate_window_frame(frame)?;
                     }
                     push_window_spec_children(ws, &mut stack);
                 }
@@ -280,90 +163,37 @@ impl<'a> Walk<'a> {
         query: &'a Query,
         stack: &mut Vec<WorkItem<'a>>,
     ) -> Result<(), InvalidQuery> {
-        if let Some(with) = &query.with {
-            if with.recursive {
-                return Err(InvalidQuery::new(
-                    "recursive queries are not allowed",
-                    at(query.span()),
-                ));
+        for cte in &query.with {
+            validate_ident(&cte.name)?;
+            for col in &cte.columns {
+                validate_ident(col)?;
             }
-            for cte in &with.cte_tables {
-                validate_ident(&cte.alias.name)?;
-                for col in &cte.alias.columns {
-                    validate_ident(&col.name)?;
-                }
-            }
-        }
-        if !query.pipe_operators.is_empty() {
-            return Err(InvalidQuery::new(
-                "pipe syntax (`|>`) is not allowed",
-                at(query.span()),
-            ));
         }
         push_query_children(query, stack);
         Ok(())
     }
 
-    fn visit_set_expr(
-        &mut self,
-        mut body: &'a SetExpr,
-        stack: &mut Vec<WorkItem<'a>>,
-    ) -> Result<(), InvalidQuery> {
-        // Set operations nest left-deep; unwrap iteratively so deep UNION chains never overflow stack.
-        let mut chain = Vec::new();
-        while let SetExpr::SetOperation {
-            op,
-            set_quantifier,
-            left,
-            right,
-        } = body
-        {
-            chain.push((op, set_quantifier, right.as_ref()));
-            body = left.as_ref();
-        }
-        // Validate in left-to-right order (matching original spine traversal).
-        for &(op, quantifier, right) in chain.iter().rev() {
-            if matches!(
-                quantifier,
-                SetQuantifier::ByName | SetQuantifier::AllByName | SetQuantifier::DistinctByName
-            ) {
-                return Err(InvalidQuery::new(
-                    "BY NAME set operations are not supported",
-                    at(right.span()),
-                ));
-            }
-            if matches!(
-                op,
-                SetOperator::Intersect | SetOperator::Except | SetOperator::Minus
-            ) {
-                if matches!(quantifier, SetQuantifier::All) {
-                    return Err(InvalidQuery::new(
-                        "INTERSECT ALL and EXCEPT ALL are not supported",
-                        at(right.span()),
-                    ));
+    fn visit_set_expr(&self, body: &'a SetExpr, stack: &mut Vec<WorkItem<'a>>) {
+        match body {
+            SetExpr::Select(select) => stack.push(WorkItem::Select(select)),
+            SetExpr::Values(rows, _) => {
+                for row in rows.iter().rev() {
+                    for expr in row.iter().rev() {
+                        stack.push(WorkItem::Expr(expr));
+                    }
                 }
-                self.count_table(right.span())?;
+            }
+            SetExpr::Query(query) => stack.push(WorkItem::Query(query)),
+            SetExpr::SetOp(chain) => {
+                for branch in chain.ops.iter().rev() {
+                    stack.push(WorkItem::SetExpr(&branch.right));
+                    if matches!(branch.op, SetOp::Intersect | SetOp::Except) {
+                        stack.push(WorkItem::CountTable(branch.right.span()));
+                    }
+                }
+                stack.push(WorkItem::SetExpr(&chain.first));
             }
         }
-        // Push rights in forward order (so reversed LIFO pops left-to-right), then leftmost leaf on top.
-        for &(_, _, right) in &chain {
-            stack.push(WorkItem::SetExpr(right));
-        }
-        if matches!(
-            body,
-            SetExpr::Insert(_)
-                | SetExpr::Update(_)
-                | SetExpr::Delete(_)
-                | SetExpr::Merge(_)
-                | SetExpr::Table(_)
-        ) {
-            return Err(InvalidQuery::new(
-                "only SELECT queries are allowed",
-                at(body.span()),
-            ));
-        }
-        push_set_expr_leaf_children(body, stack);
-        Ok(())
     }
 
     fn visit_select(
@@ -371,70 +201,21 @@ impl<'a> Walk<'a> {
         select: &'a Select,
         stack: &mut Vec<WorkItem<'a>>,
     ) -> Result<(), InvalidQuery> {
-        if let Some(into) = &select.into {
-            let pos = into
-                .targets
-                .first()
-                .and_then(|e| at(e.span()))
-                .or_else(|| at(select.span()));
-            return Err(InvalidQuery::new("SELECT INTO is not allowed", pos));
-        }
-        match &select.group_by {
-            GroupByExpr::All(_) => {
-                return Err(InvalidQuery::new(
-                    "GROUP BY ALL is not supported",
-                    at(select.span()),
-                ));
-            }
-            GroupByExpr::Expressions(exprs, modifiers) => {
-                if !modifiers.is_empty() {
-                    return Err(InvalidQuery::new(
-                        "ROLLUP, CUBE, and GROUPING SETS are not supported",
-                        at(select.span()),
-                    ));
-                }
-                for expr in exprs {
-                    if matches!(
-                        expr,
-                        Expr::Rollup(_) | Expr::Cube(_) | Expr::GroupingSets(_)
-                    ) {
-                        return Err(InvalidQuery::new(
-                            "ROLLUP, CUBE, and GROUPING SETS are not supported",
-                            at(expr.span()),
-                        ));
-                    }
-                }
-            }
-        }
         for item in &select.projection {
             match item {
-                SelectItem::ExprWithAlias { alias, .. } => validate_ident(alias)?,
-                SelectItem::ExprWithAliases { aliases, .. } => {
-                    for alias in aliases {
-                        validate_ident(alias)?;
+                SelectItem::Wildcard(_) => {}
+                SelectItem::QualifiedWildcard(ident, _) => validate_ident(ident)?,
+                SelectItem::Expr { alias, .. } => {
+                    if let Some(a) = alias {
+                        validate_ident(a)?;
                     }
                 }
-                SelectItem::QualifiedWildcard(
-                    SelectItemQualifiedWildcardKind::ObjectName(obj),
-                    _,
-                ) => validate_object_name_idents(obj)?,
-                SelectItem::UnnamedExpr(_)
-                | SelectItem::QualifiedWildcard(SelectItemQualifiedWildcardKind::Expr(_), _)
-                | SelectItem::Wildcard(_) => {}
             }
         }
-        for named in &select.named_window {
-            validate_ident(&named.0)?;
-            match &named.1 {
-                NamedWindowExpr::NamedWindow(ref_ident) => validate_ident(ref_ident)?,
-                NamedWindowExpr::WindowSpec(spec) => {
-                    if let Some(wn) = &spec.window_name {
-                        validate_ident(wn)?;
-                    }
-                    if let Some(frame) = &spec.window_frame {
-                        validate_window_frame(frame, named.0.span)?;
-                    }
-                }
+        for def in &select.named_windows {
+            validate_ident(&def.name)?;
+            if let NamedWindowExpr::Named(ref_ident) = &def.expr {
+                validate_ident(ref_ident)?;
             }
         }
         push_select_children(select, stack);
@@ -446,42 +227,10 @@ impl<'a> Walk<'a> {
         join: &'a Join,
         stack: &mut Vec<WorkItem<'a>>,
     ) -> Result<(), InvalidQuery> {
-        let constraint = match &join.join_operator {
-            JoinOperator::Join(c)
-            | JoinOperator::Inner(c)
-            | JoinOperator::Left(c)
-            | JoinOperator::LeftOuter(c)
-            | JoinOperator::Right(c)
-            | JoinOperator::RightOuter(c)
-            | JoinOperator::FullOuter(c)
-            | JoinOperator::CrossJoin(c)
-            | JoinOperator::Semi(c)
-            | JoinOperator::LeftSemi(c)
-            | JoinOperator::RightSemi(c)
-            | JoinOperator::Anti(c)
-            | JoinOperator::LeftAnti(c)
-            | JoinOperator::RightAnti(c)
-            | JoinOperator::StraightJoin(c)
-            | JoinOperator::AsOf { constraint: c, .. } => Some(c),
-            JoinOperator::CrossApply
-            | JoinOperator::OuterApply
-            | JoinOperator::ArrayJoin
-            | JoinOperator::LeftArrayJoin
-            | JoinOperator::InnerArrayJoin => None,
-        };
-        match constraint {
-            Some(JoinConstraint::Using(cols)) => {
-                for obj in cols {
-                    validate_object_name_idents(obj)?;
-                }
+        if let JoinConstraint::Using(cols) = &join.constraint {
+            for col in cols {
+                validate_ident(col)?;
             }
-            Some(JoinConstraint::UsingAlias(cols, alias)) => {
-                for obj in cols {
-                    validate_object_name_idents(obj)?;
-                }
-                validate_ident(alias)?;
-            }
-            _ => {}
         }
         push_join_children(join, stack);
         Ok(())
@@ -496,138 +245,17 @@ impl<'a> Walk<'a> {
             self.count_table(factor.span())?;
         }
         match factor {
-            TableFactor::Derived {
-                lateral,
-                subquery: _,
-                alias,
-                sample,
-            } => {
-                if *lateral {
-                    return Err(InvalidQuery::new(
-                        "LATERAL subqueries are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if sample.is_some() {
-                    return Err(InvalidQuery::new(
-                        "TABLESAMPLE is not supported",
-                        at(factor.span()),
-                    ));
-                }
-                validate_table_alias(alias.as_ref())?;
-                push_table_factor_children(factor, stack);
-                Ok(())
-            }
-            TableFactor::NestedJoin { alias, .. } | TableFactor::UNNEST { alias, .. } => {
-                validate_table_alias(alias.as_ref())?;
-                push_table_factor_children(factor, stack);
-                Ok(())
-            }
-            TableFactor::Table {
-                name,
-                alias,
-                args,
-                with_hints,
-                version,
-                with_ordinality,
-                partitions,
-                json_path,
-                sample,
-                index_directives,
-                inheritance,
-            } => {
-                if args.is_some() {
-                    return Err(InvalidQuery::new(
-                        "table functions are not allowed",
-                        at(factor.span()),
-                    ));
-                }
-                if !with_hints.is_empty() {
-                    return Err(InvalidQuery::new(
-                        "table hints are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if version.is_some() {
-                    return Err(InvalidQuery::new(
-                        "table time-travel qualifiers are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if *with_ordinality {
-                    return Err(InvalidQuery::new(
-                        "WITH ORDINALITY is not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if !partitions.is_empty() {
-                    return Err(InvalidQuery::new(
-                        "table partition clauses are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if json_path.is_some() {
-                    return Err(InvalidQuery::new(
-                        "table JSON path qualifiers are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if sample.is_some() {
-                    return Err(InvalidQuery::new(
-                        "TABLESAMPLE is not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if !index_directives.is_empty() {
-                    return Err(InvalidQuery::new(
-                        "index hints are not supported",
-                        at(factor.span()),
-                    ));
-                }
-                if inheritance.is_some() {
-                    return Err(InvalidQuery::new(
-                        "table inheritance qualifiers are not supported",
-                        at(factor.span()),
-                    ));
-                }
+            TableFactor::Table { name, alias, .. } => {
                 validate_table_alias(alias.as_ref())?;
                 self.relation(name)
             }
-            TableFactor::TableFunction { .. } => Err(InvalidQuery::new(
-                "`TABLE` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::Function { .. } => Err(InvalidQuery::new(
-                "`FUNCTION` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::JsonTable { .. } => Err(InvalidQuery::new(
-                "`JSON_TABLE` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::OpenJsonTable { .. } => Err(InvalidQuery::new(
-                "`OPENJSON` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::Pivot { .. } => Err(InvalidQuery::new(
-                "`PIVOT` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::Unpivot { .. } | TableFactor::UnpivotExpr { .. } => Err(
-                InvalidQuery::new("`UNPIVOT` is not allowed in FROM", at(factor.span())),
-            ),
-            TableFactor::MatchRecognize { .. } => Err(InvalidQuery::new(
-                "`MATCH_RECOGNIZE` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::XmlTable { .. } => Err(InvalidQuery::new(
-                "`XMLTABLE` is not allowed in FROM",
-                at(factor.span()),
-            )),
-            TableFactor::SemanticView { .. } => Err(InvalidQuery::new(
-                "`SEMANTIC_VIEW` is not allowed in FROM",
-                at(factor.span()),
-            )),
+            TableFactor::Derived { alias, .. }
+            | TableFactor::NestedJoin { alias, .. }
+            | TableFactor::Unnest { alias, .. } => {
+                validate_table_alias(alias.as_ref())?;
+                push_table_factor_children(factor, stack);
+                Ok(())
+            }
         }
     }
 
@@ -636,68 +264,38 @@ impl<'a> Walk<'a> {
         expr: &'a Expr,
         stack: &mut Vec<WorkItem<'a>>,
     ) -> Result<(), InvalidQuery> {
-        if matches!(
-            expr,
-            Expr::Rollup(_) | Expr::Cube(_) | Expr::GroupingSets(_)
-        ) {
-            return Err(InvalidQuery::new(
-                "ROLLUP, CUBE, and GROUPING SETS are not supported",
-                at(expr.span()),
-            ));
-        }
-        match expr {
-            Expr::Identifier(ident) => validate_ident(ident)?,
-            Expr::CompoundIdentifier(parts) => {
+        match &expr.kind {
+            ExprKind::Ident(ident) => validate_ident(ident)?,
+            ExprKind::QualifiedIdent(parts) => {
                 for ident in parts {
                     validate_ident(ident)?;
                 }
             }
-            Expr::QualifiedWildcard(obj, _) => validate_object_name_idents(obj)?,
-            Expr::Function(function) => {
-                validate_object_name_idents(&function.name)?;
-                let Some(name) = bare_name(&function.name) else {
+            ExprKind::Function(function) => {
+                for part in &function.name {
+                    validate_ident(part)?;
+                }
+                let [ident] = function.name.as_slice() else {
                     return Err(InvalidQuery::new(
                         "qualified function names are not supported",
-                        at(expr.span()),
+                        expr.span.position(),
                     ));
                 };
+                let name = ident.value.to_ascii_lowercase();
                 if DENIED_FUNCTIONS.contains(&name.as_str()) {
                     return Err(InvalidQuery::new(
                         format!("function `{name}` is not available in the SQL console"),
-                        at(expr.span()),
+                        expr.span.position(),
                     ));
                 }
                 if matches!(name.as_str(), "score" | "score_label" | "has_score") {
                     return Err(InvalidQuery::new(
                         "score functions are only available in filters; join the scores view instead",
-                        at(expr.span()),
+                        expr.span.position(),
                     ));
                 }
-                match &function.over {
-                    Some(WindowType::NamedWindow(ident)) => validate_ident(ident)?,
-                    Some(WindowType::WindowSpec(spec)) => {
-                        if let Some(wn) = &spec.window_name {
-                            validate_ident(wn)?;
-                        }
-                        if let Some(frame) = &spec.window_frame {
-                            validate_window_frame(frame, expr.span())?;
-                        }
-                    }
-                    None => {}
-                }
-            }
-            Expr::In { target, global, .. } => {
-                if *global {
-                    return Err(InvalidQuery::new(
-                        "GLOBAL IN is not supported",
-                        at(expr.span()),
-                    ));
-                }
-                if matches!(target, InTarget::Table { .. }) {
-                    return Err(InvalidQuery::new(
-                        "table IN expressions are not supported",
-                        at(expr.span()),
-                    ));
+                if let Some(WindowType::Named(ident)) = &function.over {
+                    validate_ident(ident)?;
                 }
             }
             _ => {}
@@ -705,352 +303,128 @@ impl<'a> Walk<'a> {
         push_expr_children(expr, stack);
         Ok(())
     }
+
+    fn relation(&self, name: &Ident) -> Result<(), InvalidQuery> {
+        validate_ident(name)?;
+        let known = if name.quoted {
+            self.registered.contains(&name.value) || self.ctes.contains(name)
+        } else {
+            let folded = name.value.to_ascii_lowercase();
+            self.registered.contains(&folded) || self.ctes.contains(name)
+        };
+        if known {
+            Ok(())
+        } else {
+            Err(InvalidQuery::new(
+                format!("unknown table `{}`", name.value),
+                name.span.position(),
+            ))
+        }
+    }
 }
 
 fn push_query_children<'a>(query: &'a Query, stack: &mut Vec<WorkItem<'a>>) {
-    let Query {
-        with,
-        body,
-        order_by,
-        limit_clause,
-        fetch,
-        locks: _,
-        for_clause: _,
-        settings,
-        format_clause: _,
-        pipe_operators: _,
-    } = query;
-
-    if let Some(settings_list) = settings {
-        for s in settings_list.iter().rev() {
-            stack.push(WorkItem::Expr(&s.value));
-        }
+    if let Some(offset) = &query.offset {
+        stack.push(WorkItem::Expr(offset));
     }
-    if let Some(f) = fetch
-        && let Some(q) = &f.quantity
-    {
-        stack.push(WorkItem::Expr(q));
+    if let Some(limit) = &query.limit {
+        stack.push(WorkItem::Expr(limit));
     }
-    if let Some(lc) = limit_clause {
-        stack.push(WorkItem::LimitClause(lc));
+    for obe in query.order_by.iter().rev() {
+        stack.push(WorkItem::OrderByExpr(obe));
     }
-    if let Some(ob) = order_by {
-        stack.push(WorkItem::OrderBy(ob));
-    }
-    stack.push(WorkItem::SetExpr(body.as_ref()));
-    if let Some(w) = with {
-        for cte in w.cte_tables.iter().rev() {
-            stack.push(WorkItem::Query(cte.query.as_ref()));
-        }
+    stack.push(WorkItem::SetExpr(&query.body));
+    for cte in query.with.iter().rev() {
+        stack.push(WorkItem::Query(&cte.query));
     }
 }
 
-fn push_set_expr_leaf_children<'a>(body: &'a SetExpr, stack: &mut Vec<WorkItem<'a>>) {
+fn push_set_expr_children<'a>(body: &'a SetExpr, stack: &mut Vec<WorkItem<'a>>) {
     match body {
-        SetExpr::Select(select) => stack.push(WorkItem::Select(select.as_ref())),
-        SetExpr::Query(query) => stack.push(WorkItem::Query(query.as_ref())),
-        SetExpr::SetOperation { .. } => {
-            // Callers flatten `SetOperation` spines before calling `push_set_expr_leaf_children`.
-            stack.push(WorkItem::SetExpr(body));
-        }
-        SetExpr::Values(values) => {
-            for row in values.rows.iter().rev() {
+        SetExpr::Select(select) => stack.push(WorkItem::Select(select)),
+        SetExpr::Values(rows, _) => {
+            for row in rows.iter().rev() {
                 for expr in row.iter().rev() {
                     stack.push(WorkItem::Expr(expr));
                 }
             }
         }
-        SetExpr::Insert(_)
-        | SetExpr::Update(_)
-        | SetExpr::Delete(_)
-        | SetExpr::Merge(_)
-        | SetExpr::Table(_) => {}
+        SetExpr::Query(query) => stack.push(WorkItem::Query(query)),
+        SetExpr::SetOp(chain) => {
+            for branch in chain.ops.iter().rev() {
+                stack.push(WorkItem::SetExpr(&branch.right));
+            }
+            stack.push(WorkItem::SetExpr(&chain.first));
+        }
     }
 }
 
 fn push_select_children<'a>(select: &'a Select, stack: &mut Vec<WorkItem<'a>>) {
-    let Select {
-        select_token: _,
-        optimizer_hints: _,
-        distinct,
-        select_modifiers: _,
-        top,
-        top_before_distinct: _,
-        projection,
-        exclude: _,
-        into: _,
-        from,
-        lateral_views,
-        prewhere,
-        selection,
-        connect_by,
-        group_by,
-        cluster_by,
-        distribute_by,
-        sort_by,
-        having,
-        named_window,
-        qualify,
-        window_before_qualify: _,
-        value_table_mode: _,
-        flavor: _,
-    } = select;
-
-    if let Some(q) = qualify {
-        stack.push(WorkItem::Expr(q));
-    }
-    for named in named_window.iter().rev() {
-        if let NamedWindowExpr::WindowSpec(spec) = &named.1 {
+    for def in select.named_windows.iter().rev() {
+        if let NamedWindowExpr::Spec(spec) = &def.expr {
             stack.push(WorkItem::WindowSpec(spec));
         }
     }
-    if let Some(h) = having {
-        stack.push(WorkItem::Expr(h));
+    if let Some(having) = &select.having {
+        stack.push(WorkItem::Expr(having));
     }
-    for obe in sort_by.iter().rev() {
-        stack.push(WorkItem::OrderByExpr(obe));
+    for expr in select.group_by.iter().rev() {
+        stack.push(WorkItem::Expr(expr));
     }
-    for e in distribute_by.iter().rev() {
-        stack.push(WorkItem::Expr(e));
-    }
-    for e in cluster_by.iter().rev() {
-        stack.push(WorkItem::Expr(e));
-    }
-    match group_by {
-        GroupByExpr::All(_) => {}
-        GroupByExpr::Expressions(exprs, _) => {
-            for e in exprs.iter().rev() {
-                stack.push(WorkItem::Expr(e));
-            }
-        }
-    }
-    for cb in connect_by.iter().rev() {
-        match cb {
-            ConnectByKind::ConnectBy {
-                connect_token: _,
-                nocycle: _,
-                relationships,
-            } => {
-                for r in relationships.iter().rev() {
-                    stack.push(WorkItem::Expr(r));
-                }
-            }
-            ConnectByKind::StartWith {
-                start_token: _,
-                condition,
-            } => {
-                stack.push(WorkItem::Expr(condition.as_ref()));
-            }
-        }
-    }
-    if let Some(sel) = selection {
+    if let Some(sel) = &select.selection {
         stack.push(WorkItem::Expr(sel));
     }
-    if let Some(pw) = prewhere {
-        stack.push(WorkItem::Expr(pw));
-    }
-    for lv in lateral_views.iter().rev() {
-        stack.push(WorkItem::Expr(&lv.lateral_view));
-    }
-    for twj in from.iter().rev() {
+    for twj in select.from.iter().rev() {
         for j in twj.joins.iter().rev() {
             stack.push(WorkItem::Join(j));
         }
         stack.push(WorkItem::TableFactor(&twj.relation));
     }
-    for item in projection.iter().rev() {
-        match item {
-            SelectItem::UnnamedExpr(e)
-            | SelectItem::ExprWithAlias { expr: e, .. }
-            | SelectItem::ExprWithAliases { expr: e, .. } => {
-                stack.push(WorkItem::Expr(e));
-            }
-            SelectItem::QualifiedWildcard(kind, opts) => {
-                push_wildcard_opts_children(opts, stack);
-                if let SelectItemQualifiedWildcardKind::Expr(e) = kind {
-                    stack.push(WorkItem::Expr(e));
-                }
-            }
-            SelectItem::Wildcard(opts) => {
-                push_wildcard_opts_children(opts, stack);
-            }
-        }
-    }
-    if let Some(t) = top
-        && let Some(TopQuantity::Expr(e)) = &t.quantity
-    {
-        stack.push(WorkItem::Expr(e));
-    }
-    if let Some(Distinct::On(exprs)) = distinct {
-        for e in exprs.iter().rev() {
-            stack.push(WorkItem::Expr(e));
-        }
-    }
-}
-
-fn push_wildcard_opts_children<'a>(
-    opts: &'a WildcardAdditionalOptions,
-    stack: &mut Vec<WorkItem<'a>>,
-) {
-    if let Some(replace) = &opts.opt_replace {
-        for elem in replace.items.iter().rev() {
-            stack.push(WorkItem::Expr(&elem.expr));
+    for item in select.projection.iter().rev() {
+        if let SelectItem::Expr { expr, .. } = item {
+            stack.push(WorkItem::Expr(expr));
         }
     }
 }
 
 fn push_table_factor_children<'a>(factor: &'a TableFactor, stack: &mut Vec<WorkItem<'a>>) {
     match factor {
+        TableFactor::Table { .. } => {}
         TableFactor::Derived { subquery, .. } => {
-            stack.push(WorkItem::Query(subquery.as_ref()));
+            stack.push(WorkItem::Query(subquery));
         }
-        TableFactor::NestedJoin {
-            table_with_joins, ..
-        } => {
-            for j in table_with_joins.joins.iter().rev() {
+        TableFactor::NestedJoin { inner, .. } => {
+            for j in inner.joins.iter().rev() {
                 stack.push(WorkItem::Join(j));
             }
-            stack.push(WorkItem::TableFactor(&table_with_joins.relation));
+            stack.push(WorkItem::TableFactor(&inner.relation));
         }
-        TableFactor::UNNEST { array_exprs, .. } => {
-            for e in array_exprs.iter().rev() {
+        TableFactor::Unnest { exprs, .. } => {
+            for e in exprs.iter().rev() {
                 stack.push(WorkItem::Expr(e));
             }
         }
-        TableFactor::Table { .. }
-        | TableFactor::TableFunction { .. }
-        | TableFactor::Function { .. }
-        | TableFactor::JsonTable { .. }
-        | TableFactor::OpenJsonTable { .. }
-        | TableFactor::Pivot { .. }
-        | TableFactor::Unpivot { .. }
-        | TableFactor::UnpivotExpr { .. }
-        | TableFactor::MatchRecognize { .. }
-        | TableFactor::XmlTable { .. }
-        | TableFactor::SemanticView { .. } => {}
     }
 }
 
 fn push_join_children<'a>(join: &'a Join, stack: &mut Vec<WorkItem<'a>>) {
-    let Join {
-        relation,
-        global: _,
-        join_operator,
-    } = join;
-    match join_operator {
-        JoinOperator::Join(c)
-        | JoinOperator::Inner(c)
-        | JoinOperator::Left(c)
-        | JoinOperator::LeftOuter(c)
-        | JoinOperator::Right(c)
-        | JoinOperator::RightOuter(c)
-        | JoinOperator::FullOuter(c)
-        | JoinOperator::CrossJoin(c)
-        | JoinOperator::Semi(c)
-        | JoinOperator::LeftSemi(c)
-        | JoinOperator::RightSemi(c)
-        | JoinOperator::Anti(c)
-        | JoinOperator::LeftAnti(c)
-        | JoinOperator::RightAnti(c)
-        | JoinOperator::StraightJoin(c) => {
-            push_join_constraint_children(c, stack);
-        }
-        JoinOperator::AsOf {
-            match_condition,
-            constraint,
-        } => {
-            push_join_constraint_children(constraint, stack);
-            stack.push(WorkItem::Expr(match_condition));
-        }
-        JoinOperator::CrossApply
-        | JoinOperator::OuterApply
-        | JoinOperator::ArrayJoin
-        | JoinOperator::LeftArrayJoin
-        | JoinOperator::InnerArrayJoin => {}
+    if let JoinConstraint::On(expr) = &join.constraint {
+        stack.push(WorkItem::Expr(expr));
     }
-    stack.push(WorkItem::TableFactor(relation));
-}
-
-fn push_join_constraint_children<'a>(
-    constraint: &'a JoinConstraint,
-    stack: &mut Vec<WorkItem<'a>>,
-) {
-    match constraint {
-        JoinConstraint::On(expr) => stack.push(WorkItem::Expr(expr)),
-        JoinConstraint::Using(_)
-        | JoinConstraint::UsingAlias(_, _)
-        | JoinConstraint::Natural
-        | JoinConstraint::None => {}
-    }
-}
-
-fn push_order_by_children<'a>(order_by: &'a OrderBy, stack: &mut Vec<WorkItem<'a>>) {
-    if let Some(interp) = &order_by.interpolate
-        && let Some(exprs) = &interp.exprs
-    {
-        for ie in exprs.iter().rev() {
-            if let Some(e) = &ie.expr {
-                stack.push(WorkItem::Expr(e));
-            }
-        }
-    }
-    if let OrderByKind::Expressions(exprs) = &order_by.kind {
-        for obe in exprs.iter().rev() {
-            stack.push(WorkItem::OrderByExpr(obe));
-        }
-    }
-}
-
-fn push_order_by_expr_children<'a>(obe: &'a OrderByExpr, stack: &mut Vec<WorkItem<'a>>) {
-    if let Some(wf) = &obe.with_fill {
-        if let Some(step) = &wf.step {
-            stack.push(WorkItem::Expr(step));
-        }
-        if let Some(to) = &wf.to {
-            stack.push(WorkItem::Expr(to));
-        }
-        if let Some(from) = &wf.from {
-            stack.push(WorkItem::Expr(from));
-        }
-    }
-    stack.push(WorkItem::Expr(&obe.expr));
-}
-
-fn push_limit_clause_children<'a>(lc: &'a LimitClause, stack: &mut Vec<WorkItem<'a>>) {
-    match lc {
-        LimitClause::LimitOffset {
-            limit,
-            offset,
-            limit_by,
-        } => {
-            for e in limit_by.iter().rev() {
-                stack.push(WorkItem::Expr(e));
-            }
-            if let Some(off) = offset {
-                stack.push(WorkItem::Expr(&off.value));
-            }
-            if let Some(lim) = limit {
-                stack.push(WorkItem::Expr(lim));
-            }
-        }
-        LimitClause::OffsetCommaLimit { offset, limit } => {
-            stack.push(WorkItem::Expr(limit));
-            stack.push(WorkItem::Expr(offset));
-        }
-    }
+    stack.push(WorkItem::TableFactor(&join.relation));
 }
 
 fn push_window_spec_children<'a>(spec: &'a WindowSpec, stack: &mut Vec<WorkItem<'a>>) {
-    if let Some(frame) = &spec.window_frame {
+    if let Some(frame) = &spec.frame {
         if let Some(WindowFrameBound::Preceding(Some(e)) | WindowFrameBound::Following(Some(e))) =
             &frame.end_bound
         {
-            stack.push(WorkItem::Expr(e.as_ref()));
+            stack.push(WorkItem::Expr(e));
         }
         if let WindowFrameBound::Preceding(Some(e)) | WindowFrameBound::Following(Some(e)) =
             &frame.start_bound
         {
-            stack.push(WorkItem::Expr(e.as_ref()));
+            stack.push(WorkItem::Expr(e));
         }
     }
     for obe in spec.order_by.iter().rev() {
@@ -1061,361 +435,106 @@ fn push_window_spec_children<'a>(spec: &'a WindowSpec, stack: &mut Vec<WorkItem<
     }
 }
 
-fn push_function_args_children<'a>(args: &'a FunctionArguments, stack: &mut Vec<WorkItem<'a>>) {
-    match args {
-        FunctionArguments::None => {}
-        FunctionArguments::Subquery(q) => stack.push(WorkItem::Query(q.as_ref())),
-        FunctionArguments::List(list) => {
-            for clause in list.clauses.iter().rev() {
-                match clause {
-                    FunctionArgumentClause::OrderBy(obes) => {
-                        for obe in obes.iter().rev() {
-                            stack.push(WorkItem::OrderByExpr(obe));
-                        }
-                    }
-                    FunctionArgumentClause::Where(e)
-                    | FunctionArgumentClause::Limit(e)
-                    | FunctionArgumentClause::Having(HavingBound(_, e)) => {
-                        stack.push(WorkItem::Expr(e));
-                    }
-                    FunctionArgumentClause::OnOverflow(ListAggOnOverflow::Truncate {
-                        filler: Some(e),
-                        ..
-                    }) => {
-                        stack.push(WorkItem::Expr(e.as_ref()));
-                    }
-                    FunctionArgumentClause::IgnoreOrRespectNulls(_)
-                    | FunctionArgumentClause::OnOverflow(_)
-                    | FunctionArgumentClause::Separator(_)
-                    | FunctionArgumentClause::JsonNullClause(_)
-                    | FunctionArgumentClause::JsonReturningClause(_) => {}
-                }
-            }
-            for arg in list.args.iter().rev() {
-                match arg {
-                    FunctionArg::Named { arg: inner, .. } | FunctionArg::Unnamed(inner) => {
-                        push_function_arg_expr_children(inner, stack);
-                    }
-                    FunctionArg::ExprNamed {
-                        name, arg: inner, ..
-                    } => {
-                        push_function_arg_expr_children(inner, stack);
-                        stack.push(WorkItem::Expr(name));
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn push_function_arg_expr_children<'a>(arg: &'a FunctionArgExpr, stack: &mut Vec<WorkItem<'a>>) {
-    match arg {
-        FunctionArgExpr::Expr(e) => stack.push(WorkItem::Expr(e)),
-        FunctionArgExpr::WildcardWithOptions(opts) => push_wildcard_opts_children(opts, stack),
-        FunctionArgExpr::QualifiedWildcard(_) | FunctionArgExpr::Wildcard => {}
-    }
-}
-
 fn push_expr_children<'a>(expr: &'a Expr, stack: &mut Vec<WorkItem<'a>>) {
-    match expr {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Value(_)
-        | Expr::TypedString(_)
-        | Expr::MatchAgainst { .. }
-        | Expr::Wildcard(_)
-        | Expr::QualifiedWildcard(_, _) => {}
-        Expr::CompoundFieldAccess { root, access_chain } => {
-            for access in access_chain.iter().rev() {
-                match access {
-                    AccessExpr::Dot(e) => stack.push(WorkItem::Expr(e)),
-                    AccessExpr::Subscript(Subscript::Index { index }) => {
-                        stack.push(WorkItem::Expr(index));
-                    }
-                    AccessExpr::Subscript(Subscript::Slice {
-                        lower_bound,
-                        upper_bound,
-                        stride,
-                    }) => {
-                        if let Some(s) = stride {
-                            stack.push(WorkItem::Expr(s));
-                        }
-                        if let Some(u) = upper_bound {
-                            stack.push(WorkItem::Expr(u));
-                        }
-                        if let Some(l) = lower_bound {
-                            stack.push(WorkItem::Expr(l));
-                        }
-                    }
-                }
+    match &expr.kind {
+        ExprKind::Ident(_)
+        | ExprKind::QualifiedIdent(_)
+        | ExprKind::Literal(_)
+        | ExprKind::Param(_)
+        | ExprKind::Interval(_)
+        | ExprKind::TypedString(_) => {}
+        ExprKind::Paren(inner)
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::IsTest { expr: inner, .. }
+        | ExprKind::Extract { expr: inner, .. } => {
+            stack.push(WorkItem::Expr(inner));
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::IsDistinctFrom { left, right, .. } => {
+            stack.push(WorkItem::Expr(right));
+            stack.push(WorkItem::Expr(left));
+        }
+        ExprKind::Subscript { expr: base, index } => {
+            stack.push(WorkItem::Expr(index));
+            stack.push(WorkItem::Expr(base));
+        }
+        ExprKind::Position { needle, haystack } => {
+            stack.push(WorkItem::Expr(haystack));
+            stack.push(WorkItem::Expr(needle));
+        }
+        ExprKind::Between(b) => {
+            stack.push(WorkItem::Expr(&b.high));
+            stack.push(WorkItem::Expr(&b.low));
+            stack.push(WorkItem::Expr(&b.expr));
+        }
+        ExprKind::InList(b) => {
+            for item in b.list.iter().rev() {
+                stack.push(WorkItem::Expr(item));
             }
-            stack.push(WorkItem::Expr(root.as_ref()));
+            stack.push(WorkItem::Expr(&b.expr));
         }
-        Expr::JsonAccess { value, path } => {
-            for elem in path.path.iter().rev() {
-                if let JsonPathElem::Bracket { key } | JsonPathElem::ColonBracket { key } = elem {
-                    stack.push(WorkItem::Expr(key));
-                }
+        ExprKind::InSubquery(b) => {
+            stack.push(WorkItem::Query(&b.subquery));
+            stack.push(WorkItem::Expr(&b.expr));
+        }
+        ExprKind::Like(b) => {
+            if let Some(esc) = &b.escape {
+                stack.push(WorkItem::Expr(esc));
             }
-            stack.push(WorkItem::Expr(value.as_ref()));
+            stack.push(WorkItem::Expr(&b.pattern));
+            stack.push(WorkItem::Expr(&b.expr));
         }
-        Expr::IsFalse(inner)
-        | Expr::IsNotFalse(inner)
-        | Expr::IsTrue(inner)
-        | Expr::IsNotTrue(inner)
-        | Expr::IsNull(inner)
-        | Expr::IsNotNull(inner)
-        | Expr::IsUnknown(inner)
-        | Expr::IsNotUnknown(inner)
-        | Expr::IsJson { expr: inner, .. }
-        | Expr::IsNormalized { expr: inner, .. }
-        | Expr::UnaryOp { expr: inner, .. }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::Extract { expr: inner, .. }
-        | Expr::Ceil { expr: inner, .. }
-        | Expr::Floor { expr: inner, .. }
-        | Expr::Collate { expr: inner, .. }
-        | Expr::Nested(inner)
-        | Expr::Prefixed { value: inner, .. }
-        | Expr::Named { expr: inner, .. }
-        | Expr::OuterJoin(inner)
-        | Expr::Prior(inner) => {
-            stack.push(WorkItem::Expr(inner.as_ref()));
+        ExprKind::Cast(c) => {
+            stack.push(WorkItem::Expr(&c.expr));
         }
-        Expr::IsDistinctFrom(left, right)
-        | Expr::IsNotDistinctFrom(left, right)
-        | Expr::BinaryOp { left, right, .. }
-        | Expr::AnyOp { left, right, .. }
-        | Expr::AllOp { left, right, .. }
-        | Expr::AtTimeZone {
-            timestamp: left,
-            time_zone: right,
-        }
-        | Expr::Position {
-            expr: left,
-            r#in: right,
-        } => {
-            stack.push(WorkItem::Expr(right.as_ref()));
-            stack.push(WorkItem::Expr(left.as_ref()));
-        }
-        Expr::In { expr, target, .. } => {
-            match target {
-                InTarget::List(list) => {
-                    for item in list.iter().rev() {
-                        stack.push(WorkItem::Expr(item));
-                    }
-                }
-                InTarget::Subquery(subquery) => {
-                    stack.push(WorkItem::Query(subquery.as_ref()));
-                }
-                InTarget::Unnest(array_expr) => {
-                    stack.push(WorkItem::Expr(array_expr.as_ref()));
-                }
-                InTarget::Table { .. } => {}
+        ExprKind::Case(c) => {
+            if let Some(el) = &c.else_result {
+                stack.push(WorkItem::Expr(el));
             }
-            stack.push(WorkItem::Expr(expr.as_ref()));
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            stack.push(WorkItem::Expr(high.as_ref()));
-            stack.push(WorkItem::Expr(low.as_ref()));
-            stack.push(WorkItem::Expr(expr.as_ref()));
-        }
-        Expr::Like {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        }
-        | Expr::ILike {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        }
-        | Expr::SimilarTo {
-            expr,
-            pattern,
-            escape_char,
-            ..
-        } => {
-            if let Some(esc) = escape_char {
-                stack.push(WorkItem::Expr(esc.as_ref()));
+            for w in c.whens.iter().rev() {
+                stack.push(WorkItem::Expr(&w.result));
+                stack.push(WorkItem::Expr(&w.condition));
             }
-            stack.push(WorkItem::Expr(pattern.as_ref()));
-            stack.push(WorkItem::Expr(expr.as_ref()));
-        }
-        Expr::RLike { expr, pattern, .. } => {
-            stack.push(WorkItem::Expr(pattern.as_ref()));
-            stack.push(WorkItem::Expr(expr.as_ref()));
-        }
-        Expr::Convert { expr, styles, .. } => {
-            for s in styles.iter().rev() {
-                stack.push(WorkItem::Expr(s));
+            if let Some(op) = &c.operand {
+                stack.push(WorkItem::Expr(op));
             }
-            stack.push(WorkItem::Expr(expr.as_ref()));
         }
-        Expr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            if let Some(f) = substring_for {
-                stack.push(WorkItem::Expr(f.as_ref()));
+        ExprKind::Array { elements, .. } => {
+            for el in elements.iter().rev() {
+                stack.push(WorkItem::Expr(el));
             }
-            if let Some(f) = substring_from {
-                stack.push(WorkItem::Expr(f.as_ref()));
-            }
-            stack.push(WorkItem::Expr(expr.as_ref()));
         }
-        Expr::Trim {
-            trim_what,
-            expr,
-            trim_characters,
-            ..
-        } => {
-            if let Some(chars) = trim_characters {
-                for c in chars.iter().rev() {
-                    stack.push(WorkItem::Expr(c));
-                }
+        ExprKind::Substring(s) => {
+            if let Some(len) = &s.for_len {
+                stack.push(WorkItem::Expr(len));
             }
-            if let Some(tw) = trim_what {
-                stack.push(WorkItem::Expr(tw.as_ref()));
-            }
-            stack.push(WorkItem::Expr(expr.as_ref()));
+            stack.push(WorkItem::Expr(&s.from));
+            stack.push(WorkItem::Expr(&s.expr));
         }
-        Expr::Overlay {
-            expr,
-            overlay_what,
-            overlay_from,
-            overlay_for,
-        } => {
-            if let Some(f) = overlay_for {
-                stack.push(WorkItem::Expr(f.as_ref()));
+        ExprKind::Trim(t) => {
+            if let Some(ch) = &t.chars {
+                stack.push(WorkItem::Expr(ch));
             }
-            stack.push(WorkItem::Expr(overlay_from.as_ref()));
-            stack.push(WorkItem::Expr(overlay_what.as_ref()));
-            stack.push(WorkItem::Expr(expr.as_ref()));
+            stack.push(WorkItem::Expr(&t.expr));
         }
-        Expr::Function(f) => {
-            if let Some(WindowType::WindowSpec(spec)) = &f.over {
+        ExprKind::Function(f) => {
+            if let Some(WindowType::Spec(spec)) = &f.over {
                 stack.push(WorkItem::WindowSpec(spec));
+            }
+            if let Some(filter) = &f.filter {
+                stack.push(WorkItem::Expr(filter));
             }
             for obe in f.within_group.iter().rev() {
                 stack.push(WorkItem::OrderByExpr(obe));
             }
-            if let Some(filter) = &f.filter {
-                stack.push(WorkItem::Expr(filter.as_ref()));
-            }
-            push_function_args_children(&f.args, stack);
-            push_function_args_children(&f.parameters, stack);
-        }
-        Expr::Case {
-            case_token: _,
-            end_token: _,
-            operand,
-            conditions,
-            else_result,
-        } => {
-            if let Some(el) = else_result {
-                stack.push(WorkItem::Expr(el.as_ref()));
-            }
-            for CaseWhen { condition, result } in conditions.iter().rev() {
-                stack.push(WorkItem::Expr(result));
-                stack.push(WorkItem::Expr(condition));
-            }
-            if let Some(op) = operand {
-                stack.push(WorkItem::Expr(op.as_ref()));
-            }
-        }
-        Expr::Exists { subquery, .. } | Expr::Subquery(subquery) => {
-            stack.push(WorkItem::Query(subquery.as_ref()));
-        }
-        Expr::GroupingSets(groups) | Expr::Cube(groups) | Expr::Rollup(groups) => {
-            for g in groups.iter().rev() {
-                for e in g.iter().rev() {
+            for arg in f.args.iter().rev() {
+                if let FunctionArg::Expr(e) = arg {
                     stack.push(WorkItem::Expr(e));
                 }
             }
         }
-        Expr::Tuple(exprs) | Expr::Struct { values: exprs, .. } => {
-            for e in exprs.iter().rev() {
-                stack.push(WorkItem::Expr(e));
-            }
+        ExprKind::Exists { subquery, .. } | ExprKind::Subquery(subquery) => {
+            stack.push(WorkItem::Query(subquery));
         }
-        Expr::Dictionary(fields) => {
-            for f in fields.iter().rev() {
-                stack.push(WorkItem::Expr(f.value.as_ref()));
-            }
-        }
-        Expr::Map(map) => {
-            for entry in map.entries.iter().rev() {
-                stack.push(WorkItem::Expr(entry.value.as_ref()));
-                stack.push(WorkItem::Expr(entry.key.as_ref()));
-            }
-        }
-        Expr::Array(arr) => {
-            for e in arr.elem.iter().rev() {
-                stack.push(WorkItem::Expr(e));
-            }
-        }
-        Expr::Interval(iv) => {
-            stack.push(WorkItem::Expr(iv.value.as_ref()));
-        }
-        Expr::Lambda(lf) => {
-            stack.push(WorkItem::Expr(lf.body.as_ref()));
-        }
-        Expr::MemberOf(mo) => {
-            stack.push(WorkItem::Expr(mo.array.as_ref()));
-            stack.push(WorkItem::Expr(mo.value.as_ref()));
-        }
-    }
-}
-
-impl Walk<'_> {
-    fn relation(&self, name: &ObjectName) -> Result<(), InvalidQuery> {
-        let [part] = name.0.as_slice() else {
-            return Err(InvalidQuery::new(
-                "use the view name alone, without catalog or schema",
-                at(name.span()),
-            ));
-        };
-        let ObjectNamePart::Identifier(ident) = part else {
-            return Err(InvalidQuery::new(
-                "table functions are not allowed",
-                at(name.span()),
-            ));
-        };
-        validate_ident(ident)?;
-        let known = if ident.quote_style.is_some() {
-            self.registered.contains(&ident.value) || self.ctes.contains(ident)
-        } else {
-            let folded = ident.value.to_ascii_lowercase();
-            self.registered.contains(&folded) || self.ctes.contains(ident)
-        };
-        if known {
-            Ok(())
-        } else {
-            Err(InvalidQuery::new(
-                format!("unknown table `{}`", ident.value),
-                self.located(ident),
-            ))
-        }
-    }
-
-    fn located(&self, ident: &Ident) -> Option<Position> {
-        if ident.span.start.line != 0 {
-            return at(ident.span);
-        }
-        let needle = match ident.quote_style {
-            Some(quote) => format!("{quote}{}{quote}", ident.value),
-            None => ident.value.clone(),
-        };
-        self.text
-            .find(&needle)
-            .map(|index| position_at(self.text, index))
     }
 }
 
@@ -1423,13 +542,13 @@ fn validate_ident(ident: &Ident) -> Result<(), InvalidQuery> {
     if ident.value.is_empty() {
         return Err(InvalidQuery::new(
             "empty identifier is not allowed",
-            at(ident.span),
+            ident.span.position(),
         ));
     }
     if ident.value.contains('\0') {
         return Err(InvalidQuery::new(
             "identifier must not contain NUL byte",
-            at(ident.span),
+            ident.span.position(),
         ));
     }
     Ok(())
@@ -1439,28 +558,15 @@ fn validate_table_alias(alias: Option<&TableAlias>) -> Result<(), InvalidQuery> 
     if let Some(ta) = alias {
         validate_ident(&ta.name)?;
         for col in &ta.columns {
-            validate_ident(&col.name)?;
+            validate_ident(col)?;
         }
     }
     Ok(())
 }
 
-fn validate_object_name_idents(name: &ObjectName) -> Result<(), InvalidQuery> {
-    for part in &name.0 {
-        if let ObjectNamePart::Identifier(ident) = part {
-            validate_ident(ident)?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_window_frame(frame: &WindowFrame, span: Span) -> Result<(), InvalidQuery> {
+fn validate_window_frame(frame: &WindowFrame) -> Result<(), InvalidQuery> {
     match frame.units {
         WindowFrameUnits::Rows => Ok(()),
-        WindowFrameUnits::Groups => Err(InvalidQuery::new(
-            "GROUPS window frames are not supported",
-            at(span),
-        )),
         WindowFrameUnits::Range => {
             let is_default_range = matches!(
                 (&frame.start_bound, &frame.end_bound),
@@ -1472,7 +578,7 @@ fn validate_window_frame(frame: &WindowFrame, span: Span) -> Result<(), InvalidQ
             if !is_default_range {
                 Err(InvalidQuery::new(
                     "non-row RANGE window frames are not supported; use ROWS BETWEEN instead",
-                    at(span),
+                    frame.span.position(),
                 ))
             } else {
                 Ok(())
@@ -1481,37 +587,11 @@ fn validate_window_frame(frame: &WindowFrame, span: Span) -> Result<(), InvalidQ
     }
 }
 
-fn bare_name(name: &ObjectName) -> Option<String> {
-    match name.0.as_slice() {
-        [ObjectNamePart::Identifier(ident)] => Some(ident.value.to_ascii_lowercase()),
-        _ => None,
-    }
-}
-
-fn position_at(text: &str, byte: usize) -> Position {
-    let mut line = 1u32;
-    let mut column = 1u32;
-    for character in text[..byte].chars() {
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
-    }
-    Position { line, column }
-}
-
-fn at(span: Span) -> Option<Position> {
-    if span.start.line == 0 {
-        None
-    } else {
-        Some(position_of(span.start.line, span.start.column))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::error::Position;
+    use crate::syntax::parse_sql;
+
     use super::*;
 
     fn registered() -> HashSet<String> {
@@ -1620,7 +700,7 @@ mod tests {
                 "score functions are only available in filters; join the scores view instead",
                 pos(1, 8),
             ),
-            ("SELECT 1 INTO t", "SELECT INTO is not allowed", pos(1, 15)),
+            ("SELECT 1 INTO t", "SELECT INTO is not allowed", pos(1, 10)),
             (
                 "SELECT repeat('x', 3) AS a",
                 "function `repeat` is not available in the SQL console",
@@ -1828,31 +908,29 @@ mod tests {
             );
         }
 
-        // Direct `validate_statement` path (bypassing token pre-check) also rejects empty & NUL idents.
-        let mut parsed =
-            parser(tokenize("SELECT 1 AS a FROM spans", &SQL_LIMITS, TextKind::Sql).unwrap());
-        let mut stmt = parsed.parse_statement().unwrap();
+        // Direct `validate_statement` path (bypassing lexer pre-check) also rejects empty & NUL idents.
+        let mut stmt = parse_sql("SELECT 1 AS a FROM spans").unwrap();
         if let Statement::Query(ref mut q) = stmt
-            && let SetExpr::Select(ref mut sel) = *q.body
-            && let Some(SelectItem::ExprWithAlias { alias, .. }) = sel.projection.first_mut()
+            && let SetExpr::Select(ref mut sel) = q.body
+            && let Some(SelectItem::Expr { alias, .. }) = sel.projection.first_mut()
         {
-            *alias = Ident::with_quote('"', String::new());
+            *alias = Some(Ident::synthetic_quoted(""));
         }
-        let err = validate_statement(&stmt, &reg, "", None).unwrap_err();
+        let err = validate_statement(&stmt, &reg).unwrap_err();
         assert_eq!(err.message, "empty identifier is not allowed");
 
         if let Statement::Query(ref mut q) = stmt
-            && let SetExpr::Select(ref mut sel) = *q.body
-            && let Some(SelectItem::ExprWithAlias { alias, .. }) = sel.projection.first_mut()
+            && let SetExpr::Select(ref mut sel) = q.body
+            && let Some(SelectItem::Expr { alias, .. }) = sel.projection.first_mut()
         {
-            *alias = Ident::with_quote('"', "\0__cetra_agg_0".to_owned());
+            *alias = Some(Ident::synthetic_quoted("\0__cetra_agg_0"));
         }
-        let err = validate_statement(&stmt, &reg, "", None).unwrap_err();
+        let err = validate_statement(&stmt, &reg).unwrap_err();
         assert_eq!(err.message, "identifier must not contain NUL byte");
     }
 
     #[test]
-    fn enforces_sandbox_on_sqlparser_064_ast_constructs() {
+    fn enforces_sandbox_on_edge_constructs_and_direct_range_frames() {
         let reg = registered();
         let reject_cases = [
             // Denied function inside LIKE ESCAPE expression
@@ -1860,21 +938,25 @@ mod tests {
                 "SELECT name FROM spans WHERE name LIKE '%a%' ESCAPE repeat('x', 1)",
                 "not available",
             ),
-            // Denied function inside inline aggregate WHERE clause
-            (
-                "SELECT count(name WHERE repeat('x', 1) = 'x') FROM spans",
-                "not available",
-            ),
-            // Denied function inside IS JSON expression
-            ("SELECT repeat('x', 1) IS JSON FROM spans", "not available"),
             // Table inheritance marker (ONLY)
             ("SELECT name FROM ONLY spans", "table inheritance"),
-            // SQLite table IN expression (or rejected by GenericDialect parser)
+            // ClickHouse GLOBAL IN
+            (
+                "SELECT name FROM spans WHERE name GLOBAL IN ('a')",
+                "GLOBAL IN",
+            ),
+            // ORDER BY ... USING <op>
+            (
+                "SELECT name FROM spans ORDER BY name USING <",
+                "ORDER BY ... USING",
+            ),
+            // Table IN / inline aggregate WHERE / IS JSON rejected
             ("SELECT name FROM spans WHERE name IN traces", ""),
-            // ClickHouse GLOBAL IN (or rejected by GenericDialect parser)
-            ("SELECT name FROM spans WHERE name GLOBAL IN ('a')", ""),
-            // ORDER BY ... USING <op> (rejected by GenericDialect parser)
-            ("SELECT name FROM spans ORDER BY name USING <", ""),
+            (
+                "SELECT count(name WHERE repeat('x', 1) = 'x') FROM spans",
+                "",
+            ),
+            ("SELECT repeat('x', 1) IS JSON FROM spans", ""),
         ];
         for (sql, expected) in reject_cases {
             let err = parse_and_validate_sql(sql, &reg).expect_err(sql);
@@ -1887,41 +969,35 @@ mod tests {
             }
         }
 
-        // Direct AST validation also rejects OrderBySort::Using even if constructed programmatically.
-        let mut parsed = parser(
-            tokenize(
-                "SELECT name FROM spans ORDER BY name ASC",
-                &SQL_LIMITS,
-                TextKind::Sql,
-            )
-            .unwrap(),
-        );
-        let mut stmt = parsed.parse_statement().unwrap();
+        // Direct `validate_statement` also rejects non-default RANGE window frames if constructed manually.
+        let mut stmt =
+            parse_sql("SELECT sum(duration_ns) OVER (ORDER BY start_time) FROM spans").unwrap();
         if let Statement::Query(ref mut q) = stmt
-            && let Some(ref mut ob) = q.order_by
-            && let OrderByKind::Expressions(ref mut exprs) = ob.kind
-            && let Some(first) = exprs.first_mut()
+            && let SetExpr::Select(ref mut sel) = q.body
+            && let Some(SelectItem::Expr { expr, .. }) = sel.projection.first_mut()
+            && let ExprKind::Function(ref mut f) = expr.kind
+            && let Some(WindowType::Spec(ref mut spec)) = f.over
         {
-            first.options.sort = Some(OrderBySort::Using(ObjectName(vec![
-                ObjectNamePart::Identifier(Ident::new("<")),
-            ])));
+            spec.frame = Some(WindowFrame {
+                units: WindowFrameUnits::Range,
+                start_bound: WindowFrameBound::CurrentRow,
+                end_bound: None,
+                span: Span::SYNTHETIC,
+            });
         }
-        let err = validate_statement(&stmt, &reg, "", None).unwrap_err();
-        assert!(
-            err.message.contains("ORDER BY ... USING"),
-            "expected ORDER BY ... USING error, got: {}",
-            err.message
+        let err = validate_statement(&stmt, &reg).unwrap_err();
+        assert_eq!(
+            err.message,
+            "non-row RANGE window frames are not supported; use ROWS BETWEEN instead"
         );
     }
 
-    /// A long dotted name that never completes (issue #189): sqlparser 0.62 took time
-    /// doubling with each `.`; 0.64 rejects it at once.
+    /// A long dotted name that never completes (issue #189) is rejected in linear time.
     #[test]
     fn a_dotted_chain_that_never_completes_is_rejected_quickly() {
         let sql = format!("SELECT {}", "a.".repeat(4000));
         let started = std::time::Instant::now();
         parse_and_validate_sql(&sql, &registered()).unwrap_err();
-        // A few ms in a debug build; the old parser never finished.
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 }

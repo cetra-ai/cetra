@@ -1,19 +1,19 @@
-//! SQL AST binder and Filter DSL compiler (`sqlparser::ast::Expr` -> typed [`Expr`] IR).
+//! SQL AST binder and Filter DSL compiler (`crate::syntax::ast::Expr` -> typed [`Expr`] IR).
 
 use std::borrow::Cow;
 use std::fmt;
 
 use cetra_column::{DataType, MAX_DECIMAL_PRECISION, MAX_NESTING_DEPTH, ScalarValue, Schema};
-use sqlparser::ast::{
-    AccessExpr, BinaryOperator, CastKind, CeilFloorKind, DataType as SqlDataType, DateTimeField,
-    ExactNumberInfo, Expr as SqlExpr, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
-    Ident, InTarget, Interval, JsonPathElem, ObjectNamePart, Spanned, Subscript, TimezoneInfo,
-    TrimWhereField, TypedString, UnaryOperator, Value,
-};
 
 use crate::filter::{FilterView, filter_planning_schema, parse_filter_ast};
 use crate::fn_time::{extract_return_type, parse_date_days, parse_interval, parse_timestamp_ns};
-use crate::text::{DENIED_FUNCTIONS, position_of};
+use crate::syntax::ast::{
+    AstBinaryOp, AstUnaryOp, BetweenExpr, CaseExpr, CaseWhen, CastExpr, CastKind,
+    DuplicateTreatment, Expr as SqlExpr, ExprKind, FunctionArg, FunctionCall, Ident, InListExpr,
+    IntervalExpr, IntervalValue, IsTestKind, LikeExpr, Literal, ParamExpr, SqlType, SubstringExpr,
+    TrimExpr, TrimKind, TypedStringExpr,
+};
+use crate::text::DENIED_FUNCTIONS;
 use crate::{BinaryOp, CastMode, Expr, InvalidQuery, Position, ScalarFn, UnaryOp};
 
 /// Maximum AST nesting depth accepted by [`bind_expr`] (left-deep binary spines are flattened iteratively).
@@ -46,14 +46,19 @@ impl fmt::Debug for CompiledFilter {
     }
 }
 
-/// Column and `$k` placeholder resolver hook allowing [`bind_expr_with`] to be reused by both
+/// Column and `{name:Type}` placeholder resolver hook allowing [`bind_expr_with`] to be reused by both
 /// Filter DSL (`Schema`) and Shape B SQL (`sql/binder.rs`) without duplicating scalar binding.
 pub(crate) trait ExprResolver {
     /// Resolves a 1-or-more-part column identifier (e.g. `col` or `t.col`).
     fn resolve_ident(&self, parts: &[Ident]) -> Result<Expr, InvalidQuery>;
 
-    /// Resolves a `$k` placeholder token (e.g. `"$1"`), or rejects it when disallowed.
-    fn resolve_placeholder(&self, name: &str, pos: Option<Position>) -> Result<Expr, InvalidQuery>;
+    /// Resolves a `{name:Type}` placeholder token (with its 1-based `index`), or rejects it when disallowed.
+    fn resolve_placeholder(
+        &self,
+        name: &str,
+        index: usize,
+        pos: Option<Position>,
+    ) -> Result<Expr, InvalidQuery>;
 }
 
 impl ExprResolver for Schema {
@@ -71,18 +76,19 @@ impl ExprResolver for Schema {
     fn resolve_placeholder(
         &self,
         _name: &str,
+        _index: usize,
         pos: Option<Position>,
     ) -> Result<Expr, InvalidQuery> {
         Err(InvalidQuery::new("placeholders are not allowed", pos))
     }
 }
 
-/// Binds a `sqlparser::ast::Expr` against `schema` into a typed [`Expr`] IR.
+/// Binds a [`SqlExpr`] against `schema` into a typed [`Expr`] IR.
 pub fn bind_expr(ast: &SqlExpr, schema: &Schema) -> Result<Expr, InvalidQuery> {
     bind_node(ast, schema, 0)
 }
 
-/// Binds a `sqlparser::ast::Expr` using a custom [`ExprResolver`] into a typed [`Expr`] IR.
+/// Binds a [`SqlExpr`] using a custom [`ExprResolver`] into a typed [`Expr`] IR.
 pub(crate) fn bind_expr_with(
     ast: &SqlExpr,
     resolver: &dyn ExprResolver,
@@ -129,276 +135,101 @@ fn bind_node(
             pos,
         ));
     }
-    match ast {
-        SqlExpr::Identifier(ident) => resolver.resolve_ident(std::slice::from_ref(ident)),
-        SqlExpr::CompoundIdentifier(idents) => resolver.resolve_ident(idents),
-        SqlExpr::Value(vws) => bind_value(&vws.value, resolver, pos),
-        SqlExpr::TypedString(ts) => bind_typed_string(ts, pos),
-        SqlExpr::Interval(iv) => bind_interval(iv, pos),
-        SqlExpr::Nested(inner) => bind_node(inner, resolver, depth + 1),
-        SqlExpr::UnaryOp { op, expr } => bind_unary(*op, expr, resolver, pos, depth),
-        SqlExpr::BinaryOp { .. } => bind_binary_spine(ast, resolver, depth),
-        SqlExpr::IsNull(inner) | SqlExpr::IsUnknown(inner) => {
-            let e = bind_node(inner, resolver, depth + 1)?;
-            Ok(Expr::Unary {
-                op: UnaryOp::IsNull,
-                expr: Box::new(e),
-                data_type: DataType::Bool,
-            })
+    match &ast.kind {
+        ExprKind::Ident(ident) => resolver.resolve_ident(std::slice::from_ref(ident)),
+        ExprKind::QualifiedIdent(idents) => resolver.resolve_ident(idents),
+        ExprKind::Literal(lit) => bind_literal(lit, pos),
+        ExprKind::Param(param) => {
+            let ParamExpr { name, index, .. } = param.as_ref();
+            resolver.resolve_placeholder(name, *index, pos)
         }
-        SqlExpr::IsNotNull(inner) | SqlExpr::IsNotUnknown(inner) => {
-            let e = bind_node(inner, resolver, depth + 1)?;
-            Ok(Expr::Unary {
-                op: UnaryOp::IsNotNull,
-                expr: Box::new(e),
-                data_type: DataType::Bool,
-            })
-        }
-        SqlExpr::IsTrue(inner) => bind_is_bool(inner, UnaryOp::IsTrue, resolver, pos, depth),
-        SqlExpr::IsFalse(inner) => bind_is_bool(inner, UnaryOp::IsFalse, resolver, pos, depth),
-        SqlExpr::IsNotTrue(inner) => bind_is_bool(inner, UnaryOp::IsNotTrue, resolver, pos, depth),
-        SqlExpr::IsNotFalse(inner) => {
-            bind_is_bool(inner, UnaryOp::IsNotFalse, resolver, pos, depth)
-        }
-        SqlExpr::IsDistinctFrom(left, right) => {
-            bind_distinct(left, right, BinaryOp::IsDistinctFrom, resolver, pos, depth)
-        }
-        SqlExpr::IsNotDistinctFrom(left, right) => bind_distinct(
+        ExprKind::TypedString(ts) => bind_typed_string(ts, pos),
+        ExprKind::Interval(iv) => bind_interval(iv, pos),
+        ExprKind::Paren(inner) => bind_node(inner, resolver, depth + 1),
+        ExprKind::Unary { op, expr } => bind_unary(*op, expr, resolver, pos, depth),
+        ExprKind::Binary { .. } => bind_binary_spine(ast, resolver, depth),
+        ExprKind::IsTest {
+            expr,
+            test,
+            negated,
+        } => match (test, *negated) {
+            (IsTestKind::Null | IsTestKind::Unknown, false) => {
+                let e = bind_node(expr, resolver, depth + 1)?;
+                Ok(Expr::Unary {
+                    op: UnaryOp::IsNull,
+                    expr: Box::new(e),
+                    data_type: DataType::Bool,
+                })
+            }
+            (IsTestKind::Null | IsTestKind::Unknown, true) => {
+                let e = bind_node(expr, resolver, depth + 1)?;
+                Ok(Expr::Unary {
+                    op: UnaryOp::IsNotNull,
+                    expr: Box::new(e),
+                    data_type: DataType::Bool,
+                })
+            }
+            (IsTestKind::True, false) => bind_is_bool(expr, UnaryOp::IsTrue, resolver, pos, depth),
+            (IsTestKind::False, false) => {
+                bind_is_bool(expr, UnaryOp::IsFalse, resolver, pos, depth)
+            }
+            (IsTestKind::True, true) => {
+                bind_is_bool(expr, UnaryOp::IsNotTrue, resolver, pos, depth)
+            }
+            (IsTestKind::False, true) => {
+                bind_is_bool(expr, UnaryOp::IsNotFalse, resolver, pos, depth)
+            }
+        },
+        ExprKind::IsDistinctFrom {
             left,
             right,
-            BinaryOp::IsNotDistinctFrom,
-            resolver,
-            pos,
-            depth,
-        ),
-        SqlExpr::Between {
-            expr,
             negated,
-            low,
-            high,
-        } => bind_between(expr, low, high, *negated, resolver, pos, depth),
-        SqlExpr::In {
-            expr,
-            target,
-            negated,
-            global,
         } => {
-            if *global {
-                return Err(InvalidQuery::new("GLOBAL IN is not supported", pos));
-            }
-            match target {
-                InTarget::List(list) => bind_in_list(expr, list, *negated, resolver, pos, depth),
-                InTarget::Subquery(_) => Err(InvalidQuery::new(
-                    "subqueries are not supported in this context",
-                    pos,
-                )),
-                InTarget::Unnest(_) => Err(InvalidQuery::new("IN UNNEST is not supported", pos)),
-                InTarget::Table { .. } => Err(InvalidQuery::new(
-                    "table IN expressions are not supported",
-                    pos,
-                )),
-            }
-        }
-        SqlExpr::Like {
-            negated,
-            any,
-            expr,
-            pattern,
-            escape_char,
-        } => bind_like(
-            expr,
-            pattern,
-            escape_char.as_deref(),
-            false,
-            *negated,
-            *any,
-            resolver,
-            pos,
-            depth,
-        ),
-        SqlExpr::ILike {
-            negated,
-            any,
-            expr,
-            pattern,
-            escape_char,
-        } => bind_like(
-            expr,
-            pattern,
-            escape_char.as_deref(),
-            true,
-            *negated,
-            *any,
-            resolver,
-            pos,
-            depth,
-        ),
-        SqlExpr::Cast {
-            kind,
-            expr,
-            data_type,
-            format,
-        } => {
-            if format.is_some() {
-                return Err(InvalidQuery::new("cast formats are not supported", pos));
-            }
-            let mode = match kind {
-                CastKind::Cast | CastKind::DoubleColon => CastMode::Strict,
-                CastKind::TryCast | CastKind::SafeCast => CastMode::Try,
+            let op = if *negated {
+                BinaryOp::IsNotDistinctFrom
+            } else {
+                BinaryOp::IsDistinctFrom
             };
-            let target = bind_sql_type(data_type, pos)?;
-            let inner = bind_node(expr, resolver, depth + 1)?;
-            let src_dt = inner.data_type();
-            if !can_cast(&src_dt, &target) {
-                return Err(InvalidQuery::new(
-                    format!(
-                        "cannot cast `{}` to `{}`",
-                        src_dt.display_name(),
-                        target.display_name()
-                    ),
-                    pos,
-                ));
-            }
-            Ok(Expr::Cast {
-                expr: Box::new(inner),
-                target,
-                mode,
-            })
+            bind_distinct(left, right, op, resolver, pos, depth)
         }
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => bind_case(
-            operand.as_deref(),
-            conditions,
-            else_result.as_deref(),
-            resolver,
+        ExprKind::Between(between) => bind_between(between, resolver, pos, depth),
+        ExprKind::InList(in_list) => bind_in_list(in_list, resolver, pos, depth),
+        ExprKind::InSubquery(_) => Err(InvalidQuery::new(
+            "subqueries are not supported in this context",
             pos,
-            depth,
-        ),
-        SqlExpr::Array(arr) => bind_array(&arr.elem, resolver, pos, depth),
-        SqlExpr::CompoundFieldAccess { root, access_chain } => {
-            bind_compound_access(root, access_chain, resolver, pos, depth)
-        }
-        SqlExpr::JsonAccess { value, path } => {
-            bind_json_access(value, &path.path, resolver, pos, depth)
-        }
-        SqlExpr::Ceil { expr, field } => {
-            if !matches!(
-                field,
-                CeilFloorKind::DateTimeField(DateTimeField::NoDateTime)
-            ) {
-                return Err(InvalidQuery::new(
-                    "CEIL with unit or scale is not supported",
-                    pos,
-                ));
-            }
-            let arg = bind_node(expr, resolver, depth + 1)?;
-            bind_floor_ceil(ScalarFn::Ceil, arg, pos)
-        }
-        SqlExpr::Floor { expr, field } => {
-            if !matches!(
-                field,
-                CeilFloorKind::DateTimeField(DateTimeField::NoDateTime)
-            ) {
-                return Err(InvalidQuery::new(
-                    "FLOOR with unit or scale is not supported",
-                    pos,
-                ));
-            }
-            let arg = bind_node(expr, resolver, depth + 1)?;
-            bind_floor_ceil(ScalarFn::Floor, arg, pos)
-        }
-        SqlExpr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            let s = coerce_to_utf8_from_utf8_or_null(bind_node(expr, resolver, depth + 1)?, pos)?;
-            let Some(from) = substring_from else {
-                return Err(InvalidQuery::new(
-                    "substring requires a start position",
-                    pos,
-                ));
-            };
-            let start = coerce_to_i64_from_i64_or_null(bind_node(from, resolver, depth + 1)?, pos)?;
-            let mut args = vec![s, start];
-            if let Some(len_expr) = substring_for {
-                args.push(coerce_to_i64_from_i64_or_null(
-                    bind_node(len_expr, resolver, depth + 1)?,
-                    pos,
-                )?);
-            }
-            Ok(Expr::Call {
-                func: ScalarFn::Substr,
-                args,
-                data_type: DataType::Utf8,
-            })
-        }
-        SqlExpr::Trim {
-            expr,
-            trim_where,
-            trim_what,
-            trim_characters,
-        } => {
-            let func = match trim_where {
-                None | Some(TrimWhereField::Both) => ScalarFn::Trim,
-                Some(TrimWhereField::Leading) => ScalarFn::Ltrim,
-                Some(TrimWhereField::Trailing) => ScalarFn::Rtrim,
-            };
-            let s = coerce_to_utf8_from_utf8_or_null(bind_node(expr, resolver, depth + 1)?, pos)?;
-            let mut args = vec![s];
-            if let Some(what) = trim_what {
-                args.push(coerce_to_utf8_from_utf8_or_null(
-                    bind_node(what, resolver, depth + 1)?,
-                    pos,
-                )?);
-            } else if let Some(chars) = trim_characters {
-                match chars.as_slice() {
-                    [] => {}
-                    [ch] => args.push(coerce_to_utf8_from_utf8_or_null(
-                        bind_node(ch, resolver, depth + 1)?,
-                        pos,
-                    )?),
-                    _ => {
-                        return Err(InvalidQuery::new(
-                            "TRIM accepts at most one characters argument",
-                            pos,
-                        ));
-                    }
-                }
-            }
-            Ok(Expr::Call {
-                func,
-                args,
-                data_type: DataType::Utf8,
-            })
-        }
-        SqlExpr::Position { expr: sub, r#in: s } => {
-            let hay = coerce_to_utf8_from_utf8_or_null(bind_node(s, resolver, depth + 1)?, pos)?;
-            let needle =
-                coerce_to_utf8_from_utf8_or_null(bind_node(sub, resolver, depth + 1)?, pos)?;
+        )),
+        ExprKind::Like(like) => bind_like(like, resolver, pos, depth),
+        ExprKind::Cast(cast) => bind_cast(cast, resolver, pos, depth),
+        ExprKind::Case(case) => bind_case(case, resolver, pos, depth),
+        ExprKind::Array { elements, .. } => bind_array(elements, resolver, pos, depth),
+        ExprKind::Subscript { expr, index } => bind_subscript(expr, index, resolver, pos, depth),
+        ExprKind::Substring(sub) => bind_substring(sub, resolver, pos, depth),
+        ExprKind::Trim(trim) => bind_trim(trim, resolver, pos, depth),
+        ExprKind::Position { needle, haystack } => {
+            let hay =
+                coerce_to_utf8_from_utf8_or_null(bind_node(haystack, resolver, depth + 1)?, pos)?;
+            let needle_bound =
+                coerce_to_utf8_from_utf8_or_null(bind_node(needle, resolver, depth + 1)?, pos)?;
             Ok(Expr::Call {
                 func: ScalarFn::Strpos,
-                args: vec![hay, needle],
+                args: vec![hay, needle_bound],
                 data_type: DataType::I64,
             })
         }
-        SqlExpr::Extract { field, expr, .. } => {
+        ExprKind::Extract { field, expr } => {
             let src = bind_node(expr, resolver, depth + 1)?;
-            bind_extract(field.to_string(), src, pos)
+            bind_extract(field.clone(), src, pos)
         }
-        SqlExpr::Function(func) => bind_function(func, resolver, pos, depth),
-        _ => Err(InvalidQuery::new("unsupported SQL expression", pos)),
+        ExprKind::Function(func) => bind_function(func, resolver, pos, depth),
+        ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
+            Err(InvalidQuery::new("unsupported SQL expression", pos))
+        }
     }
 }
 
 fn bind_ident(ident: &Ident, schema: &Schema) -> Result<Expr, InvalidQuery> {
     let pos = at_ident(ident);
-    let idx = if ident.quote_style.is_some() {
+    let idx = if ident.quoted {
         schema.index_of(&ident.value)
     } else {
         let lower = ident.value.to_ascii_lowercase();
@@ -410,11 +241,7 @@ fn bind_ident(ident: &Ident, schema: &Schema) -> Result<Expr, InvalidQuery> {
         })
     };
     let Some(index) = idx else {
-        let display = if ident.quote_style.is_some() {
-            ident.value.clone()
-        } else {
-            ident.value.to_ascii_lowercase()
-        };
+        let display = ident.canonical();
         return Err(InvalidQuery::new(
             format!("unknown column `{display}`"),
             pos,
@@ -428,13 +255,9 @@ fn bind_ident(ident: &Ident, schema: &Schema) -> Result<Expr, InvalidQuery> {
     })
 }
 
-fn bind_value(
-    value: &Value,
-    resolver: &dyn ExprResolver,
-    pos: Option<Position>,
-) -> Result<Expr, InvalidQuery> {
-    match value {
-        Value::Number(s, _) => {
+fn bind_literal(lit: &Literal, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
+    match lit {
+        Literal::Number(s) => {
             if let Ok(i) = s.parse::<i64>() {
                 return Ok(Expr::Literal(ScalarValue::I64(i)));
             }
@@ -448,45 +271,30 @@ fn bind_value(
                 pos,
             ))
         }
-        Value::SingleQuotedString(s) => Ok(Expr::Literal(ScalarValue::Utf8(s.clone()))),
-        Value::Boolean(b) => Ok(Expr::Literal(ScalarValue::Bool(*b))),
-        Value::Null => Ok(Expr::Literal(ScalarValue::Null(DataType::Null))),
-        Value::HexStringLiteral(h) => {
+        Literal::String(s) => Ok(Expr::Literal(ScalarValue::Utf8(s.clone()))),
+        Literal::Bool(b) => Ok(Expr::Literal(ScalarValue::Bool(*b))),
+        Literal::Null => Ok(Expr::Literal(ScalarValue::Null(DataType::Null))),
+        Literal::HexString(h) => {
             let bytes =
                 hex::decode(h).map_err(|_| InvalidQuery::new("invalid hex string literal", pos))?;
             Ok(Expr::Literal(ScalarValue::Binary(bytes)))
         }
-        Value::DoubleQuotedString(_) => Err(InvalidQuery::new(
-            "double-quoted strings are not allowed",
-            pos,
-        )),
-        Value::Placeholder(name) => resolver.resolve_placeholder(name, pos),
-        Value::DollarQuotedString(_) => Err(InvalidQuery::new(
-            "dollar-quoted strings are not allowed",
-            pos,
-        )),
-        _ => Err(InvalidQuery::new("unsupported literal", pos)),
     }
 }
 
-fn bind_typed_string(ts: &TypedString, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
-    let text = match &ts.value.value {
-        Value::SingleQuotedString(s) => s.as_str(),
-        _ => {
-            return Err(InvalidQuery::new(
-                "typed literal value must be a single-quoted string",
-                pos,
-            ));
-        }
-    };
-    match &ts.data_type {
-        SqlDataType::Timestamp(None | Some(9), tz) => {
-            let utc = !matches!(tz, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone);
+fn bind_typed_string(ts: &TypedStringExpr, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
+    let text = ts.value.as_str();
+    match &ts.ty {
+        SqlType::Timestamp {
+            precision: None | Some(9),
+            with_tz,
+        } => {
+            let utc = matches!(with_tz, Some(true));
             let ns =
                 parse_timestamp_ns(text, utc).map_err(|e| InvalidQuery::new(e.to_string(), pos))?;
             Ok(Expr::Literal(ScalarValue::TimestampNs { value: ns, utc }))
         }
-        SqlDataType::Date => {
+        SqlType::Date => {
             let days = parse_date_days(text).map_err(|e| InvalidQuery::new(e.to_string(), pos))?;
             Ok(Expr::Literal(ScalarValue::Date(days)))
         }
@@ -507,59 +315,19 @@ fn bind_typed_string(ts: &TypedString, pos: Option<Position>) -> Result<Expr, In
     }
 }
 
-fn bind_interval(iv: &Interval, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
-    if iv.last_field.is_some() {
-        return Err(InvalidQuery::new(
-            "compound interval qualifiers (TO ...) are not supported",
-            pos,
-        ));
-    }
-    let raw: Cow<'_, str> = match iv.value.as_ref() {
-        SqlExpr::Value(vws) => match &vws.value {
-            Value::SingleQuotedString(s) | Value::Number(s, _) => Cow::Borrowed(s.as_str()),
-            _ => {
-                return Err(InvalidQuery::new(
-                    "interval values must be string literals",
-                    pos,
-                ));
+fn bind_interval(iv: &IntervalExpr, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
+    let raw: Cow<'_, str> = match &iv.value {
+        IntervalValue::String(s) => Cow::Borrowed(s.as_str()),
+        IntervalValue::SignedNumber { text, negative } => {
+            if *negative {
+                Cow::Owned(format!("-{text}"))
+            } else {
+                Cow::Borrowed(text.as_str())
             }
-        },
-        SqlExpr::UnaryOp { op, expr }
-            if matches!(op, UnaryOperator::Minus | UnaryOperator::Plus) =>
-        {
-            match expr.as_ref() {
-                SqlExpr::Value(vws) => match &vws.value {
-                    Value::Number(s, _) => {
-                        if matches!(op, UnaryOperator::Minus) {
-                            Cow::Owned(format!("-{s}"))
-                        } else {
-                            Cow::Borrowed(s.as_str())
-                        }
-                    }
-                    _ => {
-                        return Err(InvalidQuery::new(
-                            "interval values must be string literals",
-                            pos,
-                        ));
-                    }
-                },
-                _ => {
-                    return Err(InvalidQuery::new(
-                        "interval values must be string literals",
-                        pos,
-                    ));
-                }
-            }
-        }
-        _ => {
-            return Err(InvalidQuery::new(
-                "interval values must be string literals",
-                pos,
-            ));
         }
     };
-    let parsed = match &iv.leading_field {
-        Some(field) => parse_interval(&format!("{raw} {field}")),
+    let parsed = match &iv.unit {
+        Some(unit) => parse_interval(&format!("{raw} {unit}")),
         None => parse_interval(&raw),
     }
     .map_err(|e| InvalidQuery::new(e.to_string(), pos))?;
@@ -567,15 +335,14 @@ fn bind_interval(iv: &Interval, pos: Option<Position>) -> Result<Expr, InvalidQu
 }
 
 fn bind_unary(
-    op: UnaryOperator,
+    op: AstUnaryOp,
     inner_ast: &SqlExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    if matches!(op, UnaryOperator::Minus)
-        && let SqlExpr::Value(vws) = inner_ast
-        && let Value::Number(s, _) = &vws.value
+    if matches!(op, AstUnaryOp::Minus)
+        && let ExprKind::Literal(Literal::Number(s)) = &inner_ast.kind
         && s == "9223372036854775808"
     {
         return Ok(Expr::Literal(ScalarValue::I64(i64::MIN)));
@@ -583,7 +350,7 @@ fn bind_unary(
     let inner = bind_node(inner_ast, resolver, depth + 1)?;
     let dt = inner.data_type();
     match op {
-        UnaryOperator::Not => {
+        AstUnaryOp::Not => {
             if !matches!(dt, DataType::Bool | DataType::Null) {
                 return Err(InvalidQuery::new(
                     format!("NOT requires boolean operand, got `{}`", dt.display_name()),
@@ -596,7 +363,7 @@ fn bind_unary(
                 data_type: DataType::Bool,
             })
         }
-        UnaryOperator::Minus => {
+        AstUnaryOp::Minus => {
             if !matches!(
                 dt,
                 DataType::I64
@@ -619,7 +386,7 @@ fn bind_unary(
                 data_type: dt,
             })
         }
-        UnaryOperator::Plus => {
+        AstUnaryOp::Plus => {
             if !matches!(
                 dt,
                 DataType::I64
@@ -638,10 +405,6 @@ fn bind_unary(
             }
             Ok(inner)
         }
-        _ => Err(InvalidQuery::new(
-            format!("unsupported unary operator `{op}`"),
-            pos,
-        )),
     }
 }
 
@@ -696,10 +459,10 @@ fn bind_binary_spine(
     resolver: &dyn ExprResolver,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let mut spine: Vec<(&BinaryOperator, &SqlExpr, Option<Position>)> = Vec::new();
+    let mut spine: Vec<(AstBinaryOp, &SqlExpr, Option<Position>)> = Vec::new();
     let mut cur = ast;
-    while let SqlExpr::BinaryOp { left, op, right } = cur {
-        spine.push((op, right.as_ref(), at(cur)));
+    while let ExprKind::Binary { left, op, right } = &cur.kind {
+        spine.push((*op, right.as_ref(), at(cur)));
         cur = left.as_ref();
     }
     let mut acc = bind_node(cur, resolver, depth + 1)?;
@@ -712,13 +475,13 @@ fn bind_binary_spine(
 
 fn bind_binary_op(
     l: Expr,
-    op: &BinaryOperator,
+    op: AstBinaryOp,
     r: Expr,
     pos: Option<Position>,
 ) -> Result<Expr, InvalidQuery> {
     match op {
-        BinaryOperator::And | BinaryOperator::Or => {
-            let bin_op = if matches!(op, BinaryOperator::And) {
+        AstBinaryOp::And | AstBinaryOp::Or => {
+            let bin_op = if matches!(op, AstBinaryOp::And) {
                 BinaryOp::And
             } else {
                 BinaryOp::Or
@@ -732,19 +495,19 @@ fn bind_binary_op(
                 data_type: DataType::Bool,
             })
         }
-        BinaryOperator::Eq
-        | BinaryOperator::NotEq
-        | BinaryOperator::Lt
-        | BinaryOperator::LtEq
-        | BinaryOperator::Gt
-        | BinaryOperator::GtEq => {
+        AstBinaryOp::Eq
+        | AstBinaryOp::NotEq
+        | AstBinaryOp::Lt
+        | AstBinaryOp::LtEq
+        | AstBinaryOp::Gt
+        | AstBinaryOp::GtEq => {
             let bin_op = match op {
-                BinaryOperator::Eq => BinaryOp::Eq,
-                BinaryOperator::NotEq => BinaryOp::NotEq,
-                BinaryOperator::Lt => BinaryOp::Lt,
-                BinaryOperator::LtEq => BinaryOp::LtEq,
-                BinaryOperator::Gt => BinaryOp::Gt,
-                BinaryOperator::GtEq => BinaryOp::GtEq,
+                AstBinaryOp::Eq => BinaryOp::Eq,
+                AstBinaryOp::NotEq => BinaryOp::NotEq,
+                AstBinaryOp::Lt => BinaryOp::Lt,
+                AstBinaryOp::LtEq => BinaryOp::LtEq,
+                AstBinaryOp::Gt => BinaryOp::Gt,
+                AstBinaryOp::GtEq => BinaryOp::GtEq,
                 _ => BinaryOp::Eq,
             };
             let (left, right) = if decimal_comparison_overflows(&l.data_type(), &r.data_type()) {
@@ -760,34 +523,30 @@ fn bind_binary_op(
                 data_type: DataType::Bool,
             })
         }
-        BinaryOperator::Plus
-        | BinaryOperator::Minus
-        | BinaryOperator::Multiply
-        | BinaryOperator::Divide
-        | BinaryOperator::Modulo => bind_arith_binary(l, op, r, pos),
-        BinaryOperator::StringConcat => bind_concat_op(l, r, pos),
-        BinaryOperator::AtArrow => bind_at_arrow(l, r, pos),
-        BinaryOperator::Arrow => bind_json_arrow(l, r, ScalarFn::JsonGet, pos),
-        BinaryOperator::LongArrow => bind_json_arrow(l, r, ScalarFn::JsonGetText, pos),
-        _ => Err(InvalidQuery::new(
-            format!("unsupported binary operator `{op}`"),
-            pos,
-        )),
+        AstBinaryOp::Plus
+        | AstBinaryOp::Minus
+        | AstBinaryOp::Mul
+        | AstBinaryOp::Div
+        | AstBinaryOp::Mod => bind_arith_binary(l, op, r, pos),
+        AstBinaryOp::Concat => bind_concat_op(l, r, pos),
+        AstBinaryOp::AtArrow => bind_at_arrow(l, r, pos),
+        AstBinaryOp::JsonGet => bind_json_arrow(l, r, ScalarFn::JsonGet, pos),
+        AstBinaryOp::JsonGetText => bind_json_arrow(l, r, ScalarFn::JsonGetText, pos),
     }
 }
 
 fn bind_arith_binary(
     l: Expr,
-    op: &BinaryOperator,
+    op: AstBinaryOp,
     r: Expr,
     pos: Option<Position>,
 ) -> Result<Expr, InvalidQuery> {
     let bin_op = match op {
-        BinaryOperator::Plus => BinaryOp::Add,
-        BinaryOperator::Minus => BinaryOp::Sub,
-        BinaryOperator::Multiply => BinaryOp::Mul,
-        BinaryOperator::Divide => BinaryOp::Div,
-        BinaryOperator::Modulo => BinaryOp::Mod,
+        AstBinaryOp::Plus => BinaryOp::Add,
+        AstBinaryOp::Minus => BinaryOp::Sub,
+        AstBinaryOp::Mul => BinaryOp::Mul,
+        AstBinaryOp::Div => BinaryOp::Div,
+        AstBinaryOp::Mod => BinaryOp::Mod,
         _ => {
             return Err(InvalidQuery::new(
                 format!("unsupported arithmetic operator `{op}`"),
@@ -1016,17 +775,14 @@ fn bind_json_arrow(
 }
 
 fn bind_between(
-    expr_ast: &SqlExpr,
-    low_ast: &SqlExpr,
-    high_ast: &SqlExpr,
-    negated: bool,
+    between: &BetweenExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let e = bind_node(expr_ast, resolver, depth + 1)?;
-    let l = bind_node(low_ast, resolver, depth + 1)?;
-    let h = bind_node(high_ast, resolver, depth + 1)?;
+    let e = bind_node(&between.expr, resolver, depth + 1)?;
+    let l = bind_node(&between.low, resolver, depth + 1)?;
+    let h = bind_node(&between.high, resolver, depth + 1)?;
     let (expr, low, high) =
         if let Some(null_target) = decimal_comparison_many_overflow_null_target(&[&e, &l, &h]) {
             (
@@ -1046,29 +802,27 @@ fn bind_between(
         expr,
         low,
         high,
-        negated,
+        negated: between.negated,
     })
 }
 
 fn bind_in_list(
-    expr_ast: &SqlExpr,
-    list_asts: &[SqlExpr],
-    negated: bool,
+    in_list: &InListExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let e = bind_node(expr_ast, resolver, depth + 1)?;
-    if list_asts.is_empty() {
+    let e = bind_node(&in_list.expr, resolver, depth + 1)?;
+    if in_list.list.is_empty() {
         return Ok(Expr::InList {
             expr: Box::new(e),
             list: Vec::new(),
-            negated,
+            negated: in_list.negated,
             redacted: false,
         });
     }
-    let mut items = Vec::with_capacity(list_asts.len());
-    for item_ast in list_asts {
+    let mut items = Vec::with_capacity(in_list.list.len());
+    for item_ast in &in_list.list {
         items.push(bind_node(item_ast, resolver, depth + 1)?);
     }
     let mut all_refs: Vec<&Expr> = Vec::with_capacity(items.len() + 1);
@@ -1096,38 +850,24 @@ fn bind_in_list(
     Ok(Expr::InList {
         expr,
         list: coerced_list,
-        negated,
+        negated: in_list.negated,
         redacted: false,
     })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal LIKE/ILIKE binder passes AST parts directly"
-)]
 fn bind_like(
-    expr_ast: &SqlExpr,
-    pat_ast: &SqlExpr,
-    escape_expr: Option<&SqlExpr>,
-    case_insensitive: bool,
-    negated: bool,
-    any: bool,
+    like: &LikeExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    if any {
-        return Err(InvalidQuery::new(
-            "LIKE ANY / ILIKE ANY is not supported",
-            pos,
-        ));
-    }
-    let expr = coerce_to_utf8_from_utf8_or_null(bind_node(expr_ast, resolver, depth + 1)?, pos)?;
-    let pattern = coerce_to_utf8_from_utf8_or_null(bind_node(pat_ast, resolver, depth + 1)?, pos)?;
-    let escape = match escape_expr {
+    let expr = coerce_to_utf8_from_utf8_or_null(bind_node(&like.expr, resolver, depth + 1)?, pos)?;
+    let pattern =
+        coerce_to_utf8_from_utf8_or_null(bind_node(&like.pattern, resolver, depth + 1)?, pos)?;
+    let escape = match like.escape.as_ref() {
         None => Some('\\'),
-        Some(SqlExpr::Value(vws)) => match &vws.value {
-            Value::SingleQuotedString(s) => {
+        Some(esc) => match &esc.kind {
+            ExprKind::Literal(Literal::String(s)) => {
                 let mut chars = s.chars();
                 match (chars.next(), chars.next()) {
                     (None, _) => None,
@@ -1144,38 +884,64 @@ fn bind_like(
                 return Err(InvalidQuery::new("ESCAPE must be a string literal", pos));
             }
         },
-        Some(_) => {
-            return Err(InvalidQuery::new("ESCAPE must be a string literal", pos));
-        }
     };
     Ok(Expr::Like {
         expr: Box::new(expr),
         pattern: Box::new(pattern),
         escape,
-        case_insensitive,
-        negated,
+        case_insensitive: like.case_insensitive,
+        negated: like.negated,
     })
 }
 
-fn bind_case(
-    operand_ast: Option<&SqlExpr>,
-    conditions: &[sqlparser::ast::CaseWhen],
-    else_ast: Option<&SqlExpr>,
+fn bind_cast(
+    cast: &CastExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let op_bound = match operand_ast {
+    let mode = match cast.kind {
+        CastKind::Cast | CastKind::DoubleColon => CastMode::Strict,
+        CastKind::TryCast | CastKind::SafeCast => CastMode::Try,
+    };
+    let target = bind_sql_type(&cast.ty, pos)?;
+    let inner = bind_node(&cast.expr, resolver, depth + 1)?;
+    let src_dt = inner.data_type();
+    if !can_cast(&src_dt, &target) {
+        return Err(InvalidQuery::new(
+            format!(
+                "cannot cast `{}` to `{}`",
+                src_dt.display_name(),
+                target.display_name()
+            ),
+            pos,
+        ));
+    }
+    Ok(Expr::Cast {
+        expr: Box::new(inner),
+        target,
+        mode,
+    })
+}
+
+fn bind_case(
+    case: &CaseExpr,
+    resolver: &dyn ExprResolver,
+    pos: Option<Position>,
+    depth: usize,
+) -> Result<Expr, InvalidQuery> {
+    let op_bound = match case.operand.as_ref() {
         Some(op) => Some(bind_node(op, resolver, depth + 1)?),
         None => None,
     };
+    let conditions: &[CaseWhen] = &case.whens;
     let mut whens = Vec::with_capacity(conditions.len());
     let mut thens = Vec::with_capacity(conditions.len());
     for cw in conditions {
         whens.push(bind_node(&cw.condition, resolver, depth + 1)?);
         thens.push(bind_node(&cw.result, resolver, depth + 1)?);
     }
-    let else_bound = match else_ast {
+    let else_bound = match case.else_result.as_ref() {
         Some(el) => Some(bind_node(el, resolver, depth + 1)?),
         None => None,
     };
@@ -1287,97 +1053,84 @@ fn bind_array(
     }
 }
 
-fn bind_compound_access(
-    root: &SqlExpr,
-    access_chain: &[AccessExpr],
+fn bind_subscript(
+    expr_ast: &SqlExpr,
+    index_ast: &SqlExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let (mut cur, subscripts) = if let SqlExpr::Identifier(tbl) = root
-        && let Some(AccessExpr::Dot(SqlExpr::Identifier(col))) = access_chain.first()
-    {
-        (
-            resolver.resolve_ident(&[tbl.clone(), col.clone()])?,
-            &access_chain[1..],
-        )
-    } else {
-        (bind_node(root, resolver, depth + 1)?, access_chain)
-    };
-    for access in subscripts {
-        match access {
-            AccessExpr::Subscript(Subscript::Index { index }) => {
-                let idx_expr = bind_node(index, resolver, depth + 1)?;
-                match cur.data_type() {
-                    DataType::MapUtf8 => {
-                        let key = coerce_to_utf8_from_utf8_or_null(idx_expr, pos)?;
-                        cur = Expr::MapIndex {
-                            map: Box::new(cur),
-                            key: Box::new(key),
-                        };
-                    }
-                    DataType::List(inner) => {
-                        let idx = coerce_to_i64_from_i64_or_null(idx_expr, pos)?;
-                        cur = Expr::Call {
-                            func: ScalarFn::ArrayElement,
-                            args: vec![cur, idx],
-                            data_type: *inner,
-                        };
-                    }
-                    other => {
-                        return Err(InvalidQuery::new(
-                            format!("`{}` cannot be subscripted", other.display_name()),
-                            pos,
-                        ));
-                    }
-                }
-            }
-            _ => {
-                return Err(InvalidQuery::new(
-                    "only single-index subscript access is supported",
-                    pos,
-                ));
-            }
+    let cur = bind_node(expr_ast, resolver, depth + 1)?;
+    let idx_expr = bind_node(index_ast, resolver, depth + 1)?;
+    match cur.data_type() {
+        DataType::MapUtf8 => {
+            let key = coerce_to_utf8_from_utf8_or_null(idx_expr, pos)?;
+            Ok(Expr::MapIndex {
+                map: Box::new(cur),
+                key: Box::new(key),
+            })
         }
+        DataType::List(inner) => {
+            let idx = coerce_to_i64_from_i64_or_null(idx_expr, pos)?;
+            Ok(Expr::Call {
+                func: ScalarFn::ArrayElement,
+                args: vec![cur, idx],
+                data_type: *inner,
+            })
+        }
+        other => Err(InvalidQuery::new(
+            format!("`{}` cannot be subscripted", other.display_name()),
+            pos,
+        )),
     }
-    Ok(cur)
 }
 
-fn bind_json_access(
-    value: &SqlExpr,
-    path: &[JsonPathElem],
+fn bind_substring(
+    sub: &SubstringExpr,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
-    let mut cur = coerce_to_utf8_from_utf8_or_null(bind_node(value, resolver, depth + 1)?, pos)?;
-    for elem in path {
-        let key_expr = match elem {
-            JsonPathElem::Dot { key, .. } => Expr::Literal(ScalarValue::Utf8(key.clone())),
-            JsonPathElem::Bracket { key } | JsonPathElem::ColonBracket { key } => {
-                let bound_key = bind_node(key, resolver, depth + 1)?;
-                match bound_key.data_type() {
-                    DataType::Utf8 | DataType::I64 => bound_key,
-                    DataType::Null => coerce_expr(bound_key, &DataType::Utf8, pos)?,
-                    other => {
-                        return Err(InvalidQuery::new(
-                            format!(
-                                "JSON path subscript must be string or integer, got `{}`",
-                                other.display_name()
-                            ),
-                            pos,
-                        ));
-                    }
-                }
-            }
-        };
-        cur = Expr::Call {
-            func: ScalarFn::JsonGet,
-            args: vec![cur, key_expr],
-            data_type: DataType::Utf8,
-        };
+    let s = coerce_to_utf8_from_utf8_or_null(bind_node(&sub.expr, resolver, depth + 1)?, pos)?;
+    let start = coerce_to_i64_from_i64_or_null(bind_node(&sub.from, resolver, depth + 1)?, pos)?;
+    let mut args = vec![s, start];
+    if let Some(len_expr) = &sub.for_len {
+        args.push(coerce_to_i64_from_i64_or_null(
+            bind_node(len_expr, resolver, depth + 1)?,
+            pos,
+        )?);
     }
-    Ok(cur)
+    Ok(Expr::Call {
+        func: ScalarFn::Substr,
+        args,
+        data_type: DataType::Utf8,
+    })
+}
+
+fn bind_trim(
+    trim: &TrimExpr,
+    resolver: &dyn ExprResolver,
+    pos: Option<Position>,
+    depth: usize,
+) -> Result<Expr, InvalidQuery> {
+    let func = match trim.kind {
+        TrimKind::Both => ScalarFn::Trim,
+        TrimKind::Leading => ScalarFn::Ltrim,
+        TrimKind::Trailing => ScalarFn::Rtrim,
+    };
+    let s = coerce_to_utf8_from_utf8_or_null(bind_node(&trim.expr, resolver, depth + 1)?, pos)?;
+    let mut args = vec![s];
+    if let Some(chars) = &trim.chars {
+        args.push(coerce_to_utf8_from_utf8_or_null(
+            bind_node(chars, resolver, depth + 1)?,
+            pos,
+        )?);
+    }
+    Ok(Expr::Call {
+        func,
+        args,
+        data_type: DataType::Utf8,
+    })
 }
 
 fn bind_floor_ceil(func: ScalarFn, arg: Expr, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
@@ -1404,14 +1157,14 @@ fn bind_floor_ceil(func: ScalarFn, arg: Expr, pos: Option<Position>) -> Result<E
 }
 
 fn bind_function(
-    function: &Function,
+    function: &FunctionCall,
     resolver: &dyn ExprResolver,
     pos: Option<Position>,
     depth: usize,
 ) -> Result<Expr, InvalidQuery> {
     validate_plain_function_call(function, pos)?;
-    let raw_name = match function.name.0.as_slice() {
-        [ObjectNamePart::Identifier(ident)] => ident.value.to_ascii_lowercase(),
+    let raw_name = match function.name.as_slice() {
+        [ident] => ident.value.to_ascii_lowercase(),
         _ => {
             return Err(InvalidQuery::new(
                 "qualified function names are not supported",
@@ -1426,14 +1179,11 @@ fn bind_function(
         ));
     }
 
-    let FunctionArguments::List(arg_list) = &function.args else {
-        return Err(InvalidQuery::new("function calls require parentheses", pos));
-    };
-    let mut args = Vec::with_capacity(arg_list.args.len());
-    for arg in &arg_list.args {
-        let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+    let mut args = Vec::with_capacity(function.args.len());
+    for arg in &function.args {
+        let FunctionArg::Expr(expr) = arg else {
             return Err(InvalidQuery::new(
-                "only positional expression arguments are supported",
+                "wildcard arguments are not supported",
                 pos,
             ));
         };
@@ -1455,61 +1205,30 @@ fn bind_function(
 }
 
 fn validate_plain_function_call(
-    function: &Function,
+    function: &FunctionCall,
     pos: Option<Position>,
 ) -> Result<(), InvalidQuery> {
-    if function.uses_odbc_syntax
-        || function.over.is_some()
-        || function.filter.is_some()
-        || !function.within_group.is_empty()
-        || function.null_treatment.is_some()
-    {
+    if function.over.is_some() || function.filter.is_some() || !function.within_group.is_empty() {
         return Err(InvalidQuery::new(
             "only plain scalar function calls are supported",
             pos,
         ));
     }
-    let parameters_empty = match &function.parameters {
-        FunctionArguments::None => true,
-        FunctionArguments::List(l) => l.args.is_empty(),
-        FunctionArguments::Subquery(_) => false,
-    };
-    if !parameters_empty {
-        return Err(InvalidQuery::new(
-            "function parameters are not supported",
-            pos,
-        ));
-    }
-    let list = match &function.args {
-        FunctionArguments::List(list) => list,
-        FunctionArguments::None => {
-            return Err(InvalidQuery::new("function calls require parentheses", pos));
-        }
-        FunctionArguments::Subquery(_) => {
-            return Err(InvalidQuery::new(
-                "subquery function arguments are not supported",
-                pos,
-            ));
-        }
-    };
-    if list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
+    if matches!(
+        function.duplicate_treatment,
+        Some(DuplicateTreatment::Distinct | DuplicateTreatment::All)
+    ) {
         return Err(InvalidQuery::new(
             "function modifiers and clauses are not supported",
             pos,
         ));
     }
-    for arg in &list.args {
-        match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(_)) => {}
-            FunctionArg::Unnamed(_) => {
-                return Err(InvalidQuery::new(
-                    "wildcard arguments are not supported",
-                    pos,
-                ));
-            }
-            FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
-                return Err(InvalidQuery::new("named arguments are not supported", pos));
-            }
+    for arg in &function.args {
+        if matches!(arg, FunctionArg::Wildcard(_)) {
+            return Err(InvalidQuery::new(
+                "wildcard arguments are not supported",
+                pos,
+            ));
         }
     }
     Ok(())
@@ -2887,38 +2606,24 @@ pub(crate) fn can_cast(src: &DataType, target: &DataType) -> bool {
     }
 }
 
-pub(crate) fn bind_sql_type(
-    dt: &SqlDataType,
-    pos: Option<Position>,
-) -> Result<DataType, InvalidQuery> {
+pub(crate) fn bind_sql_type(dt: &SqlType, pos: Option<Position>) -> Result<DataType, InvalidQuery> {
     match dt {
-        SqlDataType::Boolean | SqlDataType::Bool => Ok(DataType::Bool),
-        SqlDataType::BigInt(None)
-        | SqlDataType::Int64
-        | SqlDataType::Integer(None)
-        | SqlDataType::Int(None)
-        | SqlDataType::SmallInt(None)
-        | SqlDataType::TinyInt(None)
-        | SqlDataType::Int2(None)
-        | SqlDataType::Int4(None)
-        | SqlDataType::Int8(None) => Ok(DataType::I64),
-        SqlDataType::Double(ExactNumberInfo::None)
-        | SqlDataType::DoublePrecision
-        | SqlDataType::Float(ExactNumberInfo::None)
-        | SqlDataType::Float64
-        | SqlDataType::Float32
-        | SqlDataType::Float4
-        | SqlDataType::Float8
-        | SqlDataType::Real => Ok(DataType::F64),
-        SqlDataType::Decimal(info) | SqlDataType::Numeric(info) | SqlDataType::Dec(info) => {
-            let (p, s) = match info {
-                ExactNumberInfo::None => (38u8, 10i8),
-                ExactNumberInfo::Precision(p) => (
+        SqlType::Bool { .. } => Ok(DataType::Bool),
+        SqlType::Int { width: None, .. } => Ok(DataType::I64),
+        SqlType::Float {
+            precision: None, ..
+        } => Ok(DataType::F64),
+        SqlType::Decimal {
+            precision, scale, ..
+        } => {
+            let (p, s) = match (precision, scale) {
+                (None, _) => (38u8, 10i8),
+                (Some(p), None) => (
                     u8::try_from(*p)
                         .map_err(|_| InvalidQuery::new("decimal precision out of range", pos))?,
                     0,
                 ),
-                ExactNumberInfo::PrecisionAndScale(p, s) => (
+                (Some(p), Some(s)) => (
                     u8::try_from(*p)
                         .map_err(|_| InvalidQuery::new("decimal precision out of range", pos))?,
                     i8::try_from(*s)
@@ -2933,39 +2638,33 @@ pub(crate) fn bind_sql_type(
                 .map_err(|e| InvalidQuery::new(e.to_string(), pos))?;
             Ok(out)
         }
-        SqlDataType::Varchar(_)
-        | SqlDataType::Char(_)
-        | SqlDataType::Character(_)
-        | SqlDataType::CharacterVarying(_)
-        | SqlDataType::Text
-        | SqlDataType::String(_) => Ok(DataType::Utf8),
-        SqlDataType::Bytea
-        | SqlDataType::Binary(_)
-        | SqlDataType::Varbinary(_)
-        | SqlDataType::Blob(_) => Ok(DataType::Binary),
-        SqlDataType::Date => Ok(DataType::Date),
-        SqlDataType::Timestamp(None | Some(9), tz) => {
-            let utc = !matches!(tz, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone);
+        SqlType::String { .. } => Ok(DataType::Utf8),
+        SqlType::Binary { .. } => Ok(DataType::Binary),
+        SqlType::Date => Ok(DataType::Date),
+        SqlType::Timestamp {
+            precision: None | Some(9),
+            with_tz,
+        } => {
+            let utc = matches!(with_tz, Some(true));
             Ok(DataType::TimestampNs { utc })
         }
-        _ => Err(InvalidQuery::new(format!("unsupported type `{dt}`"), pos)),
+        SqlType::Int { width: Some(_), .. }
+        | SqlType::Float {
+            precision: Some(_), ..
+        }
+        | SqlType::Timestamp {
+            precision: Some(_), ..
+        }
+        | SqlType::Other(_) => Err(InvalidQuery::new(format!("unsupported type `{dt}`"), pos)),
     }
 }
 
-pub(crate) fn at(spanned: &impl Spanned) -> Option<Position> {
-    let start = spanned.span().start;
-    at_location(start.line, start.column)
+pub(crate) fn at(expr: &SqlExpr) -> Option<Position> {
+    expr.span.position()
 }
 
 pub(crate) fn at_ident(ident: &Ident) -> Option<Position> {
-    at_location(ident.span.start.line, ident.span.start.column)
-}
-
-fn at_location(line: u64, column: u64) -> Option<Position> {
-    if line == 0 {
-        return None;
-    }
-    Some(position_of(line, column))
+    ident.span.position()
 }
 
 #[cfg(test)]
@@ -2973,7 +2672,9 @@ mod tests {
     use cetra_column::Field;
 
     use super::*;
-    use crate::text::{SQL_LIMITS, TextKind, expect_end, parse_failure, parser, tokenize};
+    use crate::syntax::parse_expr;
+    use crate::syntax::span::Span;
+    use crate::text::{SQL_LIMITS, TextKind};
 
     fn test_schema() -> Schema {
         Schema::try_new(vec![
@@ -3003,10 +2704,7 @@ mod tests {
     }
 
     fn parse_and_bind(sql: &str, schema: &Schema) -> Result<Expr, InvalidQuery> {
-        let tokens = tokenize(sql, &SQL_LIMITS, TextKind::Sql)?;
-        let mut p = parser(tokens);
-        let ast = p.parse_expr().map_err(|e| parse_failure(e, &p, sql))?;
-        expect_end(&mut p, sql)?;
+        let ast = parse_expr(sql, &SQL_LIMITS, TextKind::Sql)?;
         bind_expr(&ast, schema)
     }
 
@@ -3123,14 +2821,13 @@ mod tests {
                 DataType::List(Box::new(DataType::Utf8)),
             ),
             ("metadata['k']", DataType::Utf8),
-            // JSON (4 + -> + ->> + JsonAccess)
+            // JSON (4 + -> + ->>)
             ("name -> 'k'", DataType::Utf8),
             ("name ->> 0", DataType::Utf8),
             ("json_get(name, 'k')", DataType::Utf8),
             ("json_get_text(name, 0)", DataType::Utf8),
             ("json_extract(name, '$.a')", DataType::Utf8),
             ("json_extract_text(name, '$.a')", DataType::Utf8),
-            ("name:foo[0]", DataType::Utf8),
             // Misc AST forms: Hex, Unary +, -, Case, IsTrue, IsUnknown, Between, InList, Coercions
             ("X'deadbeef'", DataType::Binary),
             ("+duration_ns", DataType::I64),
@@ -3217,10 +2914,13 @@ mod tests {
     fn recursion_depth_bound_and_512_op_left_deep_spine() {
         let schema = test_schema();
 
-        // (a) 200-deep nested SqlExpr::Nested returns Err(InvalidQuery) without stack overflow.
-        let mut nested = SqlExpr::Identifier(Ident::new("duration_ns"));
+        // (a) 200-deep nested ExprKind::Paren returns Err(InvalidQuery) without stack overflow.
+        let mut nested = SqlExpr::new(
+            ExprKind::Ident(Ident::synthetic("duration_ns")),
+            Span::SYNTHETIC,
+        );
         for _ in 0..200 {
-            nested = SqlExpr::Nested(Box::new(nested));
+            nested = SqlExpr::new(ExprKind::Paren(Box::new(nested)), Span::SYNTHETIC);
         }
         let err = bind_expr(&nested, &schema).expect_err("200-deep nested expression");
         assert_eq!(err.message, "the expression is nested too deeply");
@@ -3485,28 +3185,29 @@ mod tests {
             fn resolve_placeholder(
                 &self,
                 name: &str,
+                index: usize,
                 pos: Option<Position>,
             ) -> Result<Expr, InvalidQuery> {
-                match name {
-                    "$1" => Ok(Expr::Literal(ScalarValue::Utf8("bound".to_owned()))),
+                match (name, index) {
+                    ("p", 0) => Ok(Expr::Literal(ScalarValue::Utf8("bound".to_owned()))),
                     _ => Err(InvalidQuery::new(
-                        format!("unknown placeholder {name}"),
+                        format!("unknown placeholder {name}#{index}"),
                         pos,
                     )),
                 }
             }
         }
 
-        let sql = "lower(s.name) = $1 AND s.meta['env'] = 'prod'";
-        let tokens = tokenize(sql, &SQL_LIMITS, TextKind::Sql).unwrap();
-        let mut p = parser(tokens);
-        let ast = p.parse_expr().unwrap();
-        expect_end(&mut p, sql).unwrap();
+        let sql = "lower(s.name) = {p:String} AND s.meta['env'] = 'prod'";
+        let ast = parse_expr(sql, &SQL_LIMITS, TextKind::Sql).unwrap();
         let bound = bind_expr_with(&ast, &MockSqlResolver).unwrap();
         assert_eq!(bound.data_type(), DataType::Bool);
         let plan_str = bound.fmt_plan();
         assert!(plan_str.contains("lower(name)"), "{plan_str}");
         assert!(plan_str.contains("meta[<utf8:3>]"), "{plan_str}");
+
+        let err = bind_expr(&ast, &test_schema()).expect_err("Schema rejects placeholders");
+        assert_eq!(err.message, "placeholders are not allowed");
     }
 
     #[test]

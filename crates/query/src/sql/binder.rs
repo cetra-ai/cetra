@@ -6,15 +6,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use cetra_column::{Batch, CancelToken, DataType, Field, ScalarValue, Schema};
-use sqlparser::ast::{
-    CastKind, DescribeAlias, Distinct, Expr as SqlExpr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, GroupByExpr, Ident, InTarget, Join, JoinConstraint, JoinOperator,
-    LimitClause, ObjectName, ObjectNamePart, OrderBy, OrderByExpr, OrderByKind, OrderByOptions,
-    OrderBySort, Query, Select, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator,
-    SetQuantifier, Spanned, Statement, TableAlias, TableAliasColumnDef, TableFactor,
-    TableWithJoins, Value, Values, WindowFrameBound, WindowFrameUnits, WindowSpec as AstWindowSpec,
-    WindowType,
-};
 
 use crate::bind::{
     ExprResolver, bind_expr_with, bind_sql_type, can_cast, coerce_common_many,
@@ -28,7 +19,15 @@ use crate::exec::sort_key::SortKey;
 use crate::exec::sort_window::{FrameBound, WindowFunc, WindowSpec};
 use crate::exec::source::TimeRangeHint;
 use crate::ir::{BinaryOp, CastMode, EvalContext, Expr, ScalarFn, UnaryOp};
-use crate::text::{DENIED_FUNCTIONS, position_of};
+use crate::syntax::ast::{
+    AstBinaryOp, AstUnaryOp, CastKind, DuplicateTreatment, Expr as SqlExpr, ExprKind, FunctionArg,
+    FunctionCall, Ident, IsTestKind, Join, JoinConstraint, JoinOp, Literal, NamedWindowDef,
+    NamedWindowExpr, OrderByExpr, ParamExpr, Query, Select, SelectItem, SetExpr, SetOp, SetOpChain,
+    Statement, TableAlias, TableFactor, TableWithJoins, WindowFrame, WindowFrameBound,
+    WindowFrameUnits, WindowSpec as AstWindowSpec, WindowType,
+};
+use crate::syntax::span::Span;
+use crate::text::DENIED_FUNCTIONS;
 
 use super::catalog::{
     SqlCatalog, SqlTableDef, SqlViewKind, TimeWindow, raw_scores_schema, raw_spans_schema,
@@ -65,7 +64,7 @@ impl fmt::Debug for BoundParams<'_> {
     }
 }
 
-/// Binds and typechecks a validated `sqlparser` [`Statement`] against `catalog` and `params`
+/// Binds and typechecks a validated [`Statement`] against `catalog` and `params`
 /// into a typed Shape B [`LogicalPlan`].
 pub fn bind_statement(
     stmt: &Statement,
@@ -90,29 +89,7 @@ pub fn bind_statement(
             unique_names(plan.schema())?;
             Ok(plan)
         }
-        Statement::Explain {
-            describe_alias,
-            analyze,
-            verbose,
-            query_plan,
-            estimate,
-            statement,
-            format,
-            options,
-            ..
-        } if *describe_alias == DescribeAlias::Explain
-            && !analyze
-            && !verbose
-            && !query_plan
-            && !estimate
-            && format.is_none()
-            && options.is_none() =>
-        {
-            let Statement::Query(query) = statement.as_ref() else {
-                return Err(
-                    InvalidQuery::new("only plain EXPLAIN of a query is allowed", None).into(),
-                );
-            };
+        Statement::Explain(query) => {
             let inner = bind_query(query, &ctx)?;
             unique_names(inner.schema())?;
             ctx.record_plan_nodes(1, None)?;
@@ -122,10 +99,6 @@ pub fn bind_statement(
                 schema: explain_schema(),
             })
         }
-        Statement::Explain { .. } => {
-            Err(InvalidQuery::new("only plain EXPLAIN of a query is allowed", None).into())
-        }
-        _ => Err(InvalidQuery::new("only SELECT queries are allowed", None).into()),
     }
 }
 
@@ -268,7 +241,7 @@ impl Scope {
         self.cols.len()
     }
 
-    fn rename_prefix(&mut self, aliases: &[TableAliasColumnDef]) -> Result<(), InvalidQuery> {
+    fn rename_prefix(&mut self, aliases: &[Ident]) -> Result<(), InvalidQuery> {
         if aliases.len() > self.cols.len() {
             return Err(InvalidQuery::new(
                 format!(
@@ -276,11 +249,11 @@ impl Scope {
                     aliases.len(),
                     self.cols.len()
                 ),
-                at_ident(&aliases[0].name),
+                aliases[0].span.position(),
             ));
         }
-        for (col, def) in self.cols.iter_mut().zip(aliases) {
-            col.name = require_valid_ident(&def.name)?;
+        for (col, ident) in self.cols.iter_mut().zip(aliases) {
+            col.name = require_valid_ident(ident)?;
         }
         Ok(())
     }
@@ -300,7 +273,7 @@ impl Scope {
     fn resolve_local(&self, parts: &[Ident]) -> Result<Option<(usize, &ScopeCol)>, InvalidQuery> {
         match parts {
             [ident] => {
-                let pos = at_ident(ident);
+                let pos = ident.span.position();
                 if let Some(internal_name) = internal_ident_name(ident) {
                     let mut matches = self
                         .cols
@@ -336,7 +309,7 @@ impl Scope {
             [tbl, col] => {
                 require_valid_ident(tbl)?;
                 require_valid_ident(col)?;
-                let pos = at_ident(col);
+                let pos = col.span.position();
                 let mut matches = self.cols.iter().enumerate().filter(|(_, c)| {
                     !c.internal
                         && c.qualifier.as_ref().is_some_and(|q| ident_matches(q, tbl))
@@ -360,7 +333,7 @@ impl Scope {
             [] => Err(InvalidQuery::new("empty identifier", None)),
             _ => Err(InvalidQuery::new(
                 "qualified column names with more than two parts are not supported",
-                at_ident(&parts[0]),
+                parts[0].span.position(),
             )),
         }
     }
@@ -386,7 +359,7 @@ impl Scope {
                     .join(".");
                 return Err(InvalidQuery::new(
                     format!("correlated subqueries are not supported (outer reference `{label}`)"),
-                    at_ident(&parts[0]),
+                    parts[0].span.position(),
                 ));
             }
         }
@@ -397,21 +370,17 @@ impl Scope {
             .join(".");
         Err(InvalidQuery::new(
             format!("unknown column `{label}`"),
-            parts.first().and_then(at_ident),
+            parts.first().and_then(|i| i.span.position()),
         ))
     }
 }
 
 fn internal_ident(name: &str) -> Ident {
-    Ident::with_quote('"', format!("\0{name}"))
-}
-
-fn is_internal_ident(ident: &Ident) -> bool {
-    ident.quote_style == Some('"') && ident.value.starts_with('\0')
+    Ident::synthetic_quoted(format!("\0{name}"))
 }
 
 fn internal_ident_name(ident: &Ident) -> Option<&str> {
-    if is_internal_ident(ident) {
+    if ident.is_internal() {
         ident.value.strip_prefix('\0')
     } else {
         None
@@ -422,36 +391,28 @@ fn require_valid_ident(ident: &Ident) -> Result<String, InvalidQuery> {
     if ident.value.is_empty() {
         return Err(InvalidQuery::new(
             "empty identifier is not allowed",
-            at_ident(ident),
+            ident.span.position(),
         ));
     }
     if ident.value.contains('\0') {
         return Err(InvalidQuery::new(
             "identifier must not contain NUL byte",
-            at_ident(ident),
+            ident.span.position(),
         ));
     }
-    Ok(ident_canonical(ident))
-}
-
-fn ident_canonical(ident: &Ident) -> String {
-    if ident.quote_style.is_some() {
-        ident.value.clone()
-    } else {
-        ident.value.to_ascii_lowercase()
-    }
+    Ok(ident.canonical())
 }
 
 fn ident_display(ident: &Ident) -> String {
     if let Some(name) = internal_ident_name(ident) {
         name.to_owned()
     } else {
-        ident_canonical(ident)
+        ident.canonical()
     }
 }
 
 fn ident_matches(candidate: &str, ident: &Ident) -> bool {
-    if ident.quote_style.is_some() {
+    if ident.quoted {
         candidate == ident.value
     } else {
         candidate.eq_ignore_ascii_case(&ident.value)
@@ -473,7 +434,7 @@ impl ExprResolver for ScopeResolver<'_> {
             Ok(expr) => Ok(expr),
             Err(err) => {
                 if parts.len() == 1
-                    && !is_internal_ident(&parts[0])
+                    && !parts[0].is_internal()
                     && let Some(aliases) = self.select_aliases
                 {
                     let ident = &parts[0];
@@ -484,7 +445,7 @@ impl ExprResolver for ScopeResolver<'_> {
                         if found.next().is_some() {
                             return Err(InvalidQuery::new(
                                 format!("ambiguous column `{}`", ident_display(ident)),
-                                at_ident(ident),
+                                ident.span.position(),
                             ));
                         }
                         return Ok(expr.clone());
@@ -495,11 +456,20 @@ impl ExprResolver for ScopeResolver<'_> {
         }
     }
 
-    fn resolve_placeholder(&self, name: &str, pos: Option<Position>) -> Result<Expr, InvalidQuery> {
-        if let Some(sv) = self.prebound.get(name) {
+    fn resolve_placeholder(
+        &self,
+        name: &str,
+        index: usize,
+        pos: Option<Position>,
+    ) -> Result<Expr, InvalidQuery> {
+        if index == 0 {
+            let sv = self
+                .prebound
+                .get(name)
+                .ok_or_else(|| InvalidQuery::new(format!("unknown placeholder {name}"), pos))?;
             return Ok(Expr::Literal(sv.clone()));
         }
-        let idx = parse_placeholder_index(name, pos)?;
+        let idx = index - 1;
         match self.params {
             BoundParams::Values(vals) => {
                 let param = vals
@@ -517,27 +487,15 @@ impl ExprResolver for ScopeResolver<'_> {
     }
 }
 
-fn parse_placeholder_index(name: &str, pos: Option<Position>) -> Result<usize, InvalidQuery> {
-    let Some(rest) = name.strip_prefix('$') else {
-        return Err(InvalidQuery::new(
-            format!("invalid placeholder `{name}`"),
-            pos,
-        ));
-    };
-    let one_based: usize = rest
-        .parse()
-        .map_err(|_| InvalidQuery::new(format!("invalid placeholder `{name}`"), pos))?;
-    one_based
-        .checked_sub(1)
-        .ok_or_else(|| InvalidQuery::new(format!("invalid placeholder `{name}`"), pos))
-}
-
 fn lookup_param_info<'a>(
     params: &'a BoundParams<'a>,
     name: &str,
+    index: usize,
     pos: Option<Position>,
 ) -> Result<(String, DataType, Option<&'a SqlParamValue>), InvalidQuery> {
-    let idx = parse_placeholder_index(name, pos)?;
+    let idx = index
+        .checked_sub(1)
+        .ok_or_else(|| InvalidQuery::new(format!("invalid placeholder `{name}`"), pos))?;
     match params {
         BoundParams::Values(vals) => {
             let v = vals
@@ -557,10 +515,11 @@ fn lookup_param_info<'a>(
 fn coerce_placeholder_to(
     params: &BoundParams<'_>,
     name: &str,
+    index: usize,
     target: &DataType,
     pos: Option<Position>,
 ) -> Result<ScalarValue, QueryError> {
-    let (param_name, declared_dt, maybe_val) = lookup_param_info(params, name, pos)?;
+    let (param_name, declared_dt, maybe_val) = lookup_param_info(params, name, index, pos)?;
     if let Some(val) = maybe_val {
         return coerce_param_value(val, target);
     }
@@ -597,765 +556,6 @@ fn bind_sql_expr_with_prebound(
     bind_expr_with(ast, &resolver).map_err(QueryError::from)
 }
 
-fn clone_sql_expr(expr: &SqlExpr) -> SqlExpr {
-    enum Step<'a> {
-        Nested,
-        BinaryLeft(sqlparser::ast::BinaryOperator, &'a SqlExpr),
-        BinaryRight(&'a SqlExpr, sqlparser::ast::BinaryOperator),
-    }
-
-    let mut steps = Vec::new();
-    let mut cur = expr;
-    loop {
-        match cur {
-            SqlExpr::Nested(inner) => {
-                steps.push(Step::Nested);
-                cur = inner.as_ref();
-            }
-            SqlExpr::BinaryOp { left, op, right } => {
-                if matches!(left.as_ref(), SqlExpr::BinaryOp { .. } | SqlExpr::Nested(_)) {
-                    steps.push(Step::BinaryLeft(op.clone(), right.as_ref()));
-                    cur = left.as_ref();
-                } else if matches!(
-                    right.as_ref(),
-                    SqlExpr::BinaryOp { .. } | SqlExpr::Nested(_)
-                ) {
-                    steps.push(Step::BinaryRight(left.as_ref(), op.clone()));
-                    cur = right.as_ref();
-                } else {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-
-    let mut acc = clone_sql_expr_node(cur);
-    for step in steps.into_iter().rev() {
-        acc = match step {
-            Step::Nested => SqlExpr::Nested(Box::new(acc)),
-            Step::BinaryLeft(op, right) => SqlExpr::BinaryOp {
-                left: Box::new(acc),
-                op,
-                right: Box::new(clone_sql_expr(right)),
-            },
-            Step::BinaryRight(left, op) => SqlExpr::BinaryOp {
-                left: Box::new(clone_sql_expr(left)),
-                op,
-                right: Box::new(acc),
-            },
-        };
-    }
-    acc
-}
-
-fn clone_sql_expr_node(expr: &SqlExpr) -> SqlExpr {
-    match expr {
-        SqlExpr::UnaryOp { op, expr } => SqlExpr::UnaryOp {
-            op: *op,
-            expr: Box::new(clone_sql_expr(expr)),
-        },
-        SqlExpr::IsNull(inner) => SqlExpr::IsNull(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsNotNull(inner) => SqlExpr::IsNotNull(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsUnknown(inner) => SqlExpr::IsUnknown(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsNotUnknown(inner) => SqlExpr::IsNotUnknown(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsTrue(inner) => SqlExpr::IsTrue(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsFalse(inner) => SqlExpr::IsFalse(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsNotTrue(inner) => SqlExpr::IsNotTrue(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsNotFalse(inner) => SqlExpr::IsNotFalse(Box::new(clone_sql_expr(inner))),
-        SqlExpr::IsDistinctFrom(left, right) => SqlExpr::IsDistinctFrom(
-            Box::new(clone_sql_expr(left)),
-            Box::new(clone_sql_expr(right)),
-        ),
-        SqlExpr::IsNotDistinctFrom(left, right) => SqlExpr::IsNotDistinctFrom(
-            Box::new(clone_sql_expr(left)),
-            Box::new(clone_sql_expr(right)),
-        ),
-        SqlExpr::BinaryOp { left, op, right } => SqlExpr::BinaryOp {
-            left: Box::new(clone_sql_expr(left)),
-            op: op.clone(),
-            right: Box::new(clone_sql_expr(right)),
-        },
-        SqlExpr::Cast {
-            kind,
-            expr,
-            data_type,
-            format,
-        } => SqlExpr::Cast {
-            kind: kind.clone(),
-            expr: Box::new(clone_sql_expr(expr)),
-            data_type: data_type.clone(),
-            format: format.clone(),
-        },
-        SqlExpr::Ceil { expr, field } => SqlExpr::Ceil {
-            expr: Box::new(clone_sql_expr(expr)),
-            field: field.clone(),
-        },
-        SqlExpr::Floor { expr, field } => SqlExpr::Floor {
-            expr: Box::new(clone_sql_expr(expr)),
-            field: field.clone(),
-        },
-        SqlExpr::Extract {
-            field,
-            syntax,
-            expr,
-        } => SqlExpr::Extract {
-            field: field.clone(),
-            syntax: syntax.clone(),
-            expr: Box::new(clone_sql_expr(expr)),
-        },
-        SqlExpr::Position { expr, r#in } => SqlExpr::Position {
-            expr: Box::new(clone_sql_expr(expr)),
-            r#in: Box::new(clone_sql_expr(r#in)),
-        },
-        SqlExpr::Between {
-            expr,
-            negated,
-            low,
-            high,
-        } => SqlExpr::Between {
-            expr: Box::new(clone_sql_expr(expr)),
-            negated: *negated,
-            low: Box::new(clone_sql_expr(low)),
-            high: Box::new(clone_sql_expr(high)),
-        },
-        SqlExpr::In {
-            expr,
-            target,
-            negated,
-            global,
-        } => SqlExpr::In {
-            expr: Box::new(clone_sql_expr(expr)),
-            target: match target {
-                InTarget::List(list) => InTarget::List(list.iter().map(clone_sql_expr).collect()),
-                InTarget::Subquery(subquery) => InTarget::Subquery(Box::new(clone_query(subquery))),
-                InTarget::Unnest(array_expr) => {
-                    InTarget::Unnest(Box::new(clone_sql_expr(array_expr)))
-                }
-                InTarget::Table { name, args } => InTarget::Table {
-                    name: name.clone(),
-                    args: args
-                        .as_ref()
-                        .map(|a| a.iter().map(clone_function_arg).collect()),
-                },
-            },
-            negated: *negated,
-            global: *global,
-        },
-        SqlExpr::Like {
-            negated,
-            any,
-            expr,
-            pattern,
-            escape_char,
-        } => SqlExpr::Like {
-            negated: *negated,
-            any: *any,
-            expr: Box::new(clone_sql_expr(expr)),
-            pattern: Box::new(clone_sql_expr(pattern)),
-            escape_char: escape_char.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-        },
-        SqlExpr::ILike {
-            negated,
-            any,
-            expr,
-            pattern,
-            escape_char,
-        } => SqlExpr::ILike {
-            negated: *negated,
-            any: *any,
-            expr: Box::new(clone_sql_expr(expr)),
-            pattern: Box::new(clone_sql_expr(pattern)),
-            escape_char: escape_char.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-        },
-        SqlExpr::Case {
-            case_token,
-            end_token,
-            operand,
-            conditions,
-            else_result,
-        } => SqlExpr::Case {
-            case_token: case_token.clone(),
-            end_token: end_token.clone(),
-            operand: operand.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-            conditions: conditions
-                .iter()
-                .map(|cw| sqlparser::ast::CaseWhen {
-                    condition: clone_sql_expr(&cw.condition),
-                    result: clone_sql_expr(&cw.result),
-                })
-                .collect(),
-            else_result: else_result.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-        },
-        SqlExpr::Array(arr) => SqlExpr::Array(sqlparser::ast::Array {
-            elem: arr.elem.iter().map(clone_sql_expr).collect(),
-            named: arr.named,
-        }),
-        SqlExpr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            special,
-            shorthand,
-        } => SqlExpr::Substring {
-            expr: Box::new(clone_sql_expr(expr)),
-            substring_from: substring_from
-                .as_deref()
-                .map(|e| Box::new(clone_sql_expr(e))),
-            substring_for: substring_for
-                .as_deref()
-                .map(|e| Box::new(clone_sql_expr(e))),
-            special: *special,
-            shorthand: *shorthand,
-        },
-        SqlExpr::Trim {
-            trim_where,
-            trim_what,
-            expr,
-            trim_characters,
-        } => SqlExpr::Trim {
-            trim_where: *trim_where,
-            trim_what: trim_what.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-            expr: Box::new(clone_sql_expr(expr)),
-            trim_characters: trim_characters
-                .as_ref()
-                .map(|chars| chars.iter().map(clone_sql_expr).collect()),
-        },
-        SqlExpr::CompoundFieldAccess { root, access_chain } => SqlExpr::CompoundFieldAccess {
-            root: Box::new(clone_sql_expr(root)),
-            access_chain: access_chain
-                .iter()
-                .map(|acc| match acc {
-                    sqlparser::ast::AccessExpr::Dot(e) => {
-                        sqlparser::ast::AccessExpr::Dot(clone_sql_expr(e))
-                    }
-                    sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Index {
-                        index,
-                    }) => sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Index {
-                        index: clone_sql_expr(index),
-                    }),
-                    sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Slice {
-                        lower_bound,
-                        upper_bound,
-                        stride,
-                    }) => sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Slice {
-                        lower_bound: lower_bound.as_ref().map(clone_sql_expr),
-                        upper_bound: upper_bound.as_ref().map(clone_sql_expr),
-                        stride: stride.as_ref().map(clone_sql_expr),
-                    }),
-                })
-                .collect(),
-        },
-        SqlExpr::JsonAccess { value, path } => SqlExpr::JsonAccess {
-            value: Box::new(clone_sql_expr(value)),
-            path: sqlparser::ast::JsonPath {
-                path: path
-                    .path
-                    .iter()
-                    .map(|elem| match elem {
-                        sqlparser::ast::JsonPathElem::Bracket { key } => {
-                            sqlparser::ast::JsonPathElem::Bracket {
-                                key: clone_sql_expr(key),
-                            }
-                        }
-                        sqlparser::ast::JsonPathElem::ColonBracket { key } => {
-                            sqlparser::ast::JsonPathElem::ColonBracket {
-                                key: clone_sql_expr(key),
-                            }
-                        }
-                        other => other.clone(),
-                    })
-                    .collect(),
-            },
-        },
-        SqlExpr::Function(f) => SqlExpr::Function(Function {
-            name: f.name.clone(),
-            uses_odbc_syntax: f.uses_odbc_syntax,
-            parameters: clone_function_arguments(&f.parameters),
-            args: clone_function_arguments(&f.args),
-            filter: f.filter.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-            null_treatment: f.null_treatment,
-            over: f.over.as_ref().map(|w| match w {
-                WindowType::WindowSpec(spec) => WindowType::WindowSpec(clone_window_spec(spec)),
-                WindowType::NamedWindow(id) => WindowType::NamedWindow(id.clone()),
-            }),
-            within_group: f.within_group.iter().map(clone_order_by_expr).collect(),
-        }),
-        SqlExpr::Interval(iv) => SqlExpr::Interval(sqlparser::ast::Interval {
-            value: Box::new(clone_sql_expr(&iv.value)),
-            leading_field: iv.leading_field.clone(),
-            leading_precision: iv.leading_precision,
-            last_field: iv.last_field.clone(),
-            fractional_seconds_precision: iv.fractional_seconds_precision,
-        }),
-        SqlExpr::Tuple(exprs) => SqlExpr::Tuple(exprs.iter().map(clone_sql_expr).collect()),
-        SqlExpr::Exists { subquery, negated } => SqlExpr::Exists {
-            subquery: Box::new(clone_query(subquery)),
-            negated: *negated,
-        },
-        SqlExpr::Subquery(subquery) => SqlExpr::Subquery(Box::new(clone_query(subquery))),
-        SqlExpr::AtTimeZone {
-            timestamp,
-            time_zone,
-        } => SqlExpr::AtTimeZone {
-            timestamp: Box::new(clone_sql_expr(timestamp)),
-            time_zone: Box::new(clone_sql_expr(time_zone)),
-        },
-        SqlExpr::SimilarTo {
-            negated,
-            expr,
-            pattern,
-            escape_char,
-        } => SqlExpr::SimilarTo {
-            negated: *negated,
-            expr: Box::new(clone_sql_expr(expr)),
-            pattern: Box::new(clone_sql_expr(pattern)),
-            escape_char: escape_char.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-        },
-        SqlExpr::RLike {
-            negated,
-            expr,
-            pattern,
-            regexp,
-        } => SqlExpr::RLike {
-            negated: *negated,
-            expr: Box::new(clone_sql_expr(expr)),
-            pattern: Box::new(clone_sql_expr(pattern)),
-            regexp: *regexp,
-        },
-        SqlExpr::AnyOp {
-            left,
-            compare_op,
-            right,
-            is_some,
-        } => SqlExpr::AnyOp {
-            left: Box::new(clone_sql_expr(left)),
-            compare_op: compare_op.clone(),
-            right: Box::new(clone_sql_expr(right)),
-            is_some: *is_some,
-        },
-        SqlExpr::AllOp {
-            left,
-            compare_op,
-            right,
-        } => SqlExpr::AllOp {
-            left: Box::new(clone_sql_expr(left)),
-            compare_op: compare_op.clone(),
-            right: Box::new(clone_sql_expr(right)),
-        },
-        SqlExpr::Overlay {
-            expr,
-            overlay_what,
-            overlay_from,
-            overlay_for,
-        } => SqlExpr::Overlay {
-            expr: Box::new(clone_sql_expr(expr)),
-            overlay_what: Box::new(clone_sql_expr(overlay_what)),
-            overlay_from: Box::new(clone_sql_expr(overlay_from)),
-            overlay_for: overlay_for.as_deref().map(|e| Box::new(clone_sql_expr(e))),
-        },
-        SqlExpr::Convert {
-            is_try,
-            expr,
-            data_type,
-            charset,
-            target_before_value,
-            styles,
-        } => SqlExpr::Convert {
-            is_try: *is_try,
-            expr: Box::new(clone_sql_expr(expr)),
-            data_type: data_type.clone(),
-            charset: charset.clone(),
-            target_before_value: *target_before_value,
-            styles: styles.iter().map(clone_sql_expr).collect(),
-        },
-        SqlExpr::Collate { expr, collation } => SqlExpr::Collate {
-            expr: Box::new(clone_sql_expr(expr)),
-            collation: collation.clone(),
-        },
-        SqlExpr::IsJson {
-            expr,
-            kind,
-            unique_keys,
-            negated,
-        } => SqlExpr::IsJson {
-            expr: Box::new(clone_sql_expr(expr)),
-            kind: *kind,
-            unique_keys: *unique_keys,
-            negated: *negated,
-        },
-        SqlExpr::IsNormalized {
-            expr,
-            form,
-            negated,
-        } => SqlExpr::IsNormalized {
-            expr: Box::new(clone_sql_expr(expr)),
-            form: *form,
-            negated: *negated,
-        },
-        other => other.clone(),
-    }
-}
-
-fn clone_query(query: &Query) -> Query {
-    Query {
-        with: query.with.as_ref().map(|w| sqlparser::ast::With {
-            with_token: w.with_token.clone(),
-            recursive: w.recursive,
-            cte_tables: w
-                .cte_tables
-                .iter()
-                .map(|cte| sqlparser::ast::Cte {
-                    alias: cte.alias.clone(),
-                    query: Box::new(clone_query(&cte.query)),
-                    from: cte.from.clone(),
-                    materialized: cte.materialized,
-                    closing_paren_token: cte.closing_paren_token.clone(),
-                })
-                .collect(),
-        }),
-        body: Box::new(clone_set_expr(&query.body)),
-        order_by: query.order_by.as_ref().map(clone_order_by),
-        limit_clause: query.limit_clause.as_ref().map(clone_limit_clause),
-        fetch: query.fetch.as_ref().map(|f| sqlparser::ast::Fetch {
-            with_ties: f.with_ties,
-            percent: f.percent,
-            quantity: f.quantity.as_ref().map(clone_sql_expr),
-        }),
-        locks: query.locks.clone(),
-        for_clause: query.for_clause.clone(),
-        settings: query.settings.as_ref().map(|ss| {
-            ss.iter()
-                .map(|s| sqlparser::ast::Setting {
-                    key: s.key.clone(),
-                    value: clone_sql_expr(&s.value),
-                })
-                .collect()
-        }),
-        format_clause: query.format_clause.clone(),
-        pipe_operators: query.pipe_operators.clone(),
-    }
-}
-
-fn clone_set_expr(body: &SetExpr) -> SetExpr {
-    // Flatten left-deep `SetOperation` spines iteratively so deep `UNION` chains stay O(1) stack.
-    let mut spine = Vec::new();
-    let mut cur = body;
-    while let SetExpr::SetOperation {
-        op,
-        set_quantifier,
-        left,
-        right,
-    } = cur
-    {
-        spine.push((*op, *set_quantifier, right.as_ref()));
-        cur = left.as_ref();
-    }
-    let mut acc = match cur {
-        SetExpr::Select(select) => SetExpr::Select(Box::new(clone_select(select))),
-        SetExpr::Query(query) => SetExpr::Query(Box::new(clone_query(query))),
-        SetExpr::Values(values) => SetExpr::Values(Values {
-            explicit_row: values.explicit_row,
-            value_keyword: values.value_keyword,
-            rows: values
-                .rows
-                .iter()
-                .map(|row| sqlparser::ast::Parens {
-                    opening_token: row.opening_token.clone(),
-                    content: row.content.iter().map(clone_sql_expr).collect(),
-                    closing_token: row.closing_token.clone(),
-                })
-                .collect(),
-        }),
-        other => other.clone(),
-    };
-    while let Some((op, set_quantifier, right)) = spine.pop() {
-        acc = SetExpr::SetOperation {
-            op,
-            set_quantifier,
-            left: Box::new(acc),
-            right: Box::new(clone_set_expr(right)),
-        };
-    }
-    acc
-}
-
-fn clone_select(select: &Select) -> Select {
-    Select {
-        select_token: select.select_token.clone(),
-        optimizer_hints: select.optimizer_hints.clone(),
-        distinct: select.distinct.as_ref().map(|d| match d {
-            Distinct::Distinct => Distinct::Distinct,
-            Distinct::All => Distinct::All,
-            Distinct::On(exprs) => Distinct::On(exprs.iter().map(clone_sql_expr).collect()),
-        }),
-        select_modifiers: select.select_modifiers.clone(),
-        top: select.top.clone(),
-        top_before_distinct: select.top_before_distinct,
-        projection: select
-            .projection
-            .iter()
-            .map(|item| match item {
-                SelectItem::UnnamedExpr(e) => SelectItem::UnnamedExpr(clone_sql_expr(e)),
-                SelectItem::ExprWithAlias { expr, alias } => SelectItem::ExprWithAlias {
-                    expr: clone_sql_expr(expr),
-                    alias: alias.clone(),
-                },
-                SelectItem::ExprWithAliases { expr, aliases } => SelectItem::ExprWithAliases {
-                    expr: clone_sql_expr(expr),
-                    aliases: aliases.clone(),
-                },
-                other => other.clone(),
-            })
-            .collect(),
-        exclude: select.exclude.clone(),
-        into: select.into.clone(),
-        from: select.from.iter().map(clone_table_with_joins).collect(),
-        lateral_views: select.lateral_views.clone(),
-        prewhere: select.prewhere.as_ref().map(clone_sql_expr),
-        selection: select.selection.as_ref().map(clone_sql_expr),
-        connect_by: select.connect_by.clone(),
-        group_by: match &select.group_by {
-            GroupByExpr::All(m) => GroupByExpr::All(m.clone()),
-            GroupByExpr::Expressions(exprs, m) => {
-                GroupByExpr::Expressions(exprs.iter().map(clone_sql_expr).collect(), m.clone())
-            }
-        },
-        cluster_by: select.cluster_by.iter().map(clone_sql_expr).collect(),
-        distribute_by: select.distribute_by.iter().map(clone_sql_expr).collect(),
-        sort_by: select.sort_by.iter().map(clone_order_by_expr).collect(),
-        having: select.having.as_ref().map(clone_sql_expr),
-        named_window: clone_named_window_defs(&select.named_window),
-        qualify: select.qualify.as_ref().map(clone_sql_expr),
-        window_before_qualify: select.window_before_qualify,
-        value_table_mode: select.value_table_mode,
-        flavor: select.flavor,
-    }
-}
-
-fn clone_table_with_joins(twj: &TableWithJoins) -> TableWithJoins {
-    TableWithJoins {
-        relation: clone_table_factor(&twj.relation),
-        joins: twj.joins.iter().map(clone_join).collect(),
-    }
-}
-
-fn clone_table_factor(factor: &TableFactor) -> TableFactor {
-    match factor {
-        TableFactor::Derived {
-            lateral,
-            subquery,
-            alias,
-            sample,
-        } => TableFactor::Derived {
-            lateral: *lateral,
-            subquery: Box::new(clone_query(subquery)),
-            alias: alias.clone(),
-            sample: sample.clone(),
-        },
-        TableFactor::NestedJoin {
-            table_with_joins,
-            alias,
-        } => TableFactor::NestedJoin {
-            table_with_joins: Box::new(clone_table_with_joins(table_with_joins)),
-            alias: alias.clone(),
-        },
-        TableFactor::UNNEST {
-            alias,
-            array_exprs,
-            with_offset,
-            with_offset_alias,
-            with_ordinality,
-        } => TableFactor::UNNEST {
-            alias: alias.clone(),
-            array_exprs: array_exprs.iter().map(clone_sql_expr).collect(),
-            with_offset: *with_offset,
-            with_offset_alias: with_offset_alias.clone(),
-            with_ordinality: *with_ordinality,
-        },
-        other => other.clone(),
-    }
-}
-
-fn clone_join(join: &Join) -> Join {
-    let clone_constraint = |c: &JoinConstraint| match c {
-        JoinConstraint::On(e) => JoinConstraint::On(clone_sql_expr(e)),
-        other => other.clone(),
-    };
-    let join_operator = match &join.join_operator {
-        JoinOperator::Join(c) => JoinOperator::Join(clone_constraint(c)),
-        JoinOperator::Inner(c) => JoinOperator::Inner(clone_constraint(c)),
-        JoinOperator::Left(c) => JoinOperator::Left(clone_constraint(c)),
-        JoinOperator::LeftOuter(c) => JoinOperator::LeftOuter(clone_constraint(c)),
-        JoinOperator::Right(c) => JoinOperator::Right(clone_constraint(c)),
-        JoinOperator::RightOuter(c) => JoinOperator::RightOuter(clone_constraint(c)),
-        JoinOperator::FullOuter(c) => JoinOperator::FullOuter(clone_constraint(c)),
-        JoinOperator::CrossJoin(c) => JoinOperator::CrossJoin(clone_constraint(c)),
-        JoinOperator::Semi(c) => JoinOperator::Semi(clone_constraint(c)),
-        JoinOperator::LeftSemi(c) => JoinOperator::LeftSemi(clone_constraint(c)),
-        JoinOperator::RightSemi(c) => JoinOperator::RightSemi(clone_constraint(c)),
-        JoinOperator::Anti(c) => JoinOperator::Anti(clone_constraint(c)),
-        JoinOperator::LeftAnti(c) => JoinOperator::LeftAnti(clone_constraint(c)),
-        JoinOperator::RightAnti(c) => JoinOperator::RightAnti(clone_constraint(c)),
-        JoinOperator::StraightJoin(c) => JoinOperator::StraightJoin(clone_constraint(c)),
-        JoinOperator::AsOf {
-            match_condition,
-            constraint,
-        } => JoinOperator::AsOf {
-            match_condition: clone_sql_expr(match_condition),
-            constraint: clone_constraint(constraint),
-        },
-        other => other.clone(),
-    };
-    Join {
-        relation: clone_table_factor(&join.relation),
-        global: join.global,
-        join_operator,
-    }
-}
-
-fn clone_limit_clause(lc: &LimitClause) -> LimitClause {
-    match lc {
-        LimitClause::LimitOffset {
-            limit,
-            offset,
-            limit_by,
-        } => LimitClause::LimitOffset {
-            limit: limit.as_ref().map(clone_sql_expr),
-            offset: offset.as_ref().map(|off| sqlparser::ast::Offset {
-                value: clone_sql_expr(&off.value),
-                rows: off.rows,
-            }),
-            limit_by: limit_by.iter().map(clone_sql_expr).collect(),
-        },
-        LimitClause::OffsetCommaLimit { offset, limit } => LimitClause::OffsetCommaLimit {
-            offset: clone_sql_expr(offset),
-            limit: clone_sql_expr(limit),
-        },
-    }
-}
-
-fn clone_function_arguments(args: &FunctionArguments) -> FunctionArguments {
-    match args {
-        FunctionArguments::None => FunctionArguments::None,
-        FunctionArguments::Subquery(q) => FunctionArguments::Subquery(Box::new(clone_query(q))),
-        FunctionArguments::List(list) => {
-            FunctionArguments::List(sqlparser::ast::FunctionArgumentList {
-                duplicate_treatment: list.duplicate_treatment,
-                args: list.args.iter().map(clone_function_arg).collect(),
-                clauses: list
-                    .clauses
-                    .iter()
-                    .map(|clause| match clause {
-                        sqlparser::ast::FunctionArgumentClause::OrderBy(obes) => {
-                            sqlparser::ast::FunctionArgumentClause::OrderBy(
-                                obes.iter().map(clone_order_by_expr).collect(),
-                            )
-                        }
-                        sqlparser::ast::FunctionArgumentClause::Where(e) => {
-                            sqlparser::ast::FunctionArgumentClause::Where(clone_sql_expr(e))
-                        }
-                        sqlparser::ast::FunctionArgumentClause::Limit(e) => {
-                            sqlparser::ast::FunctionArgumentClause::Limit(clone_sql_expr(e))
-                        }
-                        other => other.clone(),
-                    })
-                    .collect(),
-            })
-        }
-    }
-}
-
-fn clone_function_arg(arg: &FunctionArg) -> FunctionArg {
-    match arg {
-        FunctionArg::Unnamed(inner) => FunctionArg::Unnamed(clone_function_arg_expr(inner)),
-        FunctionArg::Named {
-            name,
-            arg,
-            operator,
-        } => FunctionArg::Named {
-            name: name.clone(),
-            arg: clone_function_arg_expr(arg),
-            operator: operator.clone(),
-        },
-        FunctionArg::ExprNamed {
-            name,
-            arg,
-            operator,
-        } => FunctionArg::ExprNamed {
-            name: clone_sql_expr(name),
-            arg: clone_function_arg_expr(arg),
-            operator: operator.clone(),
-        },
-    }
-}
-
-fn clone_function_arg_expr(arg: &FunctionArgExpr) -> FunctionArgExpr {
-    match arg {
-        FunctionArgExpr::Expr(e) => FunctionArgExpr::Expr(clone_sql_expr(e)),
-        other => other.clone(),
-    }
-}
-
-fn clone_window_frame_bound(bound: &WindowFrameBound) -> WindowFrameBound {
-    match bound {
-        WindowFrameBound::CurrentRow => WindowFrameBound::CurrentRow,
-        WindowFrameBound::Preceding(expr) => {
-            WindowFrameBound::Preceding(expr.as_deref().map(|e| Box::new(clone_sql_expr(e))))
-        }
-        WindowFrameBound::Following(expr) => {
-            WindowFrameBound::Following(expr.as_deref().map(|e| Box::new(clone_sql_expr(e))))
-        }
-    }
-}
-
-fn clone_window_frame(frame: &sqlparser::ast::WindowFrame) -> sqlparser::ast::WindowFrame {
-    sqlparser::ast::WindowFrame {
-        units: frame.units,
-        start_bound: clone_window_frame_bound(&frame.start_bound),
-        end_bound: frame.end_bound.as_ref().map(clone_window_frame_bound),
-    }
-}
-
-fn clone_order_by_expr(e: &OrderByExpr) -> OrderByExpr {
-    OrderByExpr {
-        expr: clone_sql_expr(&e.expr),
-        options: e.options.clone(),
-        with_fill: e.with_fill.as_ref().map(|wf| sqlparser::ast::WithFill {
-            from: wf.from.as_ref().map(clone_sql_expr),
-            to: wf.to.as_ref().map(clone_sql_expr),
-            step: wf.step.as_ref().map(clone_sql_expr),
-        }),
-    }
-}
-
-fn clone_window_spec(spec: &AstWindowSpec) -> AstWindowSpec {
-    AstWindowSpec {
-        window_name: spec.window_name.clone(),
-        partition_by: spec.partition_by.iter().map(clone_sql_expr).collect(),
-        order_by: spec.order_by.iter().map(clone_order_by_expr).collect(),
-        window_frame: spec.window_frame.as_ref().map(clone_window_frame),
-    }
-}
-
-fn clone_named_window_defs(
-    defs: &[sqlparser::ast::NamedWindowDefinition],
-) -> Vec<sqlparser::ast::NamedWindowDefinition> {
-    defs.iter()
-        .map(|def| {
-            let expr = match &def.1 {
-                sqlparser::ast::NamedWindowExpr::NamedWindow(id) => {
-                    sqlparser::ast::NamedWindowExpr::NamedWindow(id.clone())
-                }
-                sqlparser::ast::NamedWindowExpr::WindowSpec(spec) => {
-                    sqlparser::ast::NamedWindowExpr::WindowSpec(clone_window_spec(spec))
-                }
-            };
-            sqlparser::ast::NamedWindowDefinition(def.0.clone(), expr)
-        })
-        .collect()
-}
-
 fn bind_sql_expr(
     ast: &SqlExpr,
     scope: &Scope,
@@ -1369,7 +569,7 @@ fn bind_sql_expr(
 
     let mut prebound = HashMap::new();
     let mut counter = 0usize;
-    let mut cloned = clone_sql_expr(ast);
+    let mut cloned = ast.clone();
     precoerce_expr(
         &mut cloned,
         None,
@@ -1384,9 +584,9 @@ fn bind_sql_expr(
 }
 
 fn bind_bool_sql_expr(ast: &SqlExpr, scope: &Scope, ctx: &BindCtx<'_>) -> Result<Expr, QueryError> {
-    let pos = at(ast);
-    if let Some((ph_name, ph_pos)) = unwrap_placeholder(ast) {
-        let coerced = coerce_placeholder_to(ctx.params, ph_name, &DataType::Bool, ph_pos)?;
+    let pos = ast.span.position();
+    if let Some((p, ph_pos)) = unwrap_placeholder(ast) {
+        let coerced = coerce_placeholder_to(ctx.params, &p.name, p.index, &DataType::Bool, ph_pos)?;
         return Ok(Expr::Literal(coerced));
     }
     let expr = bind_sql_expr(ast, scope, ctx, None)?;
@@ -1396,142 +596,71 @@ fn bind_bool_sql_expr(ast: &SqlExpr, scope: &Scope, ctx: &BindCtx<'_>) -> Result
 fn contains_placeholder(ast: &SqlExpr) -> bool {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        match node {
-            SqlExpr::Value(vws) => {
-                if matches!(vws.value, Value::Placeholder(_)) {
-                    return true;
-                }
-            }
-            SqlExpr::Nested(inner)
-            | SqlExpr::UnaryOp { expr: inner, .. }
-            | SqlExpr::IsNull(inner)
-            | SqlExpr::IsNotNull(inner)
-            | SqlExpr::IsUnknown(inner)
-            | SqlExpr::IsNotUnknown(inner)
-            | SqlExpr::IsTrue(inner)
-            | SqlExpr::IsFalse(inner)
-            | SqlExpr::IsNotTrue(inner)
-            | SqlExpr::IsNotFalse(inner)
-            | SqlExpr::Cast { expr: inner, .. }
-            | SqlExpr::Ceil { expr: inner, .. }
-            | SqlExpr::Floor { expr: inner, .. }
-            | SqlExpr::Extract { expr: inner, .. } => stack.push(inner),
-            SqlExpr::BinaryOp { left, right, .. }
-            | SqlExpr::IsDistinctFrom(left, right)
-            | SqlExpr::IsNotDistinctFrom(left, right)
-            | SqlExpr::Position {
-                expr: left,
-                r#in: right,
-            } => {
+        match &node.kind {
+            ExprKind::Param(_) => return true,
+            ExprKind::Paren(inner)
+            | ExprKind::Unary { expr: inner, .. }
+            | ExprKind::IsTest { expr: inner, .. }
+            | ExprKind::Extract { expr: inner, .. } => stack.push(inner),
+            ExprKind::Cast(cast) => stack.push(&cast.expr),
+            ExprKind::Binary { left, right, .. } | ExprKind::IsDistinctFrom { left, right, .. } => {
                 stack.push(left);
                 stack.push(right);
             }
-            SqlExpr::Between {
-                expr, low, high, ..
-            } => {
+            ExprKind::Subscript { expr, index } => {
                 stack.push(expr);
-                stack.push(low);
-                stack.push(high);
+                stack.push(index);
             }
-            SqlExpr::In { expr, target, .. } => {
-                stack.push(expr);
-                match target {
-                    InTarget::List(list) => stack.extend(list.iter()),
-                    InTarget::Unnest(arr) => stack.push(arr),
-                    InTarget::Subquery(_) | InTarget::Table { .. } => {}
-                }
+            ExprKind::Position { needle, haystack } => {
+                stack.push(needle);
+                stack.push(haystack);
             }
-            SqlExpr::Like {
-                expr,
-                pattern,
-                escape_char,
-                ..
+            ExprKind::Between(b) => {
+                stack.push(&b.expr);
+                stack.push(&b.low);
+                stack.push(&b.high);
             }
-            | SqlExpr::ILike {
-                expr,
-                pattern,
-                escape_char,
-                ..
-            } => {
-                stack.push(expr);
-                stack.push(pattern);
-                if let Some(esc) = escape_char {
+            ExprKind::InList(b) => {
+                stack.push(&b.expr);
+                stack.extend(b.list.iter());
+            }
+            ExprKind::Like(b) => {
+                stack.push(&b.expr);
+                stack.push(&b.pattern);
+                if let Some(esc) = &b.escape {
                     stack.push(esc);
                 }
             }
-            SqlExpr::Case {
-                operand,
-                conditions,
-                else_result,
-                ..
-            } => {
-                if let Some(op) = operand {
+            ExprKind::Case(c) => {
+                if let Some(op) = &c.operand {
                     stack.push(op);
                 }
-                for cw in conditions {
+                for cw in &c.whens {
                     stack.push(&cw.condition);
                     stack.push(&cw.result);
                 }
-                if let Some(el) = else_result {
+                if let Some(el) = &c.else_result {
                     stack.push(el);
                 }
             }
-            SqlExpr::Array(arr) => stack.extend(arr.elem.iter()),
-            SqlExpr::Substring {
-                expr,
-                substring_from,
-                substring_for,
-                ..
-            } => {
-                stack.push(expr);
-                if let Some(f) = substring_from {
-                    stack.push(f);
-                }
-                if let Some(l) = substring_for {
+            ExprKind::Array { elements, .. } => stack.extend(elements.iter()),
+            ExprKind::Substring(s) => {
+                stack.push(&s.expr);
+                stack.push(&s.from);
+                if let Some(l) = &s.for_len {
                     stack.push(l);
                 }
             }
-            SqlExpr::Trim {
-                expr,
-                trim_what,
-                trim_characters,
-                ..
-            } => {
-                stack.push(expr);
-                if let Some(w) = trim_what {
-                    stack.push(w);
-                }
-                if let Some(chars) = trim_characters {
-                    stack.extend(chars.iter());
+            ExprKind::Trim(t) => {
+                stack.push(&t.expr);
+                if let Some(ch) = &t.chars {
+                    stack.push(ch);
                 }
             }
-            SqlExpr::CompoundFieldAccess { root, access_chain } => {
-                stack.push(root);
-                for acc in access_chain {
-                    if let sqlparser::ast::AccessExpr::Subscript(
-                        sqlparser::ast::Subscript::Index { index },
-                    ) = acc
-                    {
-                        stack.push(index);
-                    }
-                }
-            }
-            SqlExpr::JsonAccess { value, path } => {
-                stack.push(value);
-                for elem in &path.path {
-                    if let sqlparser::ast::JsonPathElem::Bracket { key }
-                    | sqlparser::ast::JsonPathElem::ColonBracket { key } = elem
-                    {
-                        stack.push(key);
-                    }
-                }
-            }
-            SqlExpr::Function(f) => {
-                if let FunctionArguments::List(list) = &f.args {
-                    for arg in &list.args {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            stack.push(e);
-                        }
+            ExprKind::Function(f) => {
+                for arg in &f.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        stack.push(e);
                     }
                 }
             }
@@ -1541,31 +670,27 @@ fn contains_placeholder(ast: &SqlExpr) -> bool {
     false
 }
 
-fn unwrap_placeholder(ast: &SqlExpr) -> Option<(&str, Option<Position>)> {
+fn unwrap_placeholder(ast: &SqlExpr) -> Option<(&ParamExpr, Option<Position>)> {
     let mut cur = ast;
-    while let SqlExpr::Nested(inner) = cur {
+    while let ExprKind::Paren(inner) = &cur.kind {
         cur = inner;
     }
-    if let SqlExpr::Value(vws) = cur
-        && let Value::Placeholder(name) = &vws.value
-    {
-        return Some((name.as_str(), at(cur)));
+    if let ExprKind::Param(p) = &cur.kind {
+        return Some((p, cur.span.position()));
     }
     None
 }
 
-fn unwrap_placeholder_mut(ast: &mut SqlExpr) -> Option<(&mut String, Option<Position>)> {
+fn unwrap_placeholder_mut(ast: &mut SqlExpr) -> Option<(&mut ParamExpr, Option<Position>)> {
     let mut cur = ast;
-    while let SqlExpr::Nested(inner) = cur {
-        cur = inner;
+    loop {
+        let pos = cur.span.position();
+        match &mut cur.kind {
+            ExprKind::Paren(inner) => cur = inner,
+            ExprKind::Param(p) => return Some((p, pos)),
+            _ => return None,
+        }
     }
-    let pos = at(cur);
-    if let SqlExpr::Value(vws) = cur
-        && let Value::Placeholder(name) = &mut vws.value
-    {
-        return Some((name, pos));
-    }
-    None
 }
 
 fn needs_usage_coercion(declared_dt: &DataType, target_dt: &DataType) -> bool {
@@ -1584,7 +709,7 @@ fn needs_usage_coercion(declared_dt: &DataType, target_dt: &DataType) -> bool {
 }
 
 fn alloc_prebound(
-    target_slot: &mut String,
+    param: &mut ParamExpr,
     val: ScalarValue,
     prebound: &mut HashMap<String, ScalarValue>,
     counter: &mut usize,
@@ -1592,7 +717,8 @@ fn alloc_prebound(
     let key = format!("$p{counter}");
     *counter += 1;
     prebound.insert(key.clone(), val);
-    *target_slot = key;
+    param.name = key;
+    param.index = 0;
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -1607,26 +733,29 @@ fn precoerce_expr(
     depth: usize,
 ) -> Result<(), QueryError> {
     if depth > MAX_AST_DEPTH {
-        return Err(InvalidQuery::new("the expression is nested too deeply", at(ast)).into());
+        return Err(
+            InvalidQuery::new("the expression is nested too deeply", ast.span.position()).into(),
+        );
     }
     if !contains_placeholder(ast) {
         return Ok(());
     }
 
     if let Some(target_dt) = expected
-        && let Some((name, pos)) = unwrap_placeholder_mut(ast)
-        && !prebound.contains_key(name.as_str())
+        && let Some((p, pos)) = unwrap_placeholder_mut(ast)
+        && p.index > 0
     {
-        let (_, decl_dt, _) = lookup_param_info(ctx.params, name, pos)?;
+        let (_, decl_dt, _) = lookup_param_info(ctx.params, &p.name, p.index, pos)?;
         if needs_usage_coercion(&decl_dt, target_dt) {
-            let coerced = coerce_placeholder_to(ctx.params, name, target_dt, pos)?;
-            alloc_prebound(name, coerced, prebound, counter);
+            let coerced = coerce_placeholder_to(ctx.params, &p.name, p.index, target_dt, pos)?;
+            alloc_prebound(p, coerced, prebound, counter);
         }
         return Ok(());
     }
 
-    match ast {
-        SqlExpr::Nested(inner) => {
+    let ast_pos = ast.span.position();
+    match &mut ast.kind {
+        ExprKind::Paren(inner) => {
             precoerce_expr(
                 inner,
                 expected,
@@ -1638,137 +767,10 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::IsNull(inner)
-        | SqlExpr::IsNotNull(inner)
-        | SqlExpr::IsUnknown(inner)
-        | SqlExpr::IsNotUnknown(inner) => {
-            precoerce_expr(
-                inner,
-                None,
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-        }
-        SqlExpr::IsTrue(inner)
-        | SqlExpr::IsFalse(inner)
-        | SqlExpr::IsNotTrue(inner)
-        | SqlExpr::IsNotFalse(inner) => {
-            precoerce_expr(
-                inner,
-                Some(&DataType::Bool),
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-        }
-        SqlExpr::Cast {
-            kind: CastKind::Cast | CastKind::DoubleColon,
-            expr,
-            data_type,
-            format: None,
-        } => {
-            if let Some((name, pos)) = unwrap_placeholder_mut(expr)
-                && !prebound.contains_key(name.as_str())
-            {
-                let target = bind_sql_type(data_type, pos)?;
-                let coerced = coerce_placeholder_to(ctx.params, name, &target, pos)?;
-                alloc_prebound(name, coerced, prebound, counter);
-            } else {
-                precoerce_expr(
-                    expr,
-                    None,
-                    scope,
-                    ctx,
-                    select_aliases,
-                    prebound,
-                    counter,
-                    depth + 1,
-                )?;
-            }
-        }
-        SqlExpr::Cast {
-            kind: CastKind::TryCast | CastKind::SafeCast,
-            expr,
-            format: None,
-            ..
-        } => {
-            precoerce_expr(
-                expr,
-                None,
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-        }
-        SqlExpr::Ceil { expr, .. } | SqlExpr::Floor { expr, .. } => {
-            precoerce_expr(
-                expr,
-                Some(&DataType::F64),
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-        }
-        SqlExpr::Extract { expr, .. } => {
-            precoerce_expr(
-                expr,
-                Some(&DataType::timestamp_utc()),
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-        }
-        SqlExpr::JsonAccess { value, path } => {
-            precoerce_expr(
-                value,
-                Some(&DataType::Utf8),
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-            for elem in &mut path.path {
-                if let sqlparser::ast::JsonPathElem::Bracket { key }
-                | sqlparser::ast::JsonPathElem::ColonBracket { key } = elem
-                {
-                    precoerce_expr(
-                        key,
-                        None,
-                        scope,
-                        ctx,
-                        select_aliases,
-                        prebound,
-                        counter,
-                        depth + 1,
-                    )?;
-                }
-            }
-        }
-        SqlExpr::UnaryOp { op, expr } => {
-            let child_expected = match op {
-                sqlparser::ast::UnaryOperator::Not => Some(&DataType::Bool),
-                sqlparser::ast::UnaryOperator::Minus | sqlparser::ast::UnaryOperator::Plus => {
-                    expected
-                }
-                _ => None,
+        ExprKind::IsTest { expr, test, .. } => {
+            let child_expected = match test {
+                IsTestKind::Null | IsTestKind::Unknown => None,
+                IsTestKind::True | IsTestKind::False => Some(&DataType::Bool),
             };
             precoerce_expr(
                 expr,
@@ -1781,10 +783,73 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::BinaryOp { .. } => {
+        ExprKind::Cast(cast) => match cast.kind {
+            CastKind::Cast | CastKind::DoubleColon => {
+                if let Some((p, pos)) = unwrap_placeholder_mut(&mut cast.expr)
+                    && p.index > 0
+                {
+                    let target = bind_sql_type(&cast.ty, pos)?;
+                    let coerced =
+                        coerce_placeholder_to(ctx.params, &p.name, p.index, &target, pos)?;
+                    alloc_prebound(p, coerced, prebound, counter);
+                } else {
+                    precoerce_expr(
+                        &mut cast.expr,
+                        None,
+                        scope,
+                        ctx,
+                        select_aliases,
+                        prebound,
+                        counter,
+                        depth + 1,
+                    )?;
+                }
+            }
+            CastKind::TryCast | CastKind::SafeCast => {
+                precoerce_expr(
+                    &mut cast.expr,
+                    None,
+                    scope,
+                    ctx,
+                    select_aliases,
+                    prebound,
+                    counter,
+                    depth + 1,
+                )?;
+            }
+        },
+        ExprKind::Extract { expr, .. } => {
+            precoerce_expr(
+                expr,
+                Some(&DataType::timestamp_utc()),
+                scope,
+                ctx,
+                select_aliases,
+                prebound,
+                counter,
+                depth + 1,
+            )?;
+        }
+        ExprKind::Unary { op, expr } => {
+            let child_expected = match op {
+                AstUnaryOp::Not => Some(&DataType::Bool),
+                AstUnaryOp::Minus | AstUnaryOp::Plus => expected,
+            };
+            precoerce_expr(
+                expr,
+                child_expected,
+                scope,
+                ctx,
+                select_aliases,
+                prebound,
+                counter,
+                depth + 1,
+            )?;
+        }
+        ExprKind::Binary { .. } => {
             precoerce_binary_spine(ast, scope, ctx, select_aliases, prebound, counter, depth)?;
         }
-        SqlExpr::IsDistinctFrom(left, right) | SqlExpr::IsNotDistinctFrom(left, right) => {
+        ExprKind::IsDistinctFrom { left, right, .. } => {
             precoerce_pair(
                 left,
                 right,
@@ -1796,14 +861,12 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::Between {
-            expr, low, high, ..
-        } => {
-            let pos = at(expr.as_ref());
-            if unwrap_placeholder(expr).is_none() {
-                if contains_placeholder(expr) {
+        ExprKind::Between(b) => {
+            let pos = b.expr.span.position();
+            if unwrap_placeholder(&b.expr).is_none() {
+                if contains_placeholder(&b.expr) {
                     precoerce_expr(
-                        expr,
+                        &mut b.expr,
                         None,
                         scope,
                         ctx,
@@ -1813,10 +876,11 @@ fn precoerce_expr(
                         depth + 1,
                     )?;
                 }
-                let dt = bind_sql_expr_with_prebound(expr, scope, ctx, select_aliases, prebound)?
-                    .data_type();
+                let dt =
+                    bind_sql_expr_with_prebound(&b.expr, scope, ctx, select_aliases, prebound)?
+                        .data_type();
                 precoerce_expr(
-                    low,
+                    &mut b.low,
                     Some(&dt),
                     scope,
                     ctx,
@@ -1826,7 +890,7 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
                 precoerce_expr(
-                    high,
+                    &mut b.high,
                     Some(&dt),
                     scope,
                     ctx,
@@ -1837,7 +901,7 @@ fn precoerce_expr(
                 )?;
             } else {
                 let mut bound_bounds = Vec::new();
-                for bound_ast in [&mut *low, &mut *high] {
+                for bound_ast in [&mut b.low, &mut b.high] {
                     if unwrap_placeholder(bound_ast).is_none() {
                         if contains_placeholder(bound_ast) {
                             precoerce_expr(
@@ -1868,7 +932,7 @@ fn precoerce_expr(
                     (common != DataType::Null).then_some(common)
                 };
                 precoerce_expr(
-                    expr,
+                    &mut b.expr,
                     target_dt.as_ref(),
                     scope,
                     ctx,
@@ -1878,7 +942,7 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
                 precoerce_expr(
-                    low,
+                    &mut b.low,
                     target_dt.as_ref(),
                     scope,
                     ctx,
@@ -1888,7 +952,7 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
                 precoerce_expr(
-                    high,
+                    &mut b.high,
                     target_dt.as_ref(),
                     scope,
                     ctx,
@@ -1899,16 +963,12 @@ fn precoerce_expr(
                 )?;
             }
         }
-        SqlExpr::In {
-            expr,
-            target: InTarget::List(list),
-            ..
-        } => {
-            let pos = at(expr.as_ref());
-            if unwrap_placeholder(expr).is_none() {
-                if contains_placeholder(expr) {
+        ExprKind::InList(b) => {
+            let pos = b.expr.span.position();
+            if unwrap_placeholder(&b.expr).is_none() {
+                if contains_placeholder(&b.expr) {
                     precoerce_expr(
-                        expr,
+                        &mut b.expr,
                         None,
                         scope,
                         ctx,
@@ -1918,9 +978,10 @@ fn precoerce_expr(
                         depth + 1,
                     )?;
                 }
-                let dt = bind_sql_expr_with_prebound(expr, scope, ctx, select_aliases, prebound)?
-                    .data_type();
-                for item in list {
+                let dt =
+                    bind_sql_expr_with_prebound(&b.expr, scope, ctx, select_aliases, prebound)?
+                        .data_type();
+                for item in &mut b.list {
                     precoerce_expr(
                         item,
                         Some(&dt),
@@ -1934,7 +995,7 @@ fn precoerce_expr(
                 }
             } else {
                 let mut bound_items = Vec::new();
-                for item in list.iter_mut() {
+                for item in &mut b.list {
                     if unwrap_placeholder(item).is_none() {
                         if contains_placeholder(item) {
                             precoerce_expr(
@@ -1965,7 +1026,7 @@ fn precoerce_expr(
                     (common != DataType::Null).then_some(common)
                 };
                 precoerce_expr(
-                    expr,
+                    &mut b.expr,
                     target_dt.as_ref(),
                     scope,
                     ctx,
@@ -1974,7 +1035,7 @@ fn precoerce_expr(
                     counter,
                     depth + 1,
                 )?;
-                for item in list {
+                for item in &mut b.list {
                     if unwrap_placeholder(item).is_some() {
                         precoerce_expr(
                             item,
@@ -1990,9 +1051,9 @@ fn precoerce_expr(
                 }
             }
         }
-        SqlExpr::Like { expr, pattern, .. } | SqlExpr::ILike { expr, pattern, .. } => {
+        ExprKind::Like(b) => {
             precoerce_expr(
-                expr,
+                &mut b.expr,
                 Some(&DataType::Utf8),
                 scope,
                 ctx,
@@ -2002,7 +1063,7 @@ fn precoerce_expr(
                 depth + 1,
             )?;
             precoerce_expr(
-                pattern,
+                &mut b.pattern,
                 Some(&DataType::Utf8),
                 scope,
                 ctx,
@@ -2012,13 +1073,8 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            let op_dt = if let Some(op) = operand {
+        ExprKind::Case(c) => {
+            let op_dt = if let Some(op) = &mut c.operand {
                 if !contains_placeholder(op) {
                     Some(bind_sql_expr(op, scope, ctx, select_aliases)?.data_type())
                 } else {
@@ -2037,8 +1093,9 @@ fn precoerce_expr(
             } else {
                 None
             };
-            for cw in conditions {
-                let cond_target = if operand.is_some() {
+            let has_operand = c.operand.is_some();
+            for cw in &mut c.whens {
+                let cond_target = if has_operand {
                     op_dt.as_ref()
                 } else {
                     Some(&DataType::Bool)
@@ -2064,7 +1121,7 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
             }
-            if let Some(el) = else_result {
+            if let Some(el) = &mut c.else_result {
                 precoerce_expr(
                     el,
                     None,
@@ -2077,83 +1134,11 @@ fn precoerce_expr(
                 )?;
             }
         }
-        SqlExpr::CompoundFieldAccess { root, access_chain } => {
-            let (mut cur_dt, start_idx) = match (root.as_ref(), access_chain.first()) {
-                (
-                    SqlExpr::Identifier(tbl),
-                    Some(sqlparser::ast::AccessExpr::Dot(SqlExpr::Identifier(col))),
-                ) => {
-                    let resolved =
-                        scope.resolve_ident(&[tbl.clone(), col.clone()], &ctx.outer_scopes)?;
-                    (Some(resolved.data_type()), 1usize)
-                }
-                _ => {
-                    let root_dt = if !contains_placeholder(root) {
-                        Some(bind_sql_expr(root, scope, ctx, select_aliases)?.data_type())
-                    } else {
-                        precoerce_expr(
-                            root,
-                            None,
-                            scope,
-                            ctx,
-                            select_aliases,
-                            prebound,
-                            counter,
-                            depth + 1,
-                        )?;
-                        None
-                    };
-                    (root_dt, 0usize)
-                }
-            };
-            for acc in &mut access_chain[start_idx..] {
-                match acc {
-                    sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Index {
-                        index,
-                    }) => {
-                        let (idx_target, next_dt) = match cur_dt.take() {
-                            Some(DataType::MapUtf8) => (Some(DataType::Utf8), Some(DataType::Utf8)),
-                            Some(DataType::List(inner)) => (Some(DataType::I64), Some(*inner)),
-                            _ => (None, None),
-                        };
-                        precoerce_expr(
-                            index,
-                            idx_target.as_ref(),
-                            scope,
-                            ctx,
-                            select_aliases,
-                            prebound,
-                            counter,
-                            depth + 1,
-                        )?;
-                        cur_dt = next_dt;
-                    }
-                    _ => {
-                        cur_dt = None;
-                    }
-                }
-            }
-        }
-        SqlExpr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            precoerce_expr(
-                expr,
-                Some(&DataType::Utf8),
-                scope,
-                ctx,
-                select_aliases,
-                prebound,
-                counter,
-                depth + 1,
-            )?;
-            if let Some(f) = substring_from {
+        ExprKind::Subscript { expr, index } => {
+            if contains_placeholder(expr) {
                 precoerce_expr(
-                    f,
-                    Some(&DataType::I64),
+                    expr,
+                    None,
                     scope,
                     ctx,
                     select_aliases,
@@ -2162,7 +1147,51 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
             }
-            if let Some(l) = substring_for {
+            let idx_target = if contains_placeholder(index) {
+                let base_dt =
+                    bind_sql_expr_with_prebound(expr, scope, ctx, select_aliases, prebound)?
+                        .data_type();
+                match base_dt {
+                    DataType::MapUtf8 => Some(DataType::Utf8),
+                    DataType::List(_) => Some(DataType::I64),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            precoerce_expr(
+                index,
+                idx_target.as_ref(),
+                scope,
+                ctx,
+                select_aliases,
+                prebound,
+                counter,
+                depth + 1,
+            )?;
+        }
+        ExprKind::Substring(s) => {
+            precoerce_expr(
+                &mut s.expr,
+                Some(&DataType::Utf8),
+                scope,
+                ctx,
+                select_aliases,
+                prebound,
+                counter,
+                depth + 1,
+            )?;
+            precoerce_expr(
+                &mut s.from,
+                Some(&DataType::I64),
+                scope,
+                ctx,
+                select_aliases,
+                prebound,
+                counter,
+                depth + 1,
+            )?;
+            if let Some(l) = &mut s.for_len {
                 precoerce_expr(
                     l,
                     Some(&DataType::I64),
@@ -2175,14 +1204,9 @@ fn precoerce_expr(
                 )?;
             }
         }
-        SqlExpr::Trim {
-            expr,
-            trim_what,
-            trim_characters,
-            ..
-        } => {
+        ExprKind::Trim(t) => {
             precoerce_expr(
-                expr,
+                &mut t.expr,
                 Some(&DataType::Utf8),
                 scope,
                 ctx,
@@ -2191,9 +1215,9 @@ fn precoerce_expr(
                 counter,
                 depth + 1,
             )?;
-            if let Some(w) = trim_what {
+            if let Some(ch) = &mut t.chars {
                 precoerce_expr(
-                    w,
+                    ch,
                     Some(&DataType::Utf8),
                     scope,
                     ctx,
@@ -2203,24 +1227,10 @@ fn precoerce_expr(
                     depth + 1,
                 )?;
             }
-            if let Some(chars) = trim_characters {
-                for ch in chars {
-                    precoerce_expr(
-                        ch,
-                        Some(&DataType::Utf8),
-                        scope,
-                        ctx,
-                        select_aliases,
-                        prebound,
-                        counter,
-                        depth + 1,
-                    )?;
-                }
-            }
         }
-        SqlExpr::Position { expr, r#in } => {
+        ExprKind::Position { needle, haystack } => {
             precoerce_expr(
-                expr,
+                needle,
                 Some(&DataType::Utf8),
                 scope,
                 ctx,
@@ -2230,7 +1240,7 @@ fn precoerce_expr(
                 depth + 1,
             )?;
             precoerce_expr(
-                r#in,
+                haystack,
                 Some(&DataType::Utf8),
                 scope,
                 ctx,
@@ -2240,9 +1250,10 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::Function(f) => {
+        ExprKind::Function(f) => {
             precoerce_function(
                 f,
+                ast_pos,
                 expected,
                 scope,
                 ctx,
@@ -2252,8 +1263,8 @@ fn precoerce_expr(
                 depth + 1,
             )?;
         }
-        SqlExpr::Array(arr) => {
-            for el in &mut arr.elem {
+        ExprKind::Array { elements, .. } => {
+            for el in elements {
                 precoerce_expr(
                     el,
                     None,
@@ -2273,15 +1284,15 @@ fn precoerce_expr(
 
 fn can_receive_expected(mut expr: &SqlExpr) -> bool {
     loop {
-        match expr {
-            SqlExpr::Nested(inner) => expr = inner,
-            SqlExpr::UnaryOp {
-                op: sqlparser::ast::UnaryOperator::Minus | sqlparser::ast::UnaryOperator::Plus,
+        match &expr.kind {
+            ExprKind::Paren(inner) => expr = inner,
+            ExprKind::Unary {
+                op: AstUnaryOp::Minus | AstUnaryOp::Plus,
                 expr: inner,
             } => expr = inner,
-            SqlExpr::Value(vws) => return matches!(vws.value, Value::Placeholder(_)),
-            SqlExpr::Function(f) => {
-                return bare_object_name(&f.name).is_some_and(|n| {
+            ExprKind::Param(_) => return true,
+            ExprKind::Function(f) => {
+                return bare_func_name(&f.name).is_some_and(|n| {
                     matches!(
                         n.as_str(),
                         "coalesce" | "nullif" | "greatest" | "least" | "if"
@@ -2307,21 +1318,29 @@ fn precoerce_binary_spine(
     let mut work: Vec<(&mut SqlExpr, usize)> = vec![(ast, depth)];
     while let Some((node, d)) = work.pop() {
         if d > MAX_AST_DEPTH {
-            return Err(InvalidQuery::new("the expression is nested too deeply", at(node)).into());
+            return Err(InvalidQuery::new(
+                "the expression is nested too deeply",
+                node.span.position(),
+            )
+            .into());
         }
-        let SqlExpr::BinaryOp { left, op, right } = node else {
+        let ExprKind::Binary { left, op, right } = &mut node.kind else {
             continue;
         };
-        use sqlparser::ast::BinaryOperator as BO;
-        match op {
-            BO::And | BO::Or => {
-                if let Some((name, pos)) = unwrap_placeholder_mut(right) {
-                    if !prebound.contains_key(name.as_str()) {
-                        let coerced =
-                            coerce_placeholder_to(ctx.params, name, &DataType::Bool, pos)?;
-                        alloc_prebound(name, coerced, prebound, counter);
+        match *op {
+            AstBinaryOp::And | AstBinaryOp::Or => {
+                if let Some((p, pos)) = unwrap_placeholder_mut(right) {
+                    if p.index > 0 {
+                        let coerced = coerce_placeholder_to(
+                            ctx.params,
+                            &p.name,
+                            p.index,
+                            &DataType::Bool,
+                            pos,
+                        )?;
+                        alloc_prebound(p, coerced, prebound, counter);
                     }
-                } else if matches!(right.as_ref(), SqlExpr::BinaryOp { .. }) {
+                } else if matches!(right.kind, ExprKind::Binary { .. }) {
                     work.push((right, d + 1));
                 } else {
                     precoerce_expr(
@@ -2336,13 +1355,18 @@ fn precoerce_binary_spine(
                     )?;
                 }
 
-                if let Some((name, pos)) = unwrap_placeholder_mut(left) {
-                    if !prebound.contains_key(name.as_str()) {
-                        let coerced =
-                            coerce_placeholder_to(ctx.params, name, &DataType::Bool, pos)?;
-                        alloc_prebound(name, coerced, prebound, counter);
+                if let Some((p, pos)) = unwrap_placeholder_mut(left) {
+                    if p.index > 0 {
+                        let coerced = coerce_placeholder_to(
+                            ctx.params,
+                            &p.name,
+                            p.index,
+                            &DataType::Bool,
+                            pos,
+                        )?;
+                        alloc_prebound(p, coerced, prebound, counter);
                     }
-                } else if matches!(left.as_ref(), SqlExpr::BinaryOp { .. }) {
+                } else if matches!(left.kind, ExprKind::Binary { .. }) {
                     work.push((left, d));
                 } else {
                     precoerce_expr(
@@ -2357,17 +1381,17 @@ fn precoerce_binary_spine(
                     )?;
                 }
             }
-            BO::Eq
-            | BO::NotEq
-            | BO::Lt
-            | BO::LtEq
-            | BO::Gt
-            | BO::GtEq
-            | BO::Plus
-            | BO::Minus
-            | BO::Multiply
-            | BO::Divide
-            | BO::Modulo => {
+            AstBinaryOp::Eq
+            | AstBinaryOp::NotEq
+            | AstBinaryOp::Lt
+            | AstBinaryOp::LtEq
+            | AstBinaryOp::Gt
+            | AstBinaryOp::GtEq
+            | AstBinaryOp::Plus
+            | AstBinaryOp::Minus
+            | AstBinaryOp::Mul
+            | AstBinaryOp::Div
+            | AstBinaryOp::Mod => {
                 let left_expects = can_receive_expected(left);
                 let right_expects = can_receive_expected(right);
                 if left_expects && contains_placeholder(left) && !contains_placeholder(right) {
@@ -2402,7 +1426,7 @@ fn precoerce_binary_spine(
                         d + 1,
                     )?;
                 } else {
-                    if matches!(right.as_ref(), SqlExpr::BinaryOp { .. }) {
+                    if matches!(right.kind, ExprKind::Binary { .. }) {
                         work.push((right, d + 1));
                     } else {
                         precoerce_expr(
@@ -2416,7 +1440,7 @@ fn precoerce_binary_spine(
                             d + 1,
                         )?;
                     }
-                    if matches!(left.as_ref(), SqlExpr::BinaryOp { .. }) {
+                    if matches!(left.kind, ExprKind::Binary { .. }) {
                         work.push((left, d));
                     } else {
                         precoerce_expr(
@@ -2433,7 +1457,7 @@ fn precoerce_binary_spine(
                 }
             }
             _ => {
-                if matches!(right.as_ref(), SqlExpr::BinaryOp { .. }) {
+                if matches!(right.kind, ExprKind::Binary { .. }) {
                     work.push((right, d + 1));
                 } else {
                     precoerce_expr(
@@ -2447,7 +1471,7 @@ fn precoerce_binary_spine(
                         d + 1,
                     )?;
                 }
-                if matches!(left.as_ref(), SqlExpr::BinaryOp { .. }) {
+                if matches!(left.kind, ExprKind::Binary { .. }) {
                     work.push((left, d));
                 } else {
                     precoerce_expr(
@@ -2533,7 +1557,8 @@ fn precoerce_pair(
 
 #[expect(clippy::too_many_arguments)]
 fn precoerce_function(
-    f: &mut Function,
+    f: &mut FunctionCall,
+    pos: Option<Position>,
     expected: Option<&DataType>,
     scope: &Scope,
     ctx: &BindCtx<'_>,
@@ -2542,18 +1567,14 @@ fn precoerce_function(
     counter: &mut usize,
     depth: usize,
 ) -> Result<(), QueryError> {
-    let pos = at(f);
-    let fn_name = bare_object_name(&f.name).unwrap_or_default();
-    let FunctionArguments::List(list) = &mut f.args else {
-        return Ok(());
-    };
+    let fn_name = bare_func_name(&f.name).unwrap_or_default();
     if matches!(
         fn_name.as_str(),
         "coalesce" | "nullif" | "greatest" | "least"
     ) {
         let mut bound_args = Vec::new();
-        for arg in &mut list.args {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+        for arg in &mut f.args {
+            let FunctionArg::Expr(expr) = arg else {
                 continue;
             };
             if unwrap_placeholder(expr).is_none() {
@@ -2593,8 +1614,8 @@ fn precoerce_function(
                 expected.cloned()
             }
         };
-        for arg in &mut list.args {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+        for arg in &mut f.args {
+            let FunctionArg::Expr(expr) = arg else {
                 continue;
             };
             if unwrap_placeholder(expr).is_some() {
@@ -2614,8 +1635,8 @@ fn precoerce_function(
     }
     if fn_name == "if" {
         let mut bound_branches = Vec::new();
-        for (idx, arg) in list.args.iter_mut().enumerate() {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+        for (idx, arg) in f.args.iter_mut().enumerate() {
+            let FunctionArg::Expr(expr) = arg else {
                 continue;
             };
             if idx == 0 {
@@ -2662,8 +1683,8 @@ fn precoerce_function(
                 expected.cloned()
             }
         };
-        for arg in list.args.iter_mut().skip(1) {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+        for arg in f.args.iter_mut().skip(1) {
+            let FunctionArg::Expr(expr) = arg else {
                 continue;
             };
             if unwrap_placeholder(expr).is_some() {
@@ -2681,8 +1702,8 @@ fn precoerce_function(
         }
         return Ok(());
     }
-    for (idx, arg) in list.args.iter_mut().enumerate() {
-        let FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) = arg else {
+    for (idx, arg) in f.args.iter_mut().enumerate() {
+        let FunctionArg::Expr(expr) = arg else {
             continue;
         };
         let target: Option<DataType> = match (fn_name.as_str(), idx) {
@@ -2698,6 +1719,7 @@ fn precoerce_function(
             ("substr" | "substring", 1 | 2)
             | ("left" | "right" | "round" | "array_length" | "array_element", 1)
             | ("split_part", 2) => Some(DataType::I64),
+            ("ceil" | "ceiling" | "floor", 0) => Some(DataType::F64),
             ("sqrt" | "ln" | "log10" | "power" | "pow" | "isnan" | "isfinite", _) => {
                 Some(DataType::F64)
             }
@@ -2722,51 +1744,39 @@ fn precoerce_function(
 // ---------------------------------------------------------------------------
 
 fn bind_query(query: &Query, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryError> {
-    let pos = at(query);
+    let pos = query.span.position();
     if ctx.depth > MAX_AST_DEPTH {
         return Err(InvalidQuery::new("the query is nested too deeply", pos).into());
     }
-    if query.fetch.is_some()
-        || !query.locks.is_empty()
-        || query.for_clause.is_some()
-        || query.settings.is_some()
-        || query.format_clause.is_some()
-        || !query.pipe_operators.is_empty()
-    {
-        return Err(InvalidQuery::new("unsupported query clause", pos).into());
-    }
 
     let mut cte_ctx = ctx.clone();
-    if let Some(with) = &query.with {
-        if with.recursive {
-            return Err(InvalidQuery::new("recursive queries are not allowed", pos).into());
-        }
+    if !query.with.is_empty() {
         let mut ctes = ctx.ctes.clone();
         let mut local_names = HashSet::new();
-        for cte in &with.cte_tables {
-            let key = require_valid_ident(&cte.alias.name)?;
+        for cte in &query.with {
+            let key = require_valid_ident(&cte.name)?;
             if !local_names.insert(key.clone()) {
                 return Err(InvalidQuery::new(
                     format!("duplicate CTE name `{key}`"),
-                    at_ident(&cte.alias.name),
+                    cte.name.span.position(),
                 )
                 .into());
             }
             let sub_ctx = cte_ctx.with_ctes(ctes.clone()).with_depth(ctx.depth + 1);
             let mut plan = bind_query(&cte.query, &sub_ctx)?;
-            if !cte.alias.columns.is_empty() {
-                plan = apply_column_aliases(plan, &cte.alias.columns, &sub_ctx)?;
+            if !cte.columns.is_empty() {
+                plan = apply_column_aliases(plan, &cte.columns, &sub_ctx)?;
             }
             let node_count = plan.node_count();
             if node_count > MAX_PLAN_NODES {
                 return Err(InvalidQuery::new(
                     format!("query plan exceeds maximum size of {MAX_PLAN_NODES} nodes"),
-                    at(cte.query.as_ref()),
+                    cte.query.span.position(),
                 )
                 .into());
             }
             let depth = plan.depth();
-            ctx.check_plan_depth(depth, at(cte.query.as_ref()))?;
+            ctx.check_plan_depth(depth, cte.query.span.position())?;
             ctes.insert(
                 key,
                 CteDef {
@@ -2780,18 +1790,23 @@ fn bind_query(query: &Query, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryErro
     }
 
     let body_ctx = cte_ctx.with_depth(ctx.depth + 1);
-    let (plan, post_select_ctx) = bind_set_expr(&query.body, &body_ctx, query.order_by.as_ref())?;
+    let outer_order_by = (!query.order_by.is_empty()).then_some(query.order_by.as_slice());
+    let (plan, post_select_ctx) = bind_set_expr(&query.body, &body_ctx, outer_order_by)?;
 
-    let plan = if let Some(order_by) = &query.order_by
-        && !post_select_ctx.order_already_applied
-    {
-        apply_order_by_plain(plan, order_by, &cte_ctx)?
+    let plan = if !query.order_by.is_empty() && !post_select_ctx.order_already_applied {
+        apply_order_by_plain(plan, &query.order_by, &cte_ctx, pos)?
     } else {
         plan
     };
 
-    let plan = if let Some(limit_clause) = &query.limit_clause {
-        apply_limit_clause(plan, limit_clause, &cte_ctx)?
+    let plan = if query.limit.is_some() || query.offset.is_some() {
+        apply_limit_clause(
+            plan,
+            query.limit.as_ref(),
+            query.offset.as_ref(),
+            &cte_ctx,
+            pos,
+        )?
     } else {
         plan
     };
@@ -2829,10 +1844,12 @@ struct PostSelectState {
 fn bind_set_expr(
     body: &SetExpr,
     ctx: &BindCtx<'_>,
-    outer_order_by: Option<&OrderBy>,
+    outer_order_by: Option<&[OrderByExpr]>,
 ) -> Result<(LogicalPlan, PostSelectState), QueryError> {
     if ctx.depth > MAX_AST_DEPTH {
-        return Err(InvalidQuery::new("the query is nested too deeply", at(body)).into());
+        return Err(
+            InvalidQuery::new("the query is nested too deeply", body.span().position()).into(),
+        );
     }
     let next_ctx = ctx.with_depth(ctx.depth + 1);
     match body {
@@ -2847,8 +1864,8 @@ fn bind_set_expr(
                 },
             ))
         }
-        SetExpr::Values(values) => {
-            let plan = bind_values(values, &next_ctx)?;
+        SetExpr::Values(rows, span) => {
+            let plan = bind_values(rows, *span, &next_ctx)?;
             Ok((
                 plan,
                 PostSelectState {
@@ -2857,8 +1874,8 @@ fn bind_set_expr(
                 },
             ))
         }
-        SetExpr::SetOperation { .. } => {
-            let plan = bind_set_operation_chain(body, &next_ctx)?;
+        SetExpr::SetOp(chain) => {
+            let plan = bind_set_operation_chain(chain, &next_ctx)?;
             Ok((
                 plan,
                 PostSelectState {
@@ -2867,42 +1884,26 @@ fn bind_set_expr(
                 },
             ))
         }
-        _ => Err(InvalidQuery::new("only SELECT queries are allowed", at(body)).into()),
     }
 }
 
-fn bind_set_operation_chain(body: &SetExpr, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryError> {
-    let mut chain = Vec::new();
-    let mut cur = body;
-    while let SetExpr::SetOperation {
-        left,
-        op,
-        set_quantifier,
-        right,
-    } = cur
-    {
-        chain.push((op, set_quantifier, right.as_ref(), at(right.as_ref())));
-        cur = left.as_ref();
-    }
-
-    let (mut acc, _) = bind_set_expr(cur, ctx, None)?;
+fn bind_set_operation_chain(
+    chain: &SetOpChain,
+    ctx: &BindCtx<'_>,
+) -> Result<LogicalPlan, QueryError> {
+    let (mut acc, _) = bind_set_expr(&chain.first, ctx, None)?;
     let mut acc_depth = acc.depth();
-    for (op, quantifier, right_ast, pos) in chain.into_iter().rev() {
-        if matches!(
-            quantifier,
-            SetQuantifier::ByName | SetQuantifier::AllByName | SetQuantifier::DistinctByName
-        ) {
-            return Err(InvalidQuery::new("BY NAME set operations are not supported", pos).into());
-        }
-        let (right_plan, _) = bind_set_expr(right_ast, ctx, None)?;
+    for branch in &chain.ops {
+        let pos = branch.right.span().position();
+        let (right_plan, _) = bind_set_expr(&branch.right, ctx, None)?;
         let right_depth = right_plan.depth();
         let (combined, combined_depth) = combine_set_plans(
             acc,
             acc_depth,
             right_plan,
             right_depth,
-            *op,
-            *quantifier,
+            branch.op,
+            branch.all,
             pos,
             ctx,
         )?;
@@ -2918,8 +1919,8 @@ fn combine_set_plans(
     mut left_depth: usize,
     right: LogicalPlan,
     mut right_depth: usize,
-    op: SetOperator,
-    quantifier: SetQuantifier,
+    op: SetOp,
+    all: bool,
     pos: Option<Position>,
     ctx: &BindCtx<'_>,
 ) -> Result<(LogicalPlan, usize), QueryError> {
@@ -2937,10 +1938,7 @@ fn combine_set_plans(
         .into());
     }
 
-    let is_set_diff = matches!(
-        op,
-        SetOperator::Intersect | SetOperator::Except | SetOperator::Minus
-    );
+    let is_set_diff = matches!(op, SetOp::Intersect | SetOp::Except);
     let mut out_fields = Vec::with_capacity(l_schema.len());
     let mut right_cast_fields = Vec::with_capacity(l_schema.len());
     let mut need_left_cast = false;
@@ -2984,14 +1982,7 @@ fn combine_set_plans(
     };
 
     match op {
-        SetOperator::Union => {
-            let all = match quantifier {
-                SetQuantifier::All => true,
-                SetQuantifier::None | SetQuantifier::Distinct => false,
-                _ => {
-                    return Err(InvalidQuery::new("unsupported UNION quantifier", pos).into());
-                }
-            };
+        SetOp::Union => {
             let can_merge = matches!(
                 &left,
                 LogicalPlan::Union {
@@ -3025,15 +2016,15 @@ fn combine_set_plans(
                 new_depth,
             ))
         }
-        SetOperator::Intersect | SetOperator::Except | SetOperator::Minus => {
-            if matches!(quantifier, SetQuantifier::All) {
+        SetOp::Intersect | SetOp::Except => {
+            if all {
                 return Err(InvalidQuery::new(
                     "INTERSECT ALL and EXCEPT ALL are not supported",
                     pos,
                 )
                 .into());
             }
-            let kind = if matches!(op, SetOperator::Intersect) {
+            let kind = if matches!(op, SetOp::Intersect) {
                 LogicalJoinKind::Semi
             } else {
                 LogicalJoinKind::Anti
@@ -3125,18 +2116,22 @@ fn cast_plan_columns(
     })
 }
 
-fn bind_values(values: &Values, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryError> {
-    let pos = at(values);
-    if values.rows.is_empty() {
+fn bind_values(
+    rows: &[Vec<SqlExpr>],
+    span: Span,
+    ctx: &BindCtx<'_>,
+) -> Result<LogicalPlan, QueryError> {
+    let pos = span.position();
+    if rows.is_empty() {
         return Err(InvalidQuery::new("VALUES requires at least one row", pos).into());
     }
-    let n_cols = values.rows[0].len();
+    let n_cols = rows[0].len();
     if n_cols == 0 {
         return Err(InvalidQuery::new("VALUES rows cannot be empty", pos).into());
     }
     let empty_scope = Scope::default();
-    let mut bound_rows = Vec::with_capacity(values.rows.len());
-    for row in &values.rows {
+    let mut bound_rows = Vec::with_capacity(rows.len());
+    for row in rows {
         if row.len() != n_cols {
             return Err(InvalidQuery::new("VALUES lists must all be the same length", pos).into());
         }
@@ -3182,7 +2177,7 @@ fn bind_values(values: &Values, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryE
 
 fn apply_column_aliases(
     plan: LogicalPlan,
-    aliases: &[TableAliasColumnDef],
+    aliases: &[Ident],
     ctx: &BindCtx<'_>,
 ) -> Result<LogicalPlan, QueryError> {
     let in_schema = plan.schema();
@@ -3193,16 +2188,16 @@ fn apply_column_aliases(
                 aliases.len(),
                 in_schema.len()
             ),
-            at_ident(&aliases[0].name),
+            aliases[0].span.position(),
         )
         .into());
     }
-    let pos = aliases.first().and_then(|a| at_ident(&a.name));
+    let pos = aliases.first().and_then(|a| a.span.position());
     let mut fields = Vec::with_capacity(in_schema.len());
     let mut exprs = Vec::with_capacity(in_schema.len());
     for (idx, field) in in_schema.fields().iter().enumerate() {
         let name = if let Some(alias) = aliases.get(idx) {
-            require_valid_ident(&alias.name)?
+            require_valid_ident(alias)?
         } else {
             field.name.clone()
         };
@@ -3229,7 +2224,7 @@ fn apply_column_aliases(
 
 fn expand_table(name: &Ident, ctx: &BindCtx<'_>) -> Result<LogicalPlan, QueryError> {
     let lookup_name = require_valid_ident(name)?;
-    let pos = at_ident(name);
+    let pos = name.span.position();
     if let Some(cte) = ctx.ctes.get(&lookup_name) {
         ctx.record_plan_nodes(cte.node_count, pos)?;
         ctx.check_plan_depth(cte.depth, pos)?;
@@ -3694,7 +2689,7 @@ fn bind_from(
     let (mut plan, mut scope) = bind_table_with_joins(first, ctx)?;
     let mut plan_depth = plan.depth();
     for twj in iter {
-        if let TableFactor::UNNEST { .. } = &twj.relation {
+        if let TableFactor::Unnest { .. } = &twj.relation {
             let (mut next_plan, mut next_scope, mut next_depth) =
                 bind_unnest_over(plan, plan_depth, scope, &twj.relation, ctx)?;
             for join in &twj.joins {
@@ -3719,7 +2714,7 @@ fn bind_from(
             right_depth,
             right_scope,
             ctx,
-            at(&twj.relation),
+            twj.relation.span().position(),
         )?;
         plan = joined;
         scope = joined_scope;
@@ -3748,58 +2743,30 @@ fn bind_table_factor(
     factor: &TableFactor,
     ctx: &BindCtx<'_>,
 ) -> Result<(LogicalPlan, Scope), QueryError> {
-    let pos = at(factor);
+    let pos = factor.span().position();
     if ctx.depth > MAX_AST_DEPTH {
         return Err(InvalidQuery::new("the query is nested too deeply", pos).into());
     }
     match factor {
-        TableFactor::Table {
-            name,
-            alias,
-            args,
-            with_ordinality,
-            ..
-        } => {
-            if args.is_some() {
-                return Err(InvalidQuery::new("table functions are not allowed", pos).into());
-            }
-            if *with_ordinality {
-                return Err(InvalidQuery::new("WITH ORDINALITY is not supported", pos).into());
-            }
-            let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
-                return Err(InvalidQuery::new(
-                    "use the view name alone, without catalog or schema",
-                    pos,
-                )
-                .into());
-            };
-            let table_name = require_valid_ident(ident)?;
-            let plan = expand_table(ident, ctx)?;
+        TableFactor::Table { name, alias, .. } => {
+            let table_name = require_valid_ident(name)?;
+            let plan = expand_table(name, ctx)?;
             let mut scope = Scope::from_schema(plan.schema(), Some(&table_name));
             let plan = apply_table_alias(plan, &mut scope, alias.as_ref(), ctx)?;
             Ok((plan, scope))
         }
         TableFactor::Derived {
-            lateral,
-            subquery,
-            alias,
-            ..
+            subquery, alias, ..
         } => {
-            if *lateral {
-                return Err(InvalidQuery::new("LATERAL subqueries are not supported", pos).into());
-            }
             let sub_ctx = ctx.with_depth(ctx.depth + 1);
             let plan = bind_query(subquery, &sub_ctx)?;
             let mut scope = Scope::from_schema(plan.schema(), None);
             let plan = apply_table_alias(plan, &mut scope, alias.as_ref(), ctx)?;
             Ok((plan, scope))
         }
-        TableFactor::NestedJoin {
-            table_with_joins,
-            alias,
-        } => {
+        TableFactor::NestedJoin { inner, alias, .. } => {
             let sub_ctx = ctx.with_depth(ctx.depth + 1);
-            let (mut plan, mut scope) = bind_table_with_joins(table_with_joins, &sub_ctx)?;
+            let (mut plan, mut scope) = bind_table_with_joins(inner, &sub_ctx)?;
             if let Some(table_alias) = alias {
                 if scope.cols.iter().any(|c| c.hidden_in_star) {
                     let in_schema = plan.schema();
@@ -3834,7 +2801,7 @@ fn bind_table_factor(
             }
             Ok((plan, scope))
         }
-        TableFactor::UNNEST { .. } => {
+        TableFactor::Unnest { .. } => {
             let empty_schema = Schema::try_new_arc(Vec::new())?;
             ctx.record_plan_nodes(1, pos)?;
             let empty = LogicalPlan::EmptyRow {
@@ -3843,7 +2810,6 @@ fn bind_table_factor(
             let (plan, scope, _) = bind_unnest_over(empty, 1, Scope::default(), factor, ctx)?;
             Ok((plan, scope))
         }
-        _ => Err(InvalidQuery::new("unsupported table factor in FROM", pos).into()),
     }
 }
 
@@ -3872,36 +2838,22 @@ fn bind_unnest_over(
     factor: &TableFactor,
     ctx: &BindCtx<'_>,
 ) -> Result<(LogicalPlan, Scope, usize), QueryError> {
-    let pos = at(factor);
-    let TableFactor::UNNEST {
-        alias,
-        array_exprs,
-        with_offset,
-        with_ordinality,
-        ..
-    } = factor
-    else {
-        return Err(QueryError::internal("expected TableFactor::UNNEST"));
+    let pos = factor.span().position();
+    let TableFactor::Unnest { alias, exprs, .. } = factor else {
+        return Err(QueryError::internal("expected TableFactor::Unnest"));
     };
-    if *with_offset || *with_ordinality {
-        return Err(InvalidQuery::new(
-            "UNNEST WITH OFFSET and WITH ORDINALITY are not supported",
-            pos,
-        )
-        .into());
-    }
-    if array_exprs.is_empty() {
+    if exprs.is_empty() {
         return Err(InvalidQuery::new("UNNEST requires at least one list expression", pos).into());
     }
     if let Some(ta) = alias
         && !ta.columns.is_empty()
-        && ta.columns.len() != array_exprs.len()
+        && ta.columns.len() != exprs.len()
     {
         return Err(InvalidQuery::new(
             format!(
                 "UNNEST alias specifies {} columns, expected {}",
                 ta.columns.len(),
-                array_exprs.len()
+                exprs.len()
             ),
             pos,
         )
@@ -3922,15 +2874,15 @@ fn bind_unnest_over(
         .collect();
     let mut proj_fields = left_plan.schema().fields().to_vec();
 
-    let mut unnest_col_indices = Vec::with_capacity(array_exprs.len());
+    let mut unnest_col_indices = Vec::with_capacity(exprs.len());
     let mut out_fields = left_plan.schema().fields().to_vec();
     let qualifier = match alias {
         Some(a) => Some(require_valid_ident(&a.name)?),
         None => None,
     };
-    let mut new_scope_cols = Vec::with_capacity(array_exprs.len());
+    let mut new_scope_cols = Vec::with_capacity(exprs.len());
 
-    for (i, expr_ast) in array_exprs.iter().enumerate() {
+    for (i, expr_ast) in exprs.iter().enumerate() {
         let bound = bind_sql_expr(expr_ast, &left_scope, ctx, None)?;
         let DataType::List(inner_dt) = bound.data_type() else {
             return Err(InvalidQuery::new(
@@ -3938,19 +2890,19 @@ fn bind_unnest_over(
                     "UNNEST requires a list expression, got `{}`",
                     bound.data_type().display_name()
                 ),
-                at(expr_ast),
+                expr_ast.span.position(),
             )
             .into());
         };
         let col_name = if let Some(ta) = alias {
             if let Some(c) = ta.columns.get(i) {
-                require_valid_ident(&c.name)?
-            } else if array_exprs.len() == 1 {
+                require_valid_ident(c)?
+            } else if exprs.len() == 1 {
                 require_valid_ident(&ta.name)?
             } else {
                 format!("unnest_{i}")
             }
-        } else if array_exprs.len() == 1 {
+        } else if exprs.len() == 1 {
             "unnest".to_owned()
         } else {
             format!("unnest_{i}")
@@ -4034,40 +2986,38 @@ fn bind_join(
     join: &Join,
     ctx: &BindCtx<'_>,
 ) -> Result<(LogicalPlan, Scope, usize), QueryError> {
-    let pos = at(&join.relation);
-    if matches!(
-        join.join_operator,
-        JoinOperator::CrossJoin(JoinConstraint::None)
-    ) && matches!(&join.relation, TableFactor::UNNEST { .. })
+    let pos = join.relation.span().position();
+    if join.op == JoinOp::Cross
+        && matches!(join.constraint, JoinConstraint::None)
+        && matches!(&join.relation, TableFactor::Unnest { .. })
     {
         return bind_unnest_over(left_plan, left_depth, left_scope, &join.relation, ctx);
     }
 
-    let (kind, constraint) = match &join.join_operator {
-        JoinOperator::Join(c) | JoinOperator::Inner(c) => (LogicalJoinKind::Inner, c),
-        JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (LogicalJoinKind::Left, c),
-        JoinOperator::Right(c) | JoinOperator::RightOuter(c) => (LogicalJoinKind::Right, c),
-        JoinOperator::FullOuter(c) => (LogicalJoinKind::Full, c),
-        JoinOperator::CrossJoin(JoinConstraint::None) => {
-            let (right_plan, right_scope) = bind_table_factor(&join.relation, ctx)?;
-            let right_depth = right_plan.depth();
-            return cross_join(
-                left_plan,
-                left_depth,
-                left_scope,
-                right_plan,
-                right_depth,
-                right_scope,
-                ctx,
-                pos,
-            );
-        }
-        JoinOperator::CrossJoin(_) => {
-            return Err(InvalidQuery::new("CROSS JOIN does not take ON or USING", pos).into());
-        }
-        _ => {
-            return Err(InvalidQuery::new("unsupported JOIN type", pos).into());
-        }
+    let kind = match join.op {
+        JoinOp::Inner => LogicalJoinKind::Inner,
+        JoinOp::Left => LogicalJoinKind::Left,
+        JoinOp::Right => LogicalJoinKind::Right,
+        JoinOp::Full => LogicalJoinKind::Full,
+        JoinOp::Cross => match &join.constraint {
+            JoinConstraint::None => {
+                let (right_plan, right_scope) = bind_table_factor(&join.relation, ctx)?;
+                let right_depth = right_plan.depth();
+                return cross_join(
+                    left_plan,
+                    left_depth,
+                    left_scope,
+                    right_plan,
+                    right_depth,
+                    right_scope,
+                    ctx,
+                    pos,
+                );
+            }
+            _ => {
+                return Err(InvalidQuery::new("CROSS JOIN does not take ON or USING", pos).into());
+            }
+        },
     };
 
     let (right_plan, right_scope) = bind_table_factor(&join.relation, ctx)?;
@@ -4089,7 +3039,7 @@ fn bind_join(
         _ => return Err(QueryError::internal("unexpected join kind")),
     };
 
-    match constraint {
+    match &join.constraint {
         JoinConstraint::On(on_ast) => {
             let bound_on = bind_bool_sql_expr(on_ast, &combined_scope, ctx)?;
             let mut left_keys = Vec::new();
@@ -4186,14 +3136,8 @@ fn bind_join(
             let mut right_keys = Vec::with_capacity(cols.len());
             let mut using_pairs = Vec::with_capacity(cols.len());
 
-            for obj in cols {
-                let [ObjectNamePart::Identifier(ident)] = obj.0.as_slice() else {
-                    return Err(InvalidQuery::new(
-                        "USING columns must be unqualified identifiers",
-                        at(obj),
-                    )
-                    .into());
-                };
+            for ident in cols {
+                let ident_pos = ident.span.position();
                 let Some((l_idx, l_col)) = left_scope.resolve_local(std::slice::from_ref(ident))?
                 else {
                     return Err(InvalidQuery::new(
@@ -4201,7 +3145,7 @@ fn bind_join(
                             "column `{}` specified in USING does not exist in left table",
                             ident_display(ident)
                         ),
-                        at_ident(ident),
+                        ident_pos,
                     )
                     .into());
                 };
@@ -4213,7 +3157,7 @@ fn bind_join(
                             "column `{}` specified in USING does not exist in right table",
                             ident_display(ident)
                         ),
-                        at_ident(ident),
+                        ident_pos,
                     )
                     .into());
                 };
@@ -4227,9 +3171,9 @@ fn bind_join(
                     name: r_col.name.clone(),
                     data_type: r_col.data_type.clone(),
                 };
-                let common = coerce_comparison_many(&[&l_expr, &r_expr], at_ident(ident))?;
-                left_keys.push(coerce_expr(l_expr, &common, at_ident(ident))?);
-                right_keys.push(coerce_expr(r_expr, &common, at_ident(ident))?);
+                let common = coerce_comparison_many(&[&l_expr, &r_expr], ident_pos)?;
+                left_keys.push(coerce_expr(l_expr, &common, ident_pos)?);
+                right_keys.push(coerce_expr(r_expr, &common, ident_pos)?);
                 using_pairs.push((l_idx, left_len + r_idx, common));
             }
 
@@ -4344,12 +3288,6 @@ fn bind_join(
                 }
                 _ => Ok((join_plan, combined_scope, out_depth)),
             }
-        }
-        JoinConstraint::UsingAlias(_, _) => {
-            Err(InvalidQuery::new("JOIN USING (...) AS alias is not supported", pos).into())
-        }
-        JoinConstraint::Natural => {
-            Err(InvalidQuery::new("NATURAL JOIN is not supported; use ON or USING", pos).into())
         }
         JoinConstraint::None => {
             Err(InvalidQuery::new("JOIN requires an ON or USING clause", pos).into())
@@ -4472,14 +3410,14 @@ fn apply_filter_with_subqueries(
     let mut stack = vec![predicate_ast];
     while let Some(cur) = stack.pop() {
         let mut node = cur;
-        while let SqlExpr::Nested(inner) = node {
+        while let ExprKind::Paren(inner) = &node.kind {
             node = inner;
         }
-        if let SqlExpr::BinaryOp {
+        if let ExprKind::Binary {
             left,
-            op: sqlparser::ast::BinaryOperator::And,
+            op: AstBinaryOp::And,
             right,
-        } = node
+        } = &node.kind
         {
             stack.push(right);
             stack.push(left);
@@ -4492,18 +3430,10 @@ fn apply_filter_with_subqueries(
     let mut plain_exprs = Vec::new();
     let sub_ctx = ctx.child_with_outer(scope);
     for conj in conjuncts {
-        let conj_pos = at(conj);
+        let conj_pos = conj.span.position();
         let (node, outer_negated) = unwrap_not_subquery(conj);
-        match node {
-            SqlExpr::In {
-                expr,
-                target: InTarget::Subquery(subquery),
-                negated,
-                global,
-            } => {
-                if *global {
-                    return Err(InvalidQuery::new("GLOBAL IN is not supported", conj_pos).into());
-                }
+        match &node.kind {
+            ExprKind::InSubquery(sub) => {
                 ctx.record_subquery_join(conj_pos)?;
                 if !plain_exprs.is_empty()
                     && let Some(pred) = combine_conjuncts(std::mem::take(&mut plain_exprs))
@@ -4516,8 +3446,8 @@ fn apply_filter_with_subqueries(
                         predicate: pred,
                     };
                 }
-                let effective_neg = *negated ^ outer_negated;
-                let mut right_plan = bind_query(subquery, &sub_ctx)?;
+                let effective_neg = sub.negated ^ outer_negated;
+                let mut right_plan = bind_query(&sub.subquery, &sub_ctx)?;
                 let mut right_depth = right_plan.depth();
                 let r_schema = right_plan.schema().clone();
                 if r_schema.len() != 1 {
@@ -4535,20 +3465,21 @@ fn apply_filter_with_subqueries(
                     name: r_schema.fields()[0].name.clone(),
                     data_type: r_schema.fields()[0].data_type.clone(),
                 };
-                let left_expr = if let Some((ph_name, ph_pos)) = unwrap_placeholder(expr) {
-                    let (_, decl_dt, _) = lookup_param_info(ctx.params, ph_name, ph_pos)?;
+                let left_expr = if let Some((p, ph_pos)) = unwrap_placeholder(&sub.expr) {
+                    let (_, decl_dt, _) = lookup_param_info(ctx.params, &p.name, p.index, ph_pos)?;
                     if needs_usage_coercion(&decl_dt, &r_col.data_type()) {
                         Expr::Literal(coerce_placeholder_to(
                             ctx.params,
-                            ph_name,
+                            &p.name,
+                            p.index,
                             &r_col.data_type(),
                             ph_pos,
                         )?)
                     } else {
-                        bind_plain(expr, scope, ctx)?
+                        bind_plain(&sub.expr, scope, ctx)?
                     }
                 } else {
-                    bind_plain(expr, scope, ctx)?
+                    bind_plain(&sub.expr, scope, ctx)?
                 };
                 let common = coerce_comparison_many(&[&left_expr, &r_col], conj_pos)?;
                 let left_key = coerce_expr(left_expr, &common, conj_pos)?;
@@ -4594,7 +3525,7 @@ fn apply_filter_with_subqueries(
                     schema,
                 };
             }
-            SqlExpr::Exists { subquery, negated } => {
+            ExprKind::Exists { subquery, negated } => {
                 ctx.record_subquery_join(conj_pos)?;
                 if !plain_exprs.is_empty()
                     && let Some(pred) = combine_conjuncts(std::mem::take(&mut plain_exprs))
@@ -4645,10 +3576,11 @@ fn apply_filter_with_subqueries(
                     )
                     .into());
                 }
-                let bound = if let Some((ph_name, ph_pos)) = unwrap_placeholder(conj) {
+                let bound = if let Some((p, ph_pos)) = unwrap_placeholder(conj) {
                     Expr::Literal(coerce_placeholder_to(
                         ctx.params,
-                        ph_name,
+                        &p.name,
+                        p.index,
                         &DataType::Bool,
                         ph_pos,
                     )?)
@@ -4663,8 +3595,8 @@ fn apply_filter_with_subqueries(
 
     if let Some(pred) = combine_conjuncts(plain_exprs) {
         cur_depth = cur_depth.saturating_add(1);
-        ctx.check_plan_depth(cur_depth, at(predicate_ast))?;
-        ctx.record_plan_nodes(1, at(predicate_ast))?;
+        ctx.check_plan_depth(cur_depth, predicate_ast.span.position())?;
+        ctx.record_plan_nodes(1, predicate_ast.span.position())?;
         plan = LogicalPlan::Filter {
             input: Box::new(plan),
             predicate: pred,
@@ -4676,10 +3608,10 @@ fn apply_filter_with_subqueries(
 fn unwrap_not_subquery(mut expr: &SqlExpr) -> (&SqlExpr, bool) {
     let mut neg = false;
     loop {
-        match expr {
-            SqlExpr::Nested(inner) => expr = inner,
-            SqlExpr::UnaryOp {
-                op: sqlparser::ast::UnaryOperator::Not,
+        match &expr.kind {
+            ExprKind::Paren(inner) => expr = inner,
+            ExprKind::Unary {
+                op: AstUnaryOp::Not,
                 expr: inner,
             } if is_direct_subquery(inner) => {
                 neg = !neg;
@@ -4692,17 +3624,13 @@ fn unwrap_not_subquery(mut expr: &SqlExpr) -> (&SqlExpr, bool) {
 
 fn is_direct_subquery(mut expr: &SqlExpr) -> bool {
     loop {
-        match expr {
-            SqlExpr::Nested(inner) => expr = inner,
-            SqlExpr::UnaryOp {
-                op: sqlparser::ast::UnaryOperator::Not,
+        match &expr.kind {
+            ExprKind::Paren(inner) => expr = inner,
+            ExprKind::Unary {
+                op: AstUnaryOp::Not,
                 expr: inner,
             } => expr = inner,
-            SqlExpr::In {
-                target: InTarget::Subquery(_),
-                ..
-            }
-            | SqlExpr::Exists { .. } => return true,
+            ExprKind::InSubquery(_) | ExprKind::Exists { .. } => return true,
             _ => return false,
         }
     }
@@ -4711,152 +3639,21 @@ fn is_direct_subquery(mut expr: &SqlExpr) -> bool {
 fn contains_subquery(ast: &SqlExpr) -> bool {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        match node {
-            SqlExpr::In {
-                target: InTarget::Subquery(_),
-                ..
-            }
-            | SqlExpr::Exists { .. }
-            | SqlExpr::Subquery(_) => {
+        match &node.kind {
+            ExprKind::InSubquery(_) | ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
                 return true;
             }
-            SqlExpr::Nested(inner)
-            | SqlExpr::UnaryOp { expr: inner, .. }
-            | SqlExpr::IsNull(inner)
-            | SqlExpr::IsNotNull(inner)
-            | SqlExpr::IsUnknown(inner)
-            | SqlExpr::IsNotUnknown(inner)
-            | SqlExpr::IsTrue(inner)
-            | SqlExpr::IsFalse(inner)
-            | SqlExpr::IsNotTrue(inner)
-            | SqlExpr::IsNotFalse(inner)
-            | SqlExpr::Cast { expr: inner, .. }
-            | SqlExpr::Ceil { expr: inner, .. }
-            | SqlExpr::Floor { expr: inner, .. }
-            | SqlExpr::Extract { expr: inner, .. } => stack.push(inner),
-            SqlExpr::BinaryOp { left, right, .. }
-            | SqlExpr::IsDistinctFrom(left, right)
-            | SqlExpr::IsNotDistinctFrom(left, right)
-            | SqlExpr::Position {
-                expr: left,
-                r#in: right,
-            } => {
-                stack.push(left);
-                stack.push(right);
-            }
-            SqlExpr::Between {
-                expr, low, high, ..
-            } => {
-                stack.push(expr);
-                stack.push(low);
-                stack.push(high);
-            }
-            SqlExpr::In { expr, target, .. } => {
-                stack.push(expr);
-                match target {
-                    InTarget::List(list) => stack.extend(list.iter()),
-                    InTarget::Unnest(arr) => stack.push(arr),
-                    InTarget::Subquery(_) | InTarget::Table { .. } => {}
-                }
-            }
-            SqlExpr::Like {
-                expr,
-                pattern,
-                escape_char,
-                ..
-            }
-            | SqlExpr::ILike {
-                expr,
-                pattern,
-                escape_char,
-                ..
-            } => {
-                stack.push(expr);
-                stack.push(pattern);
-                if let Some(esc) = escape_char {
-                    stack.push(esc);
-                }
-            }
-            SqlExpr::Case {
-                operand,
-                conditions,
-                else_result,
-                ..
-            } => {
-                if let Some(op) = operand {
-                    stack.push(op);
-                }
-                for cw in conditions {
-                    stack.push(&cw.condition);
-                    stack.push(&cw.result);
-                }
-                if let Some(el) = else_result {
-                    stack.push(el);
-                }
-            }
-            SqlExpr::Array(arr) => stack.extend(arr.elem.iter()),
-            SqlExpr::Substring {
-                expr,
-                substring_from,
-                substring_for,
-                ..
-            } => {
-                stack.push(expr);
-                if let Some(f) = substring_from {
-                    stack.push(f);
-                }
-                if let Some(l) = substring_for {
-                    stack.push(l);
-                }
-            }
-            SqlExpr::Trim {
-                expr,
-                trim_what,
-                trim_characters,
-                ..
-            } => {
-                stack.push(expr);
-                if let Some(w) = trim_what {
-                    stack.push(w);
-                }
-                if let Some(chars) = trim_characters {
-                    stack.extend(chars.iter());
-                }
-            }
-            SqlExpr::CompoundFieldAccess { root, access_chain } => {
-                stack.push(root);
-                for acc in access_chain {
-                    if let sqlparser::ast::AccessExpr::Subscript(
-                        sqlparser::ast::Subscript::Index { index },
-                    ) = acc
-                    {
-                        stack.push(index);
-                    }
-                }
-            }
-            SqlExpr::JsonAccess { value, path } => {
-                stack.push(value);
-                for elem in &path.path {
-                    if let sqlparser::ast::JsonPathElem::Bracket { key }
-                    | sqlparser::ast::JsonPathElem::ColonBracket { key } = elem
-                    {
-                        stack.push(key);
-                    }
-                }
-            }
-            SqlExpr::Function(f) => {
-                if let FunctionArguments::List(list) = &f.args {
-                    for arg in &list.args {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            stack.push(e);
-                        }
+            ExprKind::Function(f) => {
+                for arg in &f.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        stack.push(e);
                     }
                 }
                 if let Some(filter) = &f.filter {
                     stack.push(filter);
                 }
             }
-            _ => {}
+            _ => push_expr_children(node, &mut stack),
         }
     }
     false
@@ -4869,35 +3666,13 @@ fn contains_subquery(ast: &SqlExpr) -> bool {
 fn bind_select(
     select: &Select,
     ctx: &BindCtx<'_>,
-    outer_order_by: Option<&OrderBy>,
+    outer_order_by: Option<&[OrderByExpr]>,
 ) -> Result<(LogicalPlan, PostSelectState), QueryError> {
-    let pos = at(select);
+    let pos = select.span.position();
     if ctx.depth > MAX_AST_DEPTH {
         return Err(InvalidQuery::new("the query is nested too deeply", pos).into());
     }
-    if select.into.is_some() {
-        return Err(InvalidQuery::new("SELECT INTO is not allowed", pos).into());
-    }
-    if !select.lateral_views.is_empty()
-        || select.prewhere.is_some()
-        || !select.connect_by.is_empty()
-        || !select.cluster_by.is_empty()
-        || !select.distribute_by.is_empty()
-        || !select.sort_by.is_empty()
-        || select.qualify.is_some()
-        || select.value_table_mode.is_some()
-        || select.top.is_some()
-        || select.exclude.is_some()
-    {
-        return Err(InvalidQuery::new("unsupported SELECT clause", pos).into());
-    }
-    let is_distinct = match &select.distinct {
-        None | Some(Distinct::All) => false,
-        Some(Distinct::Distinct) => true,
-        Some(Distinct::On(_)) => {
-            return Err(InvalidQuery::new("SELECT DISTINCT ON is not supported", pos).into());
-        }
-    };
+    let is_distinct = select.distinct;
 
     let child_ctx = ctx.with_depth(ctx.depth + 1);
 
@@ -4912,56 +3687,42 @@ fn bind_select(
     }
 
     // 3. GROUP BY + Aggregates + HAVING
-    let gb_exprs = match &select.group_by {
-        GroupByExpr::All(_) => {
-            return Err(InvalidQuery::new("GROUP BY ALL is not supported", pos).into());
-        }
-        GroupByExpr::Expressions(exprs, modifiers) => {
-            if !modifiers.is_empty() {
-                return Err(InvalidQuery::new(
-                    "ROLLUP, CUBE, and GROUPING SETS are not supported",
-                    pos,
-                )
-                .into());
-            }
-            exprs
-        }
-    };
+    let gb_exprs = &select.group_by;
 
     let has_agg = !gb_exprs.is_empty()
         || select.having.is_some()
         || select_items_have_aggregate(&select.projection)
-        || select.named_window.iter().any(named_window_has_aggregate)
+        || select.named_windows.iter().any(named_window_has_aggregate)
         || outer_order_by.is_some_and(order_by_has_aggregate);
 
-    for def in &select.named_window {
-        require_valid_ident(&def.0)?;
+    for def in &select.named_windows {
+        require_valid_ident(&def.name)?;
     }
 
     // Build expanded SelectItem list against `scope`
     let mut expanded_items =
         expand_select_items(&select.projection, &scope, !select.from.is_empty())?;
-    let mut order_by_cloned: Option<OrderBy> = if has_agg {
-        outer_order_by.map(clone_order_by)
+    let mut order_by_cloned: Option<Vec<OrderByExpr>> = if has_agg {
+        outer_order_by.map(|obs| obs.to_vec())
     } else {
         None
     };
-    let mut named_windows_cloned: Option<Vec<sqlparser::ast::NamedWindowDefinition>> =
-        if has_agg && !select.named_window.is_empty() {
-            Some(clone_named_window_defs(&select.named_window))
+    let mut named_windows_cloned: Option<Vec<NamedWindowDef>> =
+        if has_agg && !select.named_windows.is_empty() {
+            Some(select.named_windows.clone())
         } else {
             None
         };
 
     if has_agg {
-        let mut having_cloned = select.having.as_ref().map(clone_sql_expr);
+        let mut having_cloned = select.having.clone();
         let (agg_plan, agg_scope) = bind_aggregate_phase(
             plan,
             &scope,
             gb_exprs,
             &mut expanded_items,
             having_cloned.as_mut(),
-            order_by_cloned.as_mut(),
+            order_by_cloned.as_deref_mut(),
             named_windows_cloned.as_deref_mut(),
             &child_ctx,
         )?;
@@ -4969,7 +3730,7 @@ fn bind_select(
         scope = agg_scope;
     }
     let effective_order_by = if has_agg {
-        order_by_cloned.as_ref()
+        order_by_cloned.as_deref()
     } else {
         outer_order_by
     };
@@ -4996,7 +3757,7 @@ fn bind_select(
     // 5. WINDOW functions
     let named_windows = named_windows_cloned
         .as_deref()
-        .unwrap_or(&select.named_window);
+        .unwrap_or(&select.named_windows);
     let mut win_state = WindowCollector::new(named_windows);
     let mut items_after_window = Vec::with_capacity(items_after_unnest.len());
     for item in items_after_unnest {
@@ -5010,21 +3771,10 @@ fn bind_select(
         });
     }
     let mut order_exprs_rewritten: Option<Vec<(OrderByExpr, Option<OrderQualIdent>)>> = None;
-    if let Some(ob) = effective_order_by {
-        let OrderByKind::Expressions(exprs) = &ob.kind else {
-            return Err(InvalidQuery::new("ORDER BY ALL is not supported", at(ob)).into());
-        };
-        if ob.interpolate.is_some() {
-            return Err(InvalidQuery::new("ORDER BY INTERPOLATE is not supported", at(ob)).into());
-        }
+    if let Some(exprs) = effective_order_by {
         let mut rewritten = Vec::with_capacity(exprs.len());
         for ob_expr in exprs {
-            if ob_expr.with_fill.is_some() {
-                return Err(
-                    InvalidQuery::new("ORDER BY WITH FILL is not supported", at(ob_expr)).into(),
-                );
-            }
-            let mut cloned_ob = clone_order_by_expr(ob_expr);
+            let mut cloned_ob = ob_expr.clone();
             let qual_ident = extract_order_qual_ident(&cloned_ob.expr);
             extract_windows_in_expr(&mut cloned_ob.expr, &scope, ctx, &mut win_state)?;
             rewritten.push((cloned_ob, qual_ident));
@@ -5043,9 +3793,11 @@ fn bind_select(
     let mut select_fields = Vec::with_capacity(items_after_window.len());
     for item in &items_after_window {
         if item.name.is_empty() {
-            return Err(
-                InvalidQuery::new("empty identifier is not allowed", at(&item.expr)).into(),
-            );
+            return Err(InvalidQuery::new(
+                "empty identifier is not allowed",
+                item.expr.span.position(),
+            )
+            .into());
         }
         let bound = bind_sql_expr(&item.expr, &scope, ctx, None)?;
         let nullable = expr_nullable(&bound, &scope);
@@ -5091,9 +3843,9 @@ fn bind_select(
                     ctx,
                     &select_schema,
                 )?;
-                ensure_sortable_order_by(&key_expr.data_type(), at(ob_expr))?;
-                let descending = order_by_descending(&ob_expr.options, at(ob_expr))?;
-                let nulls_first = ob_expr.options.nulls_first.unwrap_or(descending);
+                ensure_sortable_order_by(&key_expr.data_type(), ob_expr.span.position())?;
+                let descending = ob_expr.asc == Some(false);
+                let nulls_first = ob_expr.nulls_first.unwrap_or(descending);
                 sort_keys.push(SortKey {
                     expr: key_expr,
                     descending,
@@ -5126,7 +3878,7 @@ fn bind_select(
                 &scope,
                 ctx,
             )?;
-            ensure_sortable_order_by(&bound_ob.data_type(), at(ob_expr))?;
+            ensure_sortable_order_by(&bound_ob.data_type(), ob_expr.span.position())?;
             let col_idx = if let Some(existing) = all_exprs.iter().position(|e| e == &bound_ob) {
                 existing
             } else {
@@ -5141,8 +3893,8 @@ fn bind_select(
                 idx
             };
             let f = &all_fields[col_idx];
-            let descending = order_by_descending(&ob_expr.options, at(ob_expr))?;
-            let nulls_first = ob_expr.options.nulls_first.unwrap_or(descending);
+            let descending = ob_expr.asc == Some(false);
+            let nulls_first = ob_expr.nulls_first.unwrap_or(descending);
             sort_keys.push(SortKey {
                 expr: Expr::Column {
                     index: col_idx,
@@ -5257,23 +4009,30 @@ fn expand_select_items(
     let mut out = Vec::with_capacity(items.len());
     for item in items {
         match item {
-            SelectItem::Wildcard(opts) => {
-                reject_wildcard_opts(opts)?;
+            SelectItem::Wildcard(span) => {
                 if !has_from {
-                    return Err(
-                        InvalidQuery::new("SELECT * requires a FROM clause", at(opts)).into(),
-                    );
+                    return Err(InvalidQuery::new(
+                        "SELECT * requires a FROM clause",
+                        span.position(),
+                    )
+                    .into());
                 }
                 for col in &scope.cols {
                     if col.hidden_in_star || col.internal {
                         continue;
                     }
                     let expr = match &col.qualifier {
-                        Some(q) => SqlExpr::CompoundIdentifier(vec![
-                            Ident::with_quote('"', q.clone()),
-                            Ident::with_quote('"', col.name.clone()),
-                        ]),
-                        None => SqlExpr::Identifier(Ident::with_quote('"', col.name.clone())),
+                        Some(q) => SqlExpr::new(
+                            ExprKind::QualifiedIdent(vec![
+                                Ident::synthetic_quoted(q.clone()),
+                                Ident::synthetic_quoted(col.name.clone()),
+                            ]),
+                            Span::SYNTHETIC,
+                        ),
+                        None => SqlExpr::new(
+                            ExprKind::Ident(Ident::synthetic_quoted(col.name.clone())),
+                            Span::SYNTHETIC,
+                        ),
                     };
                     out.push(ExpandedItem {
                         name: col.name.clone(),
@@ -5283,20 +4042,7 @@ fn expand_select_items(
                     });
                 }
             }
-            SelectItem::QualifiedWildcard(kind, opts) => {
-                reject_wildcard_opts(opts)?;
-                let SelectItemQualifiedWildcardKind::ObjectName(obj) = kind else {
-                    return Err(InvalidQuery::new(
-                        "expression wildcards are not supported",
-                        at(opts),
-                    )
-                    .into());
-                };
-                let [ObjectNamePart::Identifier(tbl)] = obj.0.as_slice() else {
-                    return Err(
-                        InvalidQuery::new("qualified wildcard must be `alias.*`", at(obj)).into(),
-                    );
-                };
+            SelectItem::QualifiedWildcard(tbl, _) => {
                 require_valid_ident(tbl)?;
                 let matched: Vec<&ScopeCol> = scope
                     .cols
@@ -5308,15 +4054,18 @@ fn expand_select_items(
                 if matched.is_empty() {
                     return Err(InvalidQuery::new(
                         format!("unknown table `{}`", ident_display(tbl)),
-                        at_ident(tbl),
+                        tbl.span.position(),
                     )
                     .into());
                 }
                 for col in matched {
-                    let expr = SqlExpr::CompoundIdentifier(vec![
-                        tbl.clone(),
-                        Ident::with_quote('"', col.name.clone()),
-                    ]);
+                    let expr = SqlExpr::new(
+                        ExprKind::QualifiedIdent(vec![
+                            tbl.clone(),
+                            Ident::synthetic_quoted(col.name.clone()),
+                        ]),
+                        Span::SYNTHETIC,
+                    );
                     out.push(ExpandedItem {
                         name: col.name.clone(),
                         expr,
@@ -5325,126 +4074,68 @@ fn expand_select_items(
                     });
                 }
             }
-            SelectItem::UnnamedExpr(expr) => {
+            SelectItem::Expr { expr, alias: None } => {
                 let name = default_expr_name(expr);
                 let source_hint = extract_qual_hint(expr);
                 out.push(ExpandedItem {
                     name,
-                    expr: clone_sql_expr(expr),
+                    expr: expr.clone(),
                     explicit_alias: false,
                     source_hint,
                 });
             }
-            SelectItem::ExprWithAlias { expr, alias } => {
+            SelectItem::Expr {
+                expr,
+                alias: Some(alias),
+            } => {
                 let source_hint = extract_qual_hint(expr);
                 out.push(ExpandedItem {
                     name: require_valid_ident(alias)?,
-                    expr: clone_sql_expr(expr),
+                    expr: expr.clone(),
                     explicit_alias: true,
                     source_hint,
                 });
-            }
-            SelectItem::ExprWithAliases { expr, .. } => {
-                return Err(InvalidQuery::new(
-                    "multi-alias SELECT items are not supported",
-                    at(expr),
-                )
-                .into());
             }
         }
     }
     Ok(out)
 }
 
-fn reject_wildcard_opts(
-    opts: &sqlparser::ast::WildcardAdditionalOptions,
-) -> Result<(), QueryError> {
-    if opts.opt_exclude.is_some()
-        || opts.opt_except.is_some()
-        || opts.opt_rename.is_some()
-        || opts.opt_replace.is_some()
-        || opts.opt_ilike.is_some()
-    {
-        return Err(InvalidQuery::new(
-            "wildcard modifiers (EXCLUDE/EXCEPT/RENAME/REPLACE/ILIKE) are not supported",
-            at(opts),
-        )
-        .into());
-    }
-    Ok(())
-}
-
-fn clone_order_by(ob: &OrderBy) -> OrderBy {
-    let kind = match &ob.kind {
-        OrderByKind::Expressions(exprs) => {
-            OrderByKind::Expressions(exprs.iter().map(clone_order_by_expr).collect())
-        }
-        other => other.clone(),
-    };
-    OrderBy {
-        kind,
-        interpolate: ob.interpolate.clone(),
-    }
-}
-
-fn fmt_sql_expr_for_name(expr: &SqlExpr) -> String {
-    if !matches!(expr, SqlExpr::BinaryOp { .. }) {
-        return expr.to_string();
-    }
-    let mut spine = Vec::new();
-    let mut cur = expr;
-    while let SqlExpr::BinaryOp { left, op, right } = cur {
-        spine.push((op, right.as_ref()));
-        cur = left.as_ref();
-    }
-    let mut out = fmt_sql_expr_for_name(cur);
-    for (op, right) in spine.into_iter().rev() {
-        out.push(' ');
-        out.push_str(&op.to_string());
-        out.push(' ');
-        out.push_str(&fmt_sql_expr_for_name(right));
-    }
-    out
-}
-
 fn default_expr_name(mut expr: &SqlExpr) -> String {
-    while let SqlExpr::Nested(inner) = expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
-    match expr {
-        SqlExpr::Identifier(ident) => ident_canonical(ident),
-        SqlExpr::CompoundIdentifier(parts) => parts
+    match &expr.kind {
+        ExprKind::Ident(ident) => ident.canonical(),
+        ExprKind::QualifiedIdent(parts) => parts
             .last()
-            .map(ident_canonical)
+            .map(Ident::canonical)
             .unwrap_or_else(|| expr.to_string()),
-        SqlExpr::BinaryOp { .. } => fmt_sql_expr_for_name(expr),
         _ => expr.to_string(),
     }
 }
 
 fn extract_qual_hint(mut expr: &SqlExpr) -> Option<(Option<String>, String)> {
-    while let SqlExpr::Nested(inner) = expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
-    match expr {
-        SqlExpr::Identifier(ident) => Some((None, ident_canonical(ident))),
-        SqlExpr::CompoundIdentifier(parts) if parts.len() == 2 => {
-            Some((Some(ident_canonical(&parts[0])), ident_canonical(&parts[1])))
+    match &expr.kind {
+        ExprKind::Ident(ident) => Some((None, ident.canonical())),
+        ExprKind::QualifiedIdent(parts) if parts.len() == 2 => {
+            Some((Some(parts[0].canonical()), parts[1].canonical()))
         }
         _ => None,
     }
 }
 
 fn extract_order_qual_ident(mut expr: &SqlExpr) -> Option<OrderQualIdent> {
-    while let SqlExpr::Nested(inner) = expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
-    match expr {
-        SqlExpr::Identifier(ident) if !is_internal_ident(ident) => Some((None, ident.clone())),
-        SqlExpr::CompoundIdentifier(parts)
-            if parts.len() == 2
-                && !is_internal_ident(&parts[0])
-                && !is_internal_ident(&parts[1]) =>
+    match &expr.kind {
+        ExprKind::Ident(ident) if !ident.is_internal() => Some((None, ident.clone())),
+        ExprKind::QualifiedIdent(parts)
+            if parts.len() == 2 && !parts[0].is_internal() && !parts[1].is_internal() =>
         {
             Some((Some(parts[0].clone()), parts[1].clone()))
         }
@@ -5520,60 +4211,53 @@ fn classify_win_name(name: &str) -> Option<WinKind> {
     }
 }
 
-fn bare_object_name(name: &ObjectName) -> Option<String> {
-    match name.0.as_slice() {
-        [ObjectNamePart::Identifier(ident)] => Some(ident.value.to_ascii_lowercase()),
+fn bare_func_name(name: &[Ident]) -> Option<String> {
+    match name {
+        [ident] => Some(ident.value.to_ascii_lowercase()),
         _ => None,
     }
 }
 
 fn select_items_have_aggregate(items: &[SelectItem]) -> bool {
     items.iter().any(|item| match item {
-        SelectItem::UnnamedExpr(e) | SelectItem::ExprWithAlias { expr: e, .. } => {
-            expr_has_aggregate(e)
-        }
-        _ => false,
+        SelectItem::Expr { expr: e, .. } => expr_has_aggregate(e),
+        SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard(_, _) => false,
     })
 }
 
-fn named_window_has_aggregate(def: &sqlparser::ast::NamedWindowDefinition) -> bool {
-    match &def.1 {
-        sqlparser::ast::NamedWindowExpr::WindowSpec(spec) => {
+fn named_window_has_aggregate(def: &NamedWindowDef) -> bool {
+    match &def.expr {
+        NamedWindowExpr::Spec(spec) => {
             spec.partition_by.iter().any(expr_has_aggregate)
                 || spec.order_by.iter().any(|ob| expr_has_aggregate(&ob.expr))
         }
-        sqlparser::ast::NamedWindowExpr::NamedWindow(_) => false,
+        NamedWindowExpr::Named(_) => false,
     }
 }
 
-fn order_by_has_aggregate(ob: &OrderBy) -> bool {
-    let OrderByKind::Expressions(exprs) = &ob.kind else {
-        return false;
-    };
+fn order_by_has_aggregate(exprs: &[OrderByExpr]) -> bool {
     exprs.iter().any(|e| expr_has_aggregate(&e.expr))
 }
 
 fn expr_has_aggregate(ast: &SqlExpr) -> bool {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        if let SqlExpr::Function(f) = node {
+        if let ExprKind::Function(f) = &node.kind {
             if f.over.is_none()
-                && let Some(name) = bare_object_name(&f.name)
+                && let Some(name) = bare_func_name(&f.name)
                 && classify_agg_name(&name).is_some()
             {
                 return true;
             }
-            if let FunctionArguments::List(list) = &f.args {
-                for arg in &list.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                        stack.push(e);
-                    }
+            for arg in &f.args {
+                if let FunctionArg::Expr(e) = arg {
+                    stack.push(e);
                 }
             }
             if let Some(filter) = &f.filter {
                 stack.push(filter);
             }
-            if let Some(WindowType::WindowSpec(spec)) = &f.over {
+            if let Some(WindowType::Spec(spec)) = &f.over {
                 for pb in &spec.partition_by {
                     stack.push(pb);
                 }
@@ -5591,19 +4275,20 @@ fn expr_has_aggregate(ast: &SqlExpr) -> bool {
 fn reject_agg_or_window_in_clause(ast: &SqlExpr, clause: &str) -> Result<(), QueryError> {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        if let SqlExpr::Function(f) = node {
+        let pos = node.span.position();
+        if let ExprKind::Function(f) = &node.kind {
             if f.over.is_some() {
                 return Err(InvalidQuery::new(
                     format!("window functions are not allowed in {clause}"),
-                    at(node),
+                    pos,
                 )
                 .into());
             }
-            if let Some(name) = bare_object_name(&f.name) {
+            if let Some(name) = bare_func_name(&f.name) {
                 if classify_agg_name(&name).is_some() {
                     return Err(InvalidQuery::new(
                         format!("aggregate functions are not allowed in {clause}"),
-                        at(node),
+                        pos,
                     )
                     .into());
                 }
@@ -5619,16 +4304,14 @@ fn reject_agg_or_window_in_clause(ast: &SqlExpr, clause: &str) -> Result<(), Que
                 ) {
                     return Err(InvalidQuery::new(
                         format!("window functions are not allowed in {clause}"),
-                        at(node),
+                        pos,
                     )
                     .into());
                 }
             }
-            if let FunctionArguments::List(list) = &f.args {
-                for arg in &list.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                        stack.push(e);
-                    }
+            for arg in &f.args {
+                if let FunctionArg::Expr(e) = arg {
+                    stack.push(e);
                 }
             }
             continue;
@@ -5639,115 +4322,64 @@ fn reject_agg_or_window_in_clause(ast: &SqlExpr, clause: &str) -> Result<(), Que
 }
 
 fn push_expr_children<'a>(node: &'a SqlExpr, stack: &mut Vec<&'a SqlExpr>) {
-    match node {
-        SqlExpr::Nested(inner)
-        | SqlExpr::UnaryOp { expr: inner, .. }
-        | SqlExpr::IsNull(inner)
-        | SqlExpr::IsNotNull(inner)
-        | SqlExpr::IsUnknown(inner)
-        | SqlExpr::IsNotUnknown(inner)
-        | SqlExpr::IsTrue(inner)
-        | SqlExpr::IsFalse(inner)
-        | SqlExpr::IsNotTrue(inner)
-        | SqlExpr::IsNotFalse(inner)
-        | SqlExpr::Cast { expr: inner, .. }
-        | SqlExpr::Ceil { expr: inner, .. }
-        | SqlExpr::Floor { expr: inner, .. }
-        | SqlExpr::Extract { expr: inner, .. } => stack.push(inner),
-        SqlExpr::BinaryOp { left, right, .. }
-        | SqlExpr::IsDistinctFrom(left, right)
-        | SqlExpr::IsNotDistinctFrom(left, right)
-        | SqlExpr::Position {
-            expr: left,
-            r#in: right,
-        } => {
+    match &node.kind {
+        ExprKind::Paren(inner)
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::IsTest { expr: inner, .. }
+        | ExprKind::Extract { expr: inner, .. } => stack.push(inner),
+        ExprKind::Cast(cast) => stack.push(&cast.expr),
+        ExprKind::Binary { left, right, .. } | ExprKind::IsDistinctFrom { left, right, .. } => {
             stack.push(left);
             stack.push(right);
         }
-        SqlExpr::Between {
-            expr, low, high, ..
-        } => {
+        ExprKind::Subscript { expr, index } => {
             stack.push(expr);
-            stack.push(low);
-            stack.push(high);
+            stack.push(index);
         }
-        SqlExpr::In {
-            expr,
-            target: InTarget::List(list),
-            ..
-        } => {
-            stack.push(expr);
-            stack.extend(list.iter());
+        ExprKind::Position { needle, haystack } => {
+            stack.push(needle);
+            stack.push(haystack);
         }
-        SqlExpr::Like { expr, pattern, .. } | SqlExpr::ILike { expr, pattern, .. } => {
-            stack.push(expr);
-            stack.push(pattern);
+        ExprKind::Between(b) => {
+            stack.push(&b.expr);
+            stack.push(&b.low);
+            stack.push(&b.high);
         }
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            if let Some(op) = operand {
+        ExprKind::InList(b) => {
+            stack.push(&b.expr);
+            stack.extend(b.list.iter());
+        }
+        ExprKind::Like(b) => {
+            stack.push(&b.expr);
+            stack.push(&b.pattern);
+            if let Some(esc) = &b.escape {
+                stack.push(esc);
+            }
+        }
+        ExprKind::Case(c) => {
+            if let Some(op) = &c.operand {
                 stack.push(op);
             }
-            for cw in conditions {
+            for cw in &c.whens {
                 stack.push(&cw.condition);
                 stack.push(&cw.result);
             }
-            if let Some(el) = else_result {
+            if let Some(el) = &c.else_result {
                 stack.push(el);
             }
         }
-        SqlExpr::Array(arr) => stack.extend(arr.elem.iter()),
-        SqlExpr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            stack.push(expr);
-            if let Some(f) = substring_from {
-                stack.push(f);
-            }
-            if let Some(l) = substring_for {
+        ExprKind::Array { elements, .. } => stack.extend(elements.iter()),
+        ExprKind::Substring(s) => {
+            stack.push(&s.expr);
+            stack.push(&s.from);
+            if let Some(l) = &s.for_len {
                 stack.push(l);
             }
         }
-        SqlExpr::Trim {
-            expr,
-            trim_what,
-            trim_characters,
-            ..
-        } => {
-            stack.push(expr);
-            if let Some(w) = trim_what {
-                stack.push(w);
-            }
-            if let Some(chars) = trim_characters {
-                stack.extend(chars.iter());
-            }
-        }
-        SqlExpr::CompoundFieldAccess { root, access_chain } => {
-            stack.push(root);
-            for acc in access_chain {
-                if let sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Index {
-                    index,
-                }) = acc
-                {
-                    stack.push(index);
-                }
-            }
-        }
-        SqlExpr::JsonAccess { value, path } => {
-            stack.push(value);
-            for elem in &path.path {
-                if let sqlparser::ast::JsonPathElem::Bracket { key }
-                | sqlparser::ast::JsonPathElem::ColonBracket { key } = elem
-                {
-                    stack.push(key);
-                }
+        ExprKind::Trim(t) => {
+            stack.push(&t.expr);
+            if let Some(ch) = &t.chars {
+                stack.push(ch);
             }
         }
         _ => {}
@@ -5806,8 +4438,8 @@ fn bind_aggregate_phase(
     gb_exprs: &[SqlExpr],
     expanded_items: &mut [ExpandedItem],
     mut having: Option<&mut SqlExpr>,
-    order_by: Option<&mut OrderBy>,
-    named_windows: Option<&mut [sqlparser::ast::NamedWindowDefinition]>,
+    order_by: Option<&mut [OrderByExpr]>,
+    named_windows: Option<&mut [NamedWindowDef]>,
     ctx: &BindCtx<'_>,
 ) -> Result<(LogicalPlan, Scope), QueryError> {
     let mut group_entries = Vec::with_capacity(gb_exprs.len());
@@ -5854,7 +4486,7 @@ fn bind_aggregate_phase(
 
     if let Some(named) = named_windows {
         for def in named {
-            if let sqlparser::ast::NamedWindowExpr::WindowSpec(spec) = &mut def.1 {
+            if let NamedWindowExpr::Spec(spec) = &mut def.expr {
                 for pb in &mut spec.partition_by {
                     rewrite_agg_expr(pb, from_scope, ctx, &mut collector, None)?;
                 }
@@ -5865,9 +4497,7 @@ fn bind_aggregate_phase(
         }
     }
 
-    if let Some(ob) = order_by
-        && let OrderByKind::Expressions(exprs) = &mut ob.kind
-    {
+    if let Some(exprs) = order_by {
         for ob_expr in exprs {
             if is_select_ordinal(&ob_expr.expr, expanded_items.len()) {
                 continue;
@@ -5958,23 +4588,22 @@ fn resolve_group_by_ast<'a>(
     expanded_items: &'a [ExpandedItem],
 ) -> Result<&'a SqlExpr, QueryError> {
     let mut cur = gb_ast;
-    while let SqlExpr::Nested(inner) = cur {
+    while let ExprKind::Paren(inner) = &cur.kind {
         cur = inner;
     }
-    if let SqlExpr::Value(vws) = cur
-        && let Value::Number(s, false) = &vws.value
+    if let ExprKind::Literal(Literal::Number(s)) = &cur.kind
         && let Ok(ord) = s.parse::<usize>()
     {
         if ord == 0 || ord > expanded_items.len() {
             return Err(InvalidQuery::new(
                 format!("GROUP BY position {ord} is not in select list"),
-                at(gb_ast),
+                gb_ast.span.position(),
             )
             .into());
         }
         return Ok(&expanded_items[ord - 1].expr);
     }
-    if let SqlExpr::Identifier(ident) = cur {
+    if let ExprKind::Ident(ident) = &cur.kind {
         if from_scope
             .resolve_local(std::slice::from_ref(ident))?
             .is_some()
@@ -5988,7 +4617,7 @@ fn resolve_group_by_ast<'a>(
             if matches.next().is_some() {
                 return Err(InvalidQuery::new(
                     format!("ambiguous column `{}` in GROUP BY", ident_display(ident)),
-                    at_ident(ident),
+                    ident.span.position(),
                 )
                 .into());
             }
@@ -6007,39 +4636,39 @@ fn rewrite_agg_subquery_expr(
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
         let mut cur = node;
-        while let SqlExpr::Nested(inner) = cur {
+        while let ExprKind::Paren(ref mut inner) = cur.kind {
             cur = inner;
         }
-        if let SqlExpr::BinaryOp {
-            left,
-            op: sqlparser::ast::BinaryOperator::And,
-            right,
-        } = cur
-        {
-            stack.push(right);
-            stack.push(left);
+        if matches!(
+            cur.kind,
+            ExprKind::Binary {
+                op: AstBinaryOp::And,
+                ..
+            }
+        ) {
+            if let ExprKind::Binary { left, right, .. } = &mut cur.kind {
+                stack.push(right);
+                stack.push(left);
+            }
             continue;
         }
-        if let SqlExpr::In {
-            expr,
-            target: InTarget::Subquery(_),
-            ..
-        } = cur
-        {
-            rewrite_agg_expr(expr, from_scope, ctx, collector, None)?;
+        if matches!(cur.kind, ExprKind::InSubquery(_)) {
+            if let ExprKind::InSubquery(sub) = &mut cur.kind {
+                rewrite_agg_expr(&mut sub.expr, from_scope, ctx, collector, None)?;
+            }
             continue;
         }
-        if matches!(cur, SqlExpr::Exists { .. }) {
+        if matches!(cur.kind, ExprKind::Exists { .. }) {
             continue;
         }
         if matches!(
-            cur,
-            SqlExpr::UnaryOp {
-                op: sqlparser::ast::UnaryOperator::Not,
+            &cur.kind,
+            ExprKind::Unary {
+                op: AstUnaryOp::Not,
                 expr,
             } if is_direct_subquery(expr)
         ) {
-            if let SqlExpr::UnaryOp { expr, .. } = cur {
+            if let ExprKind::Unary { expr, .. } = &mut cur.kind {
                 stack.push(expr);
             }
             continue;
@@ -6052,15 +4681,13 @@ fn rewrite_agg_subquery_expr(
 fn expr_has_window(ast: &SqlExpr) -> bool {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        if let SqlExpr::Function(f) = node {
+        if let ExprKind::Function(f) = &node.kind {
             if f.over.is_some() {
                 return true;
             }
-            if let FunctionArguments::List(list) = &f.args {
-                for arg in &list.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                        stack.push(e);
-                    }
+            for arg in &f.args {
+                if let FunctionArg::Expr(e) = arg {
+                    stack.push(e);
                 }
             }
             continue;
@@ -6136,26 +4763,19 @@ fn count_sql_bin_ops(ast: &SqlExpr) -> usize {
     let mut count = 0usize;
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        match node {
-            SqlExpr::BinaryOp { .. }
-            | SqlExpr::IsDistinctFrom(_, _)
-            | SqlExpr::IsNotDistinctFrom(_, _) => {
+        match &node.kind {
+            ExprKind::Binary { .. } | ExprKind::IsDistinctFrom { .. } => {
                 count += 1;
             }
-            SqlExpr::JsonAccess { path, .. } => {
-                count += path.path.len();
-            }
-            SqlExpr::Function(f) => {
-                if let Some(name) = bare_object_name(&f.name)
+            ExprKind::Function(f) => {
+                if let Some(name) = bare_func_name(&f.name)
                     && matches!(name.as_str(), "json_get" | "json_get_text")
                 {
                     count += 1;
                 }
-                if let FunctionArguments::List(list) = &f.args {
-                    for arg in &list.args {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            stack.push(e);
-                        }
+                for arg in &f.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        stack.push(e);
                     }
                 }
                 continue;
@@ -6170,29 +4790,22 @@ fn count_sql_bin_ops(ast: &SqlExpr) -> usize {
 fn expr_has_agg_win_or_subquery(ast: &SqlExpr) -> bool {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        match node {
-            SqlExpr::In {
-                target: InTarget::Subquery(_),
-                ..
-            }
-            | SqlExpr::Exists { .. }
-            | SqlExpr::Subquery(_) => {
+        match &node.kind {
+            ExprKind::InSubquery(_) | ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
                 return true;
             }
-            SqlExpr::Function(f) => {
+            ExprKind::Function(f) => {
                 if f.over.is_some() {
                     return true;
                 }
-                if let Some(name) = bare_object_name(&f.name)
+                if let Some(name) = bare_func_name(&f.name)
                     && classify_agg_name(&name).is_some()
                 {
                     return true;
                 }
-                if let FunctionArguments::List(list) = &f.args {
-                    for arg in &list.args {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            stack.push(e);
-                        }
+                for arg in &f.args {
+                    if let FunctionArg::Expr(e) = arg {
+                        stack.push(e);
                     }
                 }
                 if let Some(filter) = &f.filter {
@@ -6215,7 +4828,7 @@ fn find_matching_binary_group_prefix(
 ) -> Option<(usize, usize, String)> {
     let mut steps: Vec<&SqlExpr> = Vec::new();
     let mut cur = node;
-    while let SqlExpr::BinaryOp { left, .. } = cur {
+    while let ExprKind::Binary { left, .. } = &cur.kind {
         steps.push(cur);
         cur = left.as_ref();
     }
@@ -6227,7 +4840,7 @@ fn find_matching_binary_group_prefix(
     let mut bin_ops = count_sql_bin_ops(cur);
     let mut best: Option<(usize, usize, String)> = None;
     for (idx, step) in steps.iter().enumerate() {
-        let SqlExpr::BinaryOp { right, .. } = step else {
+        let ExprKind::Binary { right, .. } = &step.kind else {
             break;
         };
         if expr_has_agg_win_or_subquery(right) {
@@ -6260,11 +4873,12 @@ fn rewrite_agg_expr(
     let has_compound_group = collector.group_entries.iter().any(|g| g.bin_op_count > 0);
     let mut work: Vec<(&mut SqlExpr, usize)> = vec![(ast, 0)];
     while let Some((node, depth)) = work.pop() {
+        let node_pos = node.span.position();
         if depth > MAX_AST_DEPTH {
-            return Err(InvalidQuery::new("the expression is nested too deeply", at(node)).into());
+            return Err(InvalidQuery::new("the expression is nested too deeply", node_pos).into());
         }
 
-        if matches!(node, SqlExpr::BinaryOp { .. }) {
+        if matches!(node.kind, ExprKind::Binary { .. }) {
             let best = if has_compound_group {
                 find_matching_binary_group_prefix(node, from_scope, ctx, collector)
             } else {
@@ -6277,16 +4891,20 @@ fn rewrite_agg_expr(
                 if let Some((total_steps, match_idx, ref synth_name)) = best
                     && hop == total_steps - 1 - match_idx
                 {
-                    *cur_mut = SqlExpr::Identifier(internal_ident(synth_name));
+                    *cur_mut =
+                        SqlExpr::new(ExprKind::Ident(internal_ident(synth_name)), Span::SYNTHETIC);
                     break;
                 }
                 match cur_mut {
-                    SqlExpr::BinaryOp { left, right, .. } => {
+                    SqlExpr {
+                        kind: ExprKind::Binary { left, right, .. },
+                        ..
+                    } => {
                         right_children.push(right.as_mut());
                         cur_mut = left.as_mut();
                     }
-                    _ => {
-                        leaf_opt = Some(cur_mut);
+                    other => {
+                        leaf_opt = Some(other);
                         break;
                     }
                 }
@@ -6308,13 +4926,16 @@ fn rewrite_agg_expr(
                     .iter()
                     .find(|g| g.from_expr == bound_from)
             {
-                *node = SqlExpr::Identifier(internal_ident(&g.synth_name));
+                *node = SqlExpr::new(
+                    ExprKind::Ident(internal_ident(&g.synth_name)),
+                    Span::SYNTHETIC,
+                );
                 continue;
             }
 
             // Check bare / qualified identifier that wasn't matched as a GROUP BY expression.
-            match node {
-                SqlExpr::Identifier(ident) => {
+            match &node.kind {
+                ExprKind::Ident(ident) => {
                     if let Some(items) = select_items_for_order
                         && items.iter().any(|it| ident_matches(&it.name, ident))
                         && from_scope
@@ -6334,13 +4955,13 @@ fn rewrite_agg_expr(
                                 "column `{}` must appear in the GROUP BY clause or be used in an aggregate function",
                                 ident_display(ident)
                             ),
-                            at_ident(ident),
+                            ident.span.position(),
                         )
                         .into());
                     }
                     continue;
                 }
-                SqlExpr::CompoundIdentifier(parts) => {
+                ExprKind::QualifiedIdent(parts) => {
                     if from_scope.resolve_local(parts)?.is_some() {
                         let label = parts
                             .iter()
@@ -6351,7 +4972,7 @@ fn rewrite_agg_expr(
                             format!(
                                 "column `{label}` must appear in the GROUP BY clause or be used in an aggregate function"
                             ),
-                            parts.first().and_then(at_ident),
+                            parts.first().and_then(|i| i.span.position()),
                         )
                         .into());
                     }
@@ -6362,21 +4983,22 @@ fn rewrite_agg_expr(
         }
 
         // Check if `node` itself is an aggregate function call.
-        if let SqlExpr::Function(f) = node
+        if let ExprKind::Function(f) = &node.kind
             && f.over.is_none()
-            && let Some(name) = bare_object_name(&f.name)
+            && let Some(name) = bare_func_name(&f.name)
             && let Some(kind) = classify_agg_name(&name)
         {
-            let (agg_func, filter, out_dt, nullable) = bind_agg_call(kind, f, from_scope, ctx)?;
+            let (agg_func, filter, out_dt, nullable) =
+                bind_agg_call(kind, f, node_pos, from_scope, ctx)?;
             let synth = collector.register_agg(agg_func, filter, out_dt, nullable);
-            *node = SqlExpr::Identifier(internal_ident(&synth));
+            *node = SqlExpr::new(ExprKind::Ident(internal_ident(&synth)), Span::SYNTHETIC);
             continue;
         }
 
         // Otherwise push children onto `work` in reverse so left-to-right order is preserved.
-        match node {
-            SqlExpr::Function(f) => {
-                if let Some(WindowType::WindowSpec(spec)) = &mut f.over {
+        if matches!(node.kind, ExprKind::Function(_)) {
+            if let ExprKind::Function(f) = &mut node.kind {
+                if let Some(WindowType::Spec(spec)) = &mut f.over {
                     for ob in spec.order_by.iter_mut().rev() {
                         work.push((&mut ob.expr, depth + 1));
                     }
@@ -6384,87 +5006,18 @@ fn rewrite_agg_expr(
                         work.push((pb, depth + 1));
                     }
                 }
-                if let FunctionArguments::List(list) = &mut f.args {
-                    for arg in list.args.iter_mut().rev() {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            work.push((e, depth + 1));
-                        }
+                for arg in f.args.iter_mut().rev() {
+                    if let FunctionArg::Expr(e) = arg {
+                        work.push((e, depth + 1));
                     }
                 }
             }
-            SqlExpr::CompoundFieldAccess { root, access_chain } => {
-                let qualified = match (root.as_ref(), access_chain.first()) {
-                    (
-                        SqlExpr::Identifier(tbl),
-                        Some(sqlparser::ast::AccessExpr::Dot(SqlExpr::Identifier(col))),
-                    ) => Some((tbl.clone(), col.clone())),
-                    _ => None,
-                };
-                if let Some((tbl, col)) = qualified {
-                    if let Some((_, sc)) = from_scope.resolve_local(&[tbl.clone(), col.clone()])? {
-                        let col_expr = Expr::Column {
-                            index: sc.index,
-                            name: sc.name.clone(),
-                            data_type: sc.data_type.clone(),
-                        };
-                        if let Some(g) = collector
-                            .group_entries
-                            .iter()
-                            .find(|g| g.from_expr == col_expr)
-                        {
-                            **root = SqlExpr::Identifier(internal_ident(&g.synth_name));
-                            access_chain.remove(0);
-                            for acc in access_chain.iter_mut().rev() {
-                                if let sqlparser::ast::AccessExpr::Subscript(
-                                    sqlparser::ast::Subscript::Index { index },
-                                ) = acc
-                                {
-                                    work.push((index, depth + 1));
-                                }
-                            }
-                        } else {
-                            return Err(InvalidQuery::new(
-                                format!(
-                                    "column `{}.{}` must appear in the GROUP BY clause or be used in an aggregate function",
-                                    ident_display(&tbl),
-                                    ident_display(&col)
-                                ),
-                                at_ident(&tbl),
-                            )
-                            .into());
-                        }
-                    } else {
-                        // Outer or unknown qualified reference: leave `root` + `Dot` intact so
-                        // `root` is never mistaken for an inner column of the same name, and still
-                        // rewrite subscript index expressions.
-                        for acc in access_chain[1..].iter_mut().rev() {
-                            if let sqlparser::ast::AccessExpr::Subscript(
-                                sqlparser::ast::Subscript::Index { index },
-                            ) = acc
-                            {
-                                work.push((index, depth + 1));
-                            }
-                        }
-                    }
-                } else {
-                    for acc in access_chain.iter_mut().rev() {
-                        if let sqlparser::ast::AccessExpr::Subscript(
-                            sqlparser::ast::Subscript::Index { index },
-                        ) = acc
-                        {
-                            work.push((index, depth + 1));
-                        }
-                    }
-                    work.push((root.as_mut(), depth + 1));
-                }
-            }
-            _ => {
-                let mut children = Vec::new();
-                push_expr_children_mut(node, &mut children);
-                for child in children.into_iter().rev() {
-                    work.push((child, depth + 1));
-                }
-            }
+            continue;
+        }
+        let mut children = Vec::new();
+        push_expr_children_mut(node, &mut children);
+        for child in children.into_iter().rev() {
+            work.push((child, depth + 1));
         }
     }
     Ok(())
@@ -6472,34 +5025,15 @@ fn rewrite_agg_expr(
 
 fn bind_agg_call(
     kind: AggKind,
-    function: &Function,
+    function: &FunctionCall,
+    pos: Option<Position>,
     from_scope: &Scope,
     ctx: &BindCtx<'_>,
 ) -> Result<(AggFunc, Option<Expr>, DataType, bool), QueryError> {
-    let pos = at(function);
-    if function.uses_odbc_syntax || function.null_treatment.is_some() {
-        return Err(InvalidQuery::new("unsupported aggregate modifier", pos).into());
-    }
-    let parameters_empty = match &function.parameters {
-        FunctionArguments::None => true,
-        FunctionArguments::List(l) => l.args.is_empty(),
-        FunctionArguments::Subquery(_) => false,
-    };
-    if !parameters_empty {
-        return Err(InvalidQuery::new("function parameters are not supported", pos).into());
-    }
-    let FunctionArguments::List(arg_list) = &function.args else {
-        return Err(InvalidQuery::new("aggregate functions require parentheses", pos).into());
-    };
-    if !arg_list.clauses.is_empty() {
-        return Err(
-            InvalidQuery::new("clauses inside aggregate arguments are not supported", pos).into(),
-        );
-    }
-    let distinct = match arg_list.duplicate_treatment {
-        None | Some(sqlparser::ast::DuplicateTreatment::All) => false,
-        Some(sqlparser::ast::DuplicateTreatment::Distinct) => true,
-    };
+    let distinct = matches!(
+        function.duplicate_treatment,
+        Some(DuplicateTreatment::Distinct)
+    );
 
     let filter = if let Some(filter_ast) = &function.filter {
         reject_agg_or_window_in_clause(filter_ast, "FILTER")?;
@@ -6508,17 +5042,14 @@ fn bind_agg_call(
         None
     };
 
-    let mut arg_exprs: Vec<&SqlExpr> = Vec::with_capacity(arg_list.args.len());
+    let mut arg_exprs: Vec<&SqlExpr> = Vec::with_capacity(function.args.len());
     let mut has_wildcard = false;
-    for arg in &arg_list.args {
+    for arg in &function.args {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => has_wildcard = true,
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
+            FunctionArg::Wildcard(_) => has_wildcard = true,
+            FunctionArg::Expr(e) => {
                 reject_agg_or_window_in_clause(e, "aggregate argument")?;
                 arg_exprs.push(e);
-            }
-            _ => {
-                return Err(InvalidQuery::new("unsupported aggregate argument", pos).into());
             }
         }
     }
@@ -6529,7 +5060,7 @@ fn bind_agg_call(
                 return Err(InvalidQuery::new("COUNT does not take WITHIN GROUP", pos).into());
             }
             if has_wildcard {
-                if arg_list.args.len() != 1 || distinct {
+                if function.args.len() != 1 || distinct {
                     return Err(InvalidQuery::new("COUNT(DISTINCT *) is not supported", pos).into());
                 }
                 return Ok((AggFunc::CountStar, filter, DataType::I64, false));
@@ -6689,7 +5220,7 @@ fn bind_agg_call(
                     InvalidQuery::new("percentile_cont requires numeric input", pos).into(),
                 );
             }
-            let quantile = if order_by_descending(&ob.options, at(ob))? {
+            let quantile = if ob.asc == Some(false) {
                 1.0 - raw_q
             } else {
                 raw_q
@@ -6754,19 +5285,6 @@ fn ensure_sortable_order_by(dt: &DataType, pos: Option<Position>) -> Result<(), 
     Ok(())
 }
 
-fn order_by_descending(
-    options: &OrderByOptions,
-    pos: Option<Position>,
-) -> Result<bool, QueryError> {
-    match &options.sort {
-        None | Some(OrderBySort::Asc) => Ok(false),
-        Some(OrderBySort::Desc) => Ok(true),
-        Some(OrderBySort::Using(_)) => {
-            Err(InvalidQuery::new("ORDER BY ... USING is not supported", pos).into())
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Select-List UNNEST Extraction
 // ---------------------------------------------------------------------------
@@ -6782,41 +5300,29 @@ fn extract_select_unnests(
 ) -> Result<(), QueryError> {
     let mut stack = vec![ast];
     while let Some(node) = stack.pop() {
-        if let SqlExpr::Function(f) = node
-            && let Some(name) = bare_object_name(&f.name)
+        let pos = node.span.position();
+        if let ExprKind::Function(f) = &node.kind
+            && let Some(name) = bare_func_name(&f.name)
             && name == "unnest"
         {
-            let pos = at(f);
-            if f.over.is_some()
-                || f.filter.is_some()
-                || !f.within_group.is_empty()
-                || f.null_treatment.is_some()
-            {
+            if f.over.is_some() || f.filter.is_some() || !f.within_group.is_empty() {
                 return Err(InvalidQuery::new(
                     "unnest() does not support OVER/FILTER/WITHIN GROUP",
                     pos,
                 )
                 .into());
             }
-            let FunctionArguments::List(list) = &f.args else {
-                return Err(InvalidQuery::new("unnest() requires an argument", pos).into());
-            };
-            if list.duplicate_treatment.is_some()
-                || !list.clauses.is_empty()
-                || list.args.len() != 1
-            {
+            if f.duplicate_treatment.is_some() || f.args.len() != 1 {
                 return Err(
                     InvalidQuery::new("unnest() takes exactly 1 list argument", pos).into(),
                 );
             }
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(arg_ast)) = &list.args[0] else {
+            let FunctionArg::Expr(arg_ast) = &f.args[0] else {
                 return Err(InvalidQuery::new("unnest() takes 1 expression argument", pos).into());
             };
             let synth = format!("__cetra_unnest_{}", collector.exprs.len());
-            collector
-                .exprs
-                .push((synth.clone(), clone_sql_expr(arg_ast)));
-            *node = SqlExpr::Identifier(internal_ident(&synth));
+            collector.exprs.push((synth.clone(), arg_ast.clone()));
+            *node = SqlExpr::new(ExprKind::Ident(internal_ident(&synth)), Span::SYNTHETIC);
             continue;
         }
         push_expr_children_mut(node, &mut stack);
@@ -6848,6 +5354,7 @@ fn apply_select_unnests(
     let mut new_scope_cols = Vec::with_capacity(collector.exprs.len());
 
     for (i, (synth, arg_ast)) in collector.exprs.into_iter().enumerate() {
+        let arg_pos = arg_ast.span.position();
         let bound = bind_sql_expr(&arg_ast, &scope, ctx, None)?;
         let DataType::List(inner_dt) = bound.data_type() else {
             return Err(InvalidQuery::new(
@@ -6855,7 +5362,7 @@ fn apply_select_unnests(
                     "unnest() requires a list argument, got `{}`",
                     bound.data_type().display_name()
                 ),
-                at(&arg_ast),
+                arg_pos,
             )
             .into());
         };
@@ -6901,12 +5408,12 @@ fn apply_select_unnests(
 // ---------------------------------------------------------------------------
 
 struct WindowCollector<'a> {
-    named_windows: &'a [sqlparser::ast::NamedWindowDefinition],
+    named_windows: &'a [NamedWindowDef],
     specs: Vec<(WindowSpec, Field)>,
 }
 
 impl<'a> WindowCollector<'a> {
-    fn new(named_windows: &'a [sqlparser::ast::NamedWindowDefinition]) -> Self {
+    fn new(named_windows: &'a [NamedWindowDef]) -> Self {
         Self {
             named_windows,
             specs: Vec::new(),
@@ -6920,113 +5427,106 @@ fn extract_windows_in_expr(
     ctx: &BindCtx<'_>,
     collector: &mut WindowCollector<'_>,
 ) -> Result<(), QueryError> {
-    // Iterative traversal with left-deep BinaryOp spine flattening so 512-op chains
+    // Iterative traversal with left-deep Binary spine flattening so 512-op chains
     // never overflow the stack while still enforcing MAX_AST_DEPTH on nesting.
     let mut work: Vec<(&mut SqlExpr, usize)> = vec![(ast, 0)];
     while let Some((node, depth)) = work.pop() {
+        let pos = node.span.position();
         if depth > MAX_AST_DEPTH {
-            return Err(InvalidQuery::new("the expression is nested too deeply", at(node)).into());
+            return Err(InvalidQuery::new("the expression is nested too deeply", pos).into());
         }
-        match node {
-            SqlExpr::Function(f) if f.over.is_some() => {
-                let pos = at(f);
-                let Some(name) = bare_object_name(&f.name) else {
-                    return Err(InvalidQuery::new(
-                        "qualified window function names are not supported",
-                        pos,
-                    )
-                    .into());
-                };
-                if DENIED_FUNCTIONS.contains(&name.as_str()) {
-                    return Err(InvalidQuery::new(
-                        format!("function `{name}` is not available in the SQL console"),
-                        pos,
-                    )
-                    .into());
-                }
-                let Some(kind) = classify_win_name(&name) else {
-                    return Err(InvalidQuery::new(
-                        format!("unknown or unsupported window function `{name}`"),
-                        pos,
-                    )
-                    .into());
-                };
-                if f.filter.is_some() {
-                    return Err(InvalidQuery::new(
-                        "FILTER clause is not supported on window functions",
-                        pos,
-                    )
-                    .into());
-                }
-                if f.null_treatment.is_some() {
-                    return Err(InvalidQuery::new(
-                        "NULL treatment modifier is not supported on window functions",
-                        pos,
-                    )
-                    .into());
-                }
-                let over = f
-                    .over
-                    .as_ref()
-                    .ok_or_else(|| QueryError::internal("checked f.over.is_some()"))?;
-                let ast_spec = resolve_window_type(over, collector.named_windows, pos)?;
-
-                let mut partition_by = Vec::with_capacity(ast_spec.partition_by.len());
-                for pb in &ast_spec.partition_by {
-                    if expr_has_window(pb) {
-                        return Err(InvalidQuery::new(
-                            "window functions cannot be nested inside PARTITION BY",
-                            at(pb),
-                        )
-                        .into());
-                    }
-                    partition_by.push(bind_sql_expr(pb, scope, ctx, None)?);
-                }
-
-                let mut order_by = Vec::with_capacity(ast_spec.order_by.len());
-                for ob in &ast_spec.order_by {
-                    if ob.with_fill.is_some() {
-                        return Err(InvalidQuery::new(
-                            "ORDER BY WITH FILL is not supported in OVER",
-                            at(ob),
-                        )
-                        .into());
-                    }
-                    if expr_has_window(&ob.expr) {
-                        return Err(InvalidQuery::new(
-                            "window functions cannot be nested inside window ORDER BY",
-                            at(&ob.expr),
-                        )
-                        .into());
-                    }
-                    let expr = bind_sql_expr(&ob.expr, scope, ctx, None)?;
-                    ensure_sortable_order_by(&expr.data_type(), at(ob))?;
-                    let descending = order_by_descending(&ob.options, at(ob))?;
-                    let nulls_first = ob.options.nulls_first.unwrap_or(descending);
-                    order_by.push(SortKey {
-                        expr,
-                        descending,
-                        nulls_first,
-                    });
-                }
-
-                let frame = bind_window_frame(ast_spec.window_frame.as_ref(), ctx, pos)?;
-                let (func, out_dt, nullable) = bind_window_func(kind, f, scope, ctx, pos)?;
-                let idx = collector.specs.len();
-                let output_name = format!("__cetra_win_{idx}");
-                let spec = WindowSpec {
-                    partition_by,
-                    order_by,
-                    frame,
-                    func,
-                    output_name: output_name.clone(),
-                };
-                let field = Field::new(output_name.clone(), out_dt, nullable);
-                collector.specs.push((spec, field));
-                *node = SqlExpr::Identifier(internal_ident(&output_name));
+        if let ExprKind::Function(f) = &node.kind
+            && f.over.is_some()
+        {
+            let Some(name) = bare_func_name(&f.name) else {
+                return Err(InvalidQuery::new(
+                    "qualified window function names are not supported",
+                    pos,
+                )
+                .into());
+            };
+            if DENIED_FUNCTIONS.contains(&name.as_str()) {
+                return Err(InvalidQuery::new(
+                    format!("function `{name}` is not available in the SQL console"),
+                    pos,
+                )
+                .into());
             }
-            SqlExpr::Function(f) => {
-                if let Some(name) = bare_object_name(&f.name)
+            let Some(kind) = classify_win_name(&name) else {
+                return Err(InvalidQuery::new(
+                    format!("unknown or unsupported window function `{name}`"),
+                    pos,
+                )
+                .into());
+            };
+            if f.filter.is_some() {
+                return Err(InvalidQuery::new(
+                    "FILTER clause is not supported on window functions",
+                    pos,
+                )
+                .into());
+            }
+            let over = f
+                .over
+                .as_ref()
+                .ok_or_else(|| QueryError::internal("checked f.over.is_some()"))?;
+            let ast_spec = resolve_window_type(over, collector.named_windows, pos)?;
+
+            let mut partition_by = Vec::with_capacity(ast_spec.partition_by.len());
+            for pb in &ast_spec.partition_by {
+                if expr_has_window(pb) {
+                    return Err(InvalidQuery::new(
+                        "window functions cannot be nested inside PARTITION BY",
+                        pb.span.position(),
+                    )
+                    .into());
+                }
+                partition_by.push(bind_sql_expr(pb, scope, ctx, None)?);
+            }
+
+            let mut order_by = Vec::with_capacity(ast_spec.order_by.len());
+            for ob in &ast_spec.order_by {
+                let ob_pos = ob.span.position();
+                if expr_has_window(&ob.expr) {
+                    return Err(InvalidQuery::new(
+                        "window functions cannot be nested inside window ORDER BY",
+                        ob.expr.span.position(),
+                    )
+                    .into());
+                }
+                let expr = bind_sql_expr(&ob.expr, scope, ctx, None)?;
+                ensure_sortable_order_by(&expr.data_type(), ob_pos)?;
+                let descending = ob.asc == Some(false);
+                let nulls_first = ob.nulls_first.unwrap_or(descending);
+                order_by.push(SortKey {
+                    expr,
+                    descending,
+                    nulls_first,
+                });
+            }
+
+            let frame = bind_window_frame(ast_spec.frame.as_ref(), ctx, pos)?;
+            let (func, out_dt, nullable) = bind_window_func(kind, f, scope, ctx, pos)?;
+            let idx = collector.specs.len();
+            let output_name = format!("__cetra_win_{idx}");
+            let spec = WindowSpec {
+                partition_by,
+                order_by,
+                frame,
+                func,
+                output_name: output_name.clone(),
+            };
+            let field = Field::new(output_name.clone(), out_dt, nullable);
+            collector.specs.push((spec, field));
+            *node = SqlExpr::new(
+                ExprKind::Ident(internal_ident(&output_name)),
+                Span::SYNTHETIC,
+            );
+            continue;
+        }
+        if matches!(node.kind, ExprKind::Function(_)) {
+            if let ExprKind::Function(f) = &mut node.kind {
+                if let Some(name) = bare_func_name(&f.name)
                     && matches!(
                         name.as_str(),
                         "row_number"
@@ -7040,29 +5540,29 @@ fn extract_windows_in_expr(
                 {
                     return Err(InvalidQuery::new(
                         format!("window function `{name}` requires an OVER clause"),
-                        at(f),
+                        pos,
                     )
                     .into());
                 }
-                if let FunctionArguments::List(list) = &mut f.args {
-                    for arg in list.args.iter_mut().rev() {
-                        if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                            work.push((e, depth + 1));
-                        }
+                for arg in f.args.iter_mut().rev() {
+                    if let FunctionArg::Expr(e) = arg {
+                        work.push((e, depth + 1));
                     }
                 }
             }
-            SqlExpr::BinaryOp { left, right, .. } => {
+            continue;
+        }
+        if matches!(node.kind, ExprKind::Binary { .. }) {
+            if let ExprKind::Binary { left, right, .. } = &mut node.kind {
                 work.push((right, depth + 1));
                 work.push((left, depth));
             }
-            _ => {
-                let mut children = Vec::new();
-                push_expr_children_mut(node, &mut children);
-                for child in children.into_iter().rev() {
-                    work.push((child, depth + 1));
-                }
-            }
+            continue;
+        }
+        let mut children = Vec::new();
+        push_expr_children_mut(node, &mut children);
+        for child in children.into_iter().rev() {
+            work.push((child, depth + 1));
         }
     }
     Ok(())
@@ -7070,19 +5570,19 @@ fn extract_windows_in_expr(
 
 fn resolve_window_type(
     over: &WindowType,
-    named: &[sqlparser::ast::NamedWindowDefinition],
+    named: &[NamedWindowDef],
     pos: Option<Position>,
 ) -> Result<AstWindowSpec, QueryError> {
     let mut visited = Vec::new();
     match over {
-        WindowType::WindowSpec(spec) => merge_window_spec(spec, named, &mut visited, pos),
-        WindowType::NamedWindow(ident) => resolve_named_window(ident, named, &mut visited, pos),
+        WindowType::Spec(spec) => merge_window_spec(spec, named, &mut visited, pos),
+        WindowType::Named(ident) => resolve_named_window(ident, named, &mut visited, pos),
     }
 }
 
 fn resolve_named_window(
     ident: &Ident,
-    named: &[sqlparser::ast::NamedWindowDefinition],
+    named: &[NamedWindowDef],
     visited: &mut Vec<String>,
     pos: Option<Position>,
 ) -> Result<AstWindowSpec, QueryError> {
@@ -7102,7 +5602,7 @@ fn resolve_named_window(
         visited.push(key);
         let Some(def) = named
             .iter()
-            .find(|def| ident_matches(&ident_canonical(&def.0), &cur))
+            .find(|def| ident_matches(&def.name.canonical(), &cur))
         else {
             return Err(InvalidQuery::new(
                 format!("unknown window `{}`", ident_display(&cur)),
@@ -7110,11 +5610,11 @@ fn resolve_named_window(
             )
             .into());
         };
-        match &def.1 {
-            sqlparser::ast::NamedWindowExpr::WindowSpec(spec) => {
+        match &def.expr {
+            NamedWindowExpr::Spec(spec) => {
                 return merge_window_spec(spec, named, visited, pos);
             }
-            sqlparser::ast::NamedWindowExpr::NamedWindow(other) => {
+            NamedWindowExpr::Named(other) => {
                 cur = other.clone();
             }
         }
@@ -7123,12 +5623,12 @@ fn resolve_named_window(
 
 fn merge_window_spec(
     spec: &AstWindowSpec,
-    named: &[sqlparser::ast::NamedWindowDefinition],
+    named: &[NamedWindowDef],
     visited: &mut Vec<String>,
     pos: Option<Position>,
 ) -> Result<AstWindowSpec, QueryError> {
-    let Some(base_name) = &spec.window_name else {
-        return Ok(clone_window_spec(spec));
+    let Some(base_name) = &spec.base_window else {
+        return Ok(spec.clone());
     };
     let mut merged = resolve_named_window(base_name, named, visited, pos)?;
     if !spec.partition_by.is_empty() {
@@ -7151,7 +5651,7 @@ fn merge_window_spec(
         )
         .into());
     }
-    if merged.window_frame.is_some() && spec.window_frame.is_some() {
+    if merged.frame.is_some() && spec.frame.is_some() {
         return Err(InvalidQuery::new(
             format!(
                 "cannot override frame clause of window `{}`",
@@ -7161,18 +5661,18 @@ fn merge_window_spec(
         )
         .into());
     }
-    merged.window_name = None;
+    merged.base_window = None;
     if merged.order_by.is_empty() {
-        merged.order_by = spec.order_by.iter().map(clone_order_by_expr).collect();
+        merged.order_by = spec.order_by.clone();
     }
-    if merged.window_frame.is_none() {
-        merged.window_frame = spec.window_frame.as_ref().map(clone_window_frame);
+    if merged.frame.is_none() {
+        merged.frame = spec.frame.clone();
     }
     Ok(merged)
 }
 
 fn bind_window_frame(
-    frame: Option<&sqlparser::ast::WindowFrame>,
+    frame: Option<&WindowFrame>,
     ctx: &BindCtx<'_>,
     pos: Option<Position>,
 ) -> Result<Option<(FrameBound, FrameBound)>, QueryError> {
@@ -7180,9 +5680,6 @@ fn bind_window_frame(
         return Ok(None);
     };
     match wf.units {
-        WindowFrameUnits::Groups => {
-            Err(InvalidQuery::new("GROUPS window frames are not supported", pos).into())
-        }
         WindowFrameUnits::Range => match (&wf.start_bound, &wf.end_bound) {
             (WindowFrameBound::Preceding(None), None | Some(WindowFrameBound::CurrentRow)) => {
                 Ok(None)
@@ -7270,15 +5767,12 @@ fn eval_frame_offset(
 
 fn bind_window_func(
     kind: WinKind,
-    f: &Function,
+    f: &FunctionCall,
     scope: &Scope,
     ctx: &BindCtx<'_>,
     pos: Option<Position>,
 ) -> Result<(WindowFunc, DataType, bool), QueryError> {
-    let FunctionArguments::List(arg_list) = &f.args else {
-        return Err(InvalidQuery::new("window functions require parentheses", pos).into());
-    };
-    if arg_list.duplicate_treatment.is_some() || !arg_list.clauses.is_empty() {
+    if f.duplicate_treatment.is_some() || !f.within_group.is_empty() {
         return Err(InvalidQuery::new(
             "DISTINCT and clauses are not supported in window functions",
             pos,
@@ -7286,20 +5780,19 @@ fn bind_window_func(
         .into());
     }
     let mut has_wildcard = false;
-    let mut arg_asts = Vec::with_capacity(arg_list.args.len());
-    for arg in &arg_list.args {
+    let mut arg_asts = Vec::with_capacity(f.args.len());
+    for arg in &f.args {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Wildcard) => has_wildcard = true,
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
+            FunctionArg::Wildcard(_) => has_wildcard = true,
+            FunctionArg::Expr(e) => {
                 if expr_has_window(e) {
-                    return Err(
-                        InvalidQuery::new("window function calls cannot be nested", at(e)).into(),
-                    );
+                    return Err(InvalidQuery::new(
+                        "window function calls cannot be nested",
+                        e.span.position(),
+                    )
+                    .into());
                 }
                 arg_asts.push(e);
-            }
-            _ => {
-                return Err(InvalidQuery::new("unsupported window function argument", pos).into());
             }
         }
     }
@@ -7369,7 +5862,7 @@ fn bind_window_func(
         }
         WinKind::Count => {
             if has_wildcard {
-                if arg_list.args.len() != 1 {
+                if f.args.len() != 1 {
                     return Err(InvalidQuery::new("COUNT(*) takes no other arguments", pos).into());
                 }
                 return Ok((WindowFunc::Count(None), DataType::I64, false));
@@ -7528,11 +6021,10 @@ fn apply_window_groups(
 // ---------------------------------------------------------------------------
 
 fn is_select_ordinal(mut expr: &SqlExpr, select_len: usize) -> bool {
-    while let SqlExpr::Nested(inner) = expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
-    if let SqlExpr::Value(vws) = expr
-        && let Value::Number(s, false) = &vws.value
+    if let ExprKind::Literal(Literal::Number(s)) = &expr.kind
         && let Ok(ord) = s.parse::<usize>()
     {
         return (1..=select_len).contains(&ord);
@@ -7541,11 +6033,11 @@ fn is_select_ordinal(mut expr: &SqlExpr, select_len: usize) -> bool {
 }
 
 fn unwrap_bare_ident(mut expr: &SqlExpr) -> Option<&Ident> {
-    while let SqlExpr::Nested(inner) = expr {
+    while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }
-    if let SqlExpr::Identifier(ident) = expr
-        && !is_internal_ident(ident)
+    if let ExprKind::Ident(ident) = &expr.kind
+        && !ident.is_internal()
     {
         Some(ident)
     } else {
@@ -7561,25 +6053,24 @@ fn resolve_select_order_expr(
     ctx: &BindCtx<'_>,
 ) -> Result<Expr, QueryError> {
     let mut cur = ast;
-    while let SqlExpr::Nested(inner) = cur {
+    while let ExprKind::Paren(inner) = &cur.kind {
         cur = inner;
     }
-    if let SqlExpr::Value(vws) = cur
-        && let Value::Number(s, false) = &vws.value
+    if let ExprKind::Literal(Literal::Number(s)) = &cur.kind
         && let Ok(ord) = s.parse::<usize>()
     {
         if ord == 0 || ord > select_bound.len() {
             return Err(InvalidQuery::new(
                 format!("ORDER BY position {ord} is not in select list"),
-                at(ast),
+                ast.span.position(),
             )
             .into());
         }
         return Ok(select_bound[ord - 1].expr.clone());
     }
 
-    if let SqlExpr::Identifier(ident) = cur
-        && !is_internal_ident(ident)
+    if let ExprKind::Ident(ident) = &cur.kind
+        && !ident.is_internal()
     {
         require_valid_ident(ident)?;
         let mut alias_matches = select_bound
@@ -7589,7 +6080,7 @@ fn resolve_select_order_expr(
             if alias_matches.next().is_some() {
                 return Err(InvalidQuery::new(
                     format!("ORDER BY `{}` is ambiguous", ident_display(ident)),
-                    at_ident(ident),
+                    ident.span.position(),
                 )
                 .into());
             }
@@ -7610,17 +6101,16 @@ fn resolve_distinct_order_expr(
     select_schema: &Schema,
 ) -> Result<Expr, QueryError> {
     let mut cur = ast;
-    while let SqlExpr::Nested(inner) = cur {
+    while let ExprKind::Paren(inner) = &cur.kind {
         cur = inner;
     }
-    if let SqlExpr::Value(vws) = cur
-        && let Value::Number(s, false) = &vws.value
+    if let ExprKind::Literal(Literal::Number(s)) = &cur.kind
         && let Ok(ord) = s.parse::<usize>()
     {
         if ord == 0 || ord > select_schema.len() {
             return Err(InvalidQuery::new(
                 format!("ORDER BY position {ord} is not in select list"),
-                at(ast),
+                ast.span.position(),
             )
             .into());
         }
@@ -7669,9 +6159,11 @@ fn resolve_distinct_order_expr(
                 }
                 None => ident_display(name_ident),
             };
-            return Err(
-                InvalidQuery::new(format!("ORDER BY `{label}` is ambiguous"), at(ast)).into(),
-            );
+            return Err(InvalidQuery::new(
+                format!("ORDER BY `{label}` is ambiguous"),
+                ast.span.position(),
+            )
+            .into());
         }
     }
 
@@ -7687,41 +6179,32 @@ fn resolve_distinct_order_expr(
 
     Err(InvalidQuery::new(
         "for SELECT DISTINCT, ORDER BY expressions must appear in select list",
-        at(ast),
+        ast.span.position(),
     )
     .into())
 }
 
 fn apply_order_by_plain(
     plan: LogicalPlan,
-    order_by: &OrderBy,
+    exprs: &[OrderByExpr],
     ctx: &BindCtx<'_>,
+    pos: Option<Position>,
 ) -> Result<LogicalPlan, QueryError> {
-    let pos = at(order_by);
-    let OrderByKind::Expressions(exprs) = &order_by.kind else {
-        return Err(InvalidQuery::new("ORDER BY ALL is not supported", pos).into());
-    };
-    if order_by.interpolate.is_some() {
-        return Err(InvalidQuery::new("ORDER BY INTERPOLATE is not supported", pos).into());
-    }
     let scope = Scope::from_schema(plan.schema(), None);
     let mut keys = Vec::with_capacity(exprs.len());
     for ob in exprs {
-        if ob.with_fill.is_some() {
-            return Err(InvalidQuery::new("ORDER BY WITH FILL is not supported", at(ob)).into());
-        }
+        let ob_pos = ob.span.position();
         let mut cur = &ob.expr;
-        while let SqlExpr::Nested(inner) = cur {
+        while let ExprKind::Paren(inner) = &cur.kind {
             cur = inner;
         }
-        let expr = if let SqlExpr::Value(vws) = cur
-            && let Value::Number(s, false) = &vws.value
+        let expr = if let ExprKind::Literal(Literal::Number(s)) = &cur.kind
             && let Ok(ord) = s.parse::<usize>()
         {
             if ord == 0 || ord > plan.schema().len() {
                 return Err(InvalidQuery::new(
                     format!("ORDER BY position {ord} is not in select list"),
-                    at(ob),
+                    ob_pos,
                 )
                 .into());
             }
@@ -7734,9 +6217,9 @@ fn apply_order_by_plain(
         } else {
             bind_sql_expr(&ob.expr, &scope, ctx, None)?
         };
-        ensure_sortable_order_by(&expr.data_type(), at(ob))?;
-        let descending = order_by_descending(&ob.options, at(ob))?;
-        let nulls_first = ob.options.nulls_first.unwrap_or(descending);
+        ensure_sortable_order_by(&expr.data_type(), ob_pos)?;
+        let descending = ob.asc == Some(false);
+        let nulls_first = ob.nulls_first.unwrap_or(descending);
         keys.push(SortKey {
             expr,
             descending,
@@ -7753,30 +6236,16 @@ fn apply_order_by_plain(
 
 fn apply_limit_clause(
     plan: LogicalPlan,
-    limit_clause: &LimitClause,
+    limit_ast: Option<&SqlExpr>,
+    offset_ast: Option<&SqlExpr>,
     ctx: &BindCtx<'_>,
+    pos: Option<Position>,
 ) -> Result<LogicalPlan, QueryError> {
-    let pos = at(limit_clause);
-    let (limit_ast, offset_ast) = match limit_clause {
-        LimitClause::LimitOffset {
-            limit,
-            offset,
-            limit_by,
-        } => {
-            if !limit_by.is_empty() {
-                return Err(
-                    InvalidQuery::new("LIMIT ... BY is not supported", at(&limit_by[0])).into(),
-                );
-            }
-            (limit.as_ref(), offset.as_ref().map(|o| &o.value))
-        }
-        LimitClause::OffsetCommaLimit { offset, limit } => (Some(limit), Some(offset)),
-    };
-
     let fetch = if let Some(l_ast) = limit_ast {
-        let v = eval_const_i64_ast(l_ast, ctx, at(l_ast), "LIMIT")?;
+        let l_pos = l_ast.span.position();
+        let v = eval_const_i64_ast(l_ast, ctx, l_pos, "LIMIT")?;
         if v < 0 {
-            return Err(InvalidQuery::new("LIMIT must not be negative", at(l_ast)).into());
+            return Err(InvalidQuery::new("LIMIT must not be negative", l_pos).into());
         }
         Some(usize::try_from(v).unwrap_or(usize::MAX))
     } else {
@@ -7784,9 +6253,10 @@ fn apply_limit_clause(
     };
 
     let skip = if let Some(o_ast) = offset_ast {
-        let v = eval_const_i64_ast(o_ast, ctx, at(o_ast), "OFFSET")?;
+        let o_pos = o_ast.span.position();
+        let v = eval_const_i64_ast(o_ast, ctx, o_pos, "OFFSET")?;
         if v < 0 {
-            return Err(InvalidQuery::new("OFFSET must not be negative", at(o_ast)).into());
+            return Err(InvalidQuery::new("OFFSET must not be negative", o_pos).into());
         }
         usize::try_from(v).unwrap_or(usize::MAX)
     } else {
@@ -7812,8 +6282,8 @@ fn eval_const_i64_ast(
     pos: Option<Position>,
     label: &str,
 ) -> Result<i64, QueryError> {
-    if let Some((ph_name, ph_pos)) = unwrap_placeholder(ast) {
-        let sv = coerce_placeholder_to(ctx.params, ph_name, &DataType::I64, ph_pos)?;
+    if let Some((p, ph_pos)) = unwrap_placeholder(ast) {
+        let sv = coerce_placeholder_to(ctx.params, &p.name, p.index, &DataType::I64, ph_pos)?;
         return match sv {
             ScalarValue::I64(v) => Ok(v),
             ScalarValue::Null(_) => Ok(0),
@@ -7822,7 +6292,7 @@ fn eval_const_i64_ast(
     }
     let empty_scope = Scope::default();
     if contains_placeholder(ast) {
-        let mut cloned = clone_sql_expr(ast);
+        let mut cloned = ast.clone();
         let mut prebound = HashMap::new();
         let mut counter = 0usize;
         precoerce_expr(
@@ -7867,8 +6337,8 @@ fn eval_const_f64_arg(
     ctx: &BindCtx<'_>,
     pos: Option<Position>,
 ) -> Result<f64, QueryError> {
-    if let Some((ph_name, ph_pos)) = unwrap_placeholder(ast) {
-        let sv = coerce_placeholder_to(ctx.params, ph_name, &DataType::F64, ph_pos)?;
+    if let Some((p, ph_pos)) = unwrap_placeholder(ast) {
+        let sv = coerce_placeholder_to(ctx.params, &p.name, p.index, &DataType::F64, ph_pos)?;
         return match sv {
             ScalarValue::F64(v) => Ok(v),
             ScalarValue::Null(_) => Ok(0.5),
@@ -7899,145 +6369,74 @@ fn eval_const_scalar(expr: &Expr) -> Result<ScalarValue, QueryError> {
 }
 
 fn push_expr_children_mut<'a>(node: &'a mut SqlExpr, stack: &mut Vec<&'a mut SqlExpr>) {
-    match node {
-        SqlExpr::Nested(inner)
-        | SqlExpr::UnaryOp { expr: inner, .. }
-        | SqlExpr::IsNull(inner)
-        | SqlExpr::IsNotNull(inner)
-        | SqlExpr::IsUnknown(inner)
-        | SqlExpr::IsNotUnknown(inner)
-        | SqlExpr::IsTrue(inner)
-        | SqlExpr::IsFalse(inner)
-        | SqlExpr::IsNotTrue(inner)
-        | SqlExpr::IsNotFalse(inner)
-        | SqlExpr::Cast { expr: inner, .. }
-        | SqlExpr::Ceil { expr: inner, .. }
-        | SqlExpr::Floor { expr: inner, .. }
-        | SqlExpr::Extract { expr: inner, .. } => stack.push(inner),
-        SqlExpr::BinaryOp { left, right, .. }
-        | SqlExpr::IsDistinctFrom(left, right)
-        | SqlExpr::IsNotDistinctFrom(left, right)
-        | SqlExpr::Position {
-            expr: left,
-            r#in: right,
-        } => {
+    match &mut node.kind {
+        ExprKind::Paren(inner)
+        | ExprKind::Unary { expr: inner, .. }
+        | ExprKind::IsTest { expr: inner, .. }
+        | ExprKind::Extract { expr: inner, .. } => stack.push(inner),
+        ExprKind::Cast(cast) => stack.push(&mut cast.expr),
+        ExprKind::Binary { left, right, .. } | ExprKind::IsDistinctFrom { left, right, .. } => {
             stack.push(left);
             stack.push(right);
         }
-        SqlExpr::Between {
-            expr, low, high, ..
-        } => {
+        ExprKind::Subscript { expr, index } => {
             stack.push(expr);
-            stack.push(low);
-            stack.push(high);
+            stack.push(index);
         }
-        SqlExpr::In {
-            expr,
-            target: InTarget::List(list),
-            ..
-        } => {
-            stack.push(expr);
-            stack.extend(list.iter_mut());
+        ExprKind::Position { needle, haystack } => {
+            stack.push(needle);
+            stack.push(haystack);
         }
-        SqlExpr::Like { expr, pattern, .. } | SqlExpr::ILike { expr, pattern, .. } => {
-            stack.push(expr);
-            stack.push(pattern);
+        ExprKind::Between(b) => {
+            stack.push(&mut b.expr);
+            stack.push(&mut b.low);
+            stack.push(&mut b.high);
         }
-        SqlExpr::Case {
-            operand,
-            conditions,
-            else_result,
-            ..
-        } => {
-            if let Some(op) = operand {
+        ExprKind::InList(b) => {
+            stack.push(&mut b.expr);
+            stack.extend(b.list.iter_mut());
+        }
+        ExprKind::Like(b) => {
+            stack.push(&mut b.expr);
+            stack.push(&mut b.pattern);
+            if let Some(esc) = &mut b.escape {
+                stack.push(esc);
+            }
+        }
+        ExprKind::Case(c) => {
+            if let Some(op) = &mut c.operand {
                 stack.push(op);
             }
-            for cw in conditions {
+            for cw in &mut c.whens {
                 stack.push(&mut cw.condition);
                 stack.push(&mut cw.result);
             }
-            if let Some(el) = else_result {
+            if let Some(el) = &mut c.else_result {
                 stack.push(el);
             }
         }
-        SqlExpr::Array(arr) => stack.extend(arr.elem.iter_mut()),
-        SqlExpr::Substring {
-            expr,
-            substring_from,
-            substring_for,
-            ..
-        } => {
-            stack.push(expr);
-            if let Some(f) = substring_from {
-                stack.push(f);
-            }
-            if let Some(l) = substring_for {
+        ExprKind::Array { elements, .. } => stack.extend(elements.iter_mut()),
+        ExprKind::Substring(s) => {
+            stack.push(&mut s.expr);
+            stack.push(&mut s.from);
+            if let Some(l) = &mut s.for_len {
                 stack.push(l);
             }
         }
-        SqlExpr::Trim {
-            expr,
-            trim_what,
-            trim_characters,
-            ..
-        } => {
-            stack.push(expr);
-            if let Some(w) = trim_what {
-                stack.push(w);
-            }
-            if let Some(chars) = trim_characters {
-                stack.extend(chars.iter_mut());
+        ExprKind::Trim(t) => {
+            stack.push(&mut t.expr);
+            if let Some(ch) = &mut t.chars {
+                stack.push(ch);
             }
         }
-        SqlExpr::CompoundFieldAccess { root, access_chain } => {
-            stack.push(root);
-            for acc in access_chain {
-                if let sqlparser::ast::AccessExpr::Subscript(sqlparser::ast::Subscript::Index {
-                    index,
-                }) = acc
-                {
-                    stack.push(index);
-                }
-            }
-        }
-        SqlExpr::JsonAccess { value, path } => {
-            stack.push(value);
-            for elem in &mut path.path {
-                if let sqlparser::ast::JsonPathElem::Bracket { key }
-                | sqlparser::ast::JsonPathElem::ColonBracket { key } = elem
-                {
-                    stack.push(key);
-                }
-            }
-        }
-        SqlExpr::Function(f) => {
-            if let FunctionArguments::List(list) = &mut f.args {
-                for arg in &mut list.args {
-                    if let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg {
-                        stack.push(e);
-                    }
+        ExprKind::Function(f) => {
+            for arg in &mut f.args {
+                if let FunctionArg::Expr(e) = arg {
+                    stack.push(e);
                 }
             }
         }
         _ => {}
-    }
-}
-
-fn at(spanned: &impl Spanned) -> Option<Position> {
-    let start = spanned.span().start;
-    if start.line == 0 {
-        None
-    } else {
-        Some(position_of(start.line, start.column))
-    }
-}
-
-fn at_ident(ident: &Ident) -> Option<Position> {
-    let start = ident.span.start;
-    if start.line == 0 {
-        None
-    } else {
-        Some(position_of(start.line, start.column))
     }
 }
 
@@ -8597,7 +6996,7 @@ mod tests {
         );
         bind_sql(&win_chain).unwrap();
 
-        // Direct 512-op BinaryOp AST with placeholder (bypassing tokenizer operator cap)
+        // Direct 512-op Binary AST with placeholder (bypassing tokenizer operator cap)
         let cat = catalog();
         let (base_ph_stmt, phs) =
             parse_and_validate_sql("SELECT {p:String} FROM spans", &cat.registered_names())
@@ -8605,25 +7004,38 @@ mod tests {
         let Statement::Query(mut ph_512_query) = base_ph_stmt else {
             panic!("expected Query");
         };
-        let mut chain_expr = SqlExpr::Value(Value::Number("1".to_owned(), false).with_empty_span());
+        let mut chain_expr = SqlExpr::new(
+            ExprKind::Literal(Literal::Number("1".to_owned())),
+            Span::SYNTHETIC,
+        );
         for _ in 0..511 {
-            chain_expr = SqlExpr::BinaryOp {
-                left: Box::new(chain_expr),
-                op: sqlparser::ast::BinaryOperator::Plus,
-                right: Box::new(SqlExpr::Value(
-                    Value::Number("1".to_owned(), false).with_empty_span(),
-                )),
-            };
+            chain_expr = SqlExpr::new(
+                ExprKind::Binary {
+                    left: Box::new(chain_expr),
+                    op: AstBinaryOp::Plus,
+                    right: Box::new(SqlExpr::new(
+                        ExprKind::Literal(Literal::Number("1".to_owned())),
+                        Span::SYNTHETIC,
+                    )),
+                },
+                Span::SYNTHETIC,
+            );
         }
-        if let SetExpr::Select(ref mut sel) = *ph_512_query.body
-            && let Some(SelectItem::UnnamedExpr(ph_expr)) = sel.projection.pop()
+        if let SetExpr::Select(ref mut sel) = ph_512_query.body
+            && let Some(SelectItem::Expr { expr: ph_expr, .. }) = sel.projection.pop()
         {
-            chain_expr = SqlExpr::BinaryOp {
-                left: Box::new(chain_expr),
-                op: sqlparser::ast::BinaryOperator::Plus,
-                right: Box::new(ph_expr),
-            };
-            sel.projection.push(SelectItem::UnnamedExpr(chain_expr));
+            chain_expr = SqlExpr::new(
+                ExprKind::Binary {
+                    left: Box::new(chain_expr),
+                    op: AstBinaryOp::Plus,
+                    right: Box::new(ph_expr),
+                },
+                Span::SYNTHETIC,
+            );
+            sel.projection.push(SelectItem::Expr {
+                expr: chain_expr,
+                alias: None,
+            });
         }
         let map: Map<String, JsonValue> = serde_json::from_value(json!({"p": "7"})).unwrap();
         let vals = parse_param_values(&phs, &map).unwrap();
@@ -8648,15 +7060,17 @@ mod tests {
         let Statement::Query(mut deep_join_query) = base_stmt else {
             panic!("expected Query");
         };
-        if let SetExpr::Select(ref mut sel) = *deep_join_query.body {
+        if let SetExpr::Select(ref mut sel) = deep_join_query.body {
             let mut twj = sel.from.pop().unwrap();
             for _ in 0..70 {
                 twj = TableWithJoins {
                     relation: TableFactor::NestedJoin {
-                        table_with_joins: Box::new(twj),
+                        inner: Box::new(twj),
                         alias: None,
+                        span: Span::SYNTHETIC,
                     },
                     joins: Vec::new(),
+                    span: Span::SYNTHETIC,
                 };
             }
             sel.from.push(twj);
@@ -8665,24 +7079,34 @@ mod tests {
         let err = bind_statement(&deep_join_stmt, &cat, &BoundParams::Values(&[])).unwrap_err();
         assert!(matches!(err, QueryError::Invalid(_)), "{err:?}");
 
-        // Deeply right-nested BinaryOp exceeds MAX_AST_DEPTH in extract_windows_in_expr & rewrite_agg_expr
+        // Deeply right-nested Binary exceeds MAX_AST_DEPTH in extract_windows_in_expr & rewrite_agg_expr
         let (base_expr_stmt, _) =
             parse_and_validate_sql("SELECT 1 FROM spans", &cat.registered_names()).unwrap();
         let Statement::Query(mut right_deep_query) = base_expr_stmt else {
             panic!("expected Query");
         };
-        let mut right_deep = SqlExpr::Value(Value::Number("1".to_owned(), false).with_empty_span());
+        let mut right_deep = SqlExpr::new(
+            ExprKind::Literal(Literal::Number("1".to_owned())),
+            Span::SYNTHETIC,
+        );
         for _ in 0..70 {
-            right_deep = SqlExpr::BinaryOp {
-                left: Box::new(SqlExpr::Value(
-                    Value::Number("1".to_owned(), false).with_empty_span(),
-                )),
-                op: sqlparser::ast::BinaryOperator::Plus,
-                right: Box::new(right_deep),
-            };
+            right_deep = SqlExpr::new(
+                ExprKind::Binary {
+                    left: Box::new(SqlExpr::new(
+                        ExprKind::Literal(Literal::Number("1".to_owned())),
+                        Span::SYNTHETIC,
+                    )),
+                    op: AstBinaryOp::Plus,
+                    right: Box::new(right_deep),
+                },
+                Span::SYNTHETIC,
+            );
         }
-        if let SetExpr::Select(ref mut sel) = *right_deep_query.body {
-            sel.projection = vec![SelectItem::UnnamedExpr(right_deep)];
+        if let SetExpr::Select(ref mut sel) = right_deep_query.body {
+            sel.projection = vec![SelectItem::Expr {
+                expr: right_deep,
+                alias: None,
+            }];
         }
         let err = bind_statement(
             &Statement::Query(right_deep_query),
@@ -8824,7 +7248,6 @@ mod tests {
             json!({"f": "1.5", "ts": "2026-01-01T00:00:00Z"}),
         )
         .unwrap();
-        bind_sql_with_params("SELECT ({j:Int}):foo FROM traces", json!({"j": 123})).unwrap();
         bind_sql_with_params(
             "SELECT trace_id FROM traces WHERE {s:String} IN (1, 2)",
             json!({"s": "2"}),
@@ -9001,7 +7424,7 @@ mod tests {
                 let Statement::Query(mut deep_from_query) = base_stmt else {
                     panic!("expected Query");
                 };
-                if let SetExpr::Select(ref mut sel) = *deep_from_query.body {
+                if let SetExpr::Select(ref mut sel) = deep_from_query.body {
                     let base_twj = sel.from[0].clone();
                     for _ in 0..140 {
                         sel.from.push(base_twj.clone());
@@ -9082,10 +7505,12 @@ mod tests {
             parse_and_validate_sql("SELECT 1 AS a FROM spans", &cat.registered_names()).unwrap();
         let mut empty_alias_stmt = base_stmt.clone();
         if let Statement::Query(ref mut q) = empty_alias_stmt
-            && let SetExpr::Select(ref mut sel) = *q.body
-            && let Some(SelectItem::ExprWithAlias { alias, .. }) = sel.projection.first_mut()
+            && let SetExpr::Select(ref mut sel) = q.body
+            && let Some(SelectItem::Expr {
+                alias: Some(alias), ..
+            }) = sel.projection.first_mut()
         {
-            *alias = Ident::with_quote('"', String::new());
+            *alias = Ident::synthetic_quoted(String::new());
         }
         let err = bind_statement(&empty_alias_stmt, &cat, &BoundParams::Values(&[])).unwrap_err();
         assert!(
@@ -9095,10 +7520,12 @@ mod tests {
 
         let mut nul_alias_stmt = base_stmt;
         if let Statement::Query(ref mut q) = nul_alias_stmt
-            && let SetExpr::Select(ref mut sel) = *q.body
-            && let Some(SelectItem::ExprWithAlias { alias, .. }) = sel.projection.first_mut()
+            && let SetExpr::Select(ref mut sel) = q.body
+            && let Some(SelectItem::Expr {
+                alias: Some(alias), ..
+            }) = sel.projection.first_mut()
         {
-            *alias = Ident::with_quote('"', "\0__cetra_agg_0".to_owned());
+            *alias = Ident::synthetic_quoted("\0__cetra_agg_0".to_owned());
         }
         let err = bind_statement(&nul_alias_stmt, &cat, &BoundParams::Values(&[])).unwrap_err();
         assert!(
@@ -9218,7 +7645,7 @@ mod tests {
                 let unnest_sql = format!("SELECT unnest(ARRAY[{sum_400}]) AS v FROM spans");
                 bind_sql(&unnest_sql).unwrap();
 
-                // Deep BinaryOp inside CASE + Nested with placeholder (exercises clone_sql_expr)
+                // Deep BinaryOp inside CASE + Paren with placeholder (exercises iterative Expr::clone)
                 let case_sql = format!(
                     "SELECT CASE WHEN (({sum_400}) > {{n:String}}) THEN 1 ELSE 0 END FROM spans"
                 );
