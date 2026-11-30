@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cetra_column::{DataType, Schema};
@@ -14,10 +14,14 @@ use crate::format::{
     COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED, COL_FLAG_HAS_FILE_DICT,
     COL_FLAG_IS_SHREDDED_SUBCOL, COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT,
     Encoding, FILE_HEADER_LEN, FLAG_HOT_TAIL_LZ4, FileHeader, FileSchemaMeta, LAZY_INDEX_ENTRY_LEN,
-    LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN,
-    Postscript, ROW_GROUP_ENTRY_LEN, RowGroupEntry, decode_schema, decompress_checked,
+    LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES,
+    MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN, RowGroupEntry,
+    decode_schema, decompress_checked,
 };
 use crate::io::RangeReader;
+use crate::payload::chunk_row_index::{
+    CR01_MAX_HEADER_BYTES, ChunkRowIndexBucket, ChunkRowIndexHeader, cr01_bucket_for_chunk,
+};
 use crate::payload::pack::ChunkPackReader;
 use crate::simd::bloom::BloomIndex;
 use crate::simd::trigram::TrigramBloom;
@@ -26,8 +30,191 @@ use crate::writer::NARROW_TRIGRAM_MAGIC;
 use super::plan::fetch_coalesced_blocks;
 use super::{ReaderCaches, StatamReader};
 
+/// Lazily loaded `CR01` (`chunk_id -> file-global row_ids`) index cache for one column.
+pub(crate) struct ChunkRowIndexCache {
+    section_offset: u64,
+    header: ChunkRowIndexHeader,
+    inline_section: Option<Bytes>,
+    buckets: Mutex<Vec<Option<Arc<ChunkRowIndexBucket>>>>,
+}
+
+impl fmt::Debug for ChunkRowIndexCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cached_buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .filter(|b| b.is_some())
+            .count();
+        f.debug_struct("ChunkRowIndexCache")
+            .field("num_buckets", &self.header.num_buckets)
+            .field("entry_count", &self.header.entry_count)
+            .field("cached_buckets", &cached_buckets)
+            .finish()
+    }
+}
+
+impl ChunkRowIndexCache {
+    fn new(
+        section_offset: u64,
+        header: ChunkRowIndexHeader,
+        inline_section: Option<Bytes>,
+    ) -> Self {
+        let nb = usize::from(header.num_buckets);
+        Self {
+            section_offset,
+            header,
+            inline_section,
+            buckets: Mutex::new(vec![None; nb]),
+        }
+    }
+
+    pub(crate) fn memory_bytes(&self) -> usize {
+        let mut total = size_of::<Self>()
+            + self.header.bucket_offsets.capacity() * size_of::<u32>()
+            + self.inline_section.as_ref().map_or(0, Bytes::len);
+        let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+        total =
+            total.saturating_add(guard.capacity() * size_of::<Option<Arc<ChunkRowIndexBucket>>>());
+        for b in guard.iter().flatten() {
+            total = total.saturating_add(size_of::<ChunkRowIndexBucket>() + b.memory_bytes());
+        }
+        total
+    }
+
+    /// Looks up all RG-local row IDs (`global_row - rg_first_row`) in `rg_first_row..rg_end_row`
+    /// that reference any `(pack_idx, cid)` in `cids`, loading only uncached touched buckets in
+    /// one coalesced `read_ranges` call.
+    pub(crate) fn lookup_rows_in_rg(
+        &self,
+        reader: &dyn RangeReader,
+        pack_idx: u16,
+        cids: &[u32],
+        rg_first_row: u32,
+        rg_end_row: u32,
+    ) -> Result<Vec<u32>, StatamError> {
+        if cids.is_empty() || rg_first_row >= rg_end_row || self.header.entry_count == 0 {
+            return Ok(Vec::new());
+        }
+        let nb = usize::from(self.header.num_buckets);
+        let mut unique_cids = cids.to_vec();
+        unique_cids.sort_unstable();
+        unique_cids.dedup();
+
+        let mut touched_bids: Vec<usize> = Vec::with_capacity(unique_cids.len().min(nb));
+        for &cid in &unique_cids {
+            let bid = cr01_bucket_for_chunk(pack_idx, cid, nb);
+            let (s, e) = self.header.bucket_payload_range(bid);
+            if s < e {
+                touched_bids.push(bid);
+            }
+        }
+        if touched_bids.is_empty() {
+            return Ok(Vec::new());
+        }
+        touched_bids.sort_unstable();
+        touched_bids.dedup();
+
+        let mut bucket_refs: Vec<Option<Arc<ChunkRowIndexBucket>>> = vec![None; nb];
+        let missing_bids: Vec<usize> = {
+            let guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+            let mut missing = Vec::new();
+            for &bid in &touched_bids {
+                if let Some(ref bucket) = guard[bid] {
+                    bucket_refs[bid] = Some(Arc::clone(bucket));
+                } else {
+                    missing.push(bid);
+                }
+            }
+            missing
+        };
+
+        if !missing_bids.is_empty() {
+            let mut decoded: Vec<(usize, Arc<ChunkRowIndexBucket>)> =
+                Vec::with_capacity(missing_bids.len());
+            if let Some(ref inline) = self.inline_section {
+                for &bid in &missing_bids {
+                    let (s, e) = self.header.bucket_payload_range(bid);
+                    let abs_s = self.header.payloads_rel_off + s;
+                    let abs_e = self.header.payloads_rel_off + e;
+                    let slice = inline.get(abs_s..abs_e).ok_or(StatamError::Corrupt {
+                        reason: "cr01 inline bucket slice out of bounds",
+                    })?;
+                    let bucket = ChunkRowIndexBucket::decode(
+                        slice,
+                        bid,
+                        nb,
+                        self.header.total_rows,
+                        self.header.flags,
+                    )?;
+                    decoded.push((bid, Arc::new(bucket)));
+                }
+            } else {
+                let payloads_abs_off = self
+                    .section_offset
+                    .checked_add(self.header.payloads_rel_off as u64)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "cr01 payloads offset overflow",
+                    })?;
+                let mut ranges = Vec::with_capacity(missing_bids.len());
+                for &bid in &missing_bids {
+                    let (s, e) = self.header.bucket_payload_range(bid);
+                    let rs = payloads_abs_off.checked_add(s as u64).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "cr01 bucket range start overflow",
+                        },
+                    )?;
+                    let re = payloads_abs_off.checked_add(e as u64).ok_or(
+                        StatamError::BoundsExceeded {
+                            reason: "cr01 bucket range end overflow",
+                        },
+                    )?;
+                    ranges.push((rs, re));
+                }
+                let fetched = fetch_coalesced_blocks(reader, &ranges, None)?;
+                for (&bid, &key) in missing_bids.iter().zip(ranges.iter()) {
+                    let bytes = fetched.get(&key).ok_or(StatamError::Corrupt {
+                        reason: "missing fetched cr01 bucket",
+                    })?;
+                    let bucket = ChunkRowIndexBucket::decode(
+                        bytes,
+                        bid,
+                        nb,
+                        self.header.total_rows,
+                        self.header.flags,
+                    )?;
+                    decoded.push((bid, Arc::new(bucket)));
+                }
+            }
+            let mut guard = self.buckets.lock().unwrap_or_else(|p| p.into_inner());
+            for (bid, bucket) in decoded {
+                let cached = guard[bid].get_or_insert(bucket);
+                bucket_refs[bid] = Some(Arc::clone(cached));
+            }
+        }
+
+        let mut out = Vec::new();
+        for &cid in &unique_cids {
+            let bid = cr01_bucket_for_chunk(pack_idx, cid, nb);
+            if let Some(ref bucket) = bucket_refs[bid] {
+                let rows = bucket.lookup(pack_idx, cid);
+                if !rows.is_empty() {
+                    let lo = rows.partition_point(|&r| r < rg_first_row);
+                    let hi = rows[lo..].partition_point(|&r| r < rg_end_row) + lo;
+                    for &r in &rows[lo..hi] {
+                        out.push(r - rg_first_row);
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        Ok(out)
+    }
+}
+
 /// Parsed Hot Tail metadata for a `.statam` file (opened in 1 GET).
-#[derive(Clone)]
 pub struct StatamFileMeta {
     /// Total file byte length.
     pub file_len: u64,
@@ -52,10 +239,41 @@ pub struct StatamFileMeta {
     /// Lazy index sections already captured inside the initial tail prefetch, keyed by
     /// index into `lazy_dir`.
     pub(crate) inline_lazy: HashMap<usize, Bytes>,
+    /// Lazily loaded `CR01` bucketed chunk->row indexes, keyed by `phys_col_id`.
+    pub(crate) chunk_row_indexes: Mutex<HashMap<usize, Arc<ChunkRowIndexCache>>>,
+}
+
+impl Clone for StatamFileMeta {
+    fn clone(&self) -> Self {
+        let cr01_clone = self
+            .chunk_row_indexes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        Self {
+            file_len: self.file_len,
+            postscript: self.postscript,
+            schema_meta: self.schema_meta.clone(),
+            col_dir: self.col_dir.clone(),
+            rg_dir: self.rg_dir.clone(),
+            block_dir: self.block_dir.clone(),
+            hot_bloom_bytes: self.hot_bloom_bytes.clone(),
+            hot_dict_bytes: self.hot_dict_bytes.clone(),
+            lazy_dir: self.lazy_dir.clone(),
+            hot_tail_start: self.hot_tail_start,
+            inline_lazy: self.inline_lazy.clone(),
+            chunk_row_indexes: Mutex::new(cr01_clone),
+        }
+    }
 }
 
 impl fmt::Debug for StatamFileMeta {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let cr01_cached = self
+            .chunk_row_indexes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .len();
         f.debug_struct("StatamFileMeta")
             .field("file_len", &self.file_len)
             .field("row_count", &self.postscript.row_count)
@@ -63,6 +281,7 @@ impl fmt::Debug for StatamFileMeta {
             .field("num_phys_cols", &self.postscript.num_phys_cols)
             .field("num_row_groups", &self.postscript.num_row_groups)
             .field("total_blocks", &self.postscript.total_blocks)
+            .field("cr01_cached_cols", &cr01_cached)
             .finish()
     }
 }
@@ -145,6 +364,18 @@ impl StatamFileMeta {
                 .saturating_add(size_of::<usize>())
                 .saturating_add(size_of::<Bytes>())
                 .saturating_add(b.len());
+        }
+        {
+            let cr01_guard = self
+                .chunk_row_indexes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for cache in cr01_guard.values() {
+                total = total
+                    .saturating_add(size_of::<usize>())
+                    .saturating_add(size_of::<Arc<ChunkRowIndexCache>>())
+                    .saturating_add(cache.memory_bytes());
+            }
         }
         total
     }
@@ -544,6 +775,7 @@ impl StatamFileMeta {
                 lazy_dir,
                 hot_tail_start,
                 inline_lazy,
+                chunk_row_indexes: Mutex::new(HashMap::new()),
             },
             tail_start,
             tail,
@@ -626,6 +858,133 @@ impl StatamFileMeta {
             });
         }
         Ok(Some(dict))
+    }
+
+    /// Returns `true` iff `lazy_dir` contains a `CR01` `ChunkRowIndex` entry for physical column `cidx`.
+    pub(crate) fn has_chunk_row_index(&self, cidx: usize) -> bool {
+        self.lazy_dir
+            .iter()
+            .any(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id as usize == cidx)
+    }
+
+    /// Returns the lazily cached [`ChunkRowIndexCache`] for physical column `cidx`, loading
+    /// ONLY its `~1 KiB` header on first access (or slicing `inline_lazy` with 0 I/O).
+    pub(crate) fn chunk_row_index(
+        &self,
+        cidx: usize,
+        reader: &dyn RangeReader,
+    ) -> Result<Option<Arc<ChunkRowIndexCache>>, StatamError> {
+        {
+            let guard = self
+                .chunk_row_indexes
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if let Some(cache) = guard.get(&cidx) {
+                return Ok(Some(Arc::clone(cache)));
+            }
+        }
+
+        let Some((idx, entry)) = self.lazy_dir.iter().enumerate().find(|(_, e)| {
+            e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id as usize == cidx
+        }) else {
+            return Ok(None);
+        };
+
+        let section_len = entry.len as usize;
+        if section_len > MAX_CHUNK_ROW_INDEX_BYTES {
+            return Err(StatamError::BoundsExceeded {
+                reason: "cr01 lazy index exceeds MAX_CHUNK_ROW_INDEX_BYTES",
+            });
+        }
+        let section_end =
+            entry
+                .offset
+                .checked_add(u64::from(entry.len))
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "cr01 lazy index end overflow",
+                })?;
+        if section_end > self.hot_tail_start {
+            return Err(StatamError::Corrupt {
+                reason: "cr01 lazy index overlaps hot tail",
+            });
+        }
+
+        let (header, inline_section) =
+            if let Some(inline) = self.inline_lazy.get(&idx) {
+                if inline.len() != section_len {
+                    return Err(StatamError::Corrupt {
+                        reason: "cr01 inline lazy section length mismatch",
+                    });
+                }
+                if crc32c::crc32c(inline) != entry.crc32c {
+                    return Err(StatamError::ChecksumMismatch {
+                        context: "cr01 lazy index",
+                    });
+                }
+                let header = ChunkRowIndexHeader::parse(inline, section_len)?;
+                (header, Some(inline.clone()))
+            } else if let Some((hdr_idx, hdr_entry)) =
+                self.lazy_dir.iter().enumerate().find(|(_, e)| {
+                    e.kind == LazyIndexKind::ChunkRowHeader && e.phys_col_id as usize == cidx
+                })
+                && let Some(hdr_bytes) = self.inline_lazy.get(&hdr_idx)
+            {
+                if hdr_bytes.len() != hdr_entry.len as usize {
+                    return Err(StatamError::Corrupt {
+                        reason: "cr01 inline header length mismatch",
+                    });
+                }
+                if crc32c::crc32c(hdr_bytes) != hdr_entry.crc32c {
+                    return Err(StatamError::ChecksumMismatch {
+                        context: "cr01 inline header",
+                    });
+                }
+                let header = ChunkRowIndexHeader::parse(hdr_bytes, section_len)?;
+                if hdr_bytes.len() != header.payloads_rel_off {
+                    return Err(StatamError::Corrupt {
+                        reason: "cr01 inline header payloads_rel_off mismatch",
+                    });
+                }
+                (header, None)
+            } else {
+                let fetch_len = section_len.min(CR01_MAX_HEADER_BYTES);
+                let hdr_end = entry.offset.checked_add(fetch_len as u64).ok_or(
+                    StatamError::BoundsExceeded {
+                        reason: "cr01 header fetch end overflow",
+                    },
+                )?;
+                let hdr_bytes = reader.read_range(entry.offset..hdr_end)?;
+                if hdr_bytes.len() != fetch_len {
+                    return Err(StatamError::Corrupt {
+                        reason: "short read on cr01 header",
+                    });
+                }
+                let header = ChunkRowIndexHeader::parse(&hdr_bytes, section_len)?;
+                let inline_section = if fetch_len == section_len {
+                    if crc32c::crc32c(&hdr_bytes) != entry.crc32c {
+                        return Err(StatamError::ChecksumMismatch {
+                            context: "cr01 lazy index",
+                        });
+                    }
+                    Some(hdr_bytes)
+                } else {
+                    None
+                };
+                (header, inline_section)
+            };
+        if u64::from(header.total_rows) != self.postscript.row_count {
+            return Err(StatamError::Corrupt {
+                reason: "cr01 header total_rows does not match postscript row_count",
+            });
+        }
+        let cache = ChunkRowIndexCache::new(entry.offset, header, inline_section);
+
+        let mut guard = self
+            .chunk_row_indexes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let arc = guard.entry(cidx).or_insert_with(|| Arc::new(cache));
+        Ok(Some(Arc::clone(arc)))
     }
 
     /// Returns the `BlockEntry` slice belonging to Row Group `rg_idx` for physical column `pidx`.
@@ -805,6 +1164,7 @@ impl StatamReader {
                 }
                 guard.dicts.insert(pidx, dict);
             }
+            LazyIndexKind::ChunkRowIndex | LazyIndexKind::ChunkRowHeader => {}
         }
         Ok(())
     }
@@ -1083,4 +1443,89 @@ fn decode_narrow_trigram_section(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::Arc;
+
+    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
+
+    use crate::StatamError;
+    use crate::format::LazyIndexKind;
+    use crate::io::SliceReader;
+    use crate::payload::chunk_row_index::ChunkRowIndexBuilder;
+
+    #[test]
+    fn cr01_header_total_rows_mismatch_is_rejected() {
+        let schema = Arc::new(
+            Schema::try_new(vec![
+                Field::new("id", DataType::I64, false),
+                Field::new("input", DataType::Utf8, true),
+            ])
+            .unwrap(),
+        );
+        let n = 4usize;
+        let pad = "x".repeat(350);
+        let inputs: Vec<String> = (0..n).map(|i| format!("{pad}_{i}")).collect();
+        let refs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices(refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let pack_id = [0xE1u8; 16];
+        let mut pb = crate::payload::pack::ChunkPackBuilder::new(
+            pack_id,
+            crate::payload::pack::PackWriteOptions::default(),
+        );
+        let mut opts = crate::writer::WriteOptions::for_table(
+            crate::format::TableKind::Spans,
+            crate::WriteProfile::L1Compact,
+        );
+        opts.pack_id = Some(pack_id);
+        let mut statam_bytes = Vec::new();
+        let mut w = crate::writer::StatamWriter::new(
+            Cursor::new(&mut statam_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+
+        let sr = SliceReader::new(statam_bytes);
+        let mut meta = super::StatamFileMeta::read_from(&sr, None).unwrap();
+        let idx = meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::ChunkRowIndex && e.phys_col_id == 1)
+            .unwrap();
+
+        // Build a valid CR01 section whose `total_rows` disagrees with `postscript.row_count` (4).
+        let mismatched_cr01 = ChunkRowIndexBuilder::build(vec![(0, 0, 0)], 999, 16, 1).unwrap();
+        let new_crc = crc32c::crc32c(&mismatched_cr01);
+        meta.lazy_dir[idx].len = mismatched_cr01.len() as u32;
+        meta.lazy_dir[idx].crc32c = new_crc;
+        meta.inline_lazy
+            .insert(idx, bytes::Bytes::from(mismatched_cr01));
+
+        let err = meta.chunk_row_index(1, &sr).unwrap_err();
+        assert!(matches!(err, StatamError::Corrupt { .. }));
+    }
 }

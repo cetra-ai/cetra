@@ -8,6 +8,7 @@
 pub mod bitpack;
 pub mod bloom;
 pub mod filter;
+pub mod substring;
 pub mod trigram;
 
 pub use bitpack::{
@@ -17,4 +18,5 @@ pub use bitpack::{
 };
 pub use bloom::{SBBF_SALT, Sbbf, statam_bloom_hash};
 pub use filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
+pub use substring::find_masked_pair;
 pub use trigram::{TrigramBloom, ascii_lowercase_into, extract_trigram_hashes, trigram_hash};

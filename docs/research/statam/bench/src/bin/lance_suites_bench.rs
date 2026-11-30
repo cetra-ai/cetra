@@ -7704,6 +7704,11 @@ fn render_report(
         "- **Statam Read Threads:** `{}`",
         cli.statam_read_threads
     );
+    let _ = writeln!(
+        out,
+        "- **Statam Pack Posting Mode:** `{}`",
+        cetra_statam::PackPostingGranularity::env_mode_label()
+    );
     let _ = writeln!(out, "- **Formats:** `{}`", cli.formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();
     if s3_mode.is_real() {

@@ -7,7 +7,10 @@ use std::sync::Arc;
 use cetra_column::{DataType, Field, ScalarValue, Schema};
 use cetra_core::names::{environment, metadata_key};
 use cetra_core::schema::{spans, traces};
-use cetra_query::exec::hash_join::{HashJoinSpec, JoinType, execute_hash_join};
+use cetra_query::exec::hash_join::{
+    HashJoinSpec, JoinType, ProbeTableBuildOutcome, SharedProbeTable, execute_hash_join_parallel,
+    probe_semi_anti_streams, try_build_semi_anti_probe_table,
+};
 use cetra_query::exec::streaming::{FilterOp, ProjectOp};
 use cetra_query::exec::{
     AggExpr, AggFunc, ExecContext, HashAgg, HashAggSpec, IdLookupHint, MapProjection,
@@ -186,25 +189,10 @@ pub(crate) fn strict_traces_exclusions(traces_schema: &Schema) -> Result<Vec<Exp
     )
 }
 
-/// Applies strict exclusions (D-I-9) to `streams` of `view` (`Traces` or `Spans`).
-/// Anti-joins `spans` streams against `TracesSource` for non-clean traces (reserved environments
-/// or experiments), restricting the `TracesSource` scan to `trace_ids` when `Some(...)`.
-pub(crate) fn strict_exclusions_spans(
+fn bad_traces_spec(
     ctx: &EngineContext,
-    exec_ctx: &ExecContext,
-    spans_streams: Vec<Box<dyn PartitionStream>>,
-    spans_schema: Arc<Schema>,
     trace_ids: Option<&[[u8; 16]]>,
-) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
-    if spans_streams.is_empty() {
-        return Ok(Vec::new());
-    }
-    if let Some(ids) = trace_ids
-        && ids.is_empty()
-    {
-        return Ok(spans_streams);
-    }
-
+) -> Result<ScanSpec, QueryError> {
     let traces_raw = traces_raw_schema().map_err(run_err_to_query)?;
     let trace_id_idx = traces_raw
         .index_of(traces::TRACE_ID)
@@ -246,7 +234,7 @@ pub(crate) fn strict_exclusions_spans(
         traces::METADATA.to_owned(),
         MapProjection::Keys(BTreeSet::from([metadata_key::EXPERIMENT_ID.to_owned()])),
     );
-    let spec = ScanSpec {
+    Ok(ScanSpec {
         projection: Some(vec![trace_id_idx]),
         map_projections,
         time_range: TimeRangeHint {
@@ -259,8 +247,109 @@ pub(crate) fn strict_exclusions_spans(
         substrings: Vec::new(),
         sort_hints: Vec::new(),
         limit: None,
-    };
+    })
+}
 
+/// Pre-built strict exclusions filter (D-I-9) reusable across multiple scan waves.
+pub(crate) enum StrictExclusionsFilter {
+    /// No non-clean traces exist; filtering is a no-op.
+    None,
+    /// Non-clean trace IDs fit in memory; probe each wave via [`probe_semi_anti_streams`].
+    InMemory {
+        table: Arc<SharedProbeTable>,
+        key_type: DataType,
+    },
+    /// Non-clean trace IDs exceeded memory; fall back to [`strict_exclusions_spans`].
+    SpillFallback,
+}
+
+/// Scans `ctx.traces` once for non-clean traces (reserved environments or experiments) and
+/// builds a reusable [`StrictExclusionsFilter`] for `spans` waves.
+pub(crate) fn prepare_strict_exclusions_spans(
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+) -> Result<StrictExclusionsFilter, QueryError> {
+    let spec = bad_traces_spec(ctx, None)?;
+    let bad_traces = ctx.traces.open_partitions(&spec, exec_ctx)?;
+    if bad_traces.is_empty() {
+        return Ok(StrictExclusionsFilter::None);
+    }
+
+    let spans_schema = ctx.spans.schema();
+    let key_type = col_expr(&spans_schema, spans::TRACE_ID)?.data_type();
+    let right = harmonize_trace_id_side(bad_traces, &key_type, exec_ctx)?;
+    let right_trace_col = col_expr(&right.schema, traces::TRACE_ID)?;
+
+    match try_build_semi_anti_probe_table(
+        right.streams,
+        &right.schema,
+        &[right_trace_col],
+        JoinType::LeftAnti,
+        false,
+        exec_ctx,
+    )? {
+        ProbeTableBuildOutcome::Empty | ProbeTableBuildOutcome::AlwaysEmpty => {
+            Ok(StrictExclusionsFilter::None)
+        }
+        ProbeTableBuildOutcome::Ready(table) => {
+            Ok(StrictExclusionsFilter::InMemory { table, key_type })
+        }
+        ProbeTableBuildOutcome::TooLargeForMemory => Ok(StrictExclusionsFilter::SpillFallback),
+    }
+}
+
+/// Applies a pre-built [`StrictExclusionsFilter`] to `spans_streams`.
+pub(crate) fn apply_strict_exclusions_spans(
+    filter: &StrictExclusionsFilter,
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+    spans_streams: Vec<Box<dyn PartitionStream>>,
+    spans_schema: Arc<Schema>,
+) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
+    if spans_streams.is_empty() {
+        return Ok(Vec::new());
+    }
+    match filter {
+        StrictExclusionsFilter::None => Ok(spans_streams),
+        StrictExclusionsFilter::InMemory { table, key_type } => {
+            let left_trace_col = col_expr(&spans_schema, spans::TRACE_ID)?;
+            if left_trace_col.data_type() != *key_type {
+                return strict_exclusions_spans(ctx, exec_ctx, spans_streams, spans_schema, None);
+            }
+            probe_semi_anti_streams(
+                spans_streams,
+                &spans_schema,
+                &[left_trace_col],
+                table,
+                exec_ctx,
+            )
+        }
+        StrictExclusionsFilter::SpillFallback => {
+            strict_exclusions_spans(ctx, exec_ctx, spans_streams, spans_schema, None)
+        }
+    }
+}
+
+/// Applies strict exclusions (D-I-9) to `streams` of `view` (`Traces` or `Spans`).
+/// Anti-joins `spans` streams against `TracesSource` for non-clean traces (reserved environments
+/// or experiments), restricting the `TracesSource` scan to `trace_ids` when `Some(...)`.
+pub(crate) fn strict_exclusions_spans(
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+    spans_streams: Vec<Box<dyn PartitionStream>>,
+    spans_schema: Arc<Schema>,
+    trace_ids: Option<&[[u8; 16]]>,
+) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
+    if spans_streams.is_empty() {
+        return Ok(Vec::new());
+    }
+    if let Some(ids) = trace_ids
+        && ids.is_empty()
+    {
+        return Ok(spans_streams);
+    }
+
+    let spec = bad_traces_spec(ctx, trace_ids)?;
     let bad_traces = ctx.traces.open_partitions(&spec, exec_ctx)?;
     if bad_traces.is_empty() {
         return Ok(spans_streams);
@@ -270,7 +359,7 @@ pub(crate) fn strict_exclusions_spans(
     let right = harmonize_trace_id_side(bad_traces, &left_trace_col.data_type(), exec_ctx)?;
     let right_trace_col = col_expr(&right.schema, traces::TRACE_ID)?;
 
-    let joined = execute_hash_join(
+    execute_hash_join_parallel(
         spans_streams,
         spans_schema,
         right.streams,
@@ -283,8 +372,7 @@ pub(crate) fn strict_exclusions_spans(
             residual_filter: None,
         },
         exec_ctx,
-    )?;
-    Ok(vec![joined])
+    )
 }
 
 /// Shared `trace_id` semi-join source for `widgets`, `alerts`, and `prompts`:
@@ -469,8 +557,64 @@ pub(crate) fn trace_id_semi_join(
     }
 }
 
+/// Returns `Ok(true)` when a **spans** `apply_trace_id_semi_join` can be skipped soundly without
+/// scanning `traces` or reading `spans.trace_id`:
+/// - `params.dashboard_filter` is absent/blank, AND
+/// - either both `include_eval` and `include_experiments` are `true` (skipping lookback
+///   validation, matching `trace_id_semi_join` line 416), OR
+/// - after validating `window.from().checked_sub(lookback_ns)` and `TimeWindow::new`:
+///   `ctx.visible_from.is_none()`, `ctx.traces.has_no_deletions()`, and
+///   `!ctx.traces.may_contain_excluded_traces(exclude_eval, exclude_experiments, &exec_ctx.eval.cancel)?`.
+///
+/// Only sound when the left side is `spans` (every live span belongs to a live trace derived from
+/// `spans`). Never use for `scores`, because a score may reference a `trace_id` that does not
+/// exist in `traces` (or whose trace falls outside the lookback window).
+pub(crate) fn can_skip_spans_trace_semi_join(
+    ctx: &EngineContext,
+    exec_ctx: &ExecContext,
+    params: &TraceSemiJoinParams<'_>,
+) -> Result<bool, RunError> {
+    let TraceSemiJoinParams {
+        lookback_ns,
+        ends_after_from: _,
+        scope,
+        references_environment,
+        dashboard_filter,
+    } = *params;
+    let Some(window) = scope.window else {
+        return Err(RunError::InvalidRequest(
+            "time window is required".to_owned(),
+        ));
+    };
+    if crate::reads::present(dashboard_filter).is_some() {
+        return Ok(false);
+    }
+    if scope.include_eval && scope.include_experiments {
+        return Ok(true);
+    }
+    let start = window
+        .from()
+        .checked_sub(lookback_ns)
+        .ok_or_else(|| RunError::InvalidRequest("from is out of range".to_owned()))?;
+    let _ = TimeWindow::new(start, window.to())?;
+    if ctx.visible_from.is_some() || !ctx.traces.has_no_deletions() {
+        return Ok(false);
+    }
+    let exclude_eval = !(scope.include_eval || references_environment);
+    let exclude_experiments = !scope.include_experiments;
+    let may_have_excluded = ctx
+        .traces
+        .may_contain_excluded_traces(exclude_eval, exclude_experiments, &exec_ctx.eval.cancel)
+        .map_err(crate::reads::context::query_err_to_run)?;
+    Ok(!may_have_excluded)
+}
+
 /// Applies [`trace_id_semi_join`] to `left` using `JoinType::LeftSemi` on `trace_id`,
 /// always preserving `left.schema` (harmonizing `right` to `left`'s `trace_id` type).
+///
+/// Callers scanning `spans` that want to elide the semi-join when no excluded traces exist
+/// check [`can_skip_spans_trace_semi_join`] first. Callers scanning `scores` must always call
+/// this directly so orphan scores without a matching trace are still excluded.
 pub(crate) fn apply_trace_id_semi_join(
     ctx: &EngineContext,
     exec_ctx: &ExecContext,
@@ -499,7 +643,7 @@ pub(crate) fn apply_trace_id_semi_join(
             (rhs.streams, rhs.schema, rk)
         };
 
-    let joined = execute_hash_join(
+    execute_hash_join_parallel(
         left.streams,
         left.schema,
         right_streams,
@@ -513,8 +657,85 @@ pub(crate) fn apply_trace_id_semi_join(
         },
         exec_ctx,
     )
-    .map_err(crate::reads::context::query_err_to_run)?;
-    Ok(vec![joined])
+    .map_err(crate::reads::context::query_err_to_run)
+}
+
+fn build_span_search_terms(
+    spans_raw: &Schema,
+    query: &str,
+) -> Result<(Expr, Vec<SubstringHint>), RunError> {
+    let pattern = cetra_query::like_pattern(query);
+    let search_cols = [
+        spans::INPUT,
+        spans::OUTPUT,
+        spans::NAME,
+        spans::SYSTEM_INSTRUCTIONS,
+    ];
+    let mut disjuncts = Vec::with_capacity(search_cols.len());
+    let mut substrings = Vec::with_capacity(search_cols.len());
+    for col_name in search_cols {
+        let col = col_expr(spans_raw, col_name).map_err(crate::reads::context::query_err_to_run)?;
+        disjuncts.push(Expr::Like {
+            expr: Box::new(col),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(pattern.clone()))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        });
+        substrings.push(SubstringHint {
+            column: col_name.to_owned(),
+            needle: query.to_owned(),
+            case_insensitive: true,
+        });
+    }
+    let Some(ilike_expr) = reduce_or(disjuncts) else {
+        return Err(crate::reads::columns::internal("empty search column list"));
+    };
+    Ok((ilike_expr, substrings))
+}
+
+/// Builds a windowed `spans` `ScanSpec` projecting only `spans::TRACE_ID` and matching `query`
+/// across `input`, `output`, `name`, and `system_instructions` (`Ok(None)` when `query` is blank).
+pub(crate) fn build_trace_search_spans_spec(
+    query: &str,
+    window: TimeWindow,
+) -> Result<Option<ScanSpec>, RunError> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Ok(None);
+    }
+    let spans_raw = spans_raw_schema()?;
+    let (ilike_expr, substrings) = build_span_search_terms(&spans_raw, query)?;
+    let trace_id_idx = spans_raw
+        .index_of(spans::TRACE_ID)
+        .ok_or_else(|| crate::reads::columns::internal("trace_id missing from spans schema"))?;
+    let start_col =
+        col_expr(&spans_raw, spans::START_TIME).map_err(crate::reads::context::query_err_to_run)?;
+    let max_ns = window.to().checked_sub(1);
+    let filters = vec![
+        cmp_ts(&start_col, BinaryOp::GtEq, window.from()),
+        cmp_ts(&start_col, BinaryOp::Lt, window.to()),
+        ilike_expr,
+    ];
+
+    Ok(Some(ScanSpec {
+        projection: Some(vec![trace_id_idx]),
+        map_projections: BTreeMap::new(),
+        time_range: TimeRangeHint {
+            min_ns: Some(window.from()),
+            max_ns,
+            around_ns: None,
+        },
+        id_lookups: Vec::new(),
+        filters,
+        substrings: if substrings.is_empty() {
+            Vec::new()
+        } else {
+            vec![substrings]
+        },
+        sort_hints: Vec::new(),
+        limit: None,
+    }))
 }
 
 /// Builds the full-text search predicate for `Spans` (`spec.filters` + `spec.substrings`) or
@@ -541,73 +762,21 @@ pub(crate) fn search_predicate(
         ));
     };
     let spans_raw = spans_raw_schema()?;
-    let pattern = cetra_query::like_pattern(query);
-    let search_cols = [
-        spans::INPUT,
-        spans::OUTPUT,
-        spans::NAME,
-        spans::SYSTEM_INSTRUCTIONS,
-    ];
-    let mut disjuncts = Vec::with_capacity(search_cols.len());
-    let mut substrings = Vec::with_capacity(search_cols.len());
-    for col_name in search_cols {
-        let col =
-            col_expr(&spans_raw, col_name).map_err(crate::reads::context::query_err_to_run)?;
-        disjuncts.push(Expr::Like {
-            expr: Box::new(col),
-            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(pattern.clone()))),
-            escape: Some('\\'),
-            case_insensitive: true,
-            negated: false,
-        });
-        substrings.push(SubstringHint {
-            column: col_name.to_owned(),
-            needle: query.to_owned(),
-            case_insensitive: true,
-        });
-    }
-    let Some(ilike_expr) = reduce_or(disjuncts) else {
-        return Err(crate::reads::columns::internal("empty search column list"));
-    };
 
     if view == FilterView::Spans {
+        let (ilike_expr, substrings) = build_span_search_terms(&spans_raw, query)?;
         return Ok(SearchPredicate::Spans {
             filter: ilike_expr,
             substrings,
         });
     }
 
+    let Some(spec) = build_trace_search_spans_spec(query, window)? else {
+        return Ok(SearchPredicate::None);
+    };
     let trace_id_idx = spans_raw
         .index_of(spans::TRACE_ID)
         .ok_or_else(|| crate::reads::columns::internal("trace_id missing from spans schema"))?;
-    let start_col =
-        col_expr(&spans_raw, spans::START_TIME).map_err(crate::reads::context::query_err_to_run)?;
-    let max_ns = window.to().checked_sub(1);
-    let filters = vec![
-        cmp_ts(&start_col, BinaryOp::GtEq, window.from()),
-        cmp_ts(&start_col, BinaryOp::Lt, window.to()),
-        ilike_expr,
-    ];
-
-    let spec = ScanSpec {
-        projection: Some(vec![trace_id_idx]),
-        map_projections: BTreeMap::new(),
-        time_range: TimeRangeHint {
-            min_ns: Some(window.from()),
-            max_ns,
-            around_ns: None,
-        },
-        id_lookups: Vec::new(),
-        filters,
-        substrings: if substrings.is_empty() {
-            Vec::new()
-        } else {
-            vec![substrings]
-        },
-        sort_hints: Vec::new(),
-        limit: None,
-    };
-
     let streams = ctx
         .spans
         .open_partitions(&spec, exec_ctx)
@@ -1414,6 +1583,312 @@ mod tests {
             assert_eq!(specs[0].substrings.len(), 1);
             assert_eq!(specs[0].substrings[0].len(), 4);
         }
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn prepare_and_apply_strict_exclusions_filter_modes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+
+        // 1. Clean project -> `StrictExclusionsFilter::None` when no bad traces exist.
+        let s1: Span = span_row(1, 1, 1_000_000, 2_000_000);
+        storage
+            .append_spans(project, span_rows(&[s1]))
+            .await
+            .expect("append clean span");
+
+        let ctx = EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+            .expect("ctx");
+        let ctx_c = ctx.clone();
+        let (clean_kept, _) = ctx
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                let filter = prepare_strict_exclusions_spans(&ctx_c, exec_ctx)?;
+                assert!(matches!(filter, StrictExclusionsFilter::None));
+                let raw = spans_raw_schema().map_err(run_err_to_query)?;
+                let streams = ctx_c
+                    .spans
+                    .open_partitions(&ScanSpec::default(), exec_ctx)?;
+                let kept = apply_strict_exclusions_spans(&filter, &ctx_c, exec_ctx, streams, raw)?;
+                let pool = Arc::clone(&exec_ctx.pool);
+                let sinks = run_pipeline(
+                    exec_ctx,
+                    kept,
+                    |_| Ok(Vec::new()),
+                    move |_| Ok(CollectSink::new(&pool)),
+                )?;
+                Ok(sinks
+                    .into_iter()
+                    .flat_map(CollectSink::into_batches)
+                    .map(|b| b.num_rows())
+                    .sum::<usize>())
+            })
+            .await
+            .expect("clean filter");
+        assert_eq!(clean_kept, 1);
+
+        // 2. Append an eval trace with a child span whose own environment is None ->
+        //    `prepare_strict_exclusions_spans` builds `InMemory` and drops both eval spans.
+        let mut s2_root: Span = span_row(2, 1, 1_000_000, 2_000_000);
+        s2_root.environment = Some(environment::EVAL.to_owned());
+        let mut s2_child: Span = span_row(2, 2, 1_500_000, 2_500_000);
+        s2_child.parent_span_id = Some(s2_root.span_id);
+        s2_child.environment = None;
+        storage
+            .append_spans(project, span_rows(&[s2_root, s2_child]))
+            .await
+            .expect("append eval spans");
+
+        let ctx = EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+            .expect("ctx");
+        let ctx_c = ctx.clone();
+        let (in_mem_kept, _) = ctx
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                let filter = prepare_strict_exclusions_spans(&ctx_c, exec_ctx)?;
+                assert!(matches!(filter, StrictExclusionsFilter::InMemory { .. }));
+
+                let raw = spans_raw_schema().map_err(run_err_to_query)?;
+                // Empty streams short-circuits cleanly.
+                let empty_out = apply_strict_exclusions_spans(
+                    &filter,
+                    &ctx_c,
+                    exec_ctx,
+                    Vec::new(),
+                    Arc::clone(&raw),
+                )?;
+                assert!(empty_out.is_empty());
+
+                // Apply across a normal spans scan.
+                let streams = ctx_c
+                    .spans
+                    .open_partitions(&ScanSpec::default(), exec_ctx)?;
+                let filtered = apply_strict_exclusions_spans(
+                    &filter,
+                    &ctx_c,
+                    exec_ctx,
+                    streams,
+                    Arc::clone(&raw),
+                )?;
+                let pool = Arc::clone(&exec_ctx.pool);
+                let sinks = run_pipeline(
+                    exec_ctx,
+                    filtered,
+                    |_| Ok(Vec::new()),
+                    move |_| Ok(CollectSink::new(&pool)),
+                )?;
+                let in_mem_count: usize = sinks
+                    .into_iter()
+                    .flat_map(CollectSink::into_batches)
+                    .map(|b| b.num_rows())
+                    .sum();
+
+                // Verify `SpillFallback` path matches `InMemory`.
+                let streams2 = ctx_c
+                    .spans
+                    .open_partitions(&ScanSpec::default(), exec_ctx)?;
+                let fallback_filtered = apply_strict_exclusions_spans(
+                    &StrictExclusionsFilter::SpillFallback,
+                    &ctx_c,
+                    exec_ctx,
+                    streams2,
+                    raw,
+                )?;
+                let pool2 = Arc::clone(&exec_ctx.pool);
+                let sinks2 = run_pipeline(
+                    exec_ctx,
+                    fallback_filtered,
+                    |_| Ok(Vec::new()),
+                    move |_| Ok(CollectSink::new(&pool2)),
+                )?;
+                let fallback_count: usize = sinks2
+                    .into_iter()
+                    .flat_map(CollectSink::into_batches)
+                    .map(|b| b.num_rows())
+                    .sum();
+                assert_eq!(in_mem_count, fallback_count);
+
+                Ok(in_mem_count)
+            })
+            .await
+            .expect("strict filter modes");
+        assert_eq!(in_mem_kept, 1);
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn can_skip_trace_semi_join_respects_visible_from_deletions_filter_and_underflow() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+        let t0 = 1_700_000_000_000_000_000_i64;
+        let prod_span = span_row(1, 0, t0 + 10_000, t0 + 20_000);
+        storage
+            .append_spans(project, span_rows(&[prod_span]))
+            .await
+            .expect("append prod span");
+
+        let clean_window = TimeWindow::new(t0, t0 + 100_000).expect("window");
+
+        // 1. Clean project, no visible_from, no deletions, no dashboard_filter -> true.
+        let ctx_clean =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("ctx");
+        let ctx_c = ctx_clean.clone();
+        let can_skip = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_spans_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("clean skip")
+            .0;
+        assert!(can_skip);
+
+        // 2. dashboard_filter present -> false.
+        let ctx_c = ctx_clean.clone();
+        let with_filter = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_spans_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: Some("name = 'x'"),
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("filter")
+            .0;
+        assert!(!with_filter);
+
+        // 3. Lookback underflow on i64::MIN when !(include_eval && include_experiments) -> Err.
+        let ctx_c = ctx_clean.clone();
+        let underflow_err = ctx_clean
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_spans_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(TimeWindow::new(i64::MIN, 0).expect("win")),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect_err("underflow");
+        match underflow_err {
+            RunError::InvalidRequest(msg) => assert_eq!(msg, "from is out of range"),
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 4. visible_from.is_some() -> false.
+        let ctx_vf =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, Some(t0)))
+                .expect("ctx vf");
+        let ctx_c = ctx_vf.clone();
+        let with_vf = ctx_vf
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_spans_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("visible_from")
+            .0;
+        assert!(!with_vf);
+
+        // 5. Pending DeletionScope::User -> false.
+        storage
+            .register_deletion(crate::Deletion {
+                id: "018f6b4e-7c1a-7c1a-8c1a-0000000000d2".parse().expect("did"),
+                project,
+                cutoff: i64::MAX,
+                scope: crate::DeletionScope::User {
+                    user_id: "erased-user".to_owned(),
+                    trace_ids: Vec::new(),
+                    session_ids: Vec::new(),
+                },
+            })
+            .await
+            .expect("register deletion");
+        let ctx_del =
+            EngineContext::from_storage(&storage, project, &QueryOptions::new(None, None))
+                .expect("ctx del");
+        let ctx_c = ctx_del.clone();
+        let with_del = ctx_del
+            .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
+                can_skip_spans_trace_semi_join(
+                    &ctx_c,
+                    exec_ctx,
+                    &TraceSemiJoinParams {
+                        lookback_ns: 86_400_000_000_000,
+                        ends_after_from: true,
+                        scope: ListScope {
+                            window: Some(clean_window),
+                            include_eval: false,
+                            include_experiments: false,
+                        },
+                        references_environment: false,
+                        dashboard_filter: None,
+                    },
+                )
+                .map_err(run_err_to_query)
+            })
+            .await
+            .expect("deletion")
+            .0;
+        assert!(!with_del);
 
         let _ = storage.shutdown().await;
     }

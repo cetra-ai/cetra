@@ -11,11 +11,12 @@ use crate::StatamError;
 use crate::codec::WriteProfile;
 use crate::format::{
     ChunkLoc, Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
-    PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD,
-    PACK_FRAME_FLAG_USES_DICT,
+    PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
+    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
 };
 use crate::io::RangeReader;
 use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions, PackWriteStats};
+use crate::payload::posting::PackPostingGranularity;
 use crate::payload::{PayloadRefRow, decode_payload_refs, decode_payload_refs_selected};
 use crate::reader::StatamReader;
 use crate::writer::{L0_LOCAL_PACK_IDX, StatamWriter, WriteOptions, WriteStats};
@@ -347,12 +348,21 @@ where
             let wp = pack_out.take().ok_or(StatamError::SchemaMismatch {
                 reason: "pack_out is required when live external pack chunks survive",
             })?;
+            let enable_trigram_skip = (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
+                || toc.postscript.trigram_len > 0
+                || (toc.postscript.flags & PACK_FLAG_HAS_POSTING) != 0
+                || toc.postscript.posting_len > 0;
+            let posting_granularity = pack
+                .read_posting_meta()?
+                .map(|m| m.granularity)
+                .unwrap_or_else(PackPostingGranularity::from_env);
             let pack_opts = PackWriteOptions {
                 codec: default_gdpr_pack_codec(),
                 zstd_level: 3,
                 target_frame_raw_bytes: 64 * 1024,
-                enable_trigram_skip: (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
-                    || toc.postscript.trigram_len > 0,
+                enable_trigram_skip,
+                posting_granularity,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: (toc.postscript.flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD))
                     != 0,
                 emit_hash_table: toc.postscript.hash_table_off != 0,
@@ -363,7 +373,6 @@ where
 
             let hashes = pack.read_hash_table()?;
             let hashes_ok = !pack_opts.emit_hash_table || hashes.len() == total_chunks;
-            let trigrams = pack.trigram_section_cached()?;
             let edges = pack.read_edge_table()?;
             chunk_remap = vec![None; total_chunks];
 
@@ -395,10 +404,10 @@ where
                                     && (edges[cid].0.is_empty() || edges[cid].1.is_empty()))
                             })
                     };
-                    // Never copy a super-frame (`frame_span > 1`) bloom verbatim: prevents both
-                    // GDPR trigram leaks from dead sibling frames and 8x bloom duplication.
+                    // Disable verbatim frame copy whenever trigram/posting index is enabled so
+                    // surviving chunks are re-indexed cleanly without leaking erased trigrams.
                     let trigram_verbatim_ok =
-                        !pack_opts.enable_trigram_skip || trigrams.group_frame_span(fid) == 1;
+                        !pack_opts.enable_trigram_skip && toc.postscript.posting_len == 0;
 
                     if live_in_frame == cnt
                         && frame_has_no_slack(
@@ -422,10 +431,6 @@ where
                         } else {
                             None
                         };
-                        let filter_slice = trigrams
-                            .frame_bloom(fid)
-                            .map(|b| b.as_bytes())
-                            .unwrap_or(&[]);
                         let empty_edges: Vec<(Vec<u8>, Vec<u8>)>;
                         let edge_slice = if edges.is_empty() {
                             empty_edges = vec![(Vec::new(), Vec::new()); cnt];
@@ -439,7 +444,7 @@ where
                             *f_entry,
                             &chunk_meta,
                             frame_hashes,
-                            filter_slice,
+                            &[],
                             edge_slice,
                         )?;
                         for (offset, new_cid) in new_cids.into_iter().enumerate() {
@@ -654,6 +659,80 @@ where
     ))
 }
 
+/// Extracts one Row Group's non-payload columns as a [`Batch`] alongside raw decoded
+/// [`PayloadRefRow`] vectors for each `ExternalPayload` column (used by offline repack tools).
+#[doc(hidden)]
+pub fn extract_rg_non_payload_and_refs(
+    reader: &StatamReader,
+    rg_idx: usize,
+) -> Result<(Batch, HashMap<usize, Vec<PayloadRefRow>>), StatamError> {
+    let meta = reader.meta();
+    let batch = reader.read_non_payload_rg_batch(rg_idx)?;
+    let payload_cols: Vec<usize> = (0..meta.schema().fields().len())
+        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
+        .collect();
+    let mut refs_by_col: HashMap<usize, Vec<PayloadRefRow>> =
+        HashMap::with_capacity(payload_cols.len());
+    for cidx in payload_cols {
+        let blks = meta.rg_blocks(cidx, rg_idx);
+        let mut out_rows = Vec::with_capacity(batch.raw_len());
+        for blk in blks {
+            let mb_rows = blk.row_count as usize;
+            if blk.encoding == Encoding::ConstNull {
+                out_rows.resize(out_rows.len() + mb_rows, PayloadRefRow::Null);
+            } else {
+                let raw = reader.read_block_body(blk)?;
+                let decoded = decode_payload_refs(&raw, mb_rows, MAX_BATCH_DECODED_BYTES)?;
+                out_rows.extend(decoded);
+            }
+        }
+        refs_by_col.insert(cidx, out_rows);
+    }
+    Ok((batch, refs_by_col))
+}
+
+/// Repacks an `L1Compact` `.statam` file in-place-compatible format while preserving its
+/// external `.stpk` `pack_ids` and chunk references verbatim (generating `CR01` indexes).
+#[doc(hidden)]
+pub fn repack_l1_statam_preserving_packs<W: Write + Seek>(
+    reader: Arc<dyn RangeReader>,
+    out: W,
+    threads: usize,
+) -> Result<WriteStats, StatamError> {
+    let statam = StatamReader::open(reader, None)?;
+    let meta = statam.meta();
+    if meta.rg_dir.iter().any(|rg| rg.l0_payload_len != 0) {
+        return Err(StatamError::Corrupt {
+            reason: "repack_l1_statam_preserving_packs requires L1 file without L0 payload",
+        });
+    }
+
+    let mut write_opts = derive_write_options_from_meta(meta);
+    write_opts.write_threads = threads.max(1);
+    let mut writer = StatamWriter::new_with_owned_pack(
+        out,
+        Arc::clone(meta.schema()),
+        write_opts,
+        None::<ChunkPackBuilder>,
+    )?;
+    writer.set_pack_ids(meta.schema_meta.pack_ids.clone());
+
+    let has_payload_cols = (0..meta.schema().fields().len())
+        .any(|i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload);
+
+    for rg_idx in 0..meta.num_row_groups() {
+        let (batch, refs_by_col) = extract_rg_non_payload_and_refs(&statam, rg_idx)?;
+        if !has_payload_cols || refs_by_col.is_empty() {
+            writer.write_batch(&batch)?;
+        } else {
+            writer.write_batch_with_prechunked_refs(&batch, &refs_by_col, None)?;
+        }
+    }
+
+    let (_, stats, _) = writer.finish_into_inner()?;
+    Ok(stats)
+}
+
 type PackRemapTable = HashMap<[u8; 16], ([u8; 16], Vec<Option<u32>>)>;
 
 struct ScannedFilePlan {
@@ -839,12 +918,21 @@ pub fn gdpr_rewrite_day(
 
         stats.packs_rewritten += 1;
         let new_pack_id = derive_gdpr_pack_id(old_pack_id);
+        let enable_trigram_skip = (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
+            || toc.postscript.trigram_len > 0
+            || (toc.postscript.flags & PACK_FLAG_HAS_POSTING) != 0
+            || toc.postscript.posting_len > 0;
+        let posting_granularity = pack
+            .read_posting_meta()?
+            .map(|m| m.granularity)
+            .unwrap_or_else(PackPostingGranularity::from_env);
         let pack_opts = PackWriteOptions {
             codec: default_gdpr_pack_codec(),
             zstd_level: 3,
             target_frame_raw_bytes: 64 * 1024,
-            enable_trigram_skip: (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
-                || toc.postscript.trigram_len > 0,
+            enable_trigram_skip,
+            posting_granularity,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: (toc.postscript.flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD))
                 != 0,
             emit_hash_table: toc.postscript.hash_table_off != 0,
@@ -856,7 +944,6 @@ pub fn gdpr_rewrite_day(
 
         let hashes = pack.read_hash_table()?;
         let hashes_ok = !pack_opts.emit_hash_table || hashes.len() == total_chunks;
-        let trigrams = pack.trigram_section_cached()?;
         let edges = pack.read_edge_table()?;
         let mut chunk_remap = vec![None; total_chunks];
 
@@ -892,10 +979,10 @@ pub fn gdpr_rewrite_day(
                                 && (edges[cid].0.is_empty() || edges[cid].1.is_empty()))
                         })
                 };
-                // Never copy a super-frame (`frame_span > 1`) bloom verbatim: prevents both
-                // GDPR trigram leaks from dead sibling frames and 8x bloom duplication.
+                // Disable verbatim frame copy whenever trigram/posting index is enabled so
+                // surviving chunks are re-indexed cleanly without leaking erased trigrams.
                 let trigram_verbatim_ok =
-                    !pack_opts.enable_trigram_skip || trigrams.group_frame_span(fid) == 1;
+                    !pack_opts.enable_trigram_skip && toc.postscript.posting_len == 0;
 
                 if live_in_frame == cnt
                     && frame_has_no_slack(&toc.chunks[first_cid..first_cid + cnt], f_entry.raw_len)
@@ -916,10 +1003,6 @@ pub fn gdpr_rewrite_day(
                     } else {
                         None
                     };
-                    let filter_slice = trigrams
-                        .frame_bloom(fid)
-                        .map(|b| b.as_bytes())
-                        .unwrap_or(&[]);
                     let empty_edges: Vec<(Vec<u8>, Vec<u8>)>;
                     let edge_slice = if edges.is_empty() {
                         empty_edges = vec![(Vec::new(), Vec::new()); cnt];
@@ -933,7 +1016,7 @@ pub fn gdpr_rewrite_day(
                         *f_entry,
                         &chunk_meta,
                         frame_hashes,
-                        filter_slice,
+                        &[],
                         edge_slice,
                     )?;
                     for (offset, new_cid) in new_cids.into_iter().enumerate() {
@@ -1347,6 +1430,8 @@ mod tests {
             zstd_level: 3,
             target_frame_raw_bytes: 16 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             emit_hash_table: true,
             write_threads: 1,
@@ -1530,12 +1615,12 @@ mod tests {
         assert_eq!(report.stats.packs_rewritten, 1);
         assert_eq!(report.stats.frames_dropped, 1, "Frame 0 must be dropped");
         assert_eq!(
-            report.stats.frames_rewritten, 1,
-            "Frame 1 must be rewritten"
+            report.stats.frames_rewritten, 2,
+            "Frame 1 and Frame 2 must be rewritten when trigram/posting index is enabled"
         );
         assert_eq!(
-            report.stats.frames_copied_verbatim, 1,
-            "Frame 2 must be copied verbatim"
+            report.stats.frames_copied_verbatim, 0,
+            "verbatim copy is disabled when trigram/posting index is enabled"
         );
         assert_eq!(report.stats.chunks_purged, 3);
         assert_eq!(report.retired_pack_ids, vec![pack_id]);
@@ -1553,14 +1638,6 @@ mod tests {
             new_pack_reader.postscript().flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD),
             0,
             "rewritten pack must retain compressed TOC flag"
-        );
-
-        // Proof 1: Verbatim raw frame copy check for Frame 2!
-        let old_f2_raw = old_pack_reader.read_frame_raw(2).unwrap();
-        let copied_raw = new_pack_reader.read_frame_raw(1).unwrap();
-        assert_eq!(
-            copied_raw, old_f2_raw,
-            "100%-live frame must be copied byte-for-byte"
         );
 
         // Proof 2: ZERO erased bytes in raw AND decompressed bytes of ALL rewritten packs & files!
@@ -1645,6 +1722,78 @@ mod tests {
                 );
             }
         }
+
+        // Proof 1: Verbatim raw frame copy check for Frame 2 when `enable_trigram_skip: false`!
+        let no_tri_pack_id = [0x92u8; 16];
+        let no_tri_pack_opts = PackWriteOptions {
+            enable_trigram_skip: false,
+            ..test_pack_opts()
+        };
+        let mut pb_nt = ChunkPackBuilder::new(no_tri_pack_id, no_tri_pack_opts);
+        let mut opts_nt = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts_nt.payload_cols = vec!["input".to_owned()];
+        opts_nt.pack_id = Some(no_tri_pack_id);
+        let mut file_a_nt = Vec::new();
+        {
+            let mut wa = StatamWriter::new(
+                std::io::Cursor::new(&mut file_a_nt),
+                Arc::clone(&schema),
+                opts_nt.clone(),
+                Some(&mut pb_nt),
+            )
+            .unwrap();
+            wa.write_batch(&batch_a).unwrap();
+            wa.finish().unwrap();
+        }
+        let mut file_b_nt = Vec::new();
+        {
+            let mut wb = StatamWriter::new(
+                std::io::Cursor::new(&mut file_b_nt),
+                Arc::clone(&schema),
+                opts_nt,
+                Some(&mut pb_nt),
+            )
+            .unwrap();
+            wb.write_batch(&batch_b).unwrap();
+            wb.finish().unwrap();
+        }
+        let mut old_pack_nt = Vec::new();
+        pb_nt.finish(&mut old_pack_nt).unwrap();
+        let old_pack_nt_reader =
+            ChunkPackReader::open(Arc::new(SliceReader::new(old_pack_nt.clone()))).unwrap();
+        let inputs_nt = vec![
+            GdprFileInput {
+                file_id: "file_a_nt".to_owned(),
+                reader: Arc::new(SliceReader::new(file_a_nt)),
+                write_options: None,
+            },
+            GdprFileInput {
+                file_id: "file_b_nt".to_owned(),
+                reader: Arc::new(SliceReader::new(file_b_nt)),
+                write_options: None,
+            },
+        ];
+        let mut packs_nt: HashMap<[u8; 16], Arc<dyn RangeReader>> = HashMap::new();
+        packs_nt.insert(no_tri_pack_id, Arc::new(SliceReader::new(old_pack_nt)));
+        let report_nt = gdpr_rewrite_day(&inputs_nt, &packs_nt, &|batch, row| {
+            matches!(
+                batch.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
+                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+            )
+        })
+        .unwrap();
+        assert_eq!(report_nt.stats.frames_dropped, 1);
+        assert_eq!(report_nt.stats.frames_rewritten, 1);
+        assert_eq!(report_nt.stats.frames_copied_verbatim, 1);
+        let new_pack_nt_reader = ChunkPackReader::open(Arc::new(SliceReader::new(
+            report_nt.new_packs[0].bytes.clone(),
+        )))
+        .unwrap();
+        assert_eq!(
+            new_pack_nt_reader.read_frame_raw(1).unwrap(),
+            old_pack_nt_reader.read_frame_raw(2).unwrap(),
+            "100%-live frame must be copied byte-for-byte when enable_trigram_skip is false"
+        );
     }
 
     #[test]
@@ -1958,6 +2107,8 @@ mod tests {
             zstd_level: 3,
             target_frame_raw_bytes: 256 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             emit_hash_table: true,
             write_threads: 1,
@@ -2176,7 +2327,7 @@ mod tests {
             dict_len: 0,
             enc_envelope_offset: 0,
             enc_envelope_len: 0,
-            reserved: 0,
+            posting_len: 0,
             toc_crc32c,
         };
         let header = PackHeader {
@@ -2448,6 +2599,8 @@ mod tests {
                 codec: default_gdpr_pack_codec(),
                 target_frame_raw_bytes: 320,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: false,
                 emit_hash_table: true,
                 write_threads: 1,
@@ -2812,8 +2965,8 @@ mod tests {
         assert_eq!(stats.new_pack_id, Some(new_pack_id));
         assert!(stats.statam_stats.is_some());
         assert!(stats.pack_stats.is_some());
-        assert!(stats.frames_copied_verbatim >= 1);
-        assert!(stats.frames_rewritten >= 1);
+        assert_eq!(stats.frames_copied_verbatim, 0);
+        assert!(stats.frames_rewritten >= 2);
         assert!(stats.frames_dropped >= 1);
         assert!(stats.chunks_purged >= 15);
 
@@ -3225,6 +3378,8 @@ mod tests {
                 zstd_level: 1,
                 target_frame_raw_bytes: 128 * 1024,
                 enable_trigram_skip: true,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
@@ -3331,9 +3486,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(stats.erased_rows, 1);
-        assert!(
-            stats.frames_copied_verbatim >= 1,
-            "surviving single-frame groups must still copy verbatim when emit_hash_table == false"
+        assert_eq!(
+            stats.frames_copied_verbatim, 0,
+            "verbatim copy is disabled when trigram/posting index is enabled"
         );
         let new_p_bytes = new_p_opt.unwrap().into_inner();
         assert!(memmem::find(&new_p_bytes, b"ERASED_HASHLESS_SECRET").is_none());
@@ -3356,204 +3511,257 @@ mod tests {
             )
             .unwrap();
 
-        // 2. Super-frame (`frame_span = 8`) GDPR zero-trigram-leak:
-        //    Build >= 3 MiB adaptive prose pack so later frames merge into `frame_span = 8` groups,
-        //    place a unique erased token in ONE frame of a `frame_span = 8` group while its 7
-        //    sibling frames stay 100% live, then verify the rewritten pack's trigram filter
-        //    short-circuits the erased token (ZERO trigram leak from sibling super-frame bloom!).
-        let mut rng = 0xfeed_2626_aaaa_5555u64;
-        let alpha = b"abcdefghijklmnoprstuvwy"; // 23 letters (excludes q, x, z so erased needle is disjoint)
-        // 1,800 distinct 10-char words: LZ4 compresses repeated words at ~2x (avoiding W4 bypass),
-        // while ~12k distinct trigrams per 128 KiB frame trigger 32 KiB adaptive prose super-frames
-        // with ~0.24 super-frame bloom density (< 0.72) for strict GDPR trigram-leak verification.
-        let vocab: Vec<String> = (0..1_800)
-            .map(|_| {
-                let mut w = String::with_capacity(10);
-                for _ in 0..10 {
-                    rng = rng
-                        .wrapping_mul(6364136223846793005)
-                        .wrapping_add(1442695040888963407);
-                    w.push(alpha[((rng >> 48) as usize) % alpha.len()] as char);
-                }
-                w
-            })
-            .collect();
-        let mut next_word = || -> &str {
-            rng = rng
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            &vocab[((rng >> 48) as usize) % vocab.len()]
-        };
-
-        let sf_old_id = [0xE3u8; 16];
-        let mut sf_pb = ChunkPackBuilder::new(
-            sf_old_id,
+        // When trigram/posting index is disabled and emit_hash_table == false, verbatim copy activates.
+        let nt_pack_id = [0xE3u8; 16];
+        let mut nt_pb = ChunkPackBuilder::new(
+            nt_pack_id,
             PackWriteOptions {
                 codec: Codec::Lz4,
                 zstd_level: 1,
-                target_frame_raw_bytes: crate::payload::pack::DEFAULT_TARGET_FRAME_RAW_BYTES,
-                enable_trigram_skip: true,
+                target_frame_raw_bytes: 128 * 1024,
+                enable_trigram_skip: false,
+                posting_granularity: PackPostingGranularity::Frame,
+                max_frame_raw_bytes_cap: None,
                 compress_toc_lz4: true,
                 write_threads: 1,
                 emit_hash_table: false,
             },
         );
-        let sf_rows = 950usize;
-        let erased_row = 780usize; // deep inside adaptive prose `frame_span = 8` region!
-        let sf_users: Vec<String> = (0..sf_rows)
-            .map(|i| {
-                if i == erased_row {
-                    "u_sf_dead".to_owned()
-                } else {
-                    "u_sf_live".to_owned()
-                }
-            })
-            .collect();
-        let common = [
-            "the ", "and ", "that ", "with ", "from ", "this ", "have ", "were ", "into ", "over ",
-            "also ", "some ",
-        ];
-        let sf_inputs: Vec<String> = (0..sf_rows)
-            .map(|i| {
-                let mut doc = String::with_capacity(3_600);
-                // Mix repeated common English clauses (so single-chunk LZ4 ratio > 1.05 and W4
-                // bypass stays off) with varied 10-char vocabulary (so 128 KiB frames hit
-                // high_density and switch to 32 KiB frame_span == 8 super-frames).
-                for j in 0..240usize {
-                    doc.push_str(common[(i + j) % common.len()]);
-                    doc.push_str(next_word());
-                    doc.push(' ');
-                }
-                if i == erased_row {
-                    doc.push_str("ZXQ_ERASED_SUPERFRAME_SECRET_991");
-                }
-                doc
-            })
-            .collect();
-        let sf_batch = Batch::try_new_all(
-            Arc::clone(&schema),
-            vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(sf_users.iter().map(String::as_str)).unwrap(),
-                        ),
-                        None,
-                    )
-                    .unwrap(),
-                ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(sf_inputs.iter().map(String::as_str))
-                                .unwrap(),
-                        ),
-                        None,
-                    )
-                    .unwrap(),
-                ),
-            ],
-            sf_rows,
-        )
-        .unwrap();
-
-        let mut sf_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
-        sf_opts.pack_id = Some(sf_old_id);
-        let mut sf_old_s = Vec::new();
+        let mut nt_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        nt_opts.pack_id = Some(nt_pack_id);
+        let mut nt_old_s = Vec::new();
         {
             let mut w = StatamWriter::new(
-                std::io::Cursor::new(&mut sf_old_s),
+                std::io::Cursor::new(&mut nt_old_s),
                 Arc::clone(&schema),
-                sf_opts,
-                Some(&mut sf_pb),
+                nt_opts,
+                Some(&mut nt_pb),
             )
             .unwrap();
-            w.write_batch(&sf_batch).unwrap();
+            w.write_batch(&batch).unwrap();
             w.finish().unwrap();
         }
-        let mut sf_old_p_raw = Vec::new();
-        sf_pb.finish(&mut sf_old_p_raw).unwrap();
-        // Explicitly coalesce TS02 groups into `frame_span = 4` super-frames so variable-span
-        // TS02 GDPR zero-trigram-leak coverage stays exercised even with default `frame_span = 1`.
-        let sf_old_p = crate::payload::pack::tests::rewrite_pack_ts02_with_frame_span_for_test(
-            &sf_old_p_raw,
-            4,
-        );
-
-        let sf_old_pr =
-            ChunkPackReader::open(Arc::new(SliceReader::new(sf_old_p.clone()))).unwrap();
-        let sf_old_ts = sf_old_pr.trigram_section_cached().unwrap();
-        assert!(
-            sf_old_ts.group_frame_spans.contains(&4),
-            "expected pack to contain frame_span == 4 super-frames, got {:?}",
-            sf_old_ts.group_frame_spans
-        );
-        // Locate the actual chunk(s) containing the erased secret (rows may CDC-split into >1 chunk).
-        let all_cids: Vec<u32> = (0..sf_old_pr.toc().chunks.len() as u32).collect();
-        let all_chunks = sf_old_pr.read_chunks(&all_cids).unwrap();
-        let erased_cid = all_chunks
-            .iter()
-            .find_map(|(&cid, bytes)| {
-                memmem::find(bytes, b"ZXQ_ERASED_SUPERFRAME_SECRET_991").map(|_| cid)
-            })
-            .expect("erased secret chunk must exist in original pack");
-        let erased_fid = sf_old_pr.toc().chunks[erased_cid as usize].frame_id;
-        assert!(
-            sf_old_ts.group_frame_span(erased_fid as usize) > 1,
-            "erased row must reside inside a multi-frame super-frame group"
-        );
-        assert!(
-            !crate::payload::search::pack_short_circuits_all(
-                &sf_old_pr,
-                b"ZXQ_ERASED_SUPERFRAME_SECRET_991",
-                false
-            )
-            .unwrap()
-        );
-
-        let (sf_new_s, sf_new_p_opt, sf_stats) = gdpr_rewrite_single_file_streaming(
-            Arc::new(SliceReader::new(sf_old_s)),
-            Some((sf_old_id, Arc::new(SliceReader::new(sf_old_p)))),
+        let mut nt_old_p = Vec::new();
+        nt_pb.finish(&mut nt_old_p).unwrap();
+        let (_, _, nt_stats) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(nt_old_s)),
+            Some((nt_pack_id, Arc::new(SliceReader::new(nt_old_p)))),
             [0xE4u8; 16],
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
             None,
             &mut |b| {
                 let mut bm = Bitmap::new_zeroed(b.raw_len());
-                for r in 0..b.raw_len() {
-                    if matches!(
-                        b.column(0).and_then(|c| c.get_scalar(r).ok()),
-                        Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_sf_dead"
-                    ) {
-                        let _ = bm.set(r, true);
-                    }
+                if b.raw_len() > 0 {
+                    let _ = bm.set(0, true);
                 }
                 Ok(bm)
             },
             &mut |_| Ok(()),
         )
         .unwrap();
-        assert_eq!(sf_stats.erased_rows, 1);
-        let sf_new_p_bytes = sf_new_p_opt.unwrap().into_inner();
-        assert!(memmem::find(&sf_new_p_bytes, b"ZXQ_ERASED_SUPERFRAME_SECRET_991").is_none());
-        let sf_new_pr = ChunkPackReader::open(Arc::new(SliceReader::new(sf_new_p_bytes))).unwrap();
         assert!(
-            crate::payload::search::pack_short_circuits_all(
-                &sf_new_pr,
-                b"ZXQ_ERASED_SUPERFRAME_SECRET_991",
-                false
-            )
-            .unwrap(),
-            "GDPR rewrite must NEVER leak erased super-frame trigrams through surviving sibling frames"
+            nt_stats.frames_copied_verbatim >= 1,
+            "surviving frames must copy verbatim when emit_hash_table == false and trigrams disabled"
         );
-        let sf_new_sr =
-            StatamReader::open(Arc::new(SliceReader::new(sf_new_s.into_inner())), None).unwrap();
-        sf_new_sr
-            .verify_full_with_pack(
-                Some(([0xE4u8; 16], &sf_new_pr)),
-                (sf_rows - 1) as u64,
-                TableKind::Spans,
+    }
+
+    #[test]
+    fn gdpr_rewrite_no_trigram_or_posting_leak_all_modes() {
+        use crate::payload::posting::posting_bucket_for_key;
+        use crate::simd::trigram::trigram_key_u24;
+
+        let schema = Schema::try_new_arc(vec![
+            Field::new("user_id", DataType::Utf8, false),
+            Field::new("input", DataType::Utf8, true),
+        ])
+        .unwrap();
+
+        let alpha = b"abcdefghijklmnoprstuvwy"; // excludes q, x, z so erased key "zxq" is disjoint
+        let mut rng = 0xfeed_2626_aaaa_5555u64;
+        let mut next_word = || -> String {
+            let mut w = String::with_capacity(8);
+            for _ in 0..8 {
+                rng = rng
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                w.push(alpha[((rng >> 48) as usize) % alpha.len()] as char);
+            }
+            w
+        };
+
+        let n_rows = 80usize;
+        let erased_row = 37usize;
+        let users: Vec<String> = (0..n_rows)
+            .map(|i| {
+                if i == erased_row {
+                    "u_dead".to_owned()
+                } else {
+                    "u_live".to_owned()
+                }
+            })
+            .collect();
+        let inputs: Vec<String> = (0..n_rows)
+            .map(|i| {
+                let mut doc = format!("LIVE_SURVIVING_TOKEN_{i:03}_");
+                for _ in 0..60 {
+                    doc.push_str(&next_word());
+                    doc.push(' ');
+                }
+                if i == erased_row {
+                    doc.push_str("ZXQ_ERASED_GDPR_SECRET_991");
+                }
+                doc
+            })
+            .collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+
+        for (idx, granularity) in [
+            PackPostingGranularity::Frame,
+            PackPostingGranularity::Block16,
+            PackPostingGranularity::Hybrid,
+            PackPostingGranularity::Chunk,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let old_pack_id = [0xF0u8 + idx as u8; 16];
+            let new_pack_id = [0xA0u8 + idx as u8; 16];
+            let mut pb = ChunkPackBuilder::new(
+                old_pack_id,
+                PackWriteOptions {
+                    codec: Codec::Lz4,
+                    zstd_level: 1,
+                    target_frame_raw_bytes: 8 * 1024,
+                    enable_trigram_skip: true,
+                    posting_granularity: granularity,
+                    max_frame_raw_bytes_cap: None,
+                    compress_toc_lz4: true,
+                    write_threads: 1,
+                    emit_hash_table: false,
+                },
+            );
+            let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+            opts.pack_id = Some(old_pack_id);
+
+            let mut old_s = Vec::new();
+            {
+                let mut w = StatamWriter::new(
+                    std::io::Cursor::new(&mut old_s),
+                    Arc::clone(&schema),
+                    opts,
+                    Some(&mut pb),
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+                w.finish().unwrap();
+            }
+            let mut old_p = Vec::new();
+            pb.finish(&mut old_p).unwrap();
+
+            let (new_s, new_p_opt, stats) = gdpr_rewrite_single_file_streaming(
+                Arc::new(SliceReader::new(old_s)),
+                Some((old_pack_id, Arc::new(SliceReader::new(old_p)))),
+                new_pack_id,
+                std::io::Cursor::new(Vec::new()),
+                Some(std::io::Cursor::new(Vec::new())),
+                None,
+                &mut |b| {
+                    let mut bm = Bitmap::new_zeroed(b.raw_len());
+                    for r in 0..b.raw_len() {
+                        if matches!(
+                            b.column(0).and_then(|c| c.get_scalar(r).ok()),
+                            Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_dead"
+                        ) {
+                            let _ = bm.set(r, true);
+                        }
+                    }
+                    Ok(bm)
+                },
+                &mut |_| Ok(()),
             )
             .unwrap();
+            assert_eq!(stats.erased_rows, 1);
+
+            let new_p_bytes = new_p_opt.unwrap().into_inner();
+            assert!(
+                memmem::find(&new_p_bytes, b"ZXQ_ERASED_GDPR_SECRET_991").is_none(),
+                "raw pack bytes leaked erased secret in {granularity:?}"
+            );
+            let new_pr =
+                Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(new_p_bytes))).unwrap());
+            let meta = new_pr.read_posting_meta().unwrap().expect("posting meta");
+            assert_eq!(meta.granularity, granularity);
+
+            // 1. Pack bloom must short-circuit erased token (zero leak in pack_bloom).
+            assert!(
+                crate::payload::search::pack_short_circuits_all(
+                    &new_pr,
+                    b"ZXQ_ERASED_GDPR_SECRET_991",
+                    false
+                )
+                .unwrap(),
+                "pack_bloom leaked erased trigram in {granularity:?}"
+            );
+
+            // 2. PB02 bucket must not contain the erased trigram key "zxq" (zero leak in PB02).
+            let key = trigram_key_u24(b'z', b'x', b'q');
+            let bid = posting_bucket_for_key(key, meta.num_buckets);
+            let buckets = new_pr.load_posting_buckets(&[bid]).unwrap();
+            assert!(
+                buckets[0].lookup(key, granularity).unwrap().is_none(),
+                "PB02 posting bucket leaked erased trigram key in {granularity:?}"
+            );
+
+            // 3. Surviving search and full verification pass.
+            let mut resolver = InMemoryPackResolver::new();
+            resolver.insert(new_pack_id, Arc::clone(&new_pr));
+            let new_sr = StatamReader::open(
+                Arc::new(SliceReader::new(new_s.into_inner())),
+                Some(Arc::new(resolver)),
+            )
+            .unwrap();
+            new_sr
+                .verify_full_with_pack(
+                    Some((new_pack_id, &new_pr)),
+                    (n_rows - 1) as u64,
+                    TableKind::Spans,
+                )
+                .unwrap();
+            let hits = new_sr
+                .scan(&ScanRequest {
+                    substrings: vec![vec![crate::reader::SubstringQuery::like(
+                        "input",
+                        "LIVE_SURVIVING_TOKEN_040_",
+                    )]],
+                    ..ScanRequest::default()
+                })
+                .unwrap();
+            assert_eq!(hits.iter().map(Batch::num_rows).sum::<usize>(), 1);
+        }
     }
 }

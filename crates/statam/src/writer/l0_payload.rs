@@ -6,6 +6,7 @@ use crate::format::{
     Codec, MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES, write_framed_pack_frame_with_min_savings,
 };
 use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static};
+use crate::simd::trigram::TrigramBloom;
 
 use super::default_l1_codec;
 
@@ -15,17 +16,38 @@ const L0_PAYLOAD_FRAME_TARGET_BYTES: usize = 512 * 1024;
 const BLOB_MIN_SAVINGS_PCT: u8 = 12;
 /// Maximum total raw bytes queued in `LocalL0PayloadBuilder::pending_frames` before flushing (32 MiB).
 const MAX_PENDING_RAW_BYTES: usize = 32 * 1024 * 1024;
+/// Default per-frame trigram bloom size for `L0P2` (`512 KiB` frames).
+const L0_FRAME_BLOOM_BYTES: usize = 8192;
+/// Folded per-frame trigram bloom size for `L0P2` when all frames are `<= 64 KiB`.
+const L0_SMALL_FRAME_BLOOM_BYTES: usize = 2048;
+/// Raw frame threshold below which `L0P2` folds per-frame blooms from 8 KiB down to 2 KiB.
+const L0_SMALL_FRAME_THRESHOLD_BYTES: usize = 64 * 1024;
+/// Total raw payload threshold below which `L0P2` omits per-frame blooms (`frame_bloom_bytes = 0`).
+const L0_TINY_FLUSH_THRESHOLD_BYTES: usize = 1024;
 /// Magic bytes for the local L0 payload directory inside `l0_payload_offset`.
-pub(crate) const L0_PAYLOAD_DIR_MAGIC: [u8; 4] = *b"L0P1";
+pub(crate) const L0_PAYLOAD_DIR_MAGIC: [u8; 4] = *b"L0P2";
 /// Pack index sentinel indicating local L0 payload frames inside the Row Group.
 pub const L0_LOCAL_PACK_IDX: u16 = 0xFFFF;
 
 type PendingL0Frame = (Vec<u8>, Vec<(u32, u32)>, u8);
 
+fn build_l0_frame_bloom(raw: &[u8], frame_chunks: &[(u32, u32)]) -> TrigramBloom {
+    let mut bloom = TrigramBloom::new(L0_FRAME_BLOOM_BYTES);
+    for &(off, len) in frame_chunks {
+        let s = off as usize;
+        let e = s + len as usize;
+        if let Some(slice) = raw.get(s..e) {
+            bloom.insert_bytes_ilike_folded(slice);
+        }
+    }
+    bloom
+}
+
 pub(super) struct LocalL0PayloadBuilder {
     zstd_level: i32,
     write_threads: usize,
-    frames: Vec<(u64, u32, u32, Vec<u8>)>, // (rel_frame_off, stored_len, raw_len, framed_bytes)
+    frames: Vec<(u64, u32, u32, Vec<u8>, TrigramBloom)>, // (rel_frame_off, stored_len, raw_len, framed_bytes, bloom)
+    frames_raw_bytes: usize,
     compressed_frames_bytes: usize,
     chunks: Vec<ChunkLoc>,
     cur_raw: Vec<u8>,
@@ -46,6 +68,7 @@ impl LocalL0PayloadBuilder {
             zstd_level,
             write_threads,
             frames: Vec::new(),
+            frames_raw_bytes: 0,
             compressed_frames_bytes: 0,
             chunks: Vec::new(),
             cur_raw: Vec::new(),
@@ -71,9 +94,19 @@ impl LocalL0PayloadBuilder {
             .len()
             .saturating_add(self.pending_chunk_count)
             .saturating_add(self.cur_chunks.len());
-        12usize
+        let total_raw = self
+            .frames_raw_bytes
+            .saturating_add(self.pending_frame_raw_bytes)
+            .saturating_add(self.cur_raw.len());
+        let bloom_est = if total_raw < L0_TINY_FLUSH_THRESHOLD_BYTES {
+            0
+        } else {
+            total_frames.saturating_mul(L0_FRAME_BLOOM_BYTES)
+        };
+        16usize
             .saturating_add(total_frames.saturating_mul(16))
             .saturating_add(total_chunks.saturating_mul(12))
+            .saturating_add(bloom_est)
             .saturating_add(self.compressed_frames_bytes)
             .saturating_add(self.pending_frame_raw_bytes)
             .saturating_add(self.cur_raw.len())
@@ -226,6 +259,7 @@ impl LocalL0PayloadBuilder {
             min_savings_pct,
             &mut framed,
         )?;
+        let bloom = build_l0_frame_bloom(&self.cur_raw, &self.cur_chunks);
         let fid = u32::try_from(self.frames.len()).map_err(|_| StatamError::BoundsExceeded {
             reason: "L0 payload frame_id overflows u32",
         })?;
@@ -236,8 +270,10 @@ impl LocalL0PayloadBuilder {
                 raw_len,
             });
         }
+        self.frames_raw_bytes = self.frames_raw_bytes.saturating_add(info.raw_len as usize);
         self.compressed_frames_bytes = self.compressed_frames_bytes.saturating_add(framed.len());
-        self.frames.push((0, info.stored_len, info.raw_len, framed));
+        self.frames
+            .push((0, info.stored_len, info.raw_len, framed, bloom));
         self.cur_raw.clear();
         Ok(())
     }
@@ -268,11 +304,12 @@ impl LocalL0PayloadBuilder {
                     min_savings_pct,
                     &mut framed,
                 )?;
+                let bloom = build_l0_frame_bloom(&raw, &frame_chunks);
                 drop(raw);
-                Ok((info.stored_len, info.raw_len, framed, frame_chunks))
+                Ok((info.stored_len, info.raw_len, framed, frame_chunks, bloom))
             },
         )?;
-        for (stored_len, raw_len, framed, frame_chunks) in encoded {
+        for (stored_len, raw_len, framed, frame_chunks, bloom) in encoded {
             let fid =
                 u32::try_from(self.frames.len()).map_err(|_| StatamError::BoundsExceeded {
                     reason: "L0 payload frame_id overflows u32",
@@ -284,9 +321,10 @@ impl LocalL0PayloadBuilder {
                     raw_len: chunk_raw_len,
                 });
             }
+            self.frames_raw_bytes = self.frames_raw_bytes.saturating_add(raw_len as usize);
             self.compressed_frames_bytes =
                 self.compressed_frames_bytes.saturating_add(framed.len());
-            self.frames.push((0, stored_len, raw_len, framed));
+            self.frames.push((0, stored_len, raw_len, framed, bloom));
         }
         Ok(())
     }
@@ -302,9 +340,38 @@ impl LocalL0PayloadBuilder {
             return Ok(Vec::new());
         }
 
-        let header_len = 12 + self.frames.len() * 16 + self.chunks.len() * 12;
+        let total_raw_bytes: u64 = self
+            .frames
+            .iter()
+            .map(|(_, _, raw_len, _, _)| u64::from(*raw_len))
+            .sum();
+        let max_frame_raw_bytes: u32 = self
+            .frames
+            .iter()
+            .map(|(_, _, raw_len, _, _)| *raw_len)
+            .max()
+            .unwrap_or(0);
+        let frame_bloom_bytes: usize = if total_raw_bytes < L0_TINY_FLUSH_THRESHOLD_BYTES as u64 {
+            0
+        } else if (max_frame_raw_bytes as usize) <= L0_SMALL_FRAME_THRESHOLD_BYTES {
+            L0_SMALL_FRAME_BLOOM_BYTES
+        } else {
+            L0_FRAME_BLOOM_BYTES
+        };
+        let blooms_len = self.frames.len().checked_mul(frame_bloom_bytes).ok_or(
+            StatamError::BoundsExceeded {
+                reason: "L0 payload frame blooms overflow",
+            },
+        )?;
+        let header_len = 16usize
+            .checked_add(self.frames.len().saturating_mul(16))
+            .and_then(|n| n.checked_add(self.chunks.len().saturating_mul(12)))
+            .and_then(|n| n.checked_add(blooms_len))
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 payload directory size overflow",
+            })?;
         let mut rel_off = header_len as u64;
-        for (off, _, _, framed) in &mut self.frames {
+        for (off, _, _, framed, _) in &mut self.frames {
             *off = rel_off;
             rel_off =
                 rel_off
@@ -320,7 +387,8 @@ impl LocalL0PayloadBuilder {
         out.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
         out.extend_from_slice(&(self.frames.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.chunks.len() as u32).to_le_bytes());
-        for (off, stored_len, raw_len, _) in &self.frames {
+        out.extend_from_slice(&(frame_bloom_bytes as u32).to_le_bytes());
+        for (off, stored_len, raw_len, _, _) in &self.frames {
             out.extend_from_slice(&off.to_le_bytes());
             out.extend_from_slice(&stored_len.to_le_bytes());
             out.extend_from_slice(&raw_len.to_le_bytes());
@@ -328,7 +396,17 @@ impl LocalL0PayloadBuilder {
         for c in &self.chunks {
             out.extend_from_slice(&c.encode());
         }
-        for (_, _, _, framed) in &self.frames {
+        if frame_bloom_bytes == L0_SMALL_FRAME_BLOOM_BYTES {
+            for (_, _, _, _, bloom) in &self.frames {
+                let folded = bloom.fold_half().fold_half();
+                out.extend_from_slice(folded.as_bytes());
+            }
+        } else if frame_bloom_bytes == L0_FRAME_BLOOM_BYTES {
+            for (_, _, _, _, bloom) in &self.frames {
+                out.extend_from_slice(bloom.as_bytes());
+            }
+        }
+        for (_, _, _, framed, _) in &self.frames {
             out.extend_from_slice(framed);
         }
         Ok(out)

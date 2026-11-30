@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cetra_column::{
-    Batch, CancelToken, DataType, GlobalPool, Reservation, ScalarValue, Schema, ScopedPool,
+    Batch, CancelToken, DataType, Field, GlobalPool, Reservation, ScalarValue, Schema, ScopedPool,
 };
 
 use crate::error::QueryError;
@@ -39,14 +39,17 @@ const FOLD_MEM_CAP: usize = 64 * 1024;
 /// Maximum AST nodes allowed when substituting a conjunct through `Project`.
 const MAX_SUBSTITUTED_EXPR_NODES: usize = 2_048;
 
-/// Optimizes a typed [`LogicalPlan`] using the fixed 6-pass rule pipeline.
+/// Optimizes a typed [`LogicalPlan`] using the fixed rule pipeline.
 pub fn optimize(plan: LogicalPlan) -> Result<LogicalPlan, QueryError> {
     let p1 = pass1_constant_fold(plan)?;
     let p2 = pass2_filter_pushdown(p1)?;
     let p3 = pass3_hex_id_rewrite(p2)?;
     let p4 = pass4_scan_pushdown(p3)?;
     let p5 = pass5_projection_and_map_keys(p4)?;
-    Ok(pass6_topk_rewrite(p5))
+    let p5a = pass5a_unwrap_and_defer_hex_id(p5)?;
+    let p5_pruned = pass5_projection_and_map_keys(p5a)?;
+    let p5b = pass5b_pull_infallible_project_above_limit(p5_pruned);
+    Ok(pass6_topk_rewrite(p5b))
 }
 
 // ---------------------------------------------------------------------------
@@ -3910,6 +3913,927 @@ fn remap_sort_key(mut key: SortKey, map: &[Option<usize>]) -> Result<SortKey, Qu
 }
 
 // ---------------------------------------------------------------------------
+// Pass 5a: Unwrap & defer bijective encode(id, 'hex') across Agg/Join/Window/Sort
+// ---------------------------------------------------------------------------
+
+fn encode_hex_expr(inner: Expr) -> Expr {
+    Expr::Call {
+        func: ScalarFn::Encode,
+        args: vec![inner, Expr::Literal(ScalarValue::Utf8("hex".to_owned()))],
+        data_type: DataType::Utf8,
+    }
+}
+
+fn find_or_append_raw_hex_expr(
+    exprs: &mut Vec<Expr>,
+    fields: &mut Vec<Field>,
+    orig_idx: usize,
+    raw_expr: Expr,
+) -> Expr {
+    let raw_dt = raw_expr.data_type();
+    if let Some(j) = exprs.iter().position(|e| *e == raw_expr) {
+        let name = fields
+            .get(j)
+            .map_or_else(|| format!("__raw_hex_{j}"), |f| f.name.clone());
+        return Expr::Column {
+            index: j,
+            name,
+            data_type: raw_dt,
+        };
+    }
+    let new_idx = exprs.len();
+    let name = format!("__raw_hex_{new_idx}");
+    let nullable = fields.get(orig_idx).is_some_and(|f| f.nullable);
+    exprs.push(raw_expr);
+    fields.push(Field::new(name.clone(), raw_dt.clone(), nullable));
+    Expr::Column {
+        index: new_idx,
+        name,
+        data_type: raw_dt,
+    }
+}
+
+fn build_deferred_hex_wrap_exprs(
+    inner_schema: &Schema,
+    deferred: &BTreeMap<usize, DataType>,
+) -> Vec<Expr> {
+    inner_schema
+        .fields()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if let Some(raw_dt) = deferred.get(&i) {
+                encode_hex_expr(Expr::Column {
+                    index: i,
+                    name: f.name.clone(),
+                    data_type: raw_dt.clone(),
+                })
+            } else {
+                Expr::Column {
+                    index: i,
+                    name: f.name.clone(),
+                    data_type: f.data_type.clone(),
+                }
+            }
+        })
+        .collect()
+}
+
+fn unwrap_aggregate_hex_id(
+    mut input: LogicalPlan,
+    group_by: Vec<(String, Expr)>,
+    mut aggs: Vec<AggExpr>,
+    schema: Arc<Schema>,
+) -> Result<LogicalPlan, QueryError> {
+    for agg in &mut aggs {
+        match &mut agg.func {
+            AggFunc::CountDistinct(expr) | AggFunc::Count(expr) => {
+                if let Some((raw_expr, _)) = encoded_hex_id(expr) {
+                    *expr = raw_expr;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let proj_opt = match &mut input {
+        LogicalPlan::Project { exprs, schema, .. } => Some((exprs, schema)),
+        LogicalPlan::Filter {
+            input: filter_in, ..
+        } => match filter_in.as_mut() {
+            LogicalPlan::Project { exprs, schema, .. } => Some((exprs, schema)),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some((proj_exprs, proj_schema)) = proj_opt {
+        let mut fields = proj_schema.fields().to_vec();
+        let mut changed = false;
+        for agg in &mut aggs {
+            let inner_col = match &mut agg.func {
+                AggFunc::CountDistinct(e) | AggFunc::Count(e) => e,
+                _ => continue,
+            };
+            let Expr::Column { index: i, .. } = *inner_col else {
+                continue;
+            };
+            let Some(proj_expr) = proj_exprs.get(i) else {
+                continue;
+            };
+            let Some((raw_expr, _)) = encoded_hex_id(proj_expr) else {
+                continue;
+            };
+            *inner_col = find_or_append_raw_hex_expr(proj_exprs, &mut fields, i, raw_expr);
+            changed = true;
+        }
+        if changed {
+            *proj_schema = Arc::new(Schema::try_new(fields)?);
+        }
+    }
+
+    Ok(LogicalPlan::Aggregate {
+        input: Box::new(input),
+        group_by,
+        aggs,
+        schema,
+    })
+}
+
+struct JoinHexParts {
+    left: LogicalPlan,
+    right: LogicalPlan,
+    kind: LogicalJoinKind,
+    left_keys: Vec<Expr>,
+    right_keys: Vec<Expr>,
+    null_equals_null: bool,
+    residual: Option<Expr>,
+    schema: Arc<Schema>,
+}
+
+fn unwrap_join_hex_id(parts: JoinHexParts) -> Result<LogicalPlan, QueryError> {
+    let JoinHexParts {
+        left,
+        right,
+        kind,
+        mut left_keys,
+        mut right_keys,
+        null_equals_null,
+        mut residual,
+        schema: join_schema,
+    } = parts;
+
+    let (l_grand, mut l_exprs, l_schema, r_grand, mut r_exprs, r_schema) = match (left, right) {
+        (
+            LogicalPlan::Project {
+                input: l_grand,
+                exprs: l_exprs,
+                schema: l_schema,
+            },
+            LogicalPlan::Project {
+                input: r_grand,
+                exprs: r_exprs,
+                schema: r_schema,
+            },
+        ) => (l_grand, l_exprs, l_schema, r_grand, r_exprs, r_schema),
+        (left, right) => {
+            return Ok(LogicalPlan::Join {
+                left: Box::new(left),
+                right: Box::new(right),
+                kind,
+                left_keys,
+                right_keys,
+                null_equals_null,
+                residual,
+                schema: join_schema,
+            });
+        }
+    };
+
+    let l_len = l_schema.len();
+    let r_len = r_schema.len();
+    let outputs_right = !matches!(
+        kind,
+        LogicalJoinKind::Semi | LogicalJoinKind::Anti | LogicalJoinKind::AntiNullAware
+    );
+    let expected_join_len = if outputs_right { l_len + r_len } else { l_len };
+    if l_exprs.len() != l_len || r_exprs.len() != r_len || join_schema.len() != expected_join_len {
+        return Ok(LogicalPlan::Join {
+            left: Box::new(LogicalPlan::Project {
+                input: l_grand,
+                exprs: l_exprs,
+                schema: l_schema,
+            }),
+            right: Box::new(LogicalPlan::Project {
+                input: r_grand,
+                exprs: r_exprs,
+                schema: r_schema,
+            }),
+            kind,
+            left_keys,
+            right_keys,
+            null_equals_null,
+            residual,
+            schema: join_schema,
+        });
+    }
+
+    let mut residual_refs = BTreeSet::new();
+    if let Some(res) = &residual {
+        res.referenced_columns(&mut residual_refs);
+    }
+
+    let mut rewritable_keys: Vec<(usize, usize, usize, Expr, Expr)> = Vec::new();
+    let mut rewritable_idx_set = BTreeSet::new();
+    for k in 0..left_keys.len().min(right_keys.len()) {
+        if let (Expr::Column { index: li, .. }, Expr::Column { index: ri, .. }) =
+            (&left_keys[k], &right_keys[k])
+            && let Some(le) = l_exprs.get(*li)
+            && let Some(re) = r_exprs.get(*ri)
+            && let Some((raw_l, lw)) = encoded_hex_id(le)
+            && let Some((raw_r, rw)) = encoded_hex_id(re)
+            && lw == rw
+        {
+            rewritable_keys.push((k, *li, *ri, raw_l, raw_r));
+            rewritable_idx_set.insert(k);
+        }
+    }
+
+    let mut l_other_key_refs = BTreeSet::new();
+    for (k, lk) in left_keys.iter().enumerate() {
+        if !rewritable_idx_set.contains(&k) {
+            lk.referenced_columns(&mut l_other_key_refs);
+        }
+    }
+    let mut r_other_key_refs = BTreeSet::new();
+    for (k, rk) in right_keys.iter().enumerate() {
+        if !rewritable_idx_set.contains(&k) {
+            rk.referenced_columns(&mut r_other_key_refs);
+        }
+    }
+
+    let mut l_defer: BTreeMap<usize, (Expr, DataType)> = BTreeMap::new();
+    for (li, le) in l_exprs.iter().enumerate() {
+        if !residual_refs.contains(&li)
+            && !l_other_key_refs.contains(&li)
+            && let Some((raw_l, _)) = encoded_hex_id(le)
+        {
+            let raw_dt = raw_l.data_type();
+            l_defer.insert(li, (raw_l, raw_dt));
+        }
+    }
+    let mut r_defer: BTreeMap<usize, (Expr, DataType)> = BTreeMap::new();
+    for (ri, re) in r_exprs.iter().enumerate() {
+        if !residual_refs.contains(&(l_len + ri))
+            && !r_other_key_refs.contains(&ri)
+            && let Some((raw_r, _)) = encoded_hex_id(re)
+        {
+            let raw_dt = raw_r.data_type();
+            r_defer.insert(ri, (raw_r, raw_dt));
+        }
+    }
+
+    if rewritable_keys.is_empty() && l_defer.is_empty() && (!outputs_right || r_defer.is_empty()) {
+        return Ok(LogicalPlan::Join {
+            left: Box::new(LogicalPlan::Project {
+                input: l_grand,
+                exprs: l_exprs,
+                schema: l_schema,
+            }),
+            right: Box::new(LogicalPlan::Project {
+                input: r_grand,
+                exprs: r_exprs,
+                schema: r_schema,
+            }),
+            kind,
+            left_keys,
+            right_keys,
+            null_equals_null,
+            residual,
+            schema: join_schema,
+        });
+    }
+
+    let mut l_fields = l_schema.fields().to_vec();
+    for (&li, (raw_l, raw_dt)) in &l_defer {
+        l_exprs[li] = raw_l.clone();
+        l_fields[li].data_type = raw_dt.clone();
+    }
+    for &(k, li, _, ref raw_l, _) in &rewritable_keys {
+        if let Some((_, raw_dt)) = l_defer.get(&li) {
+            if let Expr::Column { data_type, .. } = &mut left_keys[k] {
+                *data_type = raw_dt.clone();
+            }
+        } else {
+            left_keys[k] =
+                find_or_append_raw_hex_expr(&mut l_exprs, &mut l_fields, li, raw_l.clone());
+        }
+    }
+    let k_l = l_fields.len() - l_len;
+    let new_l_schema = Arc::new(Schema::try_new(l_fields)?);
+
+    let mut r_fields = r_schema.fields().to_vec();
+    for (&ri, (raw_r, raw_dt)) in &r_defer {
+        r_exprs[ri] = raw_r.clone();
+        r_fields[ri].data_type = raw_dt.clone();
+    }
+    for &(k, _, ri, _, ref raw_r) in &rewritable_keys {
+        if let Some((_, raw_dt)) = r_defer.get(&ri) {
+            if let Expr::Column { data_type, .. } = &mut right_keys[k] {
+                *data_type = raw_dt.clone();
+            }
+        } else {
+            right_keys[k] =
+                find_or_append_raw_hex_expr(&mut r_exprs, &mut r_fields, ri, raw_r.clone());
+        }
+    }
+    let k_r = r_fields.len() - r_len;
+    let new_r_schema = Arc::new(Schema::try_new(r_fields)?);
+
+    if k_l > 0
+        && let Some(res) = residual
+    {
+        let mut map = Vec::with_capacity(l_len + r_len);
+        for i in 0..l_len {
+            map.push(Some(i));
+        }
+        for i in l_len..(l_len + r_len) {
+            map.push(Some(i + k_l));
+        }
+        residual = Some(res.remap_columns(&map)?);
+    }
+
+    let new_l_len = new_l_schema.len();
+    let left_null_padded = matches!(kind, LogicalJoinKind::Right | LogicalJoinKind::Full);
+    let right_null_padded = matches!(kind, LogicalJoinKind::Left | LogicalJoinKind::Full);
+    let mut inner_fields: Vec<Field> = new_l_schema
+        .fields()
+        .iter()
+        .map(|f| {
+            Field::new(
+                f.name.clone(),
+                f.data_type.clone(),
+                f.nullable || left_null_padded,
+            )
+        })
+        .collect();
+    if outputs_right {
+        inner_fields.extend(new_r_schema.fields().iter().map(|f| {
+            Field::new(
+                f.name.clone(),
+                f.data_type.clone(),
+                f.nullable || right_null_padded,
+            )
+        }));
+    }
+    let inner_join_schema = Arc::new(Schema::try_new(inner_fields)?);
+
+    let inner_join = LogicalPlan::Join {
+        left: Box::new(LogicalPlan::Project {
+            input: l_grand,
+            exprs: l_exprs,
+            schema: new_l_schema,
+        }),
+        right: Box::new(LogicalPlan::Project {
+            input: r_grand,
+            exprs: r_exprs,
+            schema: new_r_schema,
+        }),
+        kind,
+        left_keys,
+        right_keys,
+        null_equals_null,
+        residual,
+        schema: Arc::clone(&inner_join_schema),
+    };
+
+    if l_defer.is_empty() && k_l == 0 && (!outputs_right || (r_defer.is_empty() && k_r == 0)) {
+        return Ok(inner_join);
+    }
+
+    let mut wrap_exprs = Vec::with_capacity(join_schema.len());
+    for out_i in 0..l_len {
+        let f = &inner_join_schema.fields()[out_i];
+        if let Some((_, raw_dt)) = l_defer.get(&out_i) {
+            wrap_exprs.push(encode_hex_expr(Expr::Column {
+                index: out_i,
+                name: f.name.clone(),
+                data_type: raw_dt.clone(),
+            }));
+        } else {
+            wrap_exprs.push(Expr::Column {
+                index: out_i,
+                name: f.name.clone(),
+                data_type: f.data_type.clone(),
+            });
+        }
+    }
+    if outputs_right {
+        for ri in 0..r_len {
+            let inner_idx = new_l_len + ri;
+            let f = &inner_join_schema.fields()[inner_idx];
+            if let Some((_, raw_dt)) = r_defer.get(&ri) {
+                wrap_exprs.push(encode_hex_expr(Expr::Column {
+                    index: inner_idx,
+                    name: f.name.clone(),
+                    data_type: raw_dt.clone(),
+                }));
+            } else {
+                wrap_exprs.push(Expr::Column {
+                    index: inner_idx,
+                    name: f.name.clone(),
+                    data_type: f.data_type.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(LogicalPlan::Project {
+        input: Box::new(inner_join),
+        exprs: wrap_exprs,
+        schema: join_schema,
+    })
+}
+
+fn defer_window_hex_id(
+    input: LogicalPlan,
+    partition_by: Vec<Expr>,
+    order_by: Vec<SortKey>,
+    specs: Vec<WindowSpec>,
+    win_schema: Arc<Schema>,
+) -> Result<LogicalPlan, QueryError> {
+    let LogicalPlan::Project {
+        input: grand,
+        exprs: mut proj_exprs,
+        schema: proj_schema,
+    } = input
+    else {
+        return Ok(LogicalPlan::Window {
+            input: Box::new(input),
+            partition_by,
+            order_by,
+            specs,
+            schema: win_schema,
+        });
+    };
+
+    if proj_exprs.len() != proj_schema.len() || win_schema.len() != proj_schema.len() + specs.len()
+    {
+        return Ok(LogicalPlan::Window {
+            input: Box::new(LogicalPlan::Project {
+                input: grand,
+                exprs: proj_exprs,
+                schema: proj_schema,
+            }),
+            partition_by,
+            order_by,
+            specs,
+            schema: win_schema,
+        });
+    }
+
+    let mut win_refs = BTreeSet::new();
+    for p in &partition_by {
+        p.referenced_columns(&mut win_refs);
+    }
+    for k in &order_by {
+        k.expr.referenced_columns(&mut win_refs);
+    }
+    let mut dummy_maps = BTreeMap::new();
+    for spec in &specs {
+        collect_window_refs(spec, &proj_schema, &mut win_refs, &mut dummy_maps);
+    }
+
+    let mut proj_fields = proj_schema.fields().to_vec();
+    let mut inner_win_fields = win_schema.fields().to_vec();
+    let mut deferred = BTreeMap::new();
+    for (i, expr) in proj_exprs.iter_mut().enumerate() {
+        if !win_refs.contains(&i)
+            && let Some((raw_expr, _)) = encoded_hex_id(expr)
+        {
+            let raw_dt = raw_expr.data_type();
+            *expr = raw_expr;
+            proj_fields[i].data_type = raw_dt.clone();
+            inner_win_fields[i].data_type = raw_dt.clone();
+            deferred.insert(i, raw_dt);
+        }
+    }
+
+    if deferred.is_empty() {
+        return Ok(LogicalPlan::Window {
+            input: Box::new(LogicalPlan::Project {
+                input: grand,
+                exprs: proj_exprs,
+                schema: proj_schema,
+            }),
+            partition_by,
+            order_by,
+            specs,
+            schema: win_schema,
+        });
+    }
+
+    let new_proj_schema = Arc::new(Schema::try_new(proj_fields)?);
+    let inner_win_schema = Arc::new(Schema::try_new(inner_win_fields)?);
+    let inner_win = LogicalPlan::Window {
+        input: Box::new(LogicalPlan::Project {
+            input: grand,
+            exprs: proj_exprs,
+            schema: new_proj_schema,
+        }),
+        partition_by,
+        order_by,
+        specs,
+        schema: Arc::clone(&inner_win_schema),
+    };
+    let wrap_exprs = build_deferred_hex_wrap_exprs(&inner_win_schema, &deferred);
+    Ok(LogicalPlan::Project {
+        input: Box::new(inner_win),
+        exprs: wrap_exprs,
+        schema: win_schema,
+    })
+}
+
+fn defer_sort_hex_id(input: LogicalPlan, keys: Vec<SortKey>) -> Result<LogicalPlan, QueryError> {
+    let LogicalPlan::Project {
+        input: grand,
+        exprs: mut proj_exprs,
+        schema: proj_schema,
+    } = input
+    else {
+        return Ok(LogicalPlan::Sort {
+            input: Box::new(input),
+            keys,
+        });
+    };
+
+    if proj_exprs.len() != proj_schema.len() {
+        return Ok(LogicalPlan::Sort {
+            input: Box::new(LogicalPlan::Project {
+                input: grand,
+                exprs: proj_exprs,
+                schema: proj_schema,
+            }),
+            keys,
+        });
+    }
+
+    let mut sort_refs = BTreeSet::new();
+    for k in &keys {
+        k.expr.referenced_columns(&mut sort_refs);
+    }
+
+    let orig_schema = Arc::clone(&proj_schema);
+    let mut proj_fields = proj_schema.fields().to_vec();
+    let mut deferred = BTreeMap::new();
+    for (i, expr) in proj_exprs.iter_mut().enumerate() {
+        if !sort_refs.contains(&i)
+            && let Some((raw_expr, _)) = encoded_hex_id(expr)
+        {
+            let raw_dt = raw_expr.data_type();
+            *expr = raw_expr;
+            proj_fields[i].data_type = raw_dt.clone();
+            deferred.insert(i, raw_dt);
+        }
+    }
+
+    if deferred.is_empty() {
+        return Ok(LogicalPlan::Sort {
+            input: Box::new(LogicalPlan::Project {
+                input: grand,
+                exprs: proj_exprs,
+                schema: proj_schema,
+            }),
+            keys,
+        });
+    }
+
+    let new_proj_schema = Arc::new(Schema::try_new(proj_fields)?);
+    let inner_sort = LogicalPlan::Sort {
+        input: Box::new(LogicalPlan::Project {
+            input: grand,
+            exprs: proj_exprs,
+            schema: Arc::clone(&new_proj_schema),
+        }),
+        keys,
+    };
+    let wrap_exprs = build_deferred_hex_wrap_exprs(&new_proj_schema, &deferred);
+    Ok(LogicalPlan::Project {
+        input: Box::new(inner_sort),
+        exprs: wrap_exprs,
+        schema: orig_schema,
+    })
+}
+
+fn fuse_pure_col_or_hex_projects(
+    input: LogicalPlan,
+    exprs: Vec<Expr>,
+    schema: Arc<Schema>,
+) -> Result<LogicalPlan, QueryError> {
+    let LogicalPlan::Project {
+        input: grand,
+        exprs: inner_exprs,
+        schema: inner_schema,
+    } = input
+    else {
+        return Ok(LogicalPlan::Project {
+            input: Box::new(input),
+            exprs,
+            schema,
+        });
+    };
+
+    let all_col_or_hex = inner_exprs
+        .iter()
+        .all(|e| matches!(e, Expr::Column { .. }) || is_hex_encoded_column(e));
+    if all_col_or_hex {
+        let mut total_counts = vec![0usize; inner_exprs.len()];
+        for e in &exprs {
+            let counts = count_expr_column_refs(e, inner_exprs.len())?;
+            for (dst, src) in total_counts.iter_mut().zip(counts) {
+                *dst = dst.saturating_add(src);
+            }
+        }
+        let no_dup_encode = inner_exprs
+            .iter()
+            .enumerate()
+            .all(|(i, e)| !is_hex_encoded_column(e) || total_counts[i] <= 1);
+        if no_dup_encode {
+            let mut fused_exprs = Vec::with_capacity(exprs.len());
+            let mut exceeded = false;
+            for e in &exprs {
+                match substitute_expr(e, &inner_exprs)? {
+                    Some(sub) => fused_exprs.push(sub),
+                    None => {
+                        exceeded = true;
+                        break;
+                    }
+                }
+            }
+            if !exceeded {
+                return Ok(LogicalPlan::Project {
+                    input: grand,
+                    exprs: fused_exprs,
+                    schema,
+                });
+            }
+        }
+    }
+
+    Ok(LogicalPlan::Project {
+        input: Box::new(LogicalPlan::Project {
+            input: grand,
+            exprs: inner_exprs,
+            schema: inner_schema,
+        }),
+        exprs,
+        schema,
+    })
+}
+
+fn pass5a_unwrap_and_defer_hex_id(plan: LogicalPlan) -> Result<LogicalPlan, QueryError> {
+    match plan {
+        leaf @ (LogicalPlan::Scan { .. }
+        | LogicalPlan::Values { .. }
+        | LogicalPlan::EmptyRow { .. }) => Ok(leaf),
+        LogicalPlan::Filter { input, predicate } => Ok(LogicalPlan::Filter {
+            input: Box::new(pass5a_unwrap_and_defer_hex_id(*input)?),
+            predicate,
+        }),
+        LogicalPlan::Project {
+            input,
+            exprs,
+            schema,
+        } => {
+            let input = pass5a_unwrap_and_defer_hex_id(*input)?;
+            fuse_pure_col_or_hex_projects(input, exprs, schema)
+        }
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggs,
+            schema,
+        } => {
+            let input = pass5a_unwrap_and_defer_hex_id(*input)?;
+            unwrap_aggregate_hex_id(input, group_by, aggs, schema)
+        }
+        LogicalPlan::Window {
+            input,
+            partition_by,
+            order_by,
+            specs,
+            schema,
+        } => {
+            let input = pass5a_unwrap_and_defer_hex_id(*input)?;
+            defer_window_hex_id(input, partition_by, order_by, specs, schema)
+        }
+        LogicalPlan::Sort { input, keys } => {
+            let input = pass5a_unwrap_and_defer_hex_id(*input)?;
+            defer_sort_hex_id(input, keys)
+        }
+        LogicalPlan::Limit { input, skip, fetch } => Ok(LogicalPlan::Limit {
+            input: Box::new(pass5a_unwrap_and_defer_hex_id(*input)?),
+            skip,
+            fetch,
+        }),
+        LogicalPlan::TopK {
+            input,
+            keys,
+            limit,
+            offset,
+        } => Ok(LogicalPlan::TopK {
+            input: Box::new(pass5a_unwrap_and_defer_hex_id(*input)?),
+            keys,
+            limit,
+            offset,
+        }),
+        LogicalPlan::Distinct { input } => Ok(LogicalPlan::Distinct {
+            input: Box::new(pass5a_unwrap_and_defer_hex_id(*input)?),
+        }),
+        LogicalPlan::Join {
+            left,
+            right,
+            kind,
+            left_keys,
+            right_keys,
+            null_equals_null,
+            residual,
+            schema,
+        } => {
+            let left = pass5a_unwrap_and_defer_hex_id(*left)?;
+            let right = pass5a_unwrap_and_defer_hex_id(*right)?;
+            unwrap_join_hex_id(JoinHexParts {
+                left,
+                right,
+                kind,
+                left_keys,
+                right_keys,
+                null_equals_null,
+                residual,
+                schema,
+            })
+        }
+        LogicalPlan::Union {
+            inputs,
+            all,
+            schema,
+        } => {
+            let mut out = Vec::with_capacity(inputs.len());
+            for branch in inputs {
+                out.push(pass5a_unwrap_and_defer_hex_id(branch)?);
+            }
+            Ok(LogicalPlan::Union {
+                inputs: out,
+                all,
+                schema,
+            })
+        }
+        LogicalPlan::Unnest {
+            input,
+            columns,
+            preserve_nulls,
+            schema,
+        } => Ok(LogicalPlan::Unnest {
+            input: Box::new(pass5a_unwrap_and_defer_hex_id(*input)?),
+            columns,
+            preserve_nulls,
+            schema,
+        }),
+        LogicalPlan::Explain { inner, schema } => Ok(LogicalPlan::Explain {
+            inner: Box::new(pass5a_unwrap_and_defer_hex_id(*inner)?),
+            schema,
+        }),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pass 5b: Pull infallible Project above Limit
+// ---------------------------------------------------------------------------
+
+fn pass5b_pull_infallible_project_above_limit(plan: LogicalPlan) -> LogicalPlan {
+    match plan {
+        LogicalPlan::Limit { input, skip, fetch } => {
+            let mut cur = pass5b_pull_infallible_project_above_limit(*input);
+            let mut pulled: Vec<(Vec<Expr>, Arc<Schema>)> = Vec::new();
+            while let LogicalPlan::Project {
+                input: grand,
+                exprs,
+                schema,
+            } = cur
+            {
+                if exprs.iter().all(is_infallible) {
+                    pulled.push((exprs, schema));
+                    cur = *grand;
+                } else {
+                    cur = LogicalPlan::Project {
+                        input: grand,
+                        exprs,
+                        schema,
+                    };
+                    break;
+                }
+            }
+            let mut out = LogicalPlan::Limit {
+                input: Box::new(cur),
+                skip,
+                fetch,
+            };
+            while let Some((exprs, schema)) = pulled.pop() {
+                out = LogicalPlan::Project {
+                    input: Box::new(out),
+                    exprs,
+                    schema,
+                };
+            }
+            out
+        }
+        LogicalPlan::Filter { input, predicate } => LogicalPlan::Filter {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            predicate,
+        },
+        LogicalPlan::Project {
+            input,
+            exprs,
+            schema,
+        } => LogicalPlan::Project {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            exprs,
+            schema,
+        },
+        LogicalPlan::Aggregate {
+            input,
+            group_by,
+            aggs,
+            schema,
+        } => LogicalPlan::Aggregate {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            group_by,
+            aggs,
+            schema,
+        },
+        LogicalPlan::Window {
+            input,
+            partition_by,
+            order_by,
+            specs,
+            schema,
+        } => LogicalPlan::Window {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            partition_by,
+            order_by,
+            specs,
+            schema,
+        },
+        LogicalPlan::Sort { input, keys } => LogicalPlan::Sort {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            keys,
+        },
+        LogicalPlan::TopK {
+            input,
+            keys,
+            limit,
+            offset,
+        } => LogicalPlan::TopK {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            keys,
+            limit,
+            offset,
+        },
+        LogicalPlan::Distinct { input } => LogicalPlan::Distinct {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+        },
+        LogicalPlan::Join {
+            left,
+            right,
+            kind,
+            left_keys,
+            right_keys,
+            null_equals_null,
+            residual,
+            schema,
+        } => LogicalPlan::Join {
+            left: Box::new(pass5b_pull_infallible_project_above_limit(*left)),
+            right: Box::new(pass5b_pull_infallible_project_above_limit(*right)),
+            kind,
+            left_keys,
+            right_keys,
+            null_equals_null,
+            residual,
+            schema,
+        },
+        LogicalPlan::Union {
+            inputs,
+            all,
+            schema,
+        } => LogicalPlan::Union {
+            inputs: inputs
+                .into_iter()
+                .map(pass5b_pull_infallible_project_above_limit)
+                .collect(),
+            all,
+            schema,
+        },
+        LogicalPlan::Unnest {
+            input,
+            columns,
+            preserve_nulls,
+            schema,
+        } => LogicalPlan::Unnest {
+            input: Box::new(pass5b_pull_infallible_project_above_limit(*input)),
+            columns,
+            preserve_nulls,
+            schema,
+        },
+        LogicalPlan::Explain { inner, schema } => LogicalPlan::Explain {
+            inner: Box::new(pass5b_pull_infallible_project_above_limit(*inner)),
+            schema,
+        },
+        leaf @ (LogicalPlan::Scan { .. }
+        | LogicalPlan::Values { .. }
+        | LogicalPlan::EmptyRow { .. }) => leaf,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Pass 6: Bounded ORDER BY ... LIMIT k [OFFSET n] -> TopK rewrite
 // ---------------------------------------------------------------------------
 
@@ -5184,12 +6108,9 @@ mod tests {
         };
 
         let opt = optimize(top).unwrap();
-        // Top -> inner view Project -> Scan
+        // Fused Project -> Scan
         let LogicalPlan::Project { input, .. } = opt else {
-            panic!("expected outer Project");
-        };
-        let LogicalPlan::Project { input, .. } = *input else {
-            panic!("expected inner view Project");
+            panic!("expected fused Project");
         };
         let LogicalPlan::Scan {
             projection,
@@ -5590,10 +6511,7 @@ mod tests {
 
         let opt = optimize(outer).unwrap();
         let LogicalPlan::Project { input, .. } = opt else {
-            panic!("expected outer Project");
-        };
-        let LogicalPlan::Project { input, .. } = *input else {
-            panic!("expected inner Project");
+            panic!("expected fused Project");
         };
         let LogicalPlan::Scan {
             projection,
@@ -6953,5 +7871,704 @@ mod tests {
             data_type: DataType::Utf8,
         };
         assert!(!is_hex_encoded_column(&non_col_encode));
+    }
+
+    fn count_encode_in_expr(expr: &Expr) -> usize {
+        let mut count = 0usize;
+        let mut stack = vec![expr];
+        while let Some(node) = stack.pop() {
+            match node {
+                Expr::Column { .. } | Expr::Literal(_) => {}
+                Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => stack.push(expr),
+                Expr::Binary { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+                Expr::Between {
+                    expr, low, high, ..
+                } => {
+                    stack.push(high);
+                    stack.push(low);
+                    stack.push(expr);
+                }
+                Expr::InList {
+                    expr,
+                    list,
+                    redacted,
+                    ..
+                } => {
+                    if !redacted {
+                        for item in list {
+                            stack.push(item);
+                        }
+                    }
+                    stack.push(expr);
+                }
+                Expr::Like { expr, pattern, .. } => {
+                    stack.push(pattern);
+                    stack.push(expr);
+                }
+                Expr::Case {
+                    operand,
+                    when_then,
+                    else_expr,
+                    ..
+                } => {
+                    if let Some(el) = else_expr {
+                        stack.push(el);
+                    }
+                    for (w, t) in when_then {
+                        stack.push(t);
+                        stack.push(w);
+                    }
+                    if let Some(op) = operand {
+                        stack.push(op);
+                    }
+                }
+                Expr::MapIndex { map, key } => {
+                    stack.push(key);
+                    stack.push(map);
+                }
+                Expr::MakeArray { elems, .. } => {
+                    for e in elems {
+                        stack.push(e);
+                    }
+                }
+                Expr::Call { func, args, .. } => {
+                    if matches!(func, ScalarFn::Encode) {
+                        count += 1;
+                    }
+                    for a in args {
+                        stack.push(a);
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn count_encode_in_plan(plan: &LogicalPlan) -> usize {
+        let mut count = 0usize;
+        let mut stack = vec![plan];
+        while let Some(node) = stack.pop() {
+            match node {
+                LogicalPlan::Scan { filters, .. } => {
+                    for f in filters {
+                        count += count_encode_in_expr(f);
+                    }
+                }
+                LogicalPlan::Values { rows, .. } => {
+                    for row in rows {
+                        for e in row {
+                            count += count_encode_in_expr(e);
+                        }
+                    }
+                }
+                LogicalPlan::EmptyRow { .. } => {}
+                LogicalPlan::Filter { input, predicate } => {
+                    count += count_encode_in_expr(predicate);
+                    stack.push(input);
+                }
+                LogicalPlan::Project { input, exprs, .. } => {
+                    for e in exprs {
+                        count += count_encode_in_expr(e);
+                    }
+                    stack.push(input);
+                }
+                LogicalPlan::Aggregate {
+                    input,
+                    group_by,
+                    aggs,
+                    ..
+                } => {
+                    for (_, g) in group_by {
+                        count += count_encode_in_expr(g);
+                    }
+                    for agg in aggs {
+                        if let Some(f) = &agg.filter {
+                            count += count_encode_in_expr(f);
+                        }
+                        visit_agg_func_exprs(&agg.func, &mut |e| {
+                            count += count_encode_in_expr(e);
+                        });
+                    }
+                    stack.push(input);
+                }
+                LogicalPlan::Window {
+                    input,
+                    partition_by,
+                    order_by,
+                    specs,
+                    ..
+                } => {
+                    for p in partition_by {
+                        count += count_encode_in_expr(p);
+                    }
+                    for k in order_by {
+                        count += count_encode_in_expr(&k.expr);
+                    }
+                    for spec in specs {
+                        for p in &spec.partition_by {
+                            count += count_encode_in_expr(p);
+                        }
+                        for k in &spec.order_by {
+                            count += count_encode_in_expr(&k.expr);
+                        }
+                        visit_window_func_exprs(&spec.func, &mut |e| {
+                            count += count_encode_in_expr(e);
+                        });
+                    }
+                    stack.push(input);
+                }
+                LogicalPlan::Sort { input, keys } | LogicalPlan::TopK { input, keys, .. } => {
+                    for k in keys {
+                        count += count_encode_in_expr(&k.expr);
+                    }
+                    stack.push(input);
+                }
+                LogicalPlan::Limit { input, .. }
+                | LogicalPlan::Distinct { input }
+                | LogicalPlan::Unnest { input, .. }
+                | LogicalPlan::Explain { inner: input, .. } => stack.push(input),
+                LogicalPlan::Join {
+                    left,
+                    right,
+                    left_keys,
+                    right_keys,
+                    residual,
+                    ..
+                } => {
+                    for lk in left_keys {
+                        count += count_encode_in_expr(lk);
+                    }
+                    for rk in right_keys {
+                        count += count_encode_in_expr(rk);
+                    }
+                    if let Some(res) = residual {
+                        count += count_encode_in_expr(res);
+                    }
+                    stack.push(right);
+                    stack.push(left);
+                }
+                LogicalPlan::Union { inputs, .. } => {
+                    for b in inputs {
+                        stack.push(b);
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    fn plan_contains_encode(plan: &LogicalPlan) -> bool {
+        count_encode_in_plan(plan) > 0
+    }
+
+    #[test]
+    fn hex_unwrap_aggregate_count_distinct_and_count_with_filter() {
+        let plan = bind_and_opt(
+            "SELECT model, count(DISTINCT trace_id), count(span_id) FILTER (WHERE duration_ns > 0) FROM spans GROUP BY model",
+        );
+        assert!(
+            !plan_contains_encode(&plan),
+            "expected no ScalarFn::Encode in Aggregate plan: {plan:?}"
+        );
+
+        let mut found_agg = false;
+        let mut cur = &plan;
+        loop {
+            match cur {
+                LogicalPlan::Aggregate { aggs, .. } => {
+                    assert_eq!(aggs.len(), 2);
+                    assert!(matches!(
+                        &aggs[0].func,
+                        AggFunc::CountDistinct(Expr::Column {
+                            data_type: DataType::FixedBytes16,
+                            ..
+                        })
+                    ));
+                    assert!(matches!(
+                        &aggs[1].func,
+                        AggFunc::Count(Expr::Column {
+                            data_type: DataType::FixedBytes8,
+                            ..
+                        })
+                    ));
+                    assert!(aggs[1].filter.is_some());
+                    found_agg = true;
+                    break;
+                }
+                LogicalPlan::Project { input, .. } | LogicalPlan::Filter { input, .. } => {
+                    cur = input;
+                }
+                _ => break,
+            }
+        }
+        assert!(found_agg, "expected Aggregate node in plan: {plan:?}");
+
+        // Direct Aggregate unwrap + Aggregate over Filter -> Project
+        let raw = raw_spans_schema();
+        let direct_agg = LogicalPlan::Aggregate {
+            input: Box::new(raw_scan("spans", SqlViewKind::Spans, Arc::clone(&raw))),
+            group_by: Vec::new(),
+            aggs: vec![
+                AggExpr {
+                    func: AggFunc::CountDistinct(encode_hex(col_expr(&raw, "trace_id"))),
+                    filter: None,
+                    output_name: "cd".to_owned(),
+                },
+                AggExpr {
+                    func: AggFunc::Count(encode_hex(col_expr(&raw, "span_id"))),
+                    filter: None,
+                    output_name: "c".to_owned(),
+                },
+            ],
+            schema: Schema::try_new_arc(vec![
+                Field::new("cd", DataType::I64, false),
+                Field::new("c", DataType::I64, false),
+            ])
+            .unwrap(),
+        };
+        let direct_opt = optimize(direct_agg).unwrap();
+        assert!(!plan_contains_encode(&direct_opt));
+        let LogicalPlan::Aggregate { aggs, .. } = direct_opt else {
+            panic!("expected Aggregate");
+        };
+        assert!(matches!(
+            &aggs[0].func,
+            AggFunc::CountDistinct(Expr::Column {
+                data_type: DataType::FixedBytes16,
+                ..
+            })
+        ));
+        assert!(matches!(
+            &aggs[1].func,
+            AggFunc::Count(Expr::Column {
+                data_type: DataType::FixedBytes8,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn hex_unwrap_join_equi_key_and_defer_selected_trace_id() {
+        // (a) Inner join equi-key unwrap with no selected hex columns -> zero encode anywhere.
+        let plan_a = bind_and_opt(
+            "SELECT s.model, count(*) FROM spans s JOIN traces t ON s.trace_id = t.trace_id GROUP BY s.model",
+        );
+        assert!(
+            !plan_contains_encode(&plan_a),
+            "expected no ScalarFn::Encode in join-aggregate plan: {plan_a:?}"
+        );
+        let mut cur = &plan_a;
+        let mut found_join_a = false;
+        while let LogicalPlan::Project { input, .. }
+        | LogicalPlan::Aggregate { input, .. }
+        | LogicalPlan::Filter { input, .. } = cur
+        {
+            if let LogicalPlan::Join {
+                left_keys,
+                right_keys,
+                ..
+            } = input.as_ref()
+            {
+                assert!(matches!(
+                    left_keys.as_slice(),
+                    [Expr::Column {
+                        data_type: DataType::FixedBytes16,
+                        ..
+                    }]
+                ));
+                assert!(matches!(
+                    right_keys.as_slice(),
+                    [Expr::Column {
+                        data_type: DataType::FixedBytes16,
+                        ..
+                    }]
+                ));
+                found_join_a = true;
+                break;
+            }
+            cur = input;
+        }
+        assert!(found_join_a, "expected Join node in plan_a: {plan_a:?}");
+
+        // (b) Left join selecting s.trace_id -> Join runs on FixedBytes16, encode only above Join.
+        let plan_b = bind_and_opt(
+            "SELECT s.trace_id, t.status FROM spans s LEFT JOIN traces t ON s.trace_id = t.trace_id",
+        );
+        let LogicalPlan::Project {
+            input: join_b,
+            exprs: top_exprs_b,
+            ..
+        } = &plan_b
+        else {
+            panic!("expected top Project above Join: {plan_b:?}");
+        };
+        assert_eq!(count_encode_in_expr(&top_exprs_b[0]), 1);
+        assert_eq!(count_encode_in_expr(&top_exprs_b[1]), 0);
+        let LogicalPlan::Join {
+            left,
+            right,
+            left_keys,
+            right_keys,
+            schema: join_schema_b,
+            ..
+        } = join_b.as_ref()
+        else {
+            panic!("expected Join below top Project: {plan_b:?}");
+        };
+        assert!(!plan_contains_encode(left));
+        assert!(!plan_contains_encode(right));
+        assert_eq!(join_schema_b.fields()[0].data_type, DataType::FixedBytes16);
+        assert!(matches!(
+            left_keys.as_slice(),
+            [Expr::Column {
+                data_type: DataType::FixedBytes16,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            right_keys.as_slice(),
+            [Expr::Column {
+                data_type: DataType::FixedBytes16,
+                ..
+            }]
+        ));
+
+        // (c) Join with residual referencing s.trace_id AND t.status -> valid schema/indices & exact SQL result.
+        let raw_spans = raw_spans_schema();
+        let t1 = [0x11u8; 16];
+        let t2 = [0x22u8; 16];
+        let s1 = [0x01u8; 8];
+        let s2 = [0x02u8; 8];
+        let span_cols: Vec<cetra_column::Column> = raw_spans
+            .fields()
+            .iter()
+            .map(|f| match f.name.as_str() {
+                "project_id" => cetra_column::Column::Const {
+                    value: ScalarValue::Utf8("proj".to_owned()),
+                    len: 2,
+                },
+                "trace_id" => cetra_column::Column::Flat(
+                    cetra_column::FlatColumn::try_new(
+                        cetra_column::FlatData::FixedBytes16(vec![t1, t2]),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                "span_id" => cetra_column::Column::Flat(
+                    cetra_column::FlatColumn::try_new(
+                        cetra_column::FlatData::FixedBytes8(vec![s1, s2]),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                "name" => cetra_column::Column::Flat(
+                    cetra_column::FlatColumn::try_new(
+                        cetra_column::FlatData::Utf8(
+                            cetra_column::Utf8Data::try_from_slices(["a_match", "b_unmatched"])
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                "span_kind" => cetra_column::Column::Const {
+                    value: ScalarValue::Utf8("INTERNAL".to_owned()),
+                    len: 2,
+                },
+                "start_time" | "end_time" | "ingest_time" => cetra_column::Column::Const {
+                    value: ScalarValue::TimestampNs {
+                        value: 1_000_000_000,
+                        utc: true,
+                    },
+                    len: 2,
+                },
+                "duration_ns" | "schema_version" => cetra_column::Column::Const {
+                    value: ScalarValue::I64(1),
+                    len: 2,
+                },
+                "status" => cetra_column::Column::Const {
+                    value: ScalarValue::Utf8("ok".to_owned()),
+                    len: 2,
+                },
+                "tags" | "media_refs" | "truncated" | "conventions" => {
+                    cetra_column::Column::Const {
+                        value: ScalarValue::List {
+                            values: Vec::new(),
+                            item_type: DataType::Utf8,
+                        },
+                        len: 2,
+                    }
+                }
+                "attributes" | "resource_attributes" | "metadata" => cetra_column::Column::Const {
+                    value: ScalarValue::MapUtf8(Vec::new()),
+                    len: 2,
+                },
+                "events" => cetra_column::Column::Const {
+                    value: ScalarValue::Events(Vec::new()),
+                    len: 2,
+                },
+                "links" => cetra_column::Column::Const {
+                    value: ScalarValue::Links(Vec::new()),
+                    len: 2,
+                },
+                _ => cetra_column::Column::Const {
+                    value: ScalarValue::Null(f.data_type.clone()),
+                    len: 2,
+                },
+            })
+            .collect();
+        let spans_batch = Batch::try_new_all(Arc::clone(&raw_spans), span_cols, 2).unwrap();
+        let spans_src = Arc::new(
+            crate::exec::BatchSource::new(Arc::clone(&raw_spans), vec![spans_batch]).unwrap(),
+        );
+
+        let raw_traces = raw_traces_schema();
+        let trace_cols: Vec<cetra_column::Column> = raw_traces
+            .fields()
+            .iter()
+            .map(|f| {
+                let value = match f.name.as_str() {
+                    "project_id" => ScalarValue::Utf8("proj".to_owned()),
+                    "trace_id" => ScalarValue::FixedBytes16(t1),
+                    "start_time" | "end_time" | "last_ingest_time" => ScalarValue::TimestampNs {
+                        value: 1_000_000_000,
+                        utc: true,
+                    },
+                    "name" => ScalarValue::Utf8("root".to_owned()),
+                    "has_root" => ScalarValue::Bool(true),
+                    "status" => ScalarValue::Utf8("ok".to_owned()),
+                    "tags" | "models" | "prompts" => ScalarValue::List {
+                        values: Vec::new(),
+                        item_type: DataType::Utf8,
+                    },
+                    "metadata" => ScalarValue::MapUtf8(Vec::new()),
+                    "span_count" | "error_count" | "llm_count" | "partial_count" => {
+                        ScalarValue::I64(1)
+                    }
+                    _ => ScalarValue::Null(f.data_type.clone()),
+                };
+                cetra_column::Column::Const { value, len: 1 }
+            })
+            .collect();
+        let traces_batch = Batch::try_new_all(Arc::clone(&raw_traces), trace_cols, 1).unwrap();
+        let traces_src = Arc::new(
+            crate::exec::BatchSource::new(Arc::clone(&raw_traces), vec![traces_batch]).unwrap(),
+        );
+
+        let catalog = crate::sql::SqlCatalog::new(None, None);
+        let mut sources = crate::sql::SqlSources::new();
+        sources.register("spans", spans_src);
+        sources.register("traces", traces_src);
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = crate::exec::ExecContext {
+            pool: GlobalPool::standalone(1024 * 1024),
+            eval: EvalContext::new(1_767_225_600_000_000_000, CancelToken::new()),
+            spill: Arc::new(crate::exec::SpillManager::with_fixed_cap(
+                dir.path().to_path_buf(),
+                1024 * 1024,
+            )),
+            workers: Arc::new(crate::exec::WorkerPool::new(2).unwrap()),
+            batch_size: 64,
+            target_partitions: 2,
+            metrics: crate::exec::ExecMetrics::default(),
+        };
+        let sql_res_join = "SELECT s.trace_id, t.status FROM spans s LEFT JOIN traces t ON s.trace_id = t.trace_id AND length(s.trace_id) = 32 AND t.status = 'ok' ORDER BY s.name";
+        let opt_c = bind_and_opt(sql_res_join);
+        let mut cur_c = &opt_c;
+        let mut found_join_c = false;
+        while let LogicalPlan::Project { input, .. }
+        | LogicalPlan::Sort { input, .. }
+        | LogicalPlan::Filter { input, .. } = cur_c
+        {
+            if let LogicalPlan::Join {
+                right,
+                left_keys,
+                right_keys,
+                residual,
+                ..
+            } = input.as_ref()
+            {
+                assert!(!plan_contains_encode(right));
+                assert!(residual.is_some());
+                assert!(matches!(
+                    left_keys.as_slice(),
+                    [Expr::Column {
+                        data_type: DataType::FixedBytes16,
+                        ..
+                    }]
+                ));
+                assert!(matches!(
+                    right_keys.as_slice(),
+                    [Expr::Column {
+                        data_type: DataType::FixedBytes16,
+                        ..
+                    }]
+                ));
+                found_join_c = true;
+                break;
+            }
+            cur_c = input;
+        }
+        assert!(found_join_c, "expected Join in residual plan: {opt_c:?}");
+
+        let params = serde_json::Map::new();
+        let out =
+            crate::sql::sql_json(&catalog, &sources, &ctx, sql_res_join, &params, 100).unwrap();
+        let rows: Vec<serde_json::Value> = out
+            .rows
+            .into_iter()
+            .map(serde_json::Value::Object)
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                serde_json::json!({"trace_id": "11".repeat(16), "status": "ok"}),
+                serde_json::json!({"trace_id": "22".repeat(16), "status": null}),
+            ]
+        );
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        // (d) Semi-join: right-side key updates cleanly to FixedBytes16 with valid schema.
+        let plan_d = bind_and_opt(
+            "SELECT s.model FROM spans s WHERE s.trace_id IN (SELECT trace_id FROM traces)",
+        );
+        assert!(
+            !plan_contains_encode(&plan_d),
+            "expected no ScalarFn::Encode in semi-join plan: {plan_d:?}"
+        );
+        let LogicalPlan::Project { input: semi, .. } = &plan_d else {
+            panic!("expected top Project: {plan_d:?}");
+        };
+        let LogicalPlan::Join {
+            kind,
+            left_keys,
+            right_keys,
+            ..
+        } = semi.as_ref()
+        else {
+            panic!("expected Semi Join: {plan_d:?}");
+        };
+        assert_eq!(*kind, LogicalJoinKind::Semi);
+        assert!(matches!(
+            left_keys.as_slice(),
+            [Expr::Column {
+                data_type: DataType::FixedBytes16,
+                ..
+            }]
+        ));
+        assert!(matches!(
+            right_keys.as_slice(),
+            [Expr::Column {
+                data_type: DataType::FixedBytes16,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn hex_defer_window_and_pull_project_above_limit() {
+        let plan = bind_and_opt(
+            "SELECT trace_id, span_id, duration_ns, row_number() OVER (PARTITION BY model ORDER BY duration_ns DESC) AS rn FROM spans WHERE model IS NOT NULL LIMIT 50",
+        );
+        let LogicalPlan::Project {
+            input: lim,
+            exprs: top_exprs,
+            ..
+        } = &plan
+        else {
+            panic!("expected top Project above Limit: {plan:?}");
+        };
+        assert_eq!(count_encode_in_expr(&top_exprs[0]), 1);
+        assert_eq!(count_encode_in_expr(&top_exprs[1]), 1);
+        let LogicalPlan::Limit {
+            input: win,
+            fetch: Some(50),
+            ..
+        } = lim.as_ref()
+        else {
+            panic!("expected Limit(50) below top Project: {plan:?}");
+        };
+        assert!(
+            matches!(win.as_ref(), LogicalPlan::Window { .. }),
+            "expected Window below Limit(50): {win:?}"
+        );
+        assert!(
+            !plan_contains_encode(win),
+            "expected zero ScalarFn::Encode below Limit/Window: {win:?}"
+        );
+
+        // Partitioning by trace_id must NOT defer trace_id, while unreferenced span_id still defers.
+        let part_plan = bind_and_opt(
+            "SELECT trace_id, span_id, row_number() OVER (PARTITION BY trace_id ORDER BY duration_ns DESC) AS rn FROM spans LIMIT 50",
+        );
+        let LogicalPlan::Project {
+            input: part_lim,
+            exprs: part_top_exprs,
+            ..
+        } = &part_plan
+        else {
+            panic!("expected top Project above Limit: {part_plan:?}");
+        };
+        assert_eq!(count_encode_in_expr(&part_top_exprs[0]), 0);
+        assert_eq!(count_encode_in_expr(&part_top_exprs[1]), 1);
+        let LogicalPlan::Limit {
+            input: part_win, ..
+        } = part_lim.as_ref()
+        else {
+            panic!("expected Limit below Project: {part_plan:?}");
+        };
+        assert!(matches!(part_win.as_ref(), LogicalPlan::Window { .. }));
+        assert_eq!(count_encode_in_plan(part_win), 1);
+    }
+
+    #[test]
+    fn limit_project_pullup_blocks_fallible_and_enables_topk() {
+        // 1. Fallible Project (`1 / duration_ns`) must NOT pull above Limit.
+        let fallible_plan = bind_and_opt("SELECT 1 / duration_ns AS inv FROM spans LIMIT 10");
+        assert!(
+            matches!(
+                &fallible_plan,
+                LogicalPlan::Limit { input, fetch: Some(10), .. }
+                    if matches!(input.as_ref(), LogicalPlan::Project { .. })
+            ),
+            "expected Limit to stay above fallible Project: {fallible_plan:?}"
+        );
+
+        // 2. `concat(trace_id, trace_id)` must NOT duplicate `encode(trace_id, 'hex')` via Project(Project) fusion.
+        let dup_concat = bind_and_opt("SELECT concat(trace_id, trace_id) AS c FROM spans");
+        assert_eq!(
+            count_encode_in_plan(&dup_concat),
+            1,
+            "expected single encode for concat(trace_id, trace_id): {dup_concat:?}"
+        );
+
+        // 3. `ORDER BY duration_ns DESC LIMIT 10` pulls infallible encode above Limit and fires TopK.
+        let topk_plan = bind_and_opt(
+            "SELECT trace_id, duration_ns FROM spans ORDER BY duration_ns DESC LIMIT 10",
+        );
+        let LogicalPlan::Project {
+            input: topk,
+            exprs: top_exprs,
+            ..
+        } = &topk_plan
+        else {
+            panic!("expected top Project above TopK: {topk_plan:?}");
+        };
+        assert_eq!(count_encode_in_expr(&top_exprs[0]), 1);
+        let LogicalPlan::TopK {
+            input: topk_in,
+            limit: 10,
+            ..
+        } = topk.as_ref()
+        else {
+            panic!("expected TopK(10) below Project: {topk_plan:?}");
+        };
+        assert!(
+            !plan_contains_encode(topk_in),
+            "expected zero ScalarFn::Encode inside TopK input: {topk_in:?}"
+        );
     }
 }

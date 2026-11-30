@@ -28,15 +28,17 @@ use crate::parallel::{
 };
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::search::{
-    RetainedPackChunks, pack_short_circuits_all, search_pack_rows_flat_multi_masked_with_threads,
+    MULTI_MB_PARALLEL_MIN_ROWS, NeedleMatcher, NeedleTrigramProbes, RetainedPackChunks,
+    extract_needle_trigram_probes, pack_short_circuits_all,
+    search_pack_rows_flat_multi_chunk_rows_with_threads,
 };
 use crate::payload::{
     FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL, FlatPayloadRefs, PayloadRefRow,
     decode_payload_refs_flat, decode_payload_refs_selected,
 };
+use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES};
 use crate::writer::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 
-use super::eval::Utf8Matcher;
 use super::materialize::{
     DecodedSubCol, build_shredded_map_col_with_meta, decode_uncached_p2_non_payload_col_with_meta,
     mask_from_indices, materialize_cached_p1_col_with_meta,
@@ -517,8 +519,8 @@ impl StatamReader {
                                 mask.iter_ones().map(|r| (r, PayloadRefRow::Null)).collect();
                             e.insert(DecodedPhase1::SelectedPayloadRefs(selected));
                         } else {
-                            e.insert(DecodedPhase1::FlatPayloadRefs(FlatPayloadRefs::all_null(
-                                mb_row_count,
+                            e.insert(DecodedPhase1::FlatPayloadRefs(Arc::new(
+                                FlatPayloadRefs::all_null(mb_row_count),
                             )));
                         }
                     } else {
@@ -572,7 +574,7 @@ impl StatamReader {
                     } else {
                         let refs =
                             decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-                        DecodedPhase1::FlatPayloadRefs(refs)
+                        DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                     };
                     Ok((active_pos, cidx, item))
                 },
@@ -597,7 +599,7 @@ impl StatamReader {
                 } else {
                     let refs =
                         decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-                    DecodedPhase1::FlatPayloadRefs(refs)
+                    DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                 };
                 active_mbs[active_pos].2.insert(cidx, item);
             }
@@ -3142,35 +3144,9 @@ impl StatamReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_payload_refs_substring(
-        &self,
-        refs: &FlatPayloadRefs,
-        active_mask: &Bitmap,
-        needle: &[u8],
-        case_insensitive: bool,
-        l0_local: Option<&ParsedL0Payload>,
-        read_threads: usize,
-        retain: Option<&RetainedPackChunks>,
-        cancel: Option<&CancelToken>,
-    ) -> Result<Bitmap, StatamError> {
-        let mut out = self.eval_payload_refs_substring_batch(
-            &[(refs, active_mask)],
-            needle,
-            case_insensitive,
-            l0_local,
-            read_threads,
-            retain,
-            cancel,
-        )?;
-        out.pop().ok_or(StatamError::Corrupt {
-            reason: "missing single-mb payload substring result",
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_payload_refs_substring_batch(
         &self,
-        mb_inputs: &[(&FlatPayloadRefs, &Bitmap)],
+        mb_inputs: &[(Arc<FlatPayloadRefs>, &Bitmap)],
         needle: &[u8],
         case_insensitive: bool,
         l0_local: Option<&ParsedL0Payload>,
@@ -3181,15 +3157,18 @@ impl StatamReader {
         if cancel.is_some_and(CancelToken::is_cancelled) {
             return Err(StatamError::Cancelled);
         }
-        let mut results: Vec<Bitmap> = mb_inputs
-            .iter()
-            .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
-            .collect();
         if mb_inputs.is_empty() || mb_inputs.iter().all(|(_, mask)| mask.all_zeros()) {
-            return Ok(results);
+            return Ok(mb_inputs
+                .iter()
+                .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
+                .collect());
         }
         if needle.is_empty() {
-            for (m, &(refs, active_mask)) in mb_inputs.iter().enumerate() {
+            let mut results: Vec<Bitmap> = mb_inputs
+                .iter()
+                .map(|(refs, _)| Bitmap::new_zeroed(refs.len()))
+                .collect();
+            for (m, (refs, active_mask)) in mb_inputs.iter().enumerate() {
                 for i in active_mask.iter_ones() {
                     if i < refs.len() && refs.row_kind(i) != FLAT_REF_NULL {
                         let _ = results[m].set(i, true);
@@ -3199,42 +3178,85 @@ impl StatamReader {
             return Ok(results);
         }
 
-        // Handle active inline rows + track external pack_idxs + L0 local chunks on active rows only.
-        let mut matcher = Utf8Matcher::new(needle, case_insensitive);
+        // Pass 1: Scan active inline rows + discover external pack_idxs & L0 local chunks.
+        let total_active_rows: usize = mb_inputs.iter().map(|(_, mask)| mask.count_ones()).sum();
+        let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
+        let mut matcher: Option<NeedleMatcher> = None;
         let mut external_pack_idxs = BTreeSet::new();
         let mut has_l0_chunks = false;
-        let mut active_chunk_rows: Vec<Vec<usize>> = vec![Vec::new(); mb_inputs.len()];
 
-        for (m, &(refs, active_mask)) in mb_inputs.iter().enumerate() {
-            for i in active_mask.iter_ones() {
-                if i >= refs.len() {
-                    break;
-                }
-                match refs.row_kind(i) {
-                    FLAT_REF_NULL => {}
-                    FLAT_REF_INLINE => {
-                        if matcher.matches(refs.inline_bytes(i)) {
-                            let _ = results[m].set(i, true);
-                        }
-                    }
-                    FLAT_REF_CHUNKS => {
-                        active_chunk_rows[m].push(i);
-                        let (ps, _) = refs.chunk_refs(i);
-                        for &pidx in ps {
-                            if pidx == L0_LOCAL_PACK_IDX {
-                                has_l0_chunks = true;
-                            } else {
-                                external_pack_idxs.insert(pidx);
+        let (mut results, active_chunk_rows): (Vec<Bitmap>, Vec<Arc<Vec<usize>>>) = if threads > 1
+            && !in_parallel_scope()
+            && mb_inputs.len() >= 2
+            && total_active_rows >= MULTI_MB_PARALLEL_MIN_ROWS
+        {
+            let tasks: Vec<(Arc<FlatPayloadRefs>, Bitmap)> = mb_inputs
+                .iter()
+                .map(|(refs, mask)| (Arc::clone(refs), (*mask).clone()))
+                .collect();
+            let needle_arc: Arc<[u8]> = Arc::from(needle);
+            let cancel_opt = cancel.cloned();
+            let workers = threads.min(tasks.len());
+            let per_mb = parallel_map_in_order_static_with_ctx(
+                (needle_arc, case_insensitive, cancel_opt),
+                tasks,
+                workers,
+                |(needle_ctx, ci, cancel_ctx), worker| {
+                    worker.run_with_init(
+                        || Ok(None::<NeedleMatcher>),
+                        |matcher_opt, (refs, active_mask)| {
+                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                                return Err(StatamError::Cancelled);
                             }
-                        }
-                    }
-                    _ => {}
+                            Ok(scan_mb_pass1(
+                                &refs,
+                                &active_mask,
+                                needle_ctx,
+                                *ci,
+                                matcher_opt,
+                            ))
+                        },
+                    )
+                },
+            )?;
+            let mut results_vec = Vec::with_capacity(per_mb.len());
+            let mut chunk_rows_vec = Vec::with_capacity(per_mb.len());
+            for (bm, chunk_rows, ext_packs, mb_has_l0) in per_mb {
+                results_vec.push(bm);
+                chunk_rows_vec.push(Arc::new(chunk_rows));
+                for pidx in ext_packs {
+                    external_pack_idxs.insert(pidx);
                 }
+                has_l0_chunks |= mb_has_l0;
             }
+            (results_vec, chunk_rows_vec)
+        } else {
+            let mut results_vec = Vec::with_capacity(mb_inputs.len());
+            let mut chunk_rows_vec = Vec::with_capacity(mb_inputs.len());
+            for (refs, active_mask) in mb_inputs {
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(StatamError::Cancelled);
+                }
+                let (bm, chunk_rows, ext_packs, mb_has_l0) =
+                    scan_mb_pass1(refs, active_mask, needle, case_insensitive, &mut matcher);
+                results_vec.push(bm);
+                chunk_rows_vec.push(Arc::new(chunk_rows));
+                for pidx in ext_packs {
+                    external_pack_idxs.insert(pidx);
+                }
+                has_l0_chunks |= mb_has_l0;
+            }
+            (results_vec, chunk_rows_vec)
+        };
+
+        if external_pack_idxs.is_empty() && !has_l0_chunks {
+            return Ok(results);
         }
 
-        let all_mb_refs: Vec<&FlatPayloadRefs> = mb_inputs.iter().map(|&(refs, _)| refs).collect();
-        for pack_idx in external_pack_idxs {
+        let all_mb_refs: Vec<Arc<FlatPayloadRefs>> =
+            mb_inputs.iter().map(|(refs, _)| Arc::clone(refs)).collect();
+        let multi_pack = external_pack_idxs.len() > 1;
+        for (pack_pos, pack_idx) in external_pack_idxs.into_iter().enumerate() {
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(StatamError::Cancelled);
             }
@@ -3250,8 +3272,8 @@ impl StatamReader {
             if pack_short_circuits_all(&pack, needle, case_insensitive)? {
                 let pack_chunk_count = pack.toc().chunks.len();
                 let no_edges = pack.postscript().edge_table_len == 0;
-                for (m, &(refs, _)) in mb_inputs.iter().enumerate() {
-                    for &r in &active_chunk_rows[m] {
+                for (m, (refs, _)) in mb_inputs.iter().enumerate() {
+                    for &r in active_chunk_rows[m].iter() {
                         let (ps, cs) = refs.chunk_refs(r);
                         let mut pack_refs = 0usize;
                         for (&p, &cid) in ps.iter().zip(cs.iter()) {
@@ -3274,31 +3296,29 @@ impl StatamReader {
                 continue;
             }
 
-            let mut pack_masks: Vec<Bitmap> = Vec::with_capacity(mb_inputs.len());
-            let mut any_pack_row = false;
-            for (m, &(refs, _)) in mb_inputs.iter().enumerate() {
-                let mut pack_mask = Bitmap::new_zeroed(refs.len());
-                for &r in &active_chunk_rows[m] {
-                    if results[m].get(r) {
-                        continue;
-                    }
-                    let (ps, _) = refs.chunk_refs(r);
-                    if ps.contains(&pack_idx) {
-                        let _ = pack_mask.set(r, true);
-                        any_pack_row = true;
-                    }
-                }
-                pack_masks.push(pack_mask);
-            }
-            if !any_pack_row {
-                continue;
-            }
+            let filtered_rows: Vec<Arc<Vec<usize>>>;
+            let pack_chunk_rows_slice: &[Arc<Vec<usize>>] = if !multi_pack || pack_pos == 0 {
+                &active_chunk_rows
+            } else {
+                filtered_rows = active_chunk_rows
+                    .iter()
+                    .enumerate()
+                    .map(|(m, rows)| {
+                        let rem: Vec<usize> = rows
+                            .iter()
+                            .copied()
+                            .filter(|&r| !results[m].get(r))
+                            .collect();
+                        Arc::new(rem)
+                    })
+                    .collect();
+                &filtered_rows
+            };
 
-            let pack_mask_refs: Vec<&Bitmap> = pack_masks.iter().collect();
-            let bms = search_pack_rows_flat_multi_masked_with_threads(
+            let bms = search_pack_rows_flat_multi_chunk_rows_with_threads(
                 &pack,
                 &all_mb_refs,
-                &pack_mask_refs,
+                pack_chunk_rows_slice,
                 pack_idx,
                 needle,
                 case_insensitive,
@@ -3317,112 +3337,358 @@ impl StatamReader {
             let l0 = l0_local.ok_or(StatamError::Corrupt {
                 reason: "missing L0 local payload region for chunked L0 row",
             })?;
-            for (m, &(refs, _)) in mb_inputs.iter().enumerate() {
-                if active_chunk_rows[m].is_empty() {
-                    continue;
-                }
-                let mut single_by_frame: BTreeMap<u32, Vec<(u32, usize)>> = BTreeMap::new();
-                let mut multi_chunk_rows: Vec<usize> = Vec::new();
-
-                for &r in &active_chunk_rows[m] {
-                    if results[m].get(r) {
-                        continue;
-                    }
-                    let (ps, cs) = refs.chunk_refs(r);
-                    if ps.first().copied() != Some(L0_LOCAL_PACK_IDX) {
-                        continue;
-                    }
-                    for &cid in cs {
-                        if (cid as usize) >= l0.chunks.len() {
-                            return Err(StatamError::Corrupt {
-                                reason: "L0 chunk_id out of bounds",
-                            });
-                        }
-                    }
-                    if cs.len() == 1 {
-                        let cid = cs[0];
-                        let fid = l0.chunks[cid as usize].frame_id;
-                        single_by_frame.entry(fid).or_default().push((cid, r));
-                    } else if cs.len() > 1 {
-                        multi_chunk_rows.push(r);
-                    }
-                }
-
-                // Stream single-chunk L0 rows one frame at a time (<= 1 frame in RAM),
-                // deduplicating repeated chunk IDs per frame to prevent aliased-chunk DoS.
-                for (fid, mut cid_rows) in single_by_frame {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
-                        return Err(StatamError::Cancelled);
-                    }
-                    let decoded = l0.decompress_frame(fid)?;
-                    cid_rows.sort_unstable_by_key(|&(cid, _)| cid);
-                    let mut idx = 0usize;
-                    while idx < cid_rows.len() {
-                        let cid = cid_rows[idx].0;
-                        let loc = l0.chunks[cid as usize];
-                        let s = loc.offset_in_frame as usize;
-                        let e = s + loc.raw_len as usize;
-                        let slice = decoded.get(s..e).ok_or(StatamError::Corrupt {
-                            reason: "L0 chunk slice out of frame bounds",
-                        })?;
-                        let hit = matcher.matches(slice);
-                        while idx < cid_rows.len() && cid_rows[idx].0 == cid {
-                            if hit {
-                                let _ = results[m].set(cid_rows[idx].1, true);
-                            }
-                            idx += 1;
-                        }
-                    }
-                }
-
-                // Reconstruct rare multi-chunk L0 rows row-by-row with a 1-frame cache.
-                if !multi_chunk_rows.is_empty() {
-                    let mut cached_frame: Option<(u32, Vec<u8>)> = None;
-                    let mut buf = Vec::new();
-                    for r in multi_chunk_rows {
-                        if cancel.is_some_and(CancelToken::is_cancelled) {
-                            return Err(StatamError::Cancelled);
-                        }
-                        let (_, cs) = refs.chunk_refs(r);
-                        buf.clear();
-                        for &cid in cs {
-                            let loc = l0.chunks[cid as usize];
-                            let next_len = buf.len().checked_add(loc.raw_len as usize).ok_or(
-                                StatamError::BoundsExceeded {
-                                    reason: "L0 payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                },
-                            )?;
-                            if next_len > MAX_ROW_PAYLOAD_BYTES {
-                                return Err(StatamError::BoundsExceeded {
-                                    reason: "L0 payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                });
-                            }
-                            if cached_frame
-                                .as_ref()
-                                .is_none_or(|(cfid, _)| *cfid != loc.frame_id)
-                            {
-                                let decoded = l0.decompress_frame(loc.frame_id)?;
-                                cached_frame = Some((loc.frame_id, decoded));
-                            }
-                            if let Some((_, ref frame_buf)) = cached_frame {
-                                let s = loc.offset_in_frame as usize;
-                                let e = s + loc.raw_len as usize;
-                                let slice = frame_buf.get(s..e).ok_or(StatamError::Corrupt {
-                                    reason: "L0 chunk slice out of frame bounds",
-                                })?;
-                                buf.extend_from_slice(slice);
-                            }
-                        }
-                        if matcher.matches(&buf) {
-                            let _ = results[m].set(r, true);
-                        }
-                    }
-                }
-            }
+            let matcher_ref =
+                matcher.get_or_insert_with(|| NeedleMatcher::new(needle, case_insensitive));
+            eval_l0_local_chunks_substring(
+                l0,
+                &all_mb_refs,
+                &active_chunk_rows,
+                needle,
+                case_insensitive,
+                matcher_ref,
+                read_threads,
+                cancel,
+                &mut results,
+            )?;
         }
 
         Ok(results)
     }
+}
+
+fn scan_mb_pass1(
+    refs: &FlatPayloadRefs,
+    active_mask: &Bitmap,
+    needle: &[u8],
+    case_insensitive: bool,
+    matcher: &mut Option<NeedleMatcher>,
+) -> (Bitmap, Vec<usize>, Vec<u16>, bool) {
+    let mut bm = Bitmap::new_zeroed(refs.len());
+    let mut chunk_rows = Vec::new();
+    let mut ext_packs: Vec<u16> = Vec::new();
+    let mut last_ext_pack: Option<u16> = None;
+    let mut has_l0 = false;
+
+    for i in active_mask.iter_ones() {
+        if i >= refs.len() {
+            break;
+        }
+        match refs.row_kind(i) {
+            FLAT_REF_NULL => {}
+            FLAT_REF_INLINE => {
+                let m_state =
+                    matcher.get_or_insert_with(|| NeedleMatcher::new(needle, case_insensitive));
+                if m_state.matches(refs.inline_bytes(i)) {
+                    let _ = bm.set(i, true);
+                }
+            }
+            FLAT_REF_CHUNKS => {
+                chunk_rows.push(i);
+                let (ps, _) = refs.chunk_refs(i);
+                for &pidx in ps {
+                    if pidx == L0_LOCAL_PACK_IDX {
+                        has_l0 = true;
+                    } else if last_ext_pack != Some(pidx) {
+                        last_ext_pack = Some(pidx);
+                        if !ext_packs.contains(&pidx) {
+                            ext_packs.push(pidx);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    (bm, chunk_rows, ext_packs, has_l0)
+}
+
+const L0_PARALLEL_MIN_FRAMES: usize = 4;
+const L0_PARALLEL_MIN_RAW_BYTES: usize = 1024 * 1024;
+const L0_FLAT_BUCKET_MIN_ENTRIES: usize = 128;
+
+type L0ChunkRow = (u32, usize, usize);
+type L0FrameTask = (u32, Vec<L0ChunkRow>);
+
+enum L0FrameBuckets {
+    Flat(Vec<Vec<L0ChunkRow>>),
+    Map(BTreeMap<u32, Vec<L0ChunkRow>>),
+}
+
+impl L0FrameBuckets {
+    #[inline]
+    fn push(&mut self, fid: u32, entry: L0ChunkRow) -> Result<(), StatamError> {
+        match self {
+            Self::Flat(buckets) => {
+                let bucket = buckets.get_mut(fid as usize).ok_or(StatamError::Corrupt {
+                    reason: "L0 frame_id out of bounds",
+                })?;
+                bucket.push(entry);
+            }
+            Self::Map(buckets) => {
+                buckets.entry(fid).or_default().push(entry);
+            }
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Flat(buckets) => buckets.iter().all(Vec::is_empty),
+            Self::Map(buckets) => buckets.is_empty(),
+        }
+    }
+
+    fn into_tasks(self, frames: &[(u64, u32, u32)]) -> (Vec<L0FrameTask>, usize) {
+        let mut frame_tasks = Vec::new();
+        let mut total_raw_bytes = 0usize;
+        match self {
+            Self::Flat(buckets) => {
+                for (fid, rows) in buckets.into_iter().enumerate() {
+                    if !rows.is_empty() {
+                        if let Some(&(_, _, raw_len)) = frames.get(fid) {
+                            total_raw_bytes = total_raw_bytes.saturating_add(raw_len as usize);
+                        }
+                        frame_tasks.push((fid as u32, rows));
+                    }
+                }
+            }
+            Self::Map(buckets) => {
+                frame_tasks.reserve(buckets.len());
+                for (fid, rows) in buckets {
+                    if let Some(&(_, _, raw_len)) = frames.get(fid as usize) {
+                        total_raw_bytes = total_raw_bytes.saturating_add(raw_len as usize);
+                    }
+                    frame_tasks.push((fid, rows));
+                }
+            }
+        }
+        (frame_tasks, total_raw_bytes)
+    }
+}
+
+fn scan_l0_single_frame(
+    l0: &ParsedL0Payload,
+    fid: u32,
+    mut cid_rows: Vec<L0ChunkRow>,
+    matcher: &mut NeedleMatcher,
+    decompressor: &mut PackFrameDecompressor<'static>,
+) -> Result<Vec<(usize, usize)>, StatamError> {
+    let decoded = l0.decompress_frame_into(fid, decompressor)?;
+    cid_rows.sort_unstable_by_key(|&(cid, _, _)| cid);
+    let mut unique_chunks: Vec<(u32, usize, usize)> = Vec::new();
+    let mut unique_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    while idx < cid_rows.len() {
+        let cid = cid_rows[idx].0;
+        let loc = l0.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk slice out of frame bounds",
+        })?;
+        let s = loc.offset_in_frame as usize;
+        let e = s
+            .checked_add(loc.raw_len as usize)
+            .ok_or(StatamError::Corrupt {
+                reason: "L0 chunk slice out of frame bounds",
+            })?;
+        if e > decoded.len() {
+            return Err(StatamError::Corrupt {
+                reason: "L0 chunk slice out of frame bounds",
+            });
+        }
+        let rs = idx;
+        while idx < cid_rows.len() && cid_rows[idx].0 == cid {
+            idx += 1;
+        }
+        unique_chunks.push((cid, s, e));
+        unique_ranges.push((rs, idx));
+    }
+    let mut matched_cids = Vec::new();
+    matcher.scan_frame_chunks(decoded, &unique_chunks, &mut matched_cids);
+    let mut hits = Vec::new();
+    let mut u_idx = 0usize;
+    for mcid in matched_cids {
+        while u_idx < unique_chunks.len() && unique_chunks[u_idx].0 != mcid {
+            u_idx += 1;
+        }
+        if u_idx < unique_chunks.len() {
+            let (rs, re) = unique_ranges[u_idx];
+            for &(_, m, r) in &cid_rows[rs..re] {
+                hits.push((m, r));
+            }
+            u_idx += 1;
+        }
+    }
+    Ok(hits)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn eval_l0_local_chunks_substring(
+    l0: &ParsedL0Payload,
+    mb_refs: &[Arc<FlatPayloadRefs>],
+    active_chunk_rows: &[Arc<Vec<usize>>],
+    needle: &[u8],
+    case_insensitive: bool,
+    matcher: &mut NeedleMatcher,
+    read_threads: usize,
+    cancel: Option<&CancelToken>,
+    results: &mut [Bitmap],
+) -> Result<(), StatamError> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(StatamError::Cancelled);
+    }
+    if mb_refs.len() != active_chunk_rows.len() || mb_refs.len() != results.len() {
+        return Err(StatamError::Corrupt {
+            reason: "L0 local substring input length mismatch",
+        });
+    }
+
+    let probes = extract_needle_trigram_probes(needle, case_insensitive);
+    let frame_ok: Vec<bool> = (0..l0.frame_count())
+        .map(|fid| l0.frame_may_match(fid as u32, &probes))
+        .collect();
+
+    let candidate_rows: usize = active_chunk_rows.iter().map(|v| v.len()).sum();
+    let use_flat = !l0.frames.is_empty()
+        && candidate_rows >= L0_FLAT_BUCKET_MIN_ENTRIES
+        && l0.frames.len() <= candidate_rows.saturating_mul(4);
+    let mut buckets = if use_flat {
+        L0FrameBuckets::Flat(vec![Vec::new(); l0.frames.len()])
+    } else {
+        L0FrameBuckets::Map(BTreeMap::new())
+    };
+    let mut multi_chunk_rows: Vec<(usize, usize)> = Vec::new();
+
+    for (m, refs) in mb_refs.iter().enumerate() {
+        for &r in active_chunk_rows[m].iter() {
+            if r >= refs.len() {
+                continue;
+            }
+            if results[m].get(r) {
+                continue;
+            }
+            let (ps, cs) = refs.chunk_refs(r);
+            if ps.first().copied() != Some(L0_LOCAL_PACK_IDX) {
+                continue;
+            }
+            for &cid in cs {
+                if (cid as usize) >= l0.chunks.len() {
+                    return Err(StatamError::Corrupt {
+                        reason: "L0 chunk_id out of bounds",
+                    });
+                }
+            }
+            if cs.len() == 1 {
+                let cid = cs[0];
+                let fid = l0.chunks[cid as usize].frame_id;
+                if frame_ok[fid as usize] {
+                    buckets.push(fid, (cid, m, r))?;
+                }
+            } else if cs.len() > 1 {
+                multi_chunk_rows.push((m, r));
+            }
+        }
+    }
+
+    if buckets.is_empty() && multi_chunk_rows.is_empty() {
+        return Ok(());
+    }
+
+    let (frame_tasks, total_raw_bytes) = buckets.into_tasks(&l0.frames);
+    let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
+    if threads > 1
+        && !in_parallel_scope()
+        && frame_tasks.len() >= 2
+        && (frame_tasks.len() >= L0_PARALLEL_MIN_FRAMES
+            || total_raw_bytes >= L0_PARALLEL_MIN_RAW_BYTES)
+    {
+        let l0_arc = l0.clone();
+        let needle_arc: Arc<[u8]> = Arc::from(needle);
+        let cancel_opt = cancel.cloned();
+        let workers = threads.min(frame_tasks.len());
+        let all_hits = parallel_map_in_order_static_with_ctx(
+            (l0_arc, needle_arc, case_insensitive, cancel_opt),
+            frame_tasks,
+            workers,
+            |(l0_ctx, needle_ctx, ci, cancel_ctx), worker| {
+                worker.run_with_init(
+                    || {
+                        Ok((
+                            NeedleMatcher::new(needle_ctx, *ci),
+                            PackFrameDecompressor::new(),
+                        ))
+                    },
+                    |(m_state, decomp), (fid, cid_rows)| {
+                        if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            return Err(StatamError::Cancelled);
+                        }
+                        scan_l0_single_frame(l0_ctx, fid, cid_rows, m_state, decomp)
+                    },
+                )
+            },
+        )?;
+        for hits in all_hits {
+            for (m, r) in hits {
+                let _ = results[m].set(r, true);
+            }
+        }
+    } else {
+        let mut decomp = PackFrameDecompressor::new();
+        for (fid, cid_rows) in frame_tasks {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(StatamError::Cancelled);
+            }
+            let hits = scan_l0_single_frame(l0, fid, cid_rows, matcher, &mut decomp)?;
+            for (m, r) in hits {
+                let _ = results[m].set(r, true);
+            }
+        }
+    }
+
+    // Reconstruct rare multi-chunk L0 rows row-by-row with a reusable decompressor and 1-frame cache.
+    if !multi_chunk_rows.is_empty() {
+        let mut decomp = PackFrameDecompressor::new();
+        let mut cached_fid: Option<u32> = None;
+        let mut cached_buf: Vec<u8> = Vec::new();
+        let mut buf: Vec<u8> = Vec::new();
+        for (m, r) in multi_chunk_rows {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                return Err(StatamError::Cancelled);
+            }
+            let (_, cs) = mb_refs[m].chunk_refs(r);
+            buf.clear();
+            for &cid in cs {
+                let loc = l0.chunks[cid as usize];
+                let next_len = buf.len().checked_add(loc.raw_len as usize).ok_or(
+                    StatamError::BoundsExceeded {
+                        reason: "L0 payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                    },
+                )?;
+                if next_len > MAX_ROW_PAYLOAD_BYTES {
+                    return Err(StatamError::BoundsExceeded {
+                        reason: "L0 payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                    });
+                }
+                if cached_fid != Some(loc.frame_id) {
+                    let decoded = l0.decompress_frame_into(loc.frame_id, &mut decomp)?;
+                    cached_buf.clear();
+                    cached_buf.extend_from_slice(decoded);
+                    cached_fid = Some(loc.frame_id);
+                }
+                let s = loc.offset_in_frame as usize;
+                let e = s + loc.raw_len as usize;
+                let slice = cached_buf.get(s..e).ok_or(StatamError::Corrupt {
+                    reason: "L0 chunk slice out of frame bounds",
+                })?;
+                buf.extend_from_slice(slice);
+            }
+            if matcher.matches(&buf) {
+                let _ = results[m].set(r, true);
+            }
+        }
+    }
+
+    Ok(())
 }
 
 pub(super) fn clone_decoded_p1_for_wave(
@@ -3435,7 +3701,7 @@ pub(super) fn clone_decoded_p1_for_wave(
                 out.insert(k, DecodedPhase1::Col(c.clone()));
             }
             DecodedPhase1::FlatPayloadRefs(r) => {
-                out.insert(k, DecodedPhase1::FlatPayloadRefs(r.clone()));
+                out.insert(k, DecodedPhase1::FlatPayloadRefs(Arc::clone(r)));
             }
             DecodedPhase1::SelectedPayloadRefs(s) => {
                 out.insert(k, DecodedPhase1::SelectedPayloadRefs(s.clone()));
@@ -3905,21 +4171,33 @@ pub(super) fn reconstruct_payload_column_take_selected(
     finish_payload_column(dt, offsets, data_bytes, nulls)
 }
 
+#[derive(Clone)]
 pub(super) struct ParsedL0Payload {
     buf: Bytes,
-    frames: Vec<(u64, u32, u32)>,
-    chunks: Vec<ChunkLoc>,
+    frames: Arc<[(u64, u32, u32)]>,
+    chunks: Arc<[ChunkLoc]>,
+    frame_bloom_bytes: usize,
+    frame_blooms_off: usize,
 }
 
 impl ParsedL0Payload {
     pub(super) fn parse(buf: Bytes) -> Result<Self, StatamError> {
-        if buf.len() < 12 || buf[0..4] != L0_PAYLOAD_DIR_MAGIC {
+        if buf.len() < 16 || buf[0..4] != L0_PAYLOAD_DIR_MAGIC {
             return Err(StatamError::Corrupt {
                 reason: "invalid L0 payload directory header",
             });
         }
         let frame_count = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
         let chunk_count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
+        let frame_bloom_bytes = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+        if frame_bloom_bytes != 0
+            && (!(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&frame_bloom_bytes)
+                || !frame_bloom_bytes.is_power_of_two())
+        {
+            return Err(StatamError::Corrupt {
+                reason: "invalid L0 payload frame bloom size",
+            });
+        }
         let frames_bytes = frame_count
             .checked_mul(16)
             .ok_or(StatamError::BoundsExceeded {
@@ -3930,12 +4208,24 @@ impl ParsedL0Payload {
             .ok_or(StatamError::BoundsExceeded {
                 reason: "L0 payload chunk table overflow",
             })?;
-        let dir_bytes = 12usize
+        let blooms_bytes =
+            frame_count
+                .checked_mul(frame_bloom_bytes)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload frame bloom table overflow",
+                })?;
+        let frame_blooms_off = 16usize
             .checked_add(frames_bytes)
             .and_then(|v| v.checked_add(chunks_bytes))
             .ok_or(StatamError::BoundsExceeded {
                 reason: "L0 payload directory size overflow",
             })?;
+        let dir_bytes =
+            frame_blooms_off
+                .checked_add(blooms_bytes)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload directory size overflow",
+                })?;
         if dir_bytes > buf.len() {
             return Err(StatamError::Corrupt {
                 reason: "truncated L0 payload directory",
@@ -3943,7 +4233,7 @@ impl ParsedL0Payload {
         }
 
         let mut frames = Vec::with_capacity(frame_count);
-        let mut pos = 12usize;
+        let mut pos = 16usize;
         for _ in 0..frame_count {
             let rel_off = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap_or([0; 8]));
             let stored_len =
@@ -3993,13 +4283,47 @@ impl ParsedL0Payload {
 
         Ok(Self {
             buf,
-            frames,
-            chunks,
+            frames: frames.into(),
+            chunks: chunks.into(),
+            frame_bloom_bytes,
+            frame_blooms_off,
         })
     }
 
+    #[inline]
+    pub(crate) fn frame_count(&self) -> usize {
+        self.frames.len()
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn frame_bloom_bytes(&self) -> usize {
+        self.frame_bloom_bytes
+    }
+
+    /// Zero-copy per-frame trigram bloom probe for `fid` (`true` if bloom is absent or probes match).
+    #[inline]
+    pub(crate) fn frame_may_match(&self, fid: u32, probes: &NeedleTrigramProbes) -> bool {
+        if self.frame_bloom_bytes == 0 || probes.is_empty() {
+            return true;
+        }
+        let Some(rel) = (fid as usize).checked_mul(self.frame_bloom_bytes) else {
+            return true;
+        };
+        let Some(off) = self.frame_blooms_off.checked_add(rel) else {
+            return true;
+        };
+        let Some(end) = off.checked_add(self.frame_bloom_bytes) else {
+            return true;
+        };
+        let Some(slice) = self.buf.get(off..end) else {
+            return true;
+        };
+        probes.may_match_slice(slice)
+    }
+
     pub(super) fn verify_all_frames(&self) -> Result<(), StatamError> {
-        for &(rel_off, stored_len, raw_len) in &self.frames {
+        for &(rel_off, stored_len, raw_len) in self.frames.iter() {
             let start = rel_off as usize;
             let end = start + crate::format::PACK_FRAME_HEADER_LEN + stored_len as usize;
             let (_, _, decoded) =
@@ -4011,6 +4335,29 @@ impl ParsedL0Payload {
             }
         }
         Ok(())
+    }
+
+    fn decompress_frame_into<'a>(
+        &self,
+        fid: u32,
+        decompressor: &'a mut PackFrameDecompressor<'static>,
+    ) -> Result<&'a [u8], StatamError> {
+        let (rel_off, stored_len, raw_len) =
+            *self.frames.get(fid as usize).ok_or(StatamError::Corrupt {
+                reason: "L0 frame_id out of bounds",
+            })?;
+        let start = rel_off as usize;
+        let end = start + crate::format::PACK_FRAME_HEADER_LEN + stored_len as usize;
+        let vf =
+            crate::format::parse_verified_pack_frame(&self.buf[start..end], MAX_FRAME_RAW_BYTES)?;
+        let decoded =
+            decompressor.decompress_verified_frame_into_scratch(vf, MAX_FRAME_RAW_BYTES, None)?;
+        if decoded.len() != raw_len as usize {
+            return Err(StatamError::Corrupt {
+                reason: "L0 frame raw_len mismatch",
+            });
+        }
+        Ok(decoded)
     }
 
     fn decompress_frame(&self, fid: u32) -> Result<Vec<u8>, StatamError> {
@@ -4175,8 +4522,8 @@ impl ParsedL0Payload {
 /// decompressed frame in memory (`<= MAX_FRAME_RAW_BYTES`), used by GDPR rewrites.
 pub(crate) struct StreamingL0Payload {
     buf: Bytes,
-    frames: Vec<(u64, u32, u32)>,
-    chunks: Vec<ChunkLoc>,
+    frames: Arc<[(u64, u32, u32)]>,
+    chunks: Arc<[ChunkLoc]>,
     cached_frame: Option<(u32, Vec<u8>)>,
 }
 
@@ -4228,5 +4575,90 @@ impl StreamingL0Payload {
         frame_buf.get(s..e).ok_or(StatamError::Corrupt {
             reason: "L0 chunk slice out of frame bounds",
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::format::write_framed_pack_frame;
+    use crate::payload::encode_payload_refs;
+
+    #[test]
+    fn l0_local_chunks_substring_respects_cancel_token() {
+        let frame_count = 4u32;
+        let payload_bytes = b"alpha_beta_gamma_delta_payload_chunk";
+        let mut framed_parts = Vec::with_capacity(frame_count as usize);
+        let mut frame_entries = Vec::with_capacity(frame_count as usize);
+        let mut chunk_locs = Vec::with_capacity(frame_count as usize);
+
+        let header_len = 16 + (frame_count as usize) * 16 + (frame_count as usize) * 12;
+        let mut rel_off = header_len as u64;
+        for fid in 0..frame_count {
+            let mut framed = Vec::new();
+            let info =
+                write_framed_pack_frame(payload_bytes, Codec::Lz4, 0, 1, &mut framed).unwrap();
+            frame_entries.push((rel_off, info.stored_len, info.raw_len));
+            chunk_locs.push(ChunkLoc {
+                frame_id: fid,
+                offset_in_frame: 0,
+                raw_len: payload_bytes.len() as u32,
+            });
+            rel_off += framed.len() as u64;
+            framed_parts.push(framed);
+        }
+
+        let mut l0_buf = Vec::with_capacity(rel_off as usize);
+        l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+        l0_buf.extend_from_slice(&frame_count.to_le_bytes());
+        l0_buf.extend_from_slice(&frame_count.to_le_bytes());
+        l0_buf.extend_from_slice(&0u32.to_le_bytes());
+        for (off, stored_len, raw_len) in frame_entries {
+            l0_buf.extend_from_slice(&off.to_le_bytes());
+            l0_buf.extend_from_slice(&stored_len.to_le_bytes());
+            l0_buf.extend_from_slice(&raw_len.to_le_bytes());
+        }
+        for loc in chunk_locs {
+            l0_buf.extend_from_slice(&loc.encode());
+        }
+        for framed in framed_parts {
+            l0_buf.extend_from_slice(&framed);
+        }
+
+        let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+        let ref_rows: Vec<PayloadRefRow> = (0..frame_count)
+            .map(|cid| PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, cid)]))
+            .collect();
+        let mut encoded_refs = Vec::new();
+        encode_payload_refs(&ref_rows, &mut encoded_refs).unwrap();
+        let flat_refs = Arc::new(
+            decode_payload_refs_flat(&encoded_refs, ref_rows.len(), MAX_BATCH_DECODED_BYTES)
+                .unwrap(),
+        );
+        let active_chunk_rows = vec![Arc::new((0..frame_count as usize).collect::<Vec<usize>>())];
+
+        let cancel = CancelToken::new();
+        cancel.cancel();
+
+        for read_threads in [1usize, 4usize] {
+            let mut matcher = NeedleMatcher::new(b"gamma", false);
+            let mut results = vec![Bitmap::new_zeroed(ref_rows.len())];
+            let err = eval_l0_local_chunks_substring(
+                &l0,
+                &[Arc::clone(&flat_refs)],
+                &active_chunk_rows,
+                b"gamma",
+                false,
+                &mut matcher,
+                read_threads,
+                Some(&cancel),
+                &mut results,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, StatamError::Cancelled),
+                "expected StatamError::Cancelled for read_threads={read_threads}, got {err:?}"
+            );
+        }
     }
 }

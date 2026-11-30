@@ -29,7 +29,10 @@ use crate::reads::context::{
     spans_view_schema, traces_raw_schema, traces_view_projection, traces_view_schema,
 };
 use crate::reads::present;
-use crate::reads::scope::{TraceSemiJoinParams, apply_trace_id_semi_join, scoped_traces_spec};
+use crate::reads::scope::{
+    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, can_skip_spans_trace_semi_join,
+    scoped_traces_spec,
+};
 use crate::reads::scores_join::{apply_compiled_filter, compile_filter, compile_optional_filter};
 use crate::views::{QueryContext, TimeWindow};
 
@@ -730,6 +733,9 @@ fn prepare_widget_streams(
             .widget
             .as_ref()
             .is_some_and(|f| !f.scores.is_empty());
+    let pushed_group_not_null = plan.group.as_ref().is_some_and(|g| {
+        !g.list && !(plan.source == WidgetSource::Traces && g.field == DURATION_NS)
+    });
 
     let (base_streams, base_schema, is_raw) = match plan.source {
         WidgetSource::Traces => {
@@ -744,6 +750,7 @@ fn prepare_widget_streams(
             )?;
             spec.time_range.around_ns = None;
             let raw_schema = traces_raw_schema()?;
+            push_group_not_null_filter(&mut spec, &raw_schema, plan, pushed_group_not_null)?;
 
             if uses_score_joins {
                 let raw_streams = ctx
@@ -827,6 +834,7 @@ fn prepare_widget_streams(
                 sort_hints: Vec::new(),
                 limit: None,
             };
+            push_group_not_null_filter(&mut spec, &raw_schema, plan, pushed_group_not_null)?;
 
             if uses_score_joins {
                 let raw_streams = ctx
@@ -875,8 +883,18 @@ fn prepare_widget_streams(
                     spec.filters.push(rewritten);
                     populate_id_lookups(&mut spec);
                 }
-                let need_semi_join =
-                    !(dashboard_text.is_none() && include_eval && include_experiments);
+                let semi_params = TraceSemiJoinParams {
+                    lookback_ns: BucketWidth::D1.ns(),
+                    ends_after_from: true,
+                    scope: ListScope {
+                        window: Some(window),
+                        include_eval,
+                        include_experiments,
+                    },
+                    references_environment: filters.references_environment,
+                    dashboard_filter: dashboard_text,
+                };
+                let need_semi_join = !can_skip_spans_trace_semi_join(ctx, exec_ctx, &semi_params)?;
                 let needed = collect_needed_raw_cols(
                     &raw_schema,
                     plan,
@@ -898,19 +916,19 @@ fn prepare_widget_streams(
                     .spans
                     .open_partitions(&spec, exec_ctx)
                     .map_err(query_err_to_run)?;
-                let streams = apply_widget_trace_semi_join(
-                    ctx,
-                    exec_ctx,
-                    raw_streams,
-                    &proj_schema,
-                    &SemiJoinScope {
-                        window,
-                        include_eval,
-                        include_experiments,
-                        references_environment: filters.references_environment,
-                        dashboard_text,
-                    },
-                )?;
+                let streams = if need_semi_join {
+                    apply_trace_id_semi_join(
+                        ctx,
+                        exec_ctx,
+                        StreamSet {
+                            streams: raw_streams,
+                            schema: Arc::clone(&proj_schema),
+                        },
+                        &semi_params,
+                    )?
+                } else {
+                    raw_streams
+                };
                 (streams, proj_schema, true)
             }
         }
@@ -958,6 +976,7 @@ fn prepare_widget_streams(
                 sort_hints: Vec::new(),
                 limit: None,
             };
+            push_group_not_null_filter(&mut spec, &raw_schema, plan, pushed_group_not_null)?;
             if let Some(wf) = &filters.widget {
                 let rewritten = rewrite_view_expr_for_raw(
                     &wf.expr,
@@ -1040,17 +1059,25 @@ fn prepare_widget_streams(
                     exec_ctx.clone(),
                 )));
             }
-            let group_col = Expr::Column {
-                index: col_index(&proj_schema, GROUP_INPUT)?,
-                name: GROUP_INPUT.to_owned(),
-                data_type: DataType::Utf8,
-            };
-            let not_null = Expr::Unary {
-                op: UnaryOp::IsNotNull,
-                expr: Box::new(group_col),
-                data_type: DataType::Bool,
-            };
-            ops.push(Box::new(FilterOp::new(not_null, exec_ctx.clone())));
+            if !pushed_group_not_null {
+                let g_idx = col_index(&proj_schema, GROUP_INPUT)?;
+                let g_dt = if group.list {
+                    DataType::Utf8
+                } else {
+                    proj_schema.fields()[g_idx].data_type.clone()
+                };
+                let group_col = Expr::Column {
+                    index: g_idx,
+                    name: GROUP_INPUT.to_owned(),
+                    data_type: g_dt,
+                };
+                let not_null = Expr::Unary {
+                    op: UnaryOp::IsNotNull,
+                    expr: Box::new(group_col),
+                    data_type: DataType::Bool,
+                };
+                ops.push(Box::new(FilterOp::new(not_null, exec_ctx.clone())));
+            }
         }
 
         out_streams
@@ -1062,6 +1089,23 @@ fn prepare_widget_streams(
         streams: out_streams,
         schema: final_schema,
     })
+}
+
+fn push_group_not_null_filter(
+    spec: &mut ScanSpec,
+    raw_schema: &Schema,
+    plan: &WidgetPlan,
+    pushed_group_not_null: bool,
+) -> Result<(), RunError> {
+    if pushed_group_not_null && let Some(group) = &plan.group {
+        let group_expr = widget_field_expr(raw_schema, &group.field, false)?;
+        spec.filters.push(Expr::Unary {
+            op: UnaryOp::IsNotNull,
+            expr: Box::new(group_expr),
+            data_type: DataType::Bool,
+        });
+    }
+    Ok(())
 }
 
 fn post_unnest_schema(
@@ -1102,7 +1146,7 @@ fn apply_widget_trace_semi_join(
         references_environment,
         dashboard_text,
     } = *scope;
-    let left = crate::reads::scope::StreamSet {
+    let left = StreamSet {
         streams: left_streams,
         schema: Arc::clone(left_schema),
     };
@@ -1531,16 +1575,197 @@ fn read_agg_batches(
     Ok(rows)
 }
 
+fn plan_supports_single_pass_other(plan: &WidgetPlan) -> bool {
+    plan.measures.iter().all(|m| {
+        matches!(
+            m.agg,
+            Agg::Count | Agg::Rate | Agg::Sum | Agg::Min | Agg::Max
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+enum RawMeasureValue {
+    I64(i64),
+    F64(f64),
+    CostDecimal { value: i128, scale: i8 },
+}
+
+struct RawGroupRow {
+    row: AggRow,
+    raw_values: Vec<Option<RawMeasureValue>>,
+}
+
+struct TopGroupsResult {
+    groups: Vec<AggRow>,
+    has_more: bool,
+    other: Option<AggRow>,
+}
+
+struct OtherAcc {
+    rows: u64,
+    raw_values: Vec<Option<RawMeasureValue>>,
+    overflowed: bool,
+}
+
+impl OtherAcc {
+    fn new(measure_count: usize) -> Self {
+        Self {
+            rows: 0,
+            raw_values: vec![None; measure_count],
+            overflowed: false,
+        }
+    }
+
+    fn fold(&mut self, plan: &WidgetPlan, evicted: &RawGroupRow) {
+        self.rows = self.rows.saturating_add(evicted.row.rows);
+        if self.overflowed {
+            return;
+        }
+        for (m, (dst, src)) in plan
+            .measures
+            .iter()
+            .zip(self.raw_values.iter_mut().zip(&evicted.raw_values))
+        {
+            match (dst, src) {
+                (None, None) | (Some(_), None) => {}
+                (dst_slot @ None, Some(v)) => *dst_slot = Some(*v),
+                (Some(a), Some(b)) => match m.agg {
+                    Agg::Count | Agg::Rate | Agg::Sum => match (a, b) {
+                        (RawMeasureValue::I64(x), RawMeasureValue::I64(y)) => {
+                            match x.checked_add(*y) {
+                                Some(sum) => *x = sum,
+                                None => self.overflowed = true,
+                            }
+                        }
+                        (RawMeasureValue::F64(x), RawMeasureValue::F64(y)) => *x += *y,
+                        (
+                            RawMeasureValue::CostDecimal {
+                                value: x,
+                                scale: sx,
+                            },
+                            RawMeasureValue::CostDecimal {
+                                value: y,
+                                scale: sy,
+                            },
+                        ) if *sx == *sy => match x.checked_add(*y) {
+                            Some(sum) if sum.unsigned_abs() < 10u128.pow(38) => *x = sum,
+                            _ => self.overflowed = true,
+                        },
+                        _ => self.overflowed = true,
+                    },
+                    Agg::Min => match (a, b) {
+                        (RawMeasureValue::I64(x), RawMeasureValue::I64(y)) => *x = (*x).min(*y),
+                        (RawMeasureValue::F64(x), RawMeasureValue::F64(y)) => {
+                            if !y.is_nan() {
+                                *x = if x.is_nan() { *y } else { x.min(*y) };
+                            }
+                        }
+                        _ => self.overflowed = true,
+                    },
+                    Agg::Max => match (a, b) {
+                        (RawMeasureValue::I64(x), RawMeasureValue::I64(y)) => *x = (*x).max(*y),
+                        (RawMeasureValue::F64(x), RawMeasureValue::F64(y)) => {
+                            if x.is_nan() || y.is_nan() {
+                                *x = f64::NAN;
+                            } else {
+                                *x = x.max(*y);
+                            }
+                        }
+                        _ => self.overflowed = true,
+                    },
+                    _ => self.overflowed = true,
+                },
+            }
+        }
+    }
+}
+
+fn read_raw_measure_values(
+    batch: &Batch,
+    phys_row: usize,
+    plan: &WidgetPlan,
+) -> Result<Vec<Option<RawMeasureValue>>, RunError> {
+    let mut raw = Vec::with_capacity(plan.measures.len());
+    for m in &plan.measures {
+        let col = require_col(batch, &m.col_name)?;
+        let val = if m.agg == Agg::Sum && m.is_cost {
+            match col
+                .get_scalar(phys_row)
+                .map_err(|e| query_err_to_run(e.into()))?
+            {
+                ScalarValue::Null(_) => None,
+                ScalarValue::Decimal128 { value, scale, .. } => {
+                    Some(RawMeasureValue::CostDecimal { value, scale })
+                }
+                _ => return Err(internal("expected decimal128 cost")),
+            }
+        } else if matches!(col.data_type(), DataType::I64) {
+            match col
+                .get_scalar(phys_row)
+                .map_err(|e| query_err_to_run(e.into()))?
+            {
+                ScalarValue::Null(_) => None,
+                ScalarValue::I64(v) => Some(RawMeasureValue::I64(v)),
+                _ => return Err(internal("expected i64 measure")),
+            }
+        } else {
+            raw_f64_at(col, phys_row)?.map(RawMeasureValue::F64)
+        };
+        raw.push(val);
+    }
+    Ok(raw)
+}
+
+fn finalize_raw_values(
+    plan: &WidgetPlan,
+    raw_values: &[Option<RawMeasureValue>],
+    rows: u64,
+) -> Result<Vec<Option<f64>>, RunError> {
+    if rows == 0 {
+        return Ok(vec![None; plan.measures.len()]);
+    }
+    let mut out = Vec::with_capacity(plan.measures.len());
+    for (m, val) in plan.measures.iter().zip(raw_values) {
+        let converted = match val {
+            None => None,
+            Some(RawMeasureValue::I64(v)) => Some(*v as f64),
+            Some(RawMeasureValue::F64(v)) => Some(*v),
+            Some(RawMeasureValue::CostDecimal { value, scale }) => {
+                let f = if *scale >= 0 {
+                    (*value as f64) / 10_f64.powi(i32::from(*scale))
+                } else {
+                    (*value as f64) * 10_f64.powi(-i32::from(*scale))
+                };
+                if !f.is_finite() {
+                    return Err(RunError::Failed("cost value is not finite".to_owned()));
+                }
+                Some(f)
+            }
+        };
+        out.push(match m.agg {
+            Agg::Rate => converted.map(|matched| matched / rows as f64),
+            _ => converted,
+        });
+    }
+    Ok(out)
+}
+
 /// Pass 1 for breakdown queries: spillable `HashAgg` grouped by `GROUP_INPUT`, keeping top `limit`
 /// via bounded max-heap ordered by `(first measure DESC NULLS LAST, group ASC)`.
 fn run_top_groups(
     prepared: PreparedStreams,
     plan: &WidgetPlan,
     limit: usize,
+    collect_other: bool,
     exec_ctx: &ExecContext,
-) -> Result<Vec<AggRow>, RunError> {
+) -> Result<TopGroupsResult, RunError> {
     if prepared.streams.is_empty() {
-        return Ok(Vec::new());
+        return Ok(TopGroupsResult {
+            groups: Vec::new(),
+            has_more: false,
+            other: None,
+        });
     }
     let group_col = col_expr(&prepared.schema, GROUP_INPUT)?;
     let aggs = build_measure_aggs(&prepared.schema, plan)?;
@@ -1560,40 +1785,90 @@ fn run_top_groups(
     let mut stream = HashAgg::combine_sinks_to_stream(sinks, &agg_spec, &prepared.schema, exec_ctx)
         .map_err(query_err_to_run)?;
 
+    let track_other = collect_other && plan_supports_single_pass_other(plan);
     let mut heap: BinaryHeap<HeapGroupRow> = BinaryHeap::with_capacity(limit);
+    let mut seen_groups: usize = 0;
+    let mut other_acc = OtherAcc::new(plan.measures.len());
     let mut res = exec_ctx.pool.register("widget_top_groups", false);
     while let Some(batch) = stream
         .next_batch(&exec_ctx.eval.cancel, Some(&mut res))
         .map_err(query_err_to_run)?
     {
         for phys_row in active_rows(&batch) {
-            let row = read_agg_row(
-                &batch,
-                phys_row,
-                plan,
-                AggKeyLayout {
-                    has_time: false,
-                    has_group_str: true,
-                    has_slot: false,
-                },
-            )?;
-            let item = HeapGroupRow(row);
+            let item = if track_other {
+                let group = Some(
+                    raw_string_at(require_col(&batch, GROUP_INPUT)?, phys_row)?
+                        .ok_or_else(|| internal("group key is null"))?,
+                );
+                let seen = u64::try_from(raw_i64_at(require_col(&batch, ROWS)?, phys_row)?)
+                    .map_err(|_| internal("row count is negative"))?;
+                let raw_values = read_raw_measure_values(&batch, phys_row, plan)?;
+                let values = finalize_raw_values(plan, &raw_values, seen)?;
+                HeapGroupRow(RawGroupRow {
+                    row: AggRow {
+                        time: 0,
+                        group,
+                        slot: None,
+                        rows: seen,
+                        values,
+                    },
+                    raw_values,
+                })
+            } else {
+                let row = read_agg_row(
+                    &batch,
+                    phys_row,
+                    plan,
+                    AggKeyLayout {
+                        has_time: false,
+                        has_group_str: true,
+                        has_slot: false,
+                    },
+                )?;
+                HeapGroupRow(RawGroupRow {
+                    row,
+                    raw_values: Vec::new(),
+                })
+            };
+            seen_groups += 1;
             if heap.len() < limit {
                 heap.push(item);
             } else if let Some(worst) = heap.peek()
-                && cmp_top_group(&item.0, &worst.0) == Ordering::Less
+                && cmp_top_group(&item.0.row, &worst.0.row) == Ordering::Less
             {
-                let _ = heap.pop();
+                if let Some(evicted) = heap.pop()
+                    && track_other
+                {
+                    other_acc.fold(plan, &evicted.0);
+                }
                 heap.push(item);
+            } else if track_other {
+                other_acc.fold(plan, &item.0);
             }
         }
         drop(batch);
         res.free();
     }
 
-    let mut out: Vec<AggRow> = heap.into_iter().map(|h| h.0).collect();
+    let has_more = seen_groups > limit;
+    let mut out: Vec<AggRow> = heap.into_iter().map(|h| h.0.row).collect();
     out.sort_by(cmp_top_group);
-    Ok(out)
+    let other = if has_more && track_other && !other_acc.overflowed && other_acc.rows > 0 {
+        Some(AggRow {
+            time: 0,
+            group: None,
+            slot: None,
+            rows: other_acc.rows,
+            values: finalize_raw_values(plan, &other_acc.raw_values, other_acc.rows)?,
+        })
+    } else {
+        None
+    };
+    Ok(TopGroupsResult {
+        groups: out,
+        has_more,
+        other,
+    })
 }
 
 /// Best group compares `Ordering::Less` (`first_measure DESC NULLS LAST`, then `group ASC`).
@@ -1620,20 +1895,20 @@ fn cmp_f64_desc(a: f64, b: f64) -> Ordering {
     }
 }
 
-struct HeapGroupRow(AggRow);
+struct HeapGroupRow(RawGroupRow);
 
 impl Eq for HeapGroupRow {}
 
 impl PartialEq for HeapGroupRow {
     fn eq(&self, other: &Self) -> bool {
-        cmp_top_group(&self.0, &other.0) == Ordering::Equal
+        cmp_top_group(&self.0.row, &other.0.row) == Ordering::Equal
     }
 }
 
 impl Ord for HeapGroupRow {
     fn cmp(&self, other: &Self) -> Ordering {
         // Max-heap keeps the WORST (Ordering::Greater in `cmp_top_group`) at root.
-        cmp_top_group(&self.0, &other.0)
+        cmp_top_group(&self.0.row, &other.0.row)
     }
 }
 
@@ -1759,8 +2034,9 @@ fn run_series(
         Some(group) => {
             // Pass 1: top groups (no time bucket needed for breakdown ranking).
             let p1 = prepare_widget_streams(ctx, exec_ctx, window, None, cfg)?;
-            let top = run_top_groups(p1, plan, group.limit, exec_ctx)?;
-            let top_names: Vec<String> = top.iter().filter_map(|r| r.group.clone()).collect();
+            let top = run_top_groups(p1, plan, group.limit, false, exec_ctx)?;
+            let top_names: Vec<String> =
+                top.groups.iter().filter_map(|r| r.group.clone()).collect();
             if !top_names.is_empty() {
                 // Pass 2: 1 unified scan over non-null groups classifying `top_names` + optional `other`.
                 let p2 = prepare_widget_streams(ctx, exec_ctx, window, Some(bucket_ns), cfg)?;
@@ -1916,7 +2192,8 @@ fn run_total(
         });
     };
 
-    let groups = run_top_groups(current_prepared, plan, group.limit, exec_ctx)?;
+    let top = run_top_groups(current_prepared, plan, group.limit, group.other, exec_ctx)?;
+    let groups = top.groups;
     let top_names: Vec<String> = groups.iter().filter_map(|r| r.group.clone()).collect();
     if top_names.is_empty() {
         if let Some(pw) = prev_win {
@@ -1933,47 +2210,52 @@ fn run_total(
         return Ok(WidgetData::Total { rows: Vec::new() });
     }
 
-    let other_cur = if group.other && groups.len() == group.limit {
-        let p2 = prepare_widget_streams(ctx, exec_ctx, window, None, cfg)?;
-        let g_col = col_expr(&p2.schema, GROUP_INPUT)?;
-        let not_in = Expr::InList {
-            expr: Box::new(g_col),
-            list: top_names
-                .iter()
-                .map(|n| Expr::Literal(ScalarValue::Utf8(n.clone())))
-                .collect(),
-            negated: true,
-            redacted: false,
-        };
-        let rest_streams: Vec<Box<dyn PartitionStream>> = p2
-            .streams
-            .into_iter()
-            .map(|s| {
-                Box::new(OperatorStream::new(
-                    s,
-                    vec![Box::new(FilterOp::new(not_in.clone(), exec_ctx.clone()))],
-                    exec_ctx,
-                )) as Box<dyn PartitionStream>
-            })
-            .collect();
-        let aggs = build_measure_aggs(&p2.schema, plan)?;
-        let agg_spec = HashAggSpec {
-            group_by: Vec::new(),
-            aggs,
-        };
-        let rows = run_agg_to_rows(
-            rest_streams,
-            p2.schema,
-            agg_spec,
-            plan,
-            exec_ctx,
-            AggKeyLayout {
-                has_time: false,
-                has_group_str: false,
-                has_slot: false,
-            },
-        )?;
-        rows.into_iter().next().filter(|r| r.rows > 0)
+    let other_cur = if group.other && top.has_more {
+        if let Some(other) = top.other {
+            Some(other)
+        } else {
+            // Existing Pass 2 fallback for Avg / CountDistinct / Percentiles or overflow
+            let p2 = prepare_widget_streams(ctx, exec_ctx, window, None, cfg)?;
+            let g_col = col_expr(&p2.schema, GROUP_INPUT)?;
+            let not_in = Expr::InList {
+                expr: Box::new(g_col),
+                list: top_names
+                    .iter()
+                    .map(|n| Expr::Literal(ScalarValue::Utf8(n.clone())))
+                    .collect(),
+                negated: true,
+                redacted: false,
+            };
+            let rest_streams: Vec<Box<dyn PartitionStream>> = p2
+                .streams
+                .into_iter()
+                .map(|s| {
+                    Box::new(OperatorStream::new(
+                        s,
+                        vec![Box::new(FilterOp::new(not_in.clone(), exec_ctx.clone()))],
+                        exec_ctx,
+                    )) as Box<dyn PartitionStream>
+                })
+                .collect();
+            let aggs = build_measure_aggs(&p2.schema, plan)?;
+            let agg_spec = HashAggSpec {
+                group_by: Vec::new(),
+                aggs,
+            };
+            let rows = run_agg_to_rows(
+                rest_streams,
+                p2.schema,
+                agg_spec,
+                plan,
+                exec_ctx,
+                AggKeyLayout {
+                    has_time: false,
+                    has_group_str: false,
+                    has_slot: false,
+                },
+            )?;
+            rows.into_iter().next().filter(|r| r.rows > 0)
+        }
     } else {
         None
     };
@@ -2529,5 +2811,786 @@ mod tests {
         ));
 
         let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn breakdown_is_not_null_pushdown_parity_across_sources_and_partials() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+
+        // Flushed disk batch (becomes L0 Statam files for spans, traces partials, and scores).
+        let mut t1_disk = span_row(1, 0, T0 + 5 * MIN, T0 + 5 * MIN);
+        t1_disk.span_kind = SpanKind::Llm;
+        t1_disk.response_model = Some("m1".to_owned());
+        t1_disk.user_id = Some("u1".to_owned());
+        t1_disk.metadata.insert("k".to_owned(), "alpha".to_owned());
+        t1_disk.tags = vec!["t1".to_owned(), "t2".to_owned()];
+
+        let mut t2_disk = span_row(2, 0, T0 + 10 * MIN, T0 + 10 * MIN);
+        t2_disk.span_kind = SpanKind::Llm;
+        t2_disk.response_model = Some("m1".to_owned());
+        t2_disk.user_id = Some("u2".to_owned());
+        t2_disk.tags = vec!["t1".to_owned()];
+
+        let mut t3_disk = span_row(3, 0, T0 + 15 * MIN, T0 + 15 * MIN);
+        t3_disk
+            .metadata
+            .insert("other".to_owned(), "ignored".to_owned());
+
+        let mut sc1 = score_row(11, 1, T0 + 5 * MIN, T0 + 5 * MIN, T0 + 5 * MIN, false, "q");
+        sc1.value = ScoreValue::Numeric(0.9);
+        sc1.metadata.insert("k".to_owned(), "s_alpha".to_owned());
+
+        let mut sc2 = score_row(
+            12,
+            2,
+            T0 + 10 * MIN,
+            T0 + 10 * MIN,
+            T0 + 10 * MIN,
+            false,
+            "q",
+        );
+        sc2.value = ScoreValue::Numeric(0.8);
+
+        storage
+            .append_spans(project, span_rows(&[t1_disk, t2_disk, t3_disk]))
+            .await
+            .expect("append disk spans");
+        storage
+            .append_scores(project, score_rows(&[sc1, sc2]))
+            .await
+            .expect("append disk scores");
+        storage
+            .flush_now(Duration::from_secs(10))
+            .await
+            .expect("flush_now");
+
+        // Memtable batch (adds second partials for traces 1 & 2 plus trace 4 and scores 3 & 4).
+        let mut t1_mem = span_row(1, 1, T0 + 6 * MIN, T0 + 6 * MIN);
+        t1_mem.parent_span_id = Some(span_row(1, 0, 0, 0).span_id);
+        t1_mem.end_time = t1_mem.start_time + 500;
+
+        let mut t2_mem = span_row(2, 1, T0 + 11 * MIN, T0 + 11 * MIN);
+        t2_mem.parent_span_id = Some(span_row(2, 0, 0, 0).span_id);
+        t2_mem.span_kind = SpanKind::Llm;
+        t2_mem.response_model = Some("m2".to_owned());
+        t2_mem.metadata.insert("k".to_owned(), "beta".to_owned());
+        t2_mem.tags = vec!["t3".to_owned()];
+
+        let mut t4_mem = span_row(4, 0, T0 + 20 * MIN, T0 + 20 * MIN);
+        t4_mem.span_kind = SpanKind::Llm;
+        t4_mem.response_model = Some("m3".to_owned());
+        t4_mem.user_id = Some("u1".to_owned());
+        t4_mem.metadata.insert("k".to_owned(), "alpha".to_owned());
+
+        let mut sc3 = score_row(
+            13,
+            3,
+            T0 + 15 * MIN,
+            T0 + 15 * MIN,
+            T0 + 15 * MIN,
+            false,
+            "q",
+        );
+        sc3.value = ScoreValue::Numeric(0.2);
+        sc3.metadata.insert("k".to_owned(), "s_beta".to_owned());
+
+        let mut sc4 = score_row(
+            14,
+            4,
+            T0 + 20 * MIN,
+            T0 + 20 * MIN,
+            T0 + 20 * MIN,
+            false,
+            "r",
+        );
+        sc4.value = ScoreValue::Categorical {
+            label: "good".to_owned(),
+            value: None,
+        };
+        sc4.metadata.insert("k".to_owned(), "s_alpha".to_owned());
+
+        storage
+            .append_spans(project, span_rows(&[t1_mem, t2_mem, t4_mem]))
+            .await
+            .expect("append mem spans");
+        storage
+            .append_scores(project, score_rows(&[sc3, sc4]))
+            .await
+            .expect("append mem scores");
+
+        let opts = QueryOptions::new(None, None);
+        let ctx = QueryContext::new(storage.query(project, opts).await.expect("query"), None)
+            .expect("ctx");
+        let base_req = WidgetRequest {
+            window: window(),
+            bucket: Bucket::Fixed(BucketWidth::M15),
+            dashboard_filter: None,
+            group_by: None,
+            include_eval: false,
+            include_experiments: false,
+            query: &WidgetQuery {
+                source: WidgetSource::Spans,
+                filter: None,
+                measures: vec![measure(Agg::Count, None, None)],
+                breakdown: None,
+            },
+            shape: Shape::Total,
+            compare: false,
+            timeout: Duration::from_secs(10),
+        };
+
+        // 1. Spans `model` breakdown without and with `uses_score_joins` (`score('q') > 0.5`).
+        let q_spans_model = WidgetQuery {
+            source: WidgetSource::Spans,
+            filter: None,
+            measures: vec![measure(Agg::Count, None, None)],
+            breakdown: Some(Breakdown {
+                field: "model".to_owned(),
+                limit: 1,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_spans_model,
+                ..base_req
+            },
+        )
+        .await
+        .expect("spans model") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("m1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(2.0)]);
+
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_spans_model,
+                dashboard_filter: Some("score('q') > 0.5"),
+                ..base_req
+            },
+        )
+        .await
+        .expect("spans model score join") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("m1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        // 2. Spans `metadata['k']` breakdown (verifies map projection with pushed IS NOT NULL)
+        //    both without and with `uses_score_joins`.
+        let q_spans_meta = WidgetQuery {
+            breakdown: Some(Breakdown {
+                field: "metadata['k']".to_owned(),
+                limit: 1,
+                other: true,
+            }),
+            ..q_spans_model.clone()
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_spans_meta,
+                ..base_req
+            },
+        )
+        .await
+        .expect("spans metadata") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("alpha"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_spans_meta,
+                dashboard_filter: Some("score('q') > 0.5"),
+                ..base_req
+            },
+        )
+        .await
+        .expect("spans metadata score join") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].values, vec![Some(1.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        // 3. Traces `user_id` and `metadata['k']` across disk + memtable + multi-partial traces,
+        //    without and with `uses_score_joins`.
+        let q_traces_user = WidgetQuery {
+            source: WidgetSource::Traces,
+            filter: None,
+            measures: vec![measure(Agg::Count, None, None)],
+            breakdown: Some(Breakdown {
+                field: "user_id".to_owned(),
+                limit: 5,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_traces_user,
+                ..base_req
+            },
+        )
+        .await
+        .expect("traces user_id") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("u1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert_eq!(rows[1].group.as_deref(), Some("u2"));
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        let q_traces_meta = WidgetQuery {
+            breakdown: Some(Breakdown {
+                field: "metadata['k']".to_owned(),
+                limit: 1,
+                other: true,
+            }),
+            ..q_traces_user.clone()
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_traces_meta,
+                ..base_req
+            },
+        )
+        .await
+        .expect("traces metadata") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("alpha"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_traces_meta,
+                dashboard_filter: Some("score('q') > 0.5"),
+                ..base_req
+            },
+        )
+        .await
+        .expect("traces metadata score join") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].values, vec![Some(1.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        // 4. Scores `value_str` and `metadata['k']` breakdowns (NULLs excluded, with/without score join).
+        let q_scores_val = WidgetQuery {
+            source: WidgetSource::Scores,
+            filter: None,
+            measures: vec![measure(Agg::Count, None, None)],
+            breakdown: Some(Breakdown {
+                field: "value_str".to_owned(),
+                limit: 5,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_scores_val,
+                ..base_req
+            },
+        )
+        .await
+        .expect("scores value_str") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].group.as_deref(), Some("good"));
+        assert_eq!(rows[0].values, vec![Some(1.0)]);
+
+        let q_scores_meta = WidgetQuery {
+            breakdown: Some(Breakdown {
+                field: "metadata['k']".to_owned(),
+                limit: 1,
+                other: true,
+            }),
+            ..q_scores_val.clone()
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_scores_meta,
+                ..base_req
+            },
+        )
+        .await
+        .expect("scores metadata") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("s_alpha"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(1.0)]);
+
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_scores_meta,
+                dashboard_filter: Some("score('q') > 0.5"),
+                ..base_req
+            },
+        )
+        .await
+        .expect("scores metadata score join") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].group.as_deref(), Some("s_alpha"));
+        assert_eq!(rows[0].values, vec![Some(1.0)]);
+
+        // 5. List breakdowns (`tags` on Spans & Traces, `GroupBy::Model` on Traces).
+        let q_spans_tags = WidgetQuery {
+            source: WidgetSource::Spans,
+            filter: None,
+            measures: vec![measure(Agg::Count, None, None)],
+            breakdown: Some(Breakdown {
+                field: "tags".to_owned(),
+                limit: 1,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_spans_tags,
+                ..base_req
+            },
+        )
+        .await
+        .expect("spans tags") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("t1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(2.0)]);
+
+        let q_traces_tags = WidgetQuery {
+            source: WidgetSource::Traces,
+            ..q_spans_tags.clone()
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_traces_tags,
+                ..base_req
+            },
+        )
+        .await
+        .expect("traces tags") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group.as_deref(), Some("t1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+        assert!(rows[1].other);
+        assert_eq!(rows[1].values, vec![Some(2.0)]);
+
+        let q_traces_models = WidgetQuery {
+            source: WidgetSource::Traces,
+            filter: None,
+            measures: vec![measure(Agg::Count, None, None)],
+            breakdown: None,
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_traces_models,
+                group_by: Some(GroupBy::Model),
+                ..base_req
+            },
+        )
+        .await
+        .expect("traces group_by model") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].group.as_deref(), Some("m1"));
+        assert_eq!(rows[0].values, vec![Some(2.0)]);
+
+        // 6. Defensive `DURATION_NS` guard on `WidgetSource::Traces`: `prepare_widget_streams`
+        //    must NOT push `duration_ns IS NOT NULL` into `traces_raw_schema()` (which lacks
+        //    `duration_ns` and derives it from `end_time - start_time`).
+        let engine_ctx = ctx.engine();
+        let engine_ctx_c = engine_ctx.clone();
+        let dur_rows = engine_ctx
+            .run_with_ctx(Duration::from_secs(10), move |exec_ctx| {
+                let filters = CompiledWidgetFilters {
+                    dashboard: None,
+                    widget: None,
+                    conditions: vec![None],
+                    references_environment: false,
+                };
+                let plan = WidgetPlan {
+                    source: WidgetSource::Traces,
+                    measures: vec![MeasurePlan {
+                        agg: Agg::Count,
+                        field: None,
+                        has_where: false,
+                        is_cost: false,
+                        col_name: "m0".to_owned(),
+                    }],
+                    group: Some(GroupSpec {
+                        field: DURATION_NS.to_owned(),
+                        list: false,
+                        limit: 5,
+                        other: false,
+                    }),
+                };
+                let cfg = WidgetScopeCfg {
+                    include_eval: false,
+                    include_experiments: false,
+                    dashboard_text: None,
+                    filters: &filters,
+                    plan: &plan,
+                };
+                let prepared =
+                    prepare_widget_streams(&engine_ctx_c, exec_ctx, window(), None, &cfg)
+                        .map_err(run_err_to_query)?;
+                let mut total = 0usize;
+                for mut stream in prepared.streams {
+                    while let Some(batch) = stream.next_batch(&exec_ctx.eval.cancel, None)? {
+                        total += batch.num_rows();
+                    }
+                }
+                Ok(total)
+            })
+            .await
+            .expect("traces duration_ns prepare_widget_streams")
+            .0;
+        assert_eq!(dur_rows, 4);
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn total_breakdown_other_single_pass_matches_exact_for_count_sum_cost_min_max_rate() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+
+        // 5 model groups:
+        // - g1: 4 rows (top 1)
+        // - g2: 3 rows (top 2)
+        // - g3: 2 rows -> other
+        // - g4: 1 row  -> other (where status='error' never matches -> NULL Sum/Min/Max!)
+        // - g5: 1 row  -> other (where status='error' matches -> contributes to Sum/Min/Max!)
+        let mut spans = Vec::new();
+        let mut next_trace = 1u16;
+        let mut push_span = |model: &str, tokens: i64, cost: f64, dur_ns: i64, is_err: bool| {
+            let t = next_trace;
+            next_trace += 1;
+            let start = T0 + i64::from(t) * MIN;
+            let mut s = span_row(t, 0, start, start);
+            s.span_kind = SpanKind::Llm;
+            s.response_model = Some(model.to_owned());
+            s.total_tokens = Some(tokens);
+            s.cost_total = Some(cost);
+            s.end_time = start + dur_ns;
+            if is_err {
+                s.status = SpanStatus::Error;
+            }
+            spans.push(s);
+        };
+
+        for _ in 0..4 {
+            push_span("g1", 10, 0.1, 100, false);
+        }
+        for _ in 0..3 {
+            push_span("g2", 20, 0.2, 200, false);
+        }
+        push_span("g3", 100, 0.25, 500, true);
+        push_span("g3", 50, 0.75, 150, false);
+        push_span("g4", 999, 1.5, 900, false);
+        push_span("g5", 30, 0.5, 50, true);
+
+        // Also 3 scores across 5 user_id-equivalent groups (`name` field on Scores) for F64 Sum/Min/Max:
+        // g_a (3 rows), g_b (2 rows), g_c (1 row), g_d (1 row), g_e (1 row).
+        let mut scores = Vec::new();
+        for (sid, (name, val)) in (1u128..).zip([
+            ("s1", 1.0),
+            ("s1", 1.0),
+            ("s1", 1.0),
+            ("s2", 2.0),
+            ("s2", 2.0),
+            ("s3", 0.25),
+            ("s4", 0.5),
+            ("s5", 1.25),
+        ]) {
+            let mut sc = score_row(
+                sid,
+                1,
+                T0 + 5 * MIN,
+                T0 + 5 * MIN,
+                T0 + 5 * MIN,
+                false,
+                name,
+            );
+            sc.value = ScoreValue::Numeric(val);
+            scores.push(sc);
+        }
+
+        storage
+            .append_spans(project, span_rows(&spans))
+            .await
+            .expect("append spans");
+        storage
+            .append_scores(project, score_rows(&scores))
+            .await
+            .expect("append scores");
+
+        let opts = QueryOptions::new(None, None);
+        let ctx = QueryContext::new(storage.query(project, opts).await.expect("query"), None)
+            .expect("ctx");
+
+        let base_req = WidgetRequest {
+            window: window(),
+            bucket: Bucket::Fixed(BucketWidth::M15),
+            dashboard_filter: None,
+            group_by: None,
+            include_eval: true,
+            include_experiments: true,
+            query: &WidgetQuery {
+                source: WidgetSource::Spans,
+                filter: None,
+                measures: vec![measure(Agg::Count, None, None)],
+                breakdown: None,
+            },
+            shape: Shape::Total,
+            compare: false,
+            timeout: Duration::from_secs(10),
+        };
+
+        // 1. Single-pass `other` for Count, Sum(I64), Sum(cost decimal), Min(with where), Max(with where), Rate.
+        //    `other` consists of g3 (2 rows: 1 err), g4 (1 row: 0 err), g5 (1 row: 1 err) => 4 rows total:
+        //    - Count: 4.0
+        //    - Sum(total_tokens): 100 + 50 + 999 + 30 = 1179.0
+        //    - Sum(cost_total): 0.25 + 0.75 + 1.5 + 0.5 = 3.0
+        //    - Min(duration_ns) where status='error': min(500, 50) = 50.0 (g4 is NULL)
+        //    - Max(duration_ns) where status='error': max(500, 50) = 500.0 (g4 is NULL)
+        //    - Rate(status='error'): 2 / 4 = 0.5
+        let q_additive = WidgetQuery {
+            source: WidgetSource::Spans,
+            filter: None,
+            measures: vec![
+                measure(Agg::Count, None, None),
+                measure(Agg::Sum, Some("total_tokens"), None),
+                measure(Agg::Sum, Some("cost_total"), None),
+                measure(Agg::Min, Some("duration_ns"), Some("status = 'error'")),
+                measure(Agg::Max, Some("duration_ns"), Some("status = 'error'")),
+                measure(Agg::Rate, None, Some("status = 'error'")),
+            ],
+            breakdown: Some(Breakdown {
+                field: "model".to_owned(),
+                limit: 2,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_additive,
+                ..base_req
+            },
+        )
+        .await
+        .expect("additive total") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].group.as_deref(), Some("g1"));
+        assert_eq!(rows[1].group.as_deref(), Some("g2"));
+        assert!(rows[2].other);
+        assert_eq!(rows[2].values[0], Some(4.0));
+        assert_eq!(rows[2].values[1], Some(1179.0));
+        assert!((rows[2].values[2].unwrap() - 3.0).abs() < 1e-12);
+        assert_eq!(rows[2].values[3], Some(50.0));
+        assert_eq!(rows[2].values[4], Some(500.0));
+        assert_eq!(rows[2].values[5], Some(0.5));
+
+        // 2. Scores `Sum(value_num)` (F64, non-cost) + `Min(value_num)` + `Max(value_num)` via single pass.
+        //    other = s3 (0.25), s4 (0.5), s5 (1.25) -> Sum=2.0, Min=0.25, Max=1.25.
+        let q_scores_f64 = WidgetQuery {
+            source: WidgetSource::Scores,
+            filter: None,
+            measures: vec![
+                measure(Agg::Count, None, None),
+                measure(Agg::Sum, Some("value_num"), None),
+                measure(Agg::Min, Some("value_num"), None),
+                measure(Agg::Max, Some("value_num"), None),
+            ],
+            breakdown: Some(Breakdown {
+                field: "name".to_owned(),
+                limit: 2,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_scores_f64,
+                ..base_req
+            },
+        )
+        .await
+        .expect("scores f64 total") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].other);
+        assert_eq!(
+            rows[2].values,
+            vec![Some(3.0), Some(2.0), Some(0.25), Some(1.25)]
+        );
+
+        // 3. `distinct == limit` (5 groups, limit=5, other=true) emits NO `other` row.
+        let q_exact_limit = WidgetQuery {
+            breakdown: Some(Breakdown {
+                field: "model".to_owned(),
+                limit: 5,
+                other: true,
+            }),
+            ..q_additive.clone()
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_exact_limit,
+                ..base_req
+            },
+        )
+        .await
+        .expect("exact limit") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 5);
+        assert!(rows.iter().all(|r| !r.other));
+
+        // 4. Non-additive measures (`Avg`, `CountDistinct`, `P95`) still compute exact `other` via Pass 2.
+        let q_non_additive = WidgetQuery {
+            source: WidgetSource::Spans,
+            filter: None,
+            measures: vec![
+                measure(Agg::Count, None, None),
+                measure(Agg::Avg, Some("total_tokens"), None),
+                measure(Agg::CountDistinct, Some("status"), None),
+                measure(Agg::P95, Some("duration_ns"), None),
+            ],
+            breakdown: Some(Breakdown {
+                field: "model".to_owned(),
+                limit: 2,
+                other: true,
+            }),
+        };
+        let WidgetData::Total { rows } = widget_query(
+            &ctx,
+            WidgetRequest {
+                query: &q_non_additive,
+                ..base_req
+            },
+        )
+        .await
+        .expect("non-additive total") else {
+            panic!("expected Total");
+        };
+        assert_eq!(rows.len(), 3);
+        assert!(rows[2].other);
+        assert_eq!(rows[2].values[0], Some(4.0));
+        assert!((rows[2].values[1].unwrap() - (1179.0 / 4.0)).abs() < 1e-12);
+        assert_eq!(rows[2].values[2], Some(2.0));
+        assert!(rows[2].values[3].is_some());
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[test]
+    fn other_acc_min_max_nan_matches_hash_agg() {
+        let plan = WidgetPlan {
+            source: WidgetSource::Scores,
+            measures: vec![
+                MeasurePlan {
+                    agg: Agg::Min,
+                    field: Some("value_num".to_owned()),
+                    has_where: false,
+                    is_cost: false,
+                    col_name: "m0".to_owned(),
+                },
+                MeasurePlan {
+                    agg: Agg::Max,
+                    field: Some("value_num".to_owned()),
+                    has_where: false,
+                    is_cost: false,
+                    col_name: "m1".to_owned(),
+                },
+            ],
+            group: None,
+        };
+        let mk_row = |v0: f64, v1: f64| RawGroupRow {
+            row: AggRow {
+                time: 0,
+                group: Some("g".to_owned()),
+                slot: None,
+                rows: 1,
+                values: vec![Some(v0), Some(v1)],
+            },
+            raw_values: vec![
+                Some(RawMeasureValue::F64(v0)),
+                Some(RawMeasureValue::F64(v1)),
+            ],
+        };
+
+        // Min(5.0, NaN) == 5.0; Max(5.0, NaN) == NaN.
+        let mut acc = OtherAcc::new(2);
+        acc.fold(&plan, &mk_row(5.0, 5.0));
+        acc.fold(&plan, &mk_row(f64::NAN, f64::NAN));
+        assert!(!acc.overflowed);
+        let vals = finalize_raw_values(&plan, &acc.raw_values, acc.rows).unwrap();
+        assert_eq!(vals[0], Some(5.0));
+        assert!(vals[1].unwrap().is_nan());
+
+        // Min(NaN, 5.0) == 5.0; Max(NaN, 5.0) == NaN.
+        let mut acc2 = OtherAcc::new(2);
+        acc2.fold(&plan, &mk_row(f64::NAN, f64::NAN));
+        acc2.fold(&plan, &mk_row(5.0, 5.0));
+        assert!(!acc2.overflowed);
+        let vals2 = finalize_raw_values(&plan, &acc2.raw_values, acc2.rows).unwrap();
+        assert_eq!(vals2[0], Some(5.0));
+        assert!(vals2[1].unwrap().is_nan());
     }
 }

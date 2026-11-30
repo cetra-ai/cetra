@@ -23,8 +23,8 @@ use cetra_statam::format::BLOCK_FLAG_HAS_NAN;
 use cetra_statam::simd::bloom::BloomIndex;
 use cetra_statam::{
     BlockEntry, ChunkPackReader, CoalesceMode, FilterExpr, IdLookup, LocalityGroup, MapReadMode,
-    PackResolver, PackToc, Predicate, ScanRequest, StatamError, StatamFileMeta, StatamReader,
-    StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
+    PackResolver, PackToc, Predicate, RangeReader, ScanRequest, StatamError, StatamFileMeta,
+    StatamReader, StatamScanIter, SubstringQuery, TaskExecutor, TimeRange, ZonePred, ZoneValue,
     statam_bloom_hash, zone_map_may_match,
 };
 use chrono::NaiveDate;
@@ -58,6 +58,8 @@ pub(crate) const ROW_COORD_ROW_COL: &str = "__cetra_row_idx";
 const RG_SPLIT_OPEN_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum rows emitted per 0-column batch on the zero-I/O `COUNT(*)` fast path.
 const ZERO_IO_COUNT_MAX_CHUNK: usize = 65_536;
+/// Matches `cetra_statam::parallel::MAX_PARALLEL_THREADS` (which is `pub(crate)` in `cetra-statam`).
+const MAX_QUERY_READ_THREADS: usize = 32;
 
 /// Native Statam [`ScanSource`].
 #[derive(Clone)]
@@ -195,6 +197,23 @@ impl StatamSource {
             .collect()
     }
 
+    /// Prunes files against `spec` using file-level metadata (day bounds, time range, `around_ns`,
+    /// and empty `id_lookups`), returning `(file_ordinal, file_meta)` pairs in `self.files` order.
+    pub(crate) fn prune_files_for_spec(
+        &self,
+        spec: &ScanSpec,
+    ) -> Result<Vec<(u32, Arc<FileMeta>)>, QueryError> {
+        self.prune_files_indexed(spec)
+    }
+
+    fn row_coord_schema(&self, spec: &ScanSpec) -> Result<Arc<Schema>, QueryError> {
+        let base_schema = self.projected_schema(spec)?;
+        let mut fields = base_schema.fields().to_vec();
+        fields.push(Field::new(ROW_COORD_FILE_COL, DataType::I64, false));
+        fields.push(Field::new(ROW_COORD_ROW_COL, DataType::I64, false));
+        Schema::try_new_arc(fields).map_err(Into::into)
+    }
+
     /// Opens partition streams emitting the projected columns from `spec` PLUS two trailing
     /// `I64` coordinate columns ([`ROW_COORD_FILE_COL`], [`ROW_COORD_ROW_COL`]) suitable for
     /// a subsequent [`Self::take_rows`] Phase-2 fetch.
@@ -203,13 +222,41 @@ impl StatamSource {
         spec: &ScanSpec,
         ctx: &ExecContext,
     ) -> Result<PartitionStreamsWithSchema, QueryError> {
-        let base_schema = self.projected_schema(spec)?;
-        let mut fields = base_schema.fields().to_vec();
-        fields.push(Field::new(ROW_COORD_FILE_COL, DataType::I64, false));
-        fields.push(Field::new(ROW_COORD_ROW_COL, DataType::I64, false));
-        let coord_schema = Schema::try_new_arc(fields)?;
+        let coord_schema = self.row_coord_schema(spec)?;
         let streams = self.open_partitions_inner(spec, ctx, Arc::clone(&coord_schema), true)?;
         Ok((streams, coord_schema))
+    }
+
+    /// Opens partition streams for a pre-pruned subset of `kept_files` (each preserving its
+    /// original `file_ordinal` into `self.files`), emitting the projected columns from `spec`
+    /// PLUS [`ROW_COORD_FILE_COL`] and [`ROW_COORD_ROW_COL`] for a subsequent [`Self::take_rows`].
+    pub(crate) fn open_with_row_coords_for_files(
+        &self,
+        spec: &ScanSpec,
+        kept_files: Vec<(u32, Arc<FileMeta>)>,
+        ctx: &ExecContext,
+    ) -> Result<PartitionStreamsWithSchema, QueryError> {
+        let coord_schema = self.row_coord_schema(spec)?;
+        let streams = self.open_partitions_for_kept_files(
+            spec,
+            kept_files,
+            ctx,
+            Arc::clone(&coord_schema),
+            true,
+        )?;
+        Ok((streams, coord_schema))
+    }
+
+    /// Opens partition streams for a pre-pruned subset of `kept_files` using the exact
+    /// projected schema of `spec` (without row-coordinate columns).
+    pub(crate) fn open_partitions_for_files(
+        &self,
+        spec: &ScanSpec,
+        kept_files: Vec<(u32, Arc<FileMeta>)>,
+        ctx: &ExecContext,
+    ) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
+        let out_schema = self.projected_schema(spec)?;
+        self.open_partitions_for_kept_files(spec, kept_files, ctx, out_schema, false)
     }
 
     /// Directly materializes the requested `(file_ordinal, row_idx)` coordinates with
@@ -279,121 +326,251 @@ impl StatamSource {
         res: &mut Reservation,
         res_before: usize,
     ) -> Result<Vec<Batch>, QueryError> {
-        let (read_threads, executor) = make_query_executor(ctx);
+        let (read_threads, executor) =
+            make_query_executor(ctx, ctx.target_partitions.clamp(1, MAX_QUERY_READ_THREADS));
+
+        if by_file.len() <= 1 || read_threads <= 1 {
+            let mut out_batches: Vec<Batch> = Vec::new();
+            for (&file_ord, row_ids) in by_file {
+                let batches = self
+                    .take_rows_one_file(
+                        file_ord,
+                        row_ids,
+                        projection,
+                        out_schema,
+                        ctx,
+                        read_threads,
+                        executor.clone(),
+                        res,
+                    )
+                    .inspect_err(|_| rollback_res(Some(res), res_before))?;
+                out_batches.extend(batches);
+            }
+            return Ok(out_batches);
+        }
+
+        let file_jobs: Vec<(u32, &[u64])> =
+            by_file.iter().map(|(&o, r)| (o, r.as_slice())).collect();
+        let workers = file_jobs.len().min(read_threads);
+        let per_file_threads = (read_threads / workers).max(1);
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        type TakeFileSlot = std::sync::Mutex<Option<Result<(Vec<Batch>, Reservation), QueryError>>>;
+        let slots: Vec<TakeFileSlot> = (0..file_jobs.len())
+            .map(|_| std::sync::Mutex::new(None))
+            .collect();
+
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let mut first_err: Option<QueryError> = None;
+
+        std::thread::scope(|s| {
+            let mut handles: Vec<std::thread::ScopedJoinHandle<'_, ()>> =
+                Vec::with_capacity(workers);
+            for _ in 0..workers {
+                handles.push(s.spawn(|| {
+                    loop {
+                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if idx >= file_jobs.len() {
+                            break;
+                        }
+                        let result = if ctx.eval.cancel.is_cancelled() {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            Err(QueryError::Cancelled)
+                        } else if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        } else {
+                            let (file_ord, row_ids) = file_jobs[idx];
+                            let mut file_res = ctx.pool.register("statam_take_file", false);
+                            self.take_rows_one_file(
+                                file_ord,
+                                row_ids,
+                                projection,
+                                out_schema,
+                                ctx,
+                                per_file_threads,
+                                executor.clone(),
+                                &mut file_res,
+                            )
+                            .map(|batches| (batches, file_res))
+                        };
+                        if result.is_err() {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if let Ok(mut guard) = slots[idx].lock() {
+                            *guard = Some(result);
+                        }
+                    }
+                }));
+            }
+            for handle in handles {
+                if handle.join().is_err() {
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if first_err.is_none() {
+                        first_err = Some(QueryError::internal("statam take_rows worker panicked"));
+                    }
+                }
+            }
+        });
+
         let mut out_batches: Vec<Batch> = Vec::new();
-
-        for (&file_ord, row_ids) in by_file {
-            if ctx.eval.cancel.is_cancelled() {
-                rollback_res(Some(res), res_before);
-                return Err(QueryError::Cancelled);
-            }
-            let file = &self.files[file_ord as usize];
-            let rr = open_range_reader(
-                &self.io,
-                &file.path,
-                file.size,
-                self.runtime.clone(),
-                ctx.eval.cancel.clone(),
-            )
-            .map_err(|e| {
-                rollback_res(Some(res), res_before);
-                map_statam_err(&self.suspects, file.id, e)
-            })?;
-
-            let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
-                cached
-            } else {
-                let loaded = guard_sync(|| {
-                    StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
-                })
-                .map_err(|e| {
-                    rollback_res(Some(res), res_before);
-                    map_statam_err(&self.suspects, file.id, e)
-                })?;
-                let meta = Arc::new(loaded);
-                self.metadata_cache
-                    .insert_statam(file.id, Arc::clone(&meta));
-                meta
+        let mut missing_slot = false;
+        for slot in slots {
+            let entry = match slot.into_inner() {
+                Ok(entry) => entry,
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some(QueryError::internal("statam take_rows worker panicked"));
+                    }
+                    continue;
+                }
             };
-
-            let full_to_file = validate_file_schema(
-                &self.schema,
-                &meta.schema_meta.schema,
-                &self.suspects,
-                file.id,
-            )
-            .inspect_err(|_| rollback_res(Some(res), res_before))?;
-            let mut file_proj = Vec::with_capacity(projection.len());
-            let mut slots = Vec::with_capacity(projection.len());
-            let mut has_missing_col = false;
-            for &full_idx in projection {
-                match full_to_file[full_idx] {
-                    Some(file_idx) => {
-                        let file_pos = file_proj.len();
-                        file_proj.push(file_idx);
-                        slots.push(ScanColSlot::FromFile(file_pos));
+            match entry {
+                Some(Ok((batches, file_res))) => {
+                    if first_err.is_none() && !missing_slot {
+                        out_batches.extend(batches);
                     }
-                    None => {
-                        has_missing_col = true;
-                        slots.push(ScanColSlot::FillNull(
-                            self.schema.fields()[full_idx].data_type.clone(),
-                        ));
+                    drop(file_res);
+                }
+                Some(Err(err)) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+                None => {
+                    if first_err.is_none() {
+                        missing_slot = true;
                     }
                 }
             }
+        }
+        if first_err.is_none() && missing_slot {
+            first_err = Some(QueryError::internal("missing statam take_rows slot"));
+        }
+        if let Some(err) = first_err {
+            drop(out_batches);
+            rollback_res(Some(res), res_before);
+            return Err(err);
+        }
 
-            let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
-                Arc::new(SingleFilePackResolver {
-                    pack: pack.clone(),
-                    io: self.io.clone(),
-                    metadata_cache: Arc::clone(&self.metadata_cache),
-                    runtime: self.runtime.clone(),
-                    cancel: ctx.eval.cancel.clone(),
-                }) as Arc<dyn PackResolver>
-            });
+        Ok(out_batches)
+    }
 
-            let mut reader =
-                guard_sync(|| StatamReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
-                    .map_err(|e| {
-                        rollback_res(Some(res), res_before);
-                        map_statam_err(&self.suspects, file.id, e)
-                    })?;
-            if let Some(exec) = &executor {
-                reader = reader.with_executor(Arc::clone(exec));
-            }
+    #[allow(clippy::too_many_arguments)]
+    fn take_rows_one_file(
+        &self,
+        file_ord: u32,
+        row_ids: &[u64],
+        projection: &[usize],
+        out_schema: &Arc<Schema>,
+        ctx: &ExecContext,
+        read_threads: usize,
+        executor: Option<Arc<dyn TaskExecutor>>,
+        res: &mut Reservation,
+    ) -> Result<Vec<Batch>, QueryError> {
+        if ctx.eval.cancel.is_cancelled() {
+            return Err(QueryError::Cancelled);
+        }
+        let file = &self.files[file_ord as usize];
+        let rr = open_range_reader(
+            &self.io,
+            &file.path,
+            file.size,
+            self.runtime.clone(),
+            ctx.eval.cancel.clone(),
+        )
+        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
 
-            let batches = guard_sync(|| {
-                reader.take_rows_with_limits(
-                    row_ids,
-                    Some(&file_proj),
-                    read_threads,
-                    Some(&ctx.eval.cancel),
-                    Some(res),
-                )
+        let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
+            cached
+        } else {
+            let loaded = guard_sync(|| {
+                StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
             })
-            .map_err(|e| {
-                rollback_res(Some(res), res_before);
-                map_statam_err(&self.suspects, file.id, e)
-            })?;
+            .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+            let meta = Arc::new(loaded);
+            self.metadata_cache
+                .insert_statam(file.id, Arc::clone(&meta));
+            meta
+        };
+        let _refresh_guard = ActiveWeightsGuard {
+            cache: &self.metadata_cache,
+            file_id: file.id,
+            pack_id: file.pack.as_ref().map(|p| p.id),
+            armed: true,
+        };
 
-            if has_missing_col {
-                let fill_layout = ScanBatchFill {
-                    schema: Arc::clone(out_schema),
-                    slots,
-                };
-                for batch in batches {
-                    if batch.is_empty() {
-                        continue;
-                    }
-                    let filled = fill_missing_columns(&batch, &fill_layout)
-                        .inspect_err(|_| rollback_res(Some(res), res_before))?;
-                    out_batches.push(filled);
+        let full_to_file = validate_file_schema(
+            &self.schema,
+            &meta.schema_meta.schema,
+            &self.suspects,
+            file.id,
+        )?;
+        let mut file_proj = Vec::with_capacity(projection.len());
+        let mut slots = Vec::with_capacity(projection.len());
+        let mut has_missing_col = false;
+        for &full_idx in projection {
+            match full_to_file[full_idx] {
+                Some(file_idx) => {
+                    let file_pos = file_proj.len();
+                    file_proj.push(file_idx);
+                    slots.push(ScanColSlot::FromFile(file_pos));
                 }
-            } else {
-                for batch in batches {
-                    if !batch.is_empty() {
-                        out_batches.push(batch);
-                    }
+                None => {
+                    has_missing_col = true;
+                    slots.push(ScanColSlot::FillNull(
+                        self.schema.fields()[full_idx].data_type.clone(),
+                    ));
+                }
+            }
+        }
+
+        let packs: Option<Arc<dyn PackResolver>> = file.pack.as_ref().map(|pack| {
+            Arc::new(SingleFilePackResolver {
+                pack: pack.clone(),
+                io: self.io.clone(),
+                metadata_cache: Arc::clone(&self.metadata_cache),
+                runtime: self.runtime.clone(),
+                cancel: ctx.eval.cancel.clone(),
+            }) as Arc<dyn PackResolver>
+        });
+
+        let mut reader =
+            guard_sync(|| StatamReader::open_with_shared_meta(rr, Arc::clone(&meta), packs))
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+        if let Some(exec) = executor {
+            reader = reader.with_executor(exec);
+        }
+
+        let batches = guard_sync(|| {
+            reader.take_rows_with_limits(
+                row_ids,
+                Some(&file_proj),
+                read_threads,
+                Some(&ctx.eval.cancel),
+                Some(res),
+            )
+        })
+        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+
+        let mut out_batches: Vec<Batch> = Vec::new();
+        if has_missing_col {
+            let fill_layout = ScanBatchFill {
+                schema: Arc::clone(out_schema),
+                slots,
+            };
+            for batch in batches {
+                if batch.is_empty() {
+                    continue;
+                }
+                let filled = fill_missing_columns(&batch, &fill_layout)?;
+                out_batches.push(filled);
+            }
+        } else {
+            for batch in batches {
+                if !batch.is_empty() {
+                    out_batches.push(batch);
                 }
             }
         }
@@ -412,8 +589,34 @@ impl StatamSource {
             return Ok(Vec::new());
         }
         let kept_files = self.prune_files_indexed(spec)?;
-        if kept_files.is_empty() {
+        self.open_partitions_for_kept_files(
+            spec,
+            kept_files,
+            ctx,
+            projected_schema,
+            emit_row_coords,
+        )
+    }
+
+    fn open_partitions_for_kept_files(
+        &self,
+        spec: &ScanSpec,
+        kept_files: Vec<(u32, Arc<FileMeta>)>,
+        ctx: &ExecContext,
+        projected_schema: Arc<Schema>,
+        emit_row_coords: bool,
+    ) -> Result<Vec<Box<dyn PartitionStream>>, QueryError> {
+        if spec.limit == Some(0) || kept_files.is_empty() {
             return Ok(Vec::new());
+        }
+        for (file_ord, file) in &kept_files {
+            if (*file_ord as usize) >= self.files.len()
+                || self.files[*file_ord as usize].id != file.id
+            {
+                return Err(QueryError::internal(
+                    "kept_files entry does not match source file_ordinal",
+                ));
+            }
         }
         let kept_metas: Vec<Arc<FileMeta>> =
             kept_files.iter().map(|(_, f)| Arc::clone(f)).collect();
@@ -452,10 +655,12 @@ impl StatamSource {
             return Ok(Vec::new());
         }
 
-        // M3.5.3: When only 1 partition is produced (1-RG heavy decode / 1-RG `.stpk` search),
-        // dispatch Statam's internal parallel decode/search onto `ctx.workers` via `run_helping`.
-        let (read_threads, executor) = if groups.len() == 1 && !self.chunk_to_batch_size {
-            make_query_executor(ctx)
+        // M3.5.3 / Opt 5: When fewer streams than `target` are produced (e.g. 1-RG heavy decode,
+        // 1-RG `.stpk` search, or wave-1 opening 1-2 files), give each stream `target / groups.len()`
+        // threads via `WorkerPoolExecutor` (`run_helping`).
+        let (read_threads, executor) = if !self.chunk_to_batch_size && groups.len() < target {
+            let per_group = (target / groups.len()).clamp(1, MAX_QUERY_READ_THREADS);
+            make_query_executor(ctx, per_group)
         } else {
             (1, None)
         };
@@ -669,8 +874,14 @@ fn validate_file_schema(
     Ok(full_to_file)
 }
 
-fn make_query_executor(ctx: &ExecContext) -> (usize, Option<Arc<dyn TaskExecutor>>) {
-    let threads = ctx.target_partitions.clamp(1, 4);
+fn make_query_executor(
+    ctx: &ExecContext,
+    max_threads: usize,
+) -> (usize, Option<Arc<dyn TaskExecutor>>) {
+    let threads = max_threads
+        .min(ctx.target_partitions)
+        .min(ctx.workers.num_workers())
+        .clamp(1, MAX_QUERY_READ_THREADS);
     if threads > 1 && ctx.workers.num_workers() > 1 {
         let exec: Arc<dyn TaskExecutor> = Arc::new(WorkerPoolExecutor::new(
             Arc::clone(&ctx.workers),
@@ -683,7 +894,7 @@ fn make_query_executor(ctx: &ExecContext) -> (usize, Option<Arc<dyn TaskExecutor
     }
 }
 
-fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> QueryError {
+pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> QueryError {
     if err.is_corrupt() {
         suspects.report_corrupt(file_id);
         return QueryError::CorruptData("corrupt statam file".to_owned());
@@ -697,6 +908,32 @@ fn map_statam_err(suspects: &Suspects, file_id: FileId, err: StatamError) -> Que
         StatamError::Column(c) => QueryError::Column(c),
         _ => QueryError::internal("statam read failed"),
     }
+}
+
+/// Cached Statam file metadata paired with an optional already-opened `RangeReader` on miss.
+pub(super) type LoadedStatamMeta = (Arc<StatamFileMeta>, Option<Arc<dyn RangeReader>>);
+
+/// Loads Statam footer metadata from `metadata_cache`, opening a `RangeReader` only on a cache
+/// miss and returning it so callers can reuse the reader without a second open.
+pub(super) fn load_cached_statam_meta(
+    io: &StorageIo,
+    file: &FileMeta,
+    metadata_cache: &MetadataCache,
+    suspects: &Suspects,
+    runtime: &tokio::runtime::Handle,
+    cancel: &CancelToken,
+) -> Result<LoadedStatamMeta, QueryError> {
+    if let Some(cached) = metadata_cache.get_statam(file.id) {
+        return Ok((cached, None));
+    }
+    let rr = open_range_reader(io, &file.path, file.size, runtime.clone(), cancel.clone())
+        .map_err(|e| map_statam_err(suspects, file.id, e))?;
+    let loaded =
+        guard_sync(|| StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size)))
+            .map_err(|e| map_statam_err(suspects, file.id, e))?;
+    let meta = Arc::new(loaded);
+    metadata_cache.insert_statam(file.id, Arc::clone(&meta));
+    Ok((meta, Some(rr)))
 }
 
 impl ScanSource for StatamSource {
@@ -813,9 +1050,10 @@ struct CompiledScanSpec {
     time_range: TimeRange,
     id_lookups: Vec<IdLookup>,
     /// Pushdown-safe CNF substring clauses from `spec.substrings` (every disjunct targets `Utf8`
-    /// and every `case_insensitive` needle is ASCII).
+    /// and every `case_insensitive` needle has a sound prefilter substring).
     substrings: Vec<Vec<SubstringQuery>>,
-    /// True when `spec.substrings` had any clause skipped (e.g. non-ASCII `ILIKE` or non-Utf8).
+    /// True when `spec.substrings` had any clause skipped (e.g. non-Utf8 or no sound prefilter
+    /// substring of `>= 2` bytes).
     has_unpushed_substrings: bool,
     /// True only when the query's sort hint matches the single-key descending
     /// time-column fast path on `Traces` / `Scores` (Plan B4).
@@ -826,6 +1064,141 @@ struct CompiledScanSpec {
     stream_limit: Option<usize>,
     /// True when opened via [`StatamSource::open_with_row_coords`].
     emit_row_coords: bool,
+}
+
+/// Returns `true` iff every Unicode Simple Case Folding peer of `c` (under `regex (?i)`)
+/// maps to the exact same output under `cetra_statam`'s context-free Unicode lowercasing
+/// (`char::to_lowercase()` with Greek Final Sigma `U+03C2` -> `U+03C3` and Church Slavonic
+/// `U+1C80..=U+1C88` -> lowercase Cyrillic peers).
+///
+/// The excluded 41 codepoints are the exhaustive set across `regex-syntax 0.8.12`
+/// `CASE_FOLDING_SIMPLE` (Unicode 16.0.0) and `rustc 1.99.1` (Unicode 17.0.0) where `regex (?i)`
+/// matches a peer that `cetra_statam`'s `UnicodeIlike` does not fold identically (e.g. `s`/`S`/`ſ`,
+/// `µ`/`Μ`/`μ`, Greek alternates `ϐ`/`ϑ`/`ϕ`/`ϖ`/`ϰ`/`ϱ`/`ϵ`, `Ṡ`/`ṡ`/`ẛ`, `ﬅ`/`ﬆ`).
+#[inline]
+fn is_unicode_ilike_pushdown_safe_char(c: char) -> bool {
+    !matches!(
+        c,
+        'S' | 's'
+            | '\u{00B5}'
+            | '\u{017F}'
+            | '\u{0345}'
+            | '\u{0390}'
+            | '\u{0392}'
+            | '\u{0395}'
+            | '\u{0398}'
+            | '\u{0399}'
+            | '\u{039A}'
+            | '\u{039C}'
+            | '\u{03A0}'
+            | '\u{03A1}'
+            | '\u{03A6}'
+            | '\u{03B0}'
+            | '\u{03B2}'
+            | '\u{03B5}'
+            | '\u{03B8}'
+            | '\u{03B9}'
+            | '\u{03BA}'
+            | '\u{03BC}'
+            | '\u{03C0}'
+            | '\u{03C1}'
+            | '\u{03C6}'
+            | '\u{03D0}'
+            | '\u{03D1}'
+            | '\u{03D5}'
+            | '\u{03D6}'
+            | '\u{03F0}'
+            | '\u{03F1}'
+            | '\u{03F4}'
+            | '\u{03F5}'
+            | '\u{1E60}'
+            | '\u{1E61}'
+            | '\u{1E9B}'
+            | '\u{1FBE}'
+            | '\u{1FD3}'
+            | '\u{1FE3}'
+            | '\u{FB05}'
+            | '\u{FB06}'
+    )
+}
+
+/// Returns `true` iff `c` has identical bidirectional equivalence under both `regex (?i)`
+/// (`CASE_FOLDING_SIMPLE`) and `cetra_statam`'s `UnicodeIlike` lowercasing:
+/// - Excludes `U+0130` `'İ'` and `U+0307` `'\u{0307}'` so `'İ'.to_lowercase()` -> `"i\u{0307}"`
+///   never causes false positives.
+/// - Excludes the 56 Unicode 17.0 codepoints whose `char::to_lowercase()` / `to_uppercase()` pairs
+///   are present in `rustc 1.99.1` (Unicode 17.0) but absent from `regex-syntax 0.8.12`
+///   `CASE_FOLDING_SIMPLE` (Unicode 16.0): `U+A7CE..=U+A7CF`, `U+A7D2..=U+A7D5`,
+///   `U+16EA0..=U+16EB8`, `U+16EBB..=U+16ED3`.
+#[inline]
+fn is_unicode_ilike_exact_parity_char(c: char) -> bool {
+    is_unicode_ilike_pushdown_safe_char(c)
+        && !matches!(
+            c,
+            '\u{0130}'
+                | '\u{0307}'
+                | '\u{A7CE}'
+                | '\u{A7CF}'
+                | '\u{A7D2}'..='\u{A7D5}'
+                | '\u{16EA0}'..='\u{16EB8}'
+                | '\u{16EBB}'..='\u{16ED3}'
+        )
+}
+
+/// Returns `true` iff `cetra_statam` substring `ILIKE` evaluation of `%needle%` has 100%
+/// bidirectional parity with `cetra_query`'s `regex (?i)` evaluator (zero false negatives AND zero
+/// false positives), allowing `StatamSource` to drop the `residual_full` re-check.
+fn is_unicode_ilike_exact_parity_needle(needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    if needle.is_ascii() {
+        return true;
+    }
+    // Trailing `'i'`/`'I'` in a non-ASCII needle would match a haystack containing `'İ'` (`U+0130`)
+    // under `UnicodeIlike` (`"İ".to_lowercase() == "i\u{0307}"`), whereas `regex (?i)` does not.
+    !needle.ends_with(['i', 'I']) && needle.chars().all(is_unicode_ilike_exact_parity_char)
+}
+
+/// Extracts the best sound prefilter needle for a `case_insensitive` `SubstringHint` so
+/// `cetra_statam` can prune frames/rows with zero false negatives against `cetra_query`'s
+/// `regex (?i)` residual evaluation:
+/// - Pure ASCII needles are returned verbatim (`cetra_statam`'s `AsciiIlike` folds both `K` and `ſ`).
+/// - Non-ASCII needles where every char satisfies [`is_unicode_ilike_pushdown_safe_char`] are
+///   returned verbatim (e.g. `"programación"`, `"人工智能"`, `"不存在的测试查询词九七"`, `"über"`).
+/// - Non-ASCII needles containing an excluded char (e.g. `'s'` in `"français"`) return their
+///   longest contiguous safe substring (preferring a substring of `>= 3` bytes, or any non-empty
+///   safe substring of `>= 2` bytes; e.g. `"françai"` for `"français"`). Returns `None` if no safe
+///   substring of `>= 2` bytes exists.
+fn sound_ilike_prefilter_needle(needle: &str) -> Option<&str> {
+    if needle.is_empty() {
+        return None;
+    }
+    if needle.is_ascii() || needle.chars().all(is_unicode_ilike_pushdown_safe_char) {
+        return Some(needle);
+    }
+    let has_ascii_trigram = |s: &str| s.as_bytes().split(|&b| b >= 0x80).any(|r| r.len() >= 3);
+    let mut best: Option<&str> = None;
+    for cand in needle.split(|c| !is_unicode_ilike_pushdown_safe_char(c)) {
+        if cand.len() < 2 {
+            continue;
+        }
+        best = match best {
+            None => Some(cand),
+            Some(prev) => {
+                if cand.len() > prev.len()
+                    || (cand.len() == prev.len()
+                        && !has_ascii_trigram(prev)
+                        && has_ascii_trigram(cand))
+                {
+                    Some(cand)
+                } else {
+                    Some(prev)
+                }
+            }
+        };
+    }
+    best
 }
 
 impl CompiledScanSpec {
@@ -905,9 +1278,12 @@ impl CompiledScanSpec {
             }
         }
 
-        // M3.5.1: Forward ALL CNF `spec.substrings` clauses whose disjuncts all target
-        // `DataType::Utf8` columns AND whose `case_insensitive` needles are ASCII (non-ASCII
-        // `ILIKE` stays in `residual` so `regex (?i)` simple case folding has zero false negatives).
+        // Forward ALL CNF `spec.substrings` clauses whose disjuncts all target `DataType::Utf8`
+        // columns and yield a sound Statam prefilter needle (for `case_insensitive`, non-ASCII
+        // `ILIKE` pushes the full needle or its longest safe substring via
+        // `sound_ilike_prefilter_needle`; `extract_exact_substring_clause` drops residual for
+        // exact-parity needles via `is_unicode_ilike_exact_parity_needle` and keeps anomaly
+        // needles in `residual` so `regex (?i)` verifies exact semantics with zero false negatives).
         let mut substrings = Vec::new();
         let mut has_unpushed_substrings = false;
         for clause in &spec.substrings {
@@ -921,14 +1297,22 @@ impl CompiledScanSpec {
                 let valid_col = schema
                     .index_of(&hint.column)
                     .is_some_and(|cidx| schema.fields()[cidx].data_type == DataType::Utf8);
-                let safe_case = !hint.case_insensitive || hint.needle.is_ascii();
-                if !valid_col || hint.needle.is_empty() || !safe_case {
+                if !valid_col || hint.needle.is_empty() {
                     clause_ok = false;
                     break;
                 }
+                let pushed_needle: Option<&str> = if hint.case_insensitive {
+                    sound_ilike_prefilter_needle(&hint.needle)
+                } else {
+                    Some(hint.needle.as_str())
+                };
+                let Some(pushed) = pushed_needle else {
+                    clause_ok = false;
+                    break;
+                };
                 translated.push(SubstringQuery {
                     column: hint.column.clone(),
-                    needle: hint.needle.as_bytes().to_vec(),
+                    needle: pushed.as_bytes().to_vec(),
                     case_insensitive: hint.case_insensitive,
                 });
             }
@@ -1171,7 +1555,7 @@ fn target_value(target: &PredTarget<'_>, sv: &ScalarValue) -> Option<ZoneValue> 
 }
 
 /// Checks if a top-level filter conjunct is a pure OR-of-substrings (`LIKE`/`ILIKE '%needle%'`
-/// or `contains(col, needle)`) with exact Statam parity (ASCII-only for `ILIKE`).
+/// or `contains(col, needle)`) with exact Statam parity (ASCII or exact-parity Unicode `ILIKE`).
 fn extract_exact_substring_clause(expr: &Expr, schema: &Schema) -> Option<Vec<SubstringQuery>> {
     let mut disjuncts = Vec::new();
     flatten_or(expr, &mut disjuncts);
@@ -1210,7 +1594,7 @@ fn extract_exact_substring_clause(expr: &Expr, schema: &Schema) -> Option<Vec<Su
                 if needle.is_empty() {
                     return None;
                 }
-                if *case_insensitive && !needle.is_ascii() {
+                if *case_insensitive && !is_unicode_ilike_exact_parity_needle(needle) {
                     return None;
                 }
                 out.push(SubstringQuery {
@@ -2168,6 +2552,13 @@ impl PackResolver for SingleFilePackResolver {
         let reader = ChunkPackReader::open_with_toc(rr, toc)?;
         Ok(Arc::new(reader))
     }
+
+    fn cached_toc(&self, pack_id: [u8; 16]) -> Option<Arc<PackToc>> {
+        if pack_id != self.pack.id {
+            return None;
+        }
+        self.metadata_cache.get_pack(pack_id)
+    }
 }
 
 enum FileScanCursor {
@@ -2304,8 +2695,31 @@ struct ScanBatchFill {
     slots: Vec<ScanColSlot>,
 }
 
+fn refresh_active_weights(cache: &MetadataCache, file_id: FileId, pack_id: Option<[u8; 16]>) {
+    cache.refresh_statam_weight(file_id);
+    if let Some(pid) = pack_id {
+        cache.refresh_pack_weight(pid);
+    }
+}
+
+struct ActiveWeightsGuard<'a> {
+    cache: &'a MetadataCache,
+    file_id: FileId,
+    pack_id: Option<[u8; 16]>,
+    armed: bool,
+}
+
+impl Drop for ActiveWeightsGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            refresh_active_weights(self.cache, self.file_id, self.pack_id);
+        }
+    }
+}
+
 struct ActiveFileScan {
     file_id: FileId,
+    pack_id: Option<[u8; 16]>,
     cursor: FileScanCursor,
     fill_layout: Option<ScanBatchFill>,
     coord_scan_schema: Option<Arc<Schema>>,
@@ -2369,6 +2783,7 @@ impl StatamPartitionStream {
                 let chunk_size = self.batch_size.clamp(1, ZERO_IO_COUNT_MAX_CHUNK);
                 return Ok(Some(ActiveFileScan {
                     file_id: file.id,
+                    pack_id: None,
                     cursor: FileScanCursor::ZeroIoCount {
                         schema: Arc::clone(&self.plan.projected_schema),
                         remaining_rows,
@@ -2382,26 +2797,20 @@ impl StatamPartitionStream {
                 }));
             }
 
-            let rr = open_range_reader(
+            let (meta, maybe_rr) = load_cached_statam_meta(
                 &self.io,
-                &file.path,
-                file.size,
-                self.runtime.clone(),
-                cancel.clone(),
-            )
-            .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-
-            let meta = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
-                cached
-            } else {
-                let loaded = guard_sync(|| {
-                    StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
-                })
-                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-                let meta = Arc::new(loaded);
-                self.metadata_cache
-                    .insert_statam(file.id, Arc::clone(&meta));
-                meta
+                &file,
+                &self.metadata_cache,
+                &self.suspects,
+                &self.runtime,
+                cancel,
+            )?;
+            let pack_id = file.pack.as_ref().map(|p| p.id);
+            let mut refresh_guard = ActiveWeightsGuard {
+                cache: &self.metadata_cache,
+                file_id: file.id,
+                pack_id,
+                armed: true,
             };
 
             // Resolve every target schema column against the file's schema by name
@@ -2415,6 +2824,18 @@ impl StatamPartitionStream {
             let Some(mut classified) = classify_file_filters(&self.plan, &self.schema, &meta)
             else {
                 continue 'next_file;
+            };
+
+            let rr = match maybe_rr {
+                Some(rr) => rr,
+                None => open_range_reader(
+                    &self.io,
+                    &file.path,
+                    file.size,
+                    self.runtime.clone(),
+                    cancel.clone(),
+                )
+                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?,
             };
 
             let file_deletions = applicable(
@@ -2664,8 +3085,10 @@ impl StatamPartitionStream {
                 }
             };
 
+            refresh_guard.armed = false;
             return Ok(Some(ActiveFileScan {
                 file_id: file.id,
+                pack_id,
                 cursor,
                 fill_layout,
                 coord_scan_schema,
@@ -2675,6 +3098,22 @@ impl StatamPartitionStream {
             }));
         }
         Ok(None)
+    }
+
+    fn refresh_active_weights(&self, file_id: FileId, pack_id: Option<[u8; 16]>) {
+        refresh_active_weights(&self.metadata_cache, file_id, pack_id);
+    }
+
+    fn clear_active_file(&mut self) {
+        if let Some(active) = self.active_file.take() {
+            self.refresh_active_weights(active.file_id, active.pack_id);
+        }
+    }
+}
+
+impl Drop for StatamPartitionStream {
+    fn drop(&mut self) {
+        self.clear_active_file();
     }
 }
 
@@ -2817,7 +3256,10 @@ impl PartitionStream for StatamPartitionStream {
 
             if self.active_file.is_none() {
                 match self.open_next_file(cancel) {
-                    Ok(Some(active)) => self.active_file = Some(active),
+                    Ok(Some(active)) => {
+                        self.clear_active_file();
+                        self.active_file = Some(active);
+                    }
                     Ok(None) => {
                         rollback_res(res, before);
                         return Ok(None);
@@ -2838,12 +3280,12 @@ impl PartitionStream for StatamPartitionStream {
             let (raw_batch, coords_opt) = match pulled {
                 Ok(Some(pair)) => pair,
                 Ok(None) => {
-                    self.active_file = None;
+                    self.clear_active_file();
                     rollback_res(res.as_deref_mut(), before);
                     continue;
                 }
                 Err(err) => {
-                    self.active_file = None;
+                    self.clear_active_file();
                     rollback_res(res, before);
                     return Err(map_statam_err(&self.suspects, file_id, err));
                 }
@@ -3896,6 +4338,204 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn sound_ilike_prefilter_needle_handles_ascii_safe_unicode_and_anomalies() {
+        assert_eq!(
+            sound_ilike_prefilter_needle("photosynthesis"),
+            Some("photosynthesis")
+        );
+        assert_eq!(
+            sound_ilike_prefilter_needle("programación"),
+            Some("programación")
+        );
+        assert_eq!(sound_ilike_prefilter_needle("人工智能"), Some("人工智能"));
+        assert_eq!(sound_ilike_prefilter_needle("français"), Some("françai"));
+        assert_eq!(sound_ilike_prefilter_needle("привет"), Some("привет"));
+        assert_eq!(sound_ilike_prefilter_needle("s"), Some("s"));
+        assert_eq!(sound_ilike_prefilter_needle("\u{017f}"), None);
+        assert_eq!(sound_ilike_prefilter_needle(""), None);
+        assert_eq!(sound_ilike_prefilter_needle("a\u{017f}"), None);
+        assert_eq!(sound_ilike_prefilter_needle("ab\u{017f}"), Some("ab"));
+        // Equal-length tie-breaker: prefer candidate with an ASCII >= 3-byte run.
+        assert_eq!(sound_ilike_prefilter_needle("éasabc"), Some("abc"));
+        // Equal-length tie-breaker when both have ASCII >= 3-byte runs: prefer first seen.
+        assert_eq!(sound_ilike_prefilter_needle("abc\u{017f}def"), Some("abc"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn non_ascii_ilike_pushdown_has_zero_false_negatives_and_matches_residual() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let values = [
+            "programación",
+            "PROGRAMACIÓN",
+            "français",
+            "fran\u{00e7}ai\u{017f}", // "françaiſ" (long s U+017F)
+            "привет",
+            "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}", // "приᲀеᲄ" (Cyrillic 'р' U+0440)
+            "人工智能",
+            "\u{0130}zmir", // "İzmir"
+            "i\u{0307}zmir",
+            "unrelated-row",
+        ];
+        let rows: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, val)| {
+                let mut s = span_row(
+                    (i + 1) as u16,
+                    0,
+                    ns(5, 10 + i as i64),
+                    ns(5, 11 + i as i64),
+                );
+                s.name = (*val).to_owned();
+                s.input = Some(format!("{} {val} {}", "x".repeat(700), "y".repeat(700)));
+                s
+            })
+            .collect();
+        let batch = span_rows(&rows);
+        let file = put_l1_spans_with_pack(&store, day(5), &batch).await;
+        assert!(file.pack.is_some());
+
+        let schema = FileTable::Spans.column_schema();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+        let in_idx = schema.index_of(spans::INPUT).unwrap();
+
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let collect_names = |batches: Vec<Batch>| -> Vec<String> {
+            let mut out = Vec::new();
+            for b in batches {
+                let idxs = b.selection().to_indices(b.raw_len()).unwrap();
+                for r in idxs {
+                    let ScalarValue::Utf8(s) = b.column(0).unwrap().get_scalar(r as usize).unwrap()
+                    else {
+                        panic!("expected Utf8 name column");
+                    };
+                    out.push(s);
+                }
+            }
+            out.sort();
+            out
+        };
+
+        let mk_ilike = |idx: usize, col: &str, needle: &str| Expr::Like {
+            expr: Box::new(Expr::Column {
+                index: idx,
+                name: col.to_owned(),
+                data_type: DataType::Utf8,
+            }),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{needle}%")))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        };
+
+        let needles = [
+            "programación",
+            "PROGRAMACIÓN",
+            "français",
+            "fran\u{00e7}ai\u{017f}",
+            "привет",
+            "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}",
+            "人工智能",
+            "\u{0130}zmir",
+            "\u{017f}",
+            "不存在的测试查询词",
+        ];
+
+        for (col_idx, col_name) in [(name_idx, spans::NAME), (in_idx, spans::INPUT)] {
+            for needle in needles {
+                let filter = mk_ilike(col_idx, col_name, needle);
+                let pushed_spec = ScanSpec {
+                    projection: Some(vec![name_idx]),
+                    filters: vec![filter.clone()],
+                    substrings: vec![vec![SubstringHint {
+                        column: col_name.to_owned(),
+                        needle: needle.to_owned(),
+                        case_insensitive: true,
+                    }]],
+                    ..ScanSpec::default()
+                };
+                let unpushed_spec = ScanSpec {
+                    projection: Some(vec![name_idx]),
+                    filters: vec![filter],
+                    substrings: Vec::new(),
+                    ..ScanSpec::default()
+                };
+
+                let pushed = collect_names(drain_source(&source, &pushed_spec, &ctx).unwrap());
+                let unpushed = collect_names(drain_source(&source, &unpushed_spec, &ctx).unwrap());
+                assert_eq!(
+                    pushed, unpushed,
+                    "parity mismatch for column `{col_name}` and needle `{needle}`"
+                );
+
+                // Verify specific cross-folding cases directly.
+                match needle {
+                    "français" | "fran\u{00e7}ai\u{017f}" => assert_eq!(
+                        pushed,
+                        vec!["français".to_owned(), "fran\u{00e7}ai\u{017f}".to_owned()],
+                        "français/françaiſ must match each other on `{col_name}`"
+                    ),
+                    "привет" | "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}" => {
+                        assert_eq!(
+                            pushed,
+                            vec![
+                                "привет".to_owned(),
+                                "\u{043f}\u{0440}\u{0438}\u{1c80}\u{0435}\u{1c84}".to_owned(),
+                            ],
+                            "привет/приᲀеᲄ must match each other on `{col_name}`"
+                        );
+                    }
+                    "\u{0130}zmir" => assert_eq!(
+                        pushed,
+                        vec!["\u{0130}zmir".to_owned()],
+                        "İzmir must match İzmir only (residual filters out i\\u0307zmir)"
+                    ),
+                    "programación" | "PROGRAMACIÓN" => assert_eq!(
+                        pushed,
+                        vec!["PROGRAMACIÓN".to_owned(), "programación".to_owned()]
+                    ),
+                    "人工智能" => assert_eq!(pushed, vec!["人工智能".to_owned()]),
+                    "\u{017f}" => assert_eq!(
+                        pushed,
+                        vec!["français".to_owned(), "fran\u{00e7}ai\u{017f}".to_owned()]
+                    ),
+                    "不存在的测试查询词" => assert!(pushed.is_empty()),
+                    _ => unreachable!(),
+                }
+
+                // Verify CompiledScanSpec pushes sound prefilters and skips only `"ſ"`.
+                let compiled = CompiledScanSpec::compile(
+                    FileTable::Spans,
+                    &schema,
+                    Arc::clone(&schema),
+                    &pushed_spec,
+                    false,
+                )
+                .unwrap();
+                if let Some(expected_sub) = sound_ilike_prefilter_needle(needle) {
+                    assert_eq!(compiled.substrings.len(), 1);
+                    assert_eq!(compiled.substrings[0][0].needle, expected_sub.as_bytes());
+                    assert!(!compiled.has_unpushed_substrings);
+                } else {
+                    assert!(compiled.substrings.is_empty());
+                    assert!(compiled.has_unpushed_substrings);
+                }
+            }
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn differential_filter_parity_3vl_prefix_external_payload_and_filtered_limit() {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
@@ -4855,5 +5495,746 @@ pub(crate) mod tests {
         };
         assert!(matches!(err, QueryError::CorruptData(_)), "got {err:?}");
         assert_eq!(queue.take(10), vec![file.id]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn prune_files_for_spec_and_open_with_row_coords_for_files_preserve_ordinals_and_suspects()
+     {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let mut s0 = span_row(1, 0, ns(5, 10), ns(5, 11));
+        s0.name = "file0".to_owned();
+        let mut s1a = span_row(2, 0, ns(6, 10), ns(6, 11));
+        s1a.name = "file1-a".to_owned();
+        let mut s1b = span_row(3, 0, ns(6, 20), ns(6, 21));
+        s1b.name = "file1-b".to_owned();
+        let mut s3 = span_row(4, 0, ns(7, 10), ns(7, 11));
+        s3.name = "file3".to_owned();
+
+        let f0 = put_statam_file(&store, FileTable::Spans, 1, day(5), &span_rows(&[s0])).await;
+        let f1 =
+            put_statam_file(&store, FileTable::Spans, 1, day(6), &span_rows(&[s1a, s1b])).await;
+        let empty_f2 = Arc::new(FileMeta {
+            rows: 0,
+            id: crate::catalog::FileId(Uuid::now_v7()),
+            ..(*f1).clone()
+        });
+        let f3 = put_statam_file(&store, FileTable::Spans, 1, day(7), &span_rows(&[s3])).await;
+
+        let schema = FileTable::Spans.column_schema();
+        let start_idx = schema.index_of(spans::START_TIME).unwrap();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+
+        let queue = Arc::new(VerifyQueue::default());
+        let suspects = Suspects::new(Arc::clone(&queue));
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![
+                Arc::clone(&f0),
+                Arc::clone(&f1),
+                Arc::clone(&empty_f2),
+                Arc::clone(&f3),
+            ],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            suspects.clone(),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let full_spec = ScanSpec {
+            projection: Some(vec![start_idx]),
+            ..ScanSpec::default()
+        };
+        let kept_all = source.prune_files_for_spec(&full_spec).unwrap();
+        assert_eq!(
+            kept_all
+                .iter()
+                .map(|(ord, f)| (*ord, f.id))
+                .collect::<Vec<_>>(),
+            vec![(0, f0.id), (1, f1.id), (3, f3.id)]
+        );
+
+        let day6_spec = ScanSpec {
+            projection: Some(vec![start_idx]),
+            time_range: TimeRangeHint {
+                min_ns: Some(ns(6, 0)),
+                max_ns: Some(ns(6, 100)),
+                around_ns: None,
+            },
+            ..ScanSpec::default()
+        };
+        let kept_day6 = source.prune_files_for_spec(&day6_spec).unwrap();
+        assert_eq!(
+            kept_day6
+                .iter()
+                .map(|(ord, f)| (*ord, f.id))
+                .collect::<Vec<_>>(),
+            vec![(1, f1.id)]
+        );
+
+        // Contradicting time range and empty id lookup both prune to empty.
+        let bad_range = ScanSpec {
+            time_range: TimeRangeHint {
+                min_ns: Some(ns(6, 10)),
+                max_ns: Some(ns(6, 5)),
+                around_ns: None,
+            },
+            ..ScanSpec::default()
+        };
+        assert!(source.prune_files_for_spec(&bad_range).unwrap().is_empty());
+        let empty_lookup = ScanSpec {
+            id_lookups: vec![IdLookupHint::Fixed16 {
+                column: spans::TRACE_ID.to_owned(),
+                values: Vec::new(),
+            }],
+            ..ScanSpec::default()
+        };
+        assert!(
+            source
+                .prune_files_for_spec(&empty_lookup)
+                .unwrap()
+                .is_empty()
+        );
+
+        // `open_with_row_coords_for_files` matches `open_with_row_coords` schema, returns empty
+        // on `limit == Some(0)` or empty `kept_files` without recording suspects, rejects
+        // out-of-bounds ordinals, and preserves `file_ordinal == 1` for `take_rows` + `suspects`.
+        let (_, full_schema) = source.open_with_row_coords(&full_spec, &ctx).unwrap();
+        let fresh_queue = Arc::new(VerifyQueue::default());
+        let fresh_suspects = Suspects::new(Arc::clone(&fresh_queue));
+        let subset_source = StatamSource::new(
+            source.io.clone(),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            source.files.clone(),
+            Arc::from([]),
+            Arc::clone(&source.metadata_cache),
+            fresh_suspects.clone(),
+            source.runtime.clone(),
+        );
+
+        let (empty_streams, empty_schema) = subset_source
+            .open_with_row_coords_for_files(&full_spec, Vec::new(), &ctx)
+            .unwrap();
+        assert!(empty_streams.is_empty());
+        assert_eq!(empty_schema, full_schema);
+
+        let limit_zero = ScanSpec {
+            limit: Some(0),
+            ..full_spec.clone()
+        };
+        let (zero_streams, _) = subset_source
+            .open_with_row_coords_for_files(&limit_zero, kept_day6.clone(), &ctx)
+            .unwrap();
+        assert!(zero_streams.is_empty());
+        fresh_suspects.report(&crate::error::EngineError::from_query(
+            &QueryError::CorruptData("empty-check".to_owned()),
+        ));
+        assert!(fresh_queue.take(10).is_empty());
+
+        let oob_err = match subset_source.open_with_row_coords_for_files(
+            &full_spec,
+            vec![(99, Arc::clone(&f1))],
+            &ctx,
+        ) {
+            Ok(_) => panic!("expected Internal error for out-of-bounds file_ordinal"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(oob_err, QueryError::Internal(_)),
+            "got {oob_err:?}"
+        );
+
+        let mismatch_err = match subset_source.open_with_row_coords_for_files(
+            &full_spec,
+            vec![(0, Arc::clone(&f1))],
+            &ctx,
+        ) {
+            Ok(_) => panic!("expected Internal error for mismatched FileMeta.id"),
+            Err(e) => e,
+        };
+        assert!(
+            matches!(mismatch_err, QueryError::Internal(_)),
+            "got {mismatch_err:?}"
+        );
+
+        let (streams, subset_schema) = subset_source
+            .open_with_row_coords_for_files(&full_spec, kept_day6, &ctx)
+            .unwrap();
+        assert_eq!(subset_schema, full_schema);
+        assert_eq!(subset_schema.fields()[1].name, ROW_COORD_FILE_COL);
+        assert_eq!(subset_schema.fields()[2].name, ROW_COORD_ROW_COL);
+
+        // Suspects must record ONLY `f1.id` (the opened subset), not `f0.id` or `f3.id`.
+        fresh_suspects.report(&crate::error::EngineError::from_query(
+            &QueryError::CorruptData("probe".to_owned()),
+        ));
+        assert_eq!(fresh_queue.take(10), vec![f1.id]);
+
+        let (coords, names) = tokio::task::spawn_blocking(move || {
+            let mut coords: Vec<(u32, u64)> = Vec::new();
+            let mut res = ctx.pool.register("subset_coords", false);
+            for mut st in streams {
+                while let Some(b) = st.next_batch(&ctx.eval.cancel, Some(&mut res)).unwrap() {
+                    for r in b.selection().to_indices(b.raw_len()).unwrap() {
+                        let ScalarValue::I64(fo) =
+                            b.column(1).unwrap().get_scalar(r as usize).unwrap()
+                        else {
+                            panic!("expected I64 file_ord");
+                        };
+                        let ScalarValue::I64(ri) =
+                            b.column(2).unwrap().get_scalar(r as usize).unwrap()
+                        else {
+                            panic!("expected I64 row_idx");
+                        };
+                        assert_eq!(fo, 1, "original file_ordinal must be preserved");
+                        coords.push((fo as u32, ri as u64));
+                    }
+                }
+                res.free();
+            }
+
+            let mut take_res = ctx.pool.register("subset_take", false);
+            let batches = subset_source
+                .take_rows(&coords, &[name_idx], &ctx, &mut take_res)
+                .unwrap();
+            let mut names = Vec::new();
+            for b in &batches {
+                for r in b.selection().to_indices(b.raw_len()).unwrap() {
+                    let ScalarValue::Utf8(n) = b.column(0).unwrap().get_scalar(r as usize).unwrap()
+                    else {
+                        panic!("expected Utf8");
+                    };
+                    names.push(n);
+                }
+            }
+            drop(batches);
+            take_res.free();
+            (coords, names)
+        })
+        .await
+        .unwrap();
+        assert_eq!(coords.len(), 2);
+        assert_eq!(names, vec!["file1-a".to_owned(), "file1-b".to_owned()]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn intra_group_parallelism_scales_between_one_and_target_partitions() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let b1: Vec<_> = (0..16_u16)
+            .map(|i| span_row(i + 1, 0, ns(5, 10 + i64::from(i)), ns(5, 11 + i64::from(i))))
+            .collect();
+        let b2: Vec<_> = (16..32_u16)
+            .map(|i| span_row(i + 1, 0, ns(6, 10 + i64::from(i)), ns(6, 11 + i64::from(i))))
+            .collect();
+        let f1 = put_statam_file(&store, FileTable::Spans, 1, day(5), &span_rows(&b1)).await;
+        let f2 = put_statam_file(&store, FileTable::Spans, 1, day(6), &span_rows(&b2)).await;
+
+        let schema = FileTable::Spans.column_schema();
+        let start_idx = schema.index_of(spans::START_TIME).unwrap();
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![Arc::clone(&f1), Arc::clone(&f2)],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+
+        let workers = Arc::new(WorkerPool::new(8).unwrap());
+        let ctx_8 = ExecContext {
+            pool: GlobalPool::standalone(64 * 1024 * 1024),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(PathBuf::new(), 0)),
+            workers: Arc::clone(&workers),
+            batch_size: 8192,
+            target_partitions: 8,
+            metrics: ExecMetrics::new(),
+        };
+
+        // `make_query_executor` clamps to `1..=MAX_QUERY_READ_THREADS`,
+        // `ctx.target_partitions`, and `ctx.workers.num_workers()`.
+        assert!(make_query_executor(&ctx_8, 1).1.is_none());
+        assert_eq!(make_query_executor(&ctx_8, 1).0, 1);
+
+        let (t4, exec4) = make_query_executor(&ctx_8, 4);
+        assert_eq!(t4, 4);
+        assert_eq!(exec4.expect("executor for 4 threads").max_threads(), 4);
+
+        let (t_clamped, exec_clamped) = make_query_executor(&ctx_8, 64);
+        assert_eq!(t_clamped, 8);
+        assert_eq!(
+            exec_clamped.expect("executor clamped to 8").max_threads(),
+            8
+        );
+
+        let ctx_64 = ExecContext {
+            target_partitions: 64,
+            ..ctx_8.clone()
+        };
+        let (t_cap, exec_cap) = make_query_executor(&ctx_64, 64);
+        assert_eq!(t_cap, 8);
+        assert_eq!(
+            exec_cap
+                .expect("executor clamped by workers.num_workers() == 8")
+                .max_threads(),
+            8
+        );
+
+        let ctx_4 = ExecContext {
+            workers: Arc::new(WorkerPool::new(4).unwrap()),
+            target_partitions: 16,
+            ..ctx_8.clone()
+        };
+        let (t_workers, exec_workers) = make_query_executor(&ctx_4, 16);
+        assert_eq!(t_workers, 4);
+        assert_eq!(
+            exec_workers
+                .expect("executor clamped by workers.num_workers() == 4")
+                .max_threads(),
+            4
+        );
+
+        let ctx_1 = ExecContext {
+            workers: Arc::new(WorkerPool::new(1).unwrap()),
+            target_partitions: 8,
+            ..ctx_8.clone()
+        };
+        let (t_one, exec_one) = make_query_executor(&ctx_1, 8);
+        assert_eq!(t_one, 1);
+        assert!(exec_one.is_none());
+
+        // 2 single-RG files (`1 < groups.len() == 2 < target_partitions == 8`):
+        // produces 2 streams, each configured with `8 / 2 = 4` intra-group threads, and drains cleanly.
+        let spec = ScanSpec {
+            projection: Some(vec![start_idx]),
+            ..ScanSpec::default()
+        };
+        let streams = source.open_partitions(&spec, &ctx_8).unwrap();
+        assert_eq!(streams.len(), 2);
+        drop(streams);
+        let batches = drain_source(&source, &spec, &ctx_8).unwrap();
+        assert_eq!(batches.iter().map(Batch::num_rows).sum::<usize>(), 32);
+
+        let kept = source.prune_files_for_spec(&spec).unwrap();
+        let (coord_streams, _) = source
+            .open_with_row_coords_for_files(&spec, kept, &ctx_8)
+            .unwrap();
+        assert_eq!(coord_streams.len(), 2);
+        let total_coord_rows = tokio::task::spawn_blocking(move || {
+            let mut total = 0usize;
+            for mut st in coord_streams {
+                while let Some(b) = st.next_batch(&ctx_8.eval.cancel, None).unwrap() {
+                    total += b.num_rows();
+                }
+            }
+            total
+        })
+        .await
+        .unwrap();
+        assert_eq!(total_coord_rows, 32);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn exact_non_ascii_ilike_pushdown_drops_residual_for_cjk_spanish_cyrillic() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let mut s1 = span_row(1, 0, ns(5, 10), ns(5, 11));
+        s1.name = "人工智能".to_owned();
+        s1.input = Some(format!("{} 人工智能 {}", "x".repeat(700), "y".repeat(700)));
+
+        let mut s2 = span_row(2, 0, ns(5, 20), ns(5, 21));
+        s2.name = "PROGRAMACIÓN".to_owned();
+        s2.input = Some(format!(
+            "{} programación {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let mut s3 = span_row(3, 0, ns(5, 30), ns(5, 31));
+        s3.name = "при\u{1C80}е\u{1C84}".to_owned();
+        s3.input = Some(format!("{} ПРИВЕТ {}", "x".repeat(700), "y".repeat(700)));
+
+        let mut s4 = span_row(4, 0, ns(5, 40), ns(5, 41));
+        s4.name = "\u{0130}zmir".to_owned();
+        s4.input = Some(format!(
+            "{} i\u{0307}zmir {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let mut s5 = span_row(5, 0, ns(5, 50), ns(5, 51));
+        s5.name = "français".to_owned();
+        s5.input = Some(format!(
+            "{} fran\u{00e7}ai\u{017f} {}",
+            "x".repeat(700),
+            "y".repeat(700)
+        ));
+
+        let batch = span_rows(&[s1, s2, s3, s4, s5]);
+        let file = put_l1_spans_with_pack(&store, day(5), &batch).await;
+        assert!(file.pack.is_some());
+
+        let schema = FileTable::Spans.column_schema();
+        let in_idx = schema.index_of(spans::INPUT).unwrap();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+
+        let bytes = store
+            .get(&ObjectPath::from(file.path.as_str()))
+            .await
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let file_meta =
+            StatamFileMeta::read_from_with_hint(&SliceReader::new(bytes), Some(file.footer_size))
+                .unwrap();
+
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            Arc::new(MetadataCache::new(4 * 1024 * 1024)),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+
+        let mk_ilike = |idx: usize, col: &str, needle: &str| Expr::Like {
+            expr: Box::new(Expr::Column {
+                index: idx,
+                name: col.to_owned(),
+                data_type: DataType::Utf8,
+            }),
+            pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{needle}%")))),
+            escape: Some('\\'),
+            case_insensitive: true,
+            negated: false,
+        };
+
+        // Exact-parity non-ASCII needles MUST compile with `residual_full.is_empty()`!
+        for needle in [
+            "人工智能",
+            "programación",
+            "PROGRAMACIÓN",
+            "привет",
+            "ПРИВЕТ",
+            "при\u{1C80}е\u{1C84}",
+        ] {
+            let filter = mk_ilike(in_idx, spans::INPUT, needle);
+            let spec = ScanSpec {
+                projection: Some(vec![name_idx]),
+                filters: vec![filter],
+                substrings: vec![vec![SubstringHint {
+                    column: spans::INPUT.to_owned(),
+                    needle: needle.to_owned(),
+                    case_insensitive: true,
+                }]],
+                ..ScanSpec::default()
+            };
+            let compiled = CompiledScanSpec::compile(
+                FileTable::Spans,
+                &schema,
+                Arc::clone(&schema),
+                &spec,
+                false,
+            )
+            .unwrap();
+            let classified = classify_file_filters(&compiled, &schema, &file_meta).unwrap();
+            assert!(
+                classified.residual_full.is_empty(),
+                "expected exact-parity needle {needle:?} to drop residual_full, got {:?}",
+                classified.residual_full
+            );
+            assert_eq!(classified.substrings.len(), 1);
+            assert_eq!(classified.substrings[0][0].needle, needle.as_bytes());
+            let pushed_rows: usize = drain_source(&source, &spec, &ctx)
+                .unwrap()
+                .iter()
+                .map(Batch::num_rows)
+                .sum();
+            assert_eq!(pushed_rows, 1, "expected 1 exact-pushed row for {needle:?}");
+        }
+
+        // Anomaly needles (`İzmir`, `français`, `éai`, `ſ`) MUST remain in `residual_full`.
+        for needle in ["\u{0130}zmir", "français", "éai", "\u{017f}"] {
+            let filter = mk_ilike(in_idx, spans::INPUT, needle);
+            let spec = ScanSpec {
+                projection: Some(vec![name_idx]),
+                filters: vec![filter],
+                substrings: vec![vec![SubstringHint {
+                    column: spans::INPUT.to_owned(),
+                    needle: needle.to_owned(),
+                    case_insensitive: true,
+                }]],
+                ..ScanSpec::default()
+            };
+            let compiled = CompiledScanSpec::compile(
+                FileTable::Spans,
+                &schema,
+                Arc::clone(&schema),
+                &spec,
+                false,
+            )
+            .unwrap();
+            let classified = classify_file_filters(&compiled, &schema, &file_meta).unwrap();
+            assert_eq!(
+                classified.residual_full.len(),
+                1,
+                "anomaly needle {needle:?} must stay in residual_full"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_ilike_exact_parity_matches_regex_case_fold_simple_exhaustively() {
+        use cetra_column::{Field, FlatColumn, FlatData, Schema, Utf8Data};
+        use cetra_query::{EvalContext, eval_filter};
+        use cetra_statam::io::SliceReader;
+        use cetra_statam::payload::PayloadRefRow;
+        use cetra_statam::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
+        use cetra_statam::payload::search::search_pack_rows;
+
+        let fold_char = |c: char| -> char {
+            match c {
+                '\u{03C2}' => '\u{03C3}',
+                '\u{1C80}' => '\u{0432}',
+                '\u{1C81}' => '\u{0434}',
+                '\u{1C82}' => '\u{043E}',
+                '\u{1C83}' => '\u{0441}',
+                '\u{1C84}' | '\u{1C85}' => '\u{0442}',
+                '\u{1C86}' => '\u{044A}',
+                '\u{1C87}' => '\u{0463}',
+                '\u{1C88}' => '\u{A64B}',
+                _ => c,
+            }
+        };
+        let statam_fold = |c: char| -> Vec<char> {
+            let fc = fold_char(c);
+            if fc != c {
+                vec![fc]
+            } else {
+                c.to_lowercase().map(fold_char).collect()
+            }
+        };
+
+        let mut all_chars: Vec<char> = Vec::with_capacity(1_114_112);
+        let mut by_fold: HashMap<Vec<char>, Vec<char>> = HashMap::new();
+        for cp in 0u32..=0x10_FFFF {
+            let Some(c) = char::from_u32(cp) else {
+                continue;
+            };
+            all_chars.push(c);
+            let f = statam_fold(c);
+            if is_unicode_ilike_exact_parity_char(c) {
+                assert_eq!(
+                    f.len(),
+                    1,
+                    "multi-char to_lowercase expansion for exact-parity char U+{cp:04X}: {f:?}"
+                );
+            }
+            by_fold.entry(f).or_default().push(c);
+        }
+
+        let mut singleton_chars: Vec<char> = Vec::new();
+        let mut interesting_chars: Vec<char> = Vec::new();
+        for &c in &all_chars {
+            let f = statam_fold(c);
+            let is_singleton = is_unicode_ilike_exact_parity_char(c)
+                && f == vec![c]
+                && by_fold[&f].len() == 1
+                && c.to_uppercase().eq(std::iter::once(c));
+            if is_singleton {
+                singleton_chars.push(c);
+            } else {
+                interesting_chars.push(c);
+            }
+        }
+
+        let col_schema =
+            Arc::new(Schema::try_new(vec![Field::new("s", DataType::Utf8, false)]).unwrap());
+        let make_batch = |strs: &[String]| -> Batch {
+            let col = Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(strs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            );
+            Batch::try_new_all(Arc::clone(&col_schema), vec![col], strs.len()).unwrap()
+        };
+        let build_char_class_regex = |chars: &[char]| -> String {
+            let mut pat = String::from(r"\A[");
+            let mut i = 0usize;
+            while i < chars.len() {
+                let start = chars[i] as u32;
+                let mut end = start;
+                while i + 1 < chars.len() && chars[i + 1] as u32 == end + 1 {
+                    i += 1;
+                    end = chars[i] as u32;
+                }
+                if start == end {
+                    pat.push_str(&format!(r"\u{{{start:X}}}"));
+                } else {
+                    pat.push_str(&format!(r"\u{{{start:X}}}-\u{{{end:X}}}"));
+                }
+                i += 1;
+            }
+            pat.push_str(r"]\z");
+            pat
+        };
+        let eval_ctx = EvalContext::new(0, CancelToken::new());
+        let col_expr = Expr::Column {
+            index: 0,
+            name: "s".to_owned(),
+            data_type: DataType::Utf8,
+        };
+        let mk_regexp_like = |pat: String| Expr::Call {
+            func: cetra_query::ScalarFn::RegexpLike,
+            args: vec![
+                col_expr.clone(),
+                Expr::Literal(ScalarValue::Utf8(pat)),
+                Expr::Literal(ScalarValue::Utf8("i".to_owned())),
+            ],
+            data_type: DataType::Bool,
+        };
+
+        // 1. Verify no scalar in `interesting_chars` matches ANY `singleton_chars` under `regex (?i)`.
+        let interesting_strs: Vec<String> =
+            interesting_chars.iter().map(|c| c.to_string()).collect();
+        let interesting_batch = make_batch(&interesting_strs);
+        for chunk in singleton_chars.chunks(65_536) {
+            let re = mk_regexp_like(build_char_class_regex(chunk));
+            let bm = eval_filter(&re, &interesting_batch, &eval_ctx, None).unwrap();
+            assert!(
+                bm.all_zeros(),
+                "interesting char unexpectedly matched singleton class: {:?}",
+                bm.iter_ones()
+                    .map(|i| format!("U+{:04X}", interesting_chars[i] as u32))
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        // 2. Verify no two distinct scalars inside `singleton_chars` fold to each other under `regex (?i)`
+        //    via binary-hypercube bit partitioning across all 21 codepoint bits.
+        let check_block_bits = |subset: &[char], bits: std::ops::Range<u32>| {
+            let subset_strs: Vec<String> = subset.iter().map(|c| c.to_string()).collect();
+            let batch = make_batch(&subset_strs);
+            for bit in bits {
+                for want_one in [false, true] {
+                    let mut pat_chars = Vec::new();
+                    for &c in subset {
+                        if (((c as u32 >> bit) & 1) != 0) == want_one {
+                            pat_chars.push(c);
+                        }
+                    }
+                    if pat_chars.is_empty() || pat_chars.len() == subset.len() {
+                        continue;
+                    }
+                    let re = mk_regexp_like(build_char_class_regex(&pat_chars));
+                    let bm = eval_filter(&re, &batch, &eval_ctx, None).unwrap();
+                    for idx in bm.iter_ones() {
+                        let matched_c = subset[idx];
+                        assert_eq!(
+                            ((matched_c as u32 >> bit) & 1) != 0,
+                            want_one,
+                            "bit {bit} cross-fold in singleton_chars: U+{:04X}",
+                            matched_c as u32
+                        );
+                    }
+                }
+            }
+        };
+
+        check_block_bits(&singleton_chars, 10..21);
+        let run_banded_bits = |shift: u32, bits: std::ops::Range<u32>| {
+            let mut start = 0usize;
+            while start < singleton_chars.len() {
+                let key = (singleton_chars[start] as u32) >> shift;
+                let mut end = start + 1;
+                while end < singleton_chars.len() && ((singleton_chars[end] as u32) >> shift) == key
+                {
+                    end += 1;
+                }
+                check_block_bits(&singleton_chars[start..end], bits.clone());
+                start = end;
+            }
+        };
+        run_banded_bits(15, 5..10);
+        run_banded_bits(13, 0..5);
+
+        // 3. Exhaustively verify EVERY `interesting_chars` scalar against BOTH `cetra_query`'s
+        //    `Expr::Like` (`regex (?i)`) AND `cetra_statam::search_pack_rows`.
+        let pb = ChunkPackBuilder::new([0u8; 16], PackWriteOptions::default());
+        let mut pb_bytes = Vec::new();
+        pb.finish(&mut pb_bytes).unwrap();
+        let empty_pack = ChunkPackReader::open(Arc::new(SliceReader::new(pb_bytes))).unwrap();
+        let inline_rows: Vec<PayloadRefRow> = interesting_strs
+            .iter()
+            .map(|s| PayloadRefRow::Inline(s.as_bytes().to_vec()))
+            .collect();
+
+        let mut mismatches = Vec::new();
+        for &c in &interesting_chars {
+            if !is_unicode_ilike_exact_parity_char(c) {
+                continue;
+            }
+            let needle = c.to_string();
+            let escaped = if matches!(c, '\\' | '%' | '_') {
+                format!("\\{c}")
+            } else {
+                needle.clone()
+            };
+            let like_expr = Expr::Like {
+                expr: Box::new(col_expr.clone()),
+                pattern: Box::new(Expr::Literal(ScalarValue::Utf8(format!("%{escaped}%")))),
+                escape: Some('\\'),
+                case_insensitive: true,
+                negated: false,
+            };
+            let bm_regex = eval_filter(&like_expr, &interesting_batch, &eval_ctx, None).unwrap();
+            let mut got_regex: Vec<char> = bm_regex
+                .iter_ones()
+                .map(|idx| interesting_chars[idx])
+                .collect();
+            got_regex.sort_unstable();
+
+            let mut expected = by_fold[&statam_fold(c)].clone();
+            expected.sort_unstable();
+            if got_regex != expected {
+                mismatches.push(format!(
+                    "U+{:04X} ({c:?}): regex={got_regex:?} statam_fold={expected:?}",
+                    c as u32
+                ));
+                continue;
+            }
+
+            // Also cross-check actual `cetra_statam::search_pack_rows` (`NeedleMatcher::UnicodeIlike` / `AsciiIlike`).
+            let bm_statam =
+                search_pack_rows(&empty_pack, &inline_rows, 0, needle.as_bytes(), true).unwrap();
+            let mut got_statam: Vec<char> = bm_statam
+                .iter_ones()
+                .map(|idx| interesting_chars[idx])
+                .collect();
+            got_statam.sort_unstable();
+            assert_eq!(
+                got_statam, got_regex,
+                "search_pack_rows vs regex parity mismatch for U+{:04X} ({c:?})",
+                c as u32
+            );
+        }
+        assert!(
+            mismatches.is_empty(),
+            "found {} bidirectional parity mismatches:\n{}",
+            mismatches.len(),
+            mismatches.join("\n")
+        );
     }
 }

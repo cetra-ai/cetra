@@ -6,6 +6,7 @@ use crate::format::{
     COLUMN_DIR_ENTRY_LEN, ColumnDirEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind,
     MAX_BLOCK_RAW_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN,
 };
+use crate::payload::chunk_row_index::ChunkRowIndexHeader;
 
 /// Compressed Hot Tail soft budget (120 KiB) for keeping small FileDicts and secondary blooms hot
 /// within `DEFAULT_TAIL_HINT` (128 KiB).
@@ -48,6 +49,7 @@ pub(super) fn assemble_hot_tail_and_lazy(
     dict_items: &[(usize, Vec<u8>, bool)],
     sec_blooms: &[(usize, Vec<u8>, bool)],
     trigram_items: &[(usize, Vec<u8>)],
+    cr01_items: &[(usize, Vec<u8>)],
 ) -> Result<AssembledHotTail, StatamError> {
     let mut col_dirs = base_col_dirs.to_vec();
     let mut hot_bloom_buf = Vec::new();
@@ -55,6 +57,20 @@ pub(super) fn assemble_hot_tail_and_lazy(
     let mut lazy_data_buf = Vec::new();
     let mut lazy_entries = Vec::new();
     let mut cur_file_off = data_end_offset;
+
+    // Emit CR01 sections FIRST (furthest from `hot_tail_start`) so multi-MiB CR01 indexes
+    // never push Bloom/Dict/NarrowTrigram out of the `DEFAULT_TAIL_HINT` prefetch window.
+    for (cidx, cr01_bytes) in cr01_items {
+        append_lazy_entry(
+            LazyIndexKind::ChunkRowIndex,
+            *cidx as u32,
+            cr01_bytes,
+            &mut cur_file_off,
+            &mut lazy_data_buf,
+            &mut lazy_entries,
+            &mut col_dirs[*cidx],
+        )?;
+    }
 
     if let Some((hot_idx, bloom_bytes, in_hot)) = primary_bloom {
         if *in_hot {
@@ -130,6 +146,27 @@ pub(super) fn assemble_hot_tail_and_lazy(
             &mut col_dirs[*cidx],
         )?;
         col_dirs[*cidx].col_flags |= COL_FLAG_HAS_TRIGRAM_INDEX;
+    }
+
+    // Emit tiny `<= 280 B` CR01 headers at the END of `lazy_data_buf` (right before `hot_tail_start`,
+    // inside `DEFAULT_TAIL_HINT` 192 KiB) so cold S3 CR01 lookup drops from 2 RTTs to 1 RTT.
+    for (cidx, cr01_bytes) in cr01_items {
+        let header = ChunkRowIndexHeader::parse(cr01_bytes, cr01_bytes.len())?;
+        let header_slice =
+            cr01_bytes
+                .get(..header.payloads_rel_off)
+                .ok_or(StatamError::Corrupt {
+                    reason: "cr01 header slice out of bounds",
+                })?;
+        append_lazy_entry(
+            LazyIndexKind::ChunkRowHeader,
+            *cidx as u32,
+            header_slice,
+            &mut cur_file_off,
+            &mut lazy_data_buf,
+            &mut lazy_entries,
+            &mut col_dirs[*cidx],
+        )?;
     }
 
     let exact_raw_len = schema_bytes.len()
@@ -402,6 +439,7 @@ fn append_lazy_entry(
         LazyIndexKind::NarrowTrigram => {
             col_dir.trigram_offset = off;
         }
+        LazyIndexKind::ChunkRowIndex | LazyIndexKind::ChunkRowHeader => {}
     }
     Ok(())
 }

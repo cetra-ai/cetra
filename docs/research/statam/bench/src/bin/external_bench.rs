@@ -540,7 +540,7 @@ fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> Be
         let frame_raw: u64 = pack.toc().frames.iter().map(|f| u64::from(f.raw_len)).sum();
         let hash_bytes = u64::from(ps.chunk_count) * 16;
         eprintln!(
-            "[STATAM_STATS] .stpk={} KiB | frames={} chunks={} | frame_data={} KiB (raw {} KiB) | hash_tbl={} KiB | edge_tbl={} KiB | trigram={} KiB | dict={} KiB | toc={} KiB",
+            "[STATAM_STATS] .stpk={} KiB | frames={} chunks={} | frame_data={} KiB (raw {} KiB) | hash_tbl={} KiB | edge_tbl={} KiB | trigram={} KiB | posting={} KiB | dict={} KiB | toc={} KiB",
             pb.len() / 1024,
             ps.frame_count,
             ps.chunk_count,
@@ -549,6 +549,7 @@ fn dump_statam_breakdown(statam_bytes: &Bytes, pack_bytes: Option<&Bytes>) -> Be
             hash_bytes / 1024,
             ps.edge_table_len / 1024,
             ps.trigram_len / 1024,
+            ps.posting_len / 1024,
             ps.dict_len / 1024,
             ps.toc_stored_len / 1024,
         );
@@ -6763,6 +6764,11 @@ fn render_external_report(
         out,
         "- **Statam Read Threads:** `{}`",
         cli.statam_read_threads
+    );
+    let _ = writeln!(
+        out,
+        "- **Statam Pack Posting Mode:** `{}`",
+        cetra_statam::PackPostingGranularity::env_mode_label()
     );
     let _ = writeln!(out, "- **Formats:** `{}`", cli.formats.join("`, `"));
     let s3_mode = RealS3Mode::from_env();

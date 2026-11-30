@@ -147,7 +147,7 @@ When `flags & FLAG_ENCRYPTED != 0`: `enc_envelope_offset..enc_envelope_offset + 
    - `0..4`: `first_row: u32`, `4..6`: `row_count: u16` (`8,192` default in `L1Compact` and `L0Fast`, `<= MAX_MINI_BLOCK_SIZE = 65,535`), `6..8`: `null_count: u16`
    - `8..16`: `offset: u64` (`0` for inline `Const`/`ConstNull`)
    - `16..20`: `stored_len: u32`, `20..24`: `raw_len: u32`
-   - `24`: `encoding: u8`, `25`: `codec: u8` (`0=None, 1=Lz4, 2=Zstd`), `26`: `block_flags: u8` (`0x01 HAS_NULLS`, `0x02 ALL_NULL`, `0x04 MIN_MAX_VALID`, `0x08 HAS_NAN`, `0x10 CONST_EMPTY_COLLECTION`, `0x20 FSST_SUBCHUNKED` — writer emits `outer codec = Codec::None`, while `BlockEntry::decode` enforces `encoding == Encoding::Fsst` and `codec == Codec::None => raw_len == stored_len`), `27`: `min_inline_len: u8` (`0..=16`), `28`: `max_inline_len: u8` (`0..=16`), `29..32`: `reserved: [u8; 3]`
+   - `24`: `encoding: u8`, `25`: `codec: u8` (`0=None, 1=Lz4, 2=Zstd`), `26`: `block_flags: u8` (`0x01 HAS_NULLS`, `0x02 ALL_NULL`, `0x04 MIN_MAX_VALID`, `0x08 HAS_NAN`, `0x10 CONST_EMPTY_COLLECTION`, `0x20 FSST_SUBCHUNKED` — writer emits `outer codec = Codec::None`, while `BlockEntry::decode` enforces `encoding == Encoding::Fsst` and `codec == Codec::None => raw_len == stored_len`, `0x40 PLAIN_SUBCHUNKED` — `encoding == Encoding::Plain` with adaptive 64-row (128 fallback) LZ4/Zstd-1 subchunks and `outer codec = Codec::None`, `0x80 NO_INLINE_PAYLOADS` — `encoding == Encoding::PayloadRefs` block contains zero inline payload rows), `27`: `min_inline_len: u8` (`0..=16`), `28`: `max_inline_len: u8` (`0..=16`), `29..32`: `reserved: [u8; 3]`
    - `32..48`: `min_inline: [u8; 16]`, `48..64`: `max_inline: [u8; 16]`
 
    **Zone-Map Exactness & Pruning Invariants:**
@@ -168,7 +168,9 @@ When `flags & FLAG_ENCRYPTED != 0`: `enc_envelope_offset..enc_envelope_offset + 
      - `spans`: `trace_id` (Hot Tail), `span_id`, `session_id`, `user_id` (Hot Tail if `hot_tail_len <= 112 KiB`, else contiguous Lazy Bloom Section).
      - `traces`: `trace_id` (Hot Tail), `session_id`, `user_id`.
      - `scores`: `trace_id` (Hot Tail), `score_id`.
-   - **Lazy Index Directory (`lazy_dir_off`):** Array of **24 B entries** `{kind: u8 (1=Bloom, 2=Dict, 3=NarrowTrigram), reserved: [u8; 3], phys_col_id: u32, offset: u64, len: u32, crc32c: u32}`.
+   - **Lazy Index Directory (`lazy_dir_off`):** Array of **24 B entries** `{kind: u8 (1=Bloom, 2=Dict, 3=NarrowTrigram, 4=ChunkRowIndex, 5=ChunkRowHeader), reserved: [u8; 3], phys_col_id: u32, offset: u64, len: u32, crc32c: u32}`.
+     - `ChunkRowIndex (4)` stores a `CR01` bucketed inverted `chunk_id -> file-global row_ids` index (`<= 64` buckets, LZ4-compressed bucket bodies, `MAX_CHUNK_ROW_INDEX_BYTES = 64 MiB`).
+     - `ChunkRowHeader (5)` stores the `CR01` 16 B header + 64-bucket offset table + CRC (`<= 280 B`), placed at the end of `lazy_data_buf` so it lands inside `DEFAULT_TAIL_HINT = 192 KiB` for 1-RTT cold S3 lookup.
 
 6. **File-Level Dictionary Wire Format:**
    - **20 B header:** `magic: b"DT01"`, `entry_count: u32`, `codec: u8 (0=None, 1=Lz4, 2=Zstd)`, `value_kind: u8 (0=Utf8, 1=Binary, 2=Fixed8, 3=Fixed16)`, `reserved: u16`, `raw_len: u32`, `crc32c: u32` (20 B total), followed by body (`[u32; entry_count + 1]` offsets + bytes for var-width, or fixed bytes).
@@ -193,12 +195,12 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
 | `6` | `Dict` | `Utf8`, `Binary`, `FixedBytes8/16` | `Column::Dict` (≤ 256 KiB dict) or `Flat` | Optional row null bitmap, `sub_enc: u8 (0=ForBitpack, 1=Rle)` over `u32` codes into the column's file-level dictionary. |
 | `7` | `Fsst` | `Utf8`, `Binary` | `Column::Flat` | Optional row null bitmap, `sym_count: u8 (<=255)`, `[u8; sym_count]` symbol lengths (1..=8), concatenated symbol bytes. **Single-chunk (`FSST_SUBCHUNKED = 0`):** `len_bw: u8`, FastLanes-packed compressed string lengths (`u32`), concatenated FSST-coded bytes (`0xFF` = literal escape). **Sub-chunked (`FSST_SUBCHUNKED = 0x20`, emitted when `row_count > 512 && coded_bytes >= 16 KiB` and, on `L1Compact`, `subchunked_len * 100 <= whole_zstd_len * 110`; writer emits outer `SB` frame with `Codec::None` and `raw_len == stored_len`, including enclosing `ListEncoded`/`ShreddedSubCol`):** `subchunk_rows: u16` (`1..=8192`, writer uses `512`), `num_chunks: u16` (`== row_count.div_ceil(subchunk_rows)`), `[codec: u8, raw_len: u32, stored_end: u32; num_chunks]` (9 B/entry; per-sub-chunk adaptive `Lz4`/`Zstd`/`None`, monotonic `stored_end` ending exactly at payload length, `sum(raw_len) <= MAX_BLOCK_RAW_BYTES`, per-sub-chunk decompression ratio bounds), concatenated sub-chunk payloads each decompressing to `len_bw: u8` + FastLanes `pack_u32(sub_row_lens)` + `sub_coded_bytes`. |
 | `8` | `BitpackBool` | `Bool` | `Column::Flat(Bool)` | Optional row null bitmap, exact `row_count.div_ceil(8)` packed LE bytes (matches `Bitmap::from_bytes`). |
-| `9` | `Plain` | All fixed/var types (incl. `Interval`, `Decimal128`, `W4`) | `Column::Flat` | Optional row null bitmap, raw fixed bytes or `(offsets: [u32; row_count+1], data_bytes)` + optional `Lz4`/`Zstd`. |
+| `9` | `Plain` | All fixed/var types (incl. `Interval`, `Decimal128`, `W4`) | `Column::Flat` | Optional row null bitmap, raw fixed bytes or `(offsets: [u32; row_count+1], data_bytes)` + optional `Lz4`/`Zstd`. When `PLAIN_SUBCHUNKED = 0x40` (`L1Compact` varlen `> 512` rows and `>= 64 KiB` raw), outer `SB` uses `Codec::None` and stores adaptive 64-row (128 fallback) `Lz4`/`Zstd-1` subchunks for fast random `take_rows`. |
 | `10` | `ListEncoded` | `List(T)` | `Column::Flat(List)` | Optional row null bitmap, FastLanes-packed list lengths (`u32`), recursively encoded child block (e.g. `Dict` for `tags`/`models`/`prompts`/`conventions`!). |
 | `11` | `ShreddedMap` | `MapUtf8` (`L1Compact`) | `Column::Flat(MapUtf8)` (or pruned map for `map_keys`) | Residual block stores optional row null bitmap + compact key-dict `(offsets, key_codes, values, value_nulls)` for rare & duplicate keys ONLY. Each promoted key (`<= 64`, `>= 5%` presence) is a physical sub-column storing `in_map: Bitmap` + `value_null: Bitmap` + typed value block (`Const`/`Rle`/`Dict`/`Fsst`/`Plain`). Null values of promoted keys stay in the shredded sub-column so `residual_count == 0`! |
 | `12` | `EventsStruct` | `Events` | `Column::Flat(Events)` | Optional row null bitmap, FastLanes list lengths, `DeltaBitpack` `times`, `Dict`/`Plain` `names`, `Fsst`/`Plain` `attributes` + `attr_nulls` bitmap. |
 | `13` | `LinksStruct` | `Links` | `Column::Flat(Links)` | Optional row null bitmap, FastLanes list lengths, raw `trace_ids`, raw `span_ids`, `Fsst`/`Plain` `attributes` + `attr_nulls` bitmap. |
-| `14` | `PayloadRefs` | Heavy `Utf8` & explicit `Binary` (`WriteOptions::payload_cols`) | `Column::Flat(Utf8 \| Binary)` | Optional row null bitmap, followed by row-tag stream + inline bytes + tail-sharing chunk refs: tag byte per non-null row (`0 = inline [u16 len + bytes]`, `1 = keyframe [u16 n_chunks + (u16 pack_idx, u32 chunk_id) * n]`, `2 = delta [u8 back (1..=32), u16 keep_prefix, u16 n_new + delta-varint (pack_idx, chunk_id)]`, chain depth `<= 15`). In `L0Fast`, `pack_idx = 0xFFFF` addresses local RG payload frames in `l0_payload_offset..`. Large `Binary` rows (`>= BLOB_DEDICATED_FRAME_BYTES = 32 KiB`) split at `BLOB_MAX_CHUNK_BYTES = 4 MiB` into dedicated 1-blob-per-frame `PF` frames (`min_savings_pct = 12` raw bypass, no CDC/dedup/trigram/EdgeTable); `< 32 KiB` binary blobs batch into `BLOB_SMALL_FRAME_TARGET_BYTES = 64 KiB` bypass frames. |
+| `14` | `PayloadRefs` | Heavy `Utf8` & explicit `Binary` (`WriteOptions::payload_cols`) | `Column::Flat(Utf8 \| Binary)` | Supports legacy flat/subchunked modes (0–2) and **`SplitInline` (mode `3`, `L1Compact` default)**: optional row null bitmap + CRC-verified split prefix (containing compact 7-byte per-pack `(pack_idx, max_chunk_id, pack_flags)` bounds + inline payload stream + optional up-to-32 KiB inline trigram bloom), followed by LZ4-compressed `refs_stream` (tag byte per non-null row: `0 = inline`, `1 = keyframe`, `2 = delta`, chain depth `<= 15`). Partial range reads validate chunk bounds and `edge_table_len == 0` from the prefix with zero `refs_stream` reads on local disk and S3. In `L0Fast`, `pack_idx = 0xFFFF` addresses local RG `L0P2` payload frames in `l0_payload_offset..` (with per-frame trigram blooms). Large `Binary` rows (`>= 32 KiB`) split at `4 MiB` into dedicated 1-blob-per-frame `PF` frames (`min_savings_pct = 12` raw bypass); `< 32 KiB` blobs batch into `64 KiB` bypass frames. |
 
 ---
 
@@ -220,7 +222,9 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
   pack_id: [u8; 16], enc_envelope_offset: u64, enc_envelope_len: u32,
   reserved: u32=0, header_crc32c: u32
 
-[Frames 0..F-1]  (target 512 KiB raw Zstd(3) by default, adapting to 64 KiB for unique high-density prose after 2 MiB;
+[Frames 0..F-1]  (default `frame16` mode: target 16 KiB capped raw Zstd(3) frames with auto-trained Zstd dict
+  when `max_frame_raw_bytes_cap <= 32 KiB`; configurable via `STATAM_PACK_POSTING_MODE` in
+  `{frame16 (default), frame, frame64, block16, block16_16, hybrid, chunk, chunk16}`;
   large Binary blobs >= BLOB_DEDICATED_FRAME_BYTES (32 KiB) get dedicated 1-blob-per-frame PF frames up to
   BLOB_MAX_CHUNK_BYTES (4 MiB) with 12% min-savings raw bypass, and < 32 KiB blobs target BLOB_SMALL_FRAME_TARGET_BYTES (64 KiB);
   1 MiB ReadCache boundary guard for < 32 KiB frames:
@@ -230,22 +234,25 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
 
 [ChunkHashTable] (optional compaction-only: [[u8; 16]; chunk_count] || crc32c: u32, NEVER read by queries;
   omitted with `hash_table_off = 0` when `!PackWriteOptions::emit_hash_table || chunk_count == 0`)
-[TrigramSkipSection] (optional, `TS02` header:
-  magic: b"TS02", edge_bloom_bytes: u32 (4096 if stored_frame_bytes < 2 MiB else 8192),
-  crc32c: u32 (CRC-32C over header[0..8] || section[12..]),
-  edge_tail_bloom: [u8; edge_bloom_bytes] (ASCII-lowercased trigrams of every chunk's tail_63),
-  edge_head_bloom: [u8; edge_bloom_bytes] (ASCII-lowercased trigrams of every chunk's head_63),
-  followed by per-frame lowercase ASCII trigram bloom filters with `filter_off` relative to section start;
-  cap = clamp(min(stored_len / 6, clamp(raw_len / 8, 256, 16_384)), 256, 16_384) rounded down to power of 2;
-  omitted (filter_len = 0) if stored_len < 1024, bit density > 72%, or section would exceed MAX_BLOOM_BYTES; `TS02` magic required when `trigram_len > 0`)
+[TrigramSkipSection] (optional, `TS03` header, `PACK_FLAG_HAS_TRIGRAM = 0x0004` / `PACK_FLAG_HAS_POSTING = 0x0020`:
+  magic: b"TS03", flags: u16 (`0x0002 = TS03_FLAG_HAS_EDGE_POSTING`), edge_bloom_bytes: u32, crc32c: u32,
+  pack-wide lowercase trigram bloom + `edge_tail_bloom` + `edge_head_bloom`,
+  `PB02` posting directory (`granularity`, `unit_count`, `num_buckets <= 1024`, `bucket_offsets: [u32]`),
+  and when `TS03_FLAG_HAS_EDGE_POSTING` is set: `EB01` directory (16 tail + 16 head bucket offsets) +
+  `min_middle_chunk_raw_len: u32` for exact multi-chunk long-needle lower-bound pruning)
+[PostingIndexSection] (immediately follows `TS03` when `posting_len > 0`, `MAX_POSTING_INDEX_BYTES = 128 MiB`:
+  `PB02` hash-bucketed LZ4/raw trigram posting buckets (delta-varint or unit bitset per 24-bit trigram key),
+  followed by optional `EB01` lazy boundary-only chunk-level edge posting buckets (16 tail + 16 head buckets
+  indexing only multi-chunk directional boundary edges `EDGE_HEAD` / `EDGE_TAIL`); fetched lazily per bucket
+  and cached in `PackToc`)
 [EdgeTable] (1 or more back-to-back `PF`-framed Zstd-3 compressed payloads, each capped at `MAX_BLOCK_RAW_BYTES = 64 MiB` raw,
   with total frames and stored bytes bounded by `max_edge_table_frames(chunk_count)` / `max_edge_table_stored_bytes(chunk_count)`:
   per unique chunk [u8 head_len, head_bytes (<=63), u8 tail_len, tail_bytes (<=63)];
-  when boundary tracking is enabled, omitted (`edge_table_len = 0`) if all rows are single-chunk, and non-boundary
-  chunks store zero-length edges on mixed packs; multi-chunk rows referencing an `edge_table_len == 0` pack return `Corrupt`)
-[DictSection] (opt-in via `ChunkPackBuilder::new_with_dict`, 0 B by default or when unique raw chunks < 2 MiB; otherwise a `PF`-framed Zstd-3 compressed
-  64 KiB dictionary trained once unique raw chunks reach >= 2 MiB from <= 1,024 uniformly strided
-  <= 2,048 B chunk samples, placed right before Pack TOC Body with `PACK_FLAG_HAS_DICT = 0x0008`)
+  with directional boundary tracking (`EDGE_HEAD`/`EDGE_TAIL`), omitted (`edge_table_len = 0`) if all rows are single-chunk,
+  and non-boundary chunks store zero-length edges on mixed packs; avoided on S3 when `EB01` is present)
+[DictSection] (auto-trained when `max_frame_raw_bytes_cap <= 32 KiB` or opt-in via `ChunkPackBuilder::new_with_dict`,
+  0 B when unique raw chunks < threshold; otherwise a `PF`-framed Zstd-3 compressed dictionary placed right before
+  Pack TOC Body with `PACK_FLAG_HAS_DICT = 0x0008`, cached in `PackToc::dict_cache`, and unconditionally discarded on GDPR rewrite)
 [Optional AEAD Envelope] (0 B when !ENCRYPTED)
 [Pack TOC Body] (LZ4-compressed when `PACK_FLAG_TOC_LZ4` set, or Zstd(3) delta-coded `ChunkLoc` offsets when `PACK_FLAG_TOC_ZSTD = 0x0010` set):
   [FrameEntry; frame_count] (40 B each: offset:u64, stored_len:u32, raw_len:u32, codec:u8, flags:u8,
@@ -256,7 +263,7 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
   required_features:u32, pack_id:[u8;16], frame_count:u32, chunk_count:u32,
   hash_table_off:u64, trigram_off:u64, trigram_len:u32, edge_table_len:u32, edge_table_off:u64,
   dict_off:u64, dict_len:u32, enc_envelope_offset:u64, enc_envelope_len:u32,
-  reserved:u32, toc_crc32c:u32, postscript_crc32c:u32, magic:b"0KPS"
+  posting_len:u32, toc_crc32c:u32, postscript_crc32c:u32, magic:b"0KPS"
 ```
 *Exact PackPostscript sum: `4+4+2+2+4+16+4+4+8+8+4+4+8+8+4+8+4+4+4+4+4 = 112 B`.*
 
@@ -268,14 +275,13 @@ Every non-inline data block starts with **16 B**: `magic: b"SB"`, `encoding: u8`
   - Completely cold (no metadata cache): 1 GET `.statam` tail + 1 GET `.statam` RG + 1 GET `.stpk` TOC + 1 GET `.stpk` frames (still 25× fewer GETs and 3–5× fewer bytes than Parquet; both cold and metadata-cached numbers are reported explicitly in the Stage 2 benchmark!).
 
 ### 5.3 Exact Substring Search (`LIKE` / `ILIKE '%needle%'`)
-1. **Inline values (`<= 256 B`):** Always scanned directly in `PayloadRefs` blocks (zero missed short matches; decoded into zero-per-row-allocation CSR `FlatPayloadRefs`).
-2. **Narrow `Utf8` columns (e.g. `spans.name`):** Phase-1 `LIKE`/`ILIKE` evaluates directly on raw bytes without `from_utf8` validation (`Const` once, `Dict` once per dictionary entry, `Rle` once per unique run, `Fsst` via reusable `FsstBlockView` scratch buffer, `Plain` via raw slice scan); blocks with `HAS_TRIGRAM_INDEX` are pruned via per-block trigram filters in `LazyIndexDir`.
-3. **External `.stpk` payloads:**
-   - **ASCII trigram extraction:** On both build and query, `simd/trigram.rs` performs **exact ASCII-only lowercasing** (`A..Z -> a..z`, non-ASCII untouched). For `ILIKE`, sound ASCII-run extraction (`extract_ilike_trigram_hashes`) extracts trigrams from contiguous ASCII segments excluding characters with cross-ASCII Unicode case folds (`K`/`k` ↔ `K`, `S`/`s` ↔ `ſ`, `I`/`i` ↔ `İ`), allowing even multilingual Unicode `ILIKE` needles (e.g. `"Alienación"`) to prune `.stpk` frames with 0 false negatives (if no safe trigrams exist or `needle.len() < 3`, skip bloom pruning and scan all unique chunks).
-   - **Case `needle.len() <= 64` (and `max_unicode_haystack_match_bytes <= 64` for Unicode `ILIKE`):**
-     - **Step A (Interior matches):** Decompress ONLY frames whose trigram bloom matches all extracted trigrams (`filter_len == 0` frames are always scanned). Scan each unique chunk ONCE via `memchr::memmem` (or AVX2 ASCII lowercase + `memmem` for ASCII `ILIKE`, Unicode `to_lowercase()` for non-ASCII `ILIKE`).
-     - **Step B (Boundary matches — Pigeonhole skip + 0 extra frame decompression!):** For `needle.len() >= 5`, check `edge_tail_bloom` for trigrams in the needle's prefix half and `edge_head_bloom` for trigrams in its suffix half (sound for both `LIKE`, ASCII `ILIKE`, and Unicode `ILIKE`). If BOTH reject (`!tail_may && !head_may`), no match can cross any chunk boundary by the Pigeonhole Principle — skip `EdgeTable` and all boundary pair loops completely! Otherwise, check every distinct adjacent chunk pair `(left, right)` in surviving rows using the cached zero-allocation `FlatEdgeTable`'s `tail_63(left) || head_63(right)`. Guarantees **0 false negatives** even when `needle` straddles two chunks whose frames were both skipped in Step A!
-   - **Case `needle.len() > 64` (or Unicode `ILIKE` worst-case haystack match `> 64 B`):** Reconstruct payloads for surviving rows (still deduplicating identical chunk-ref sequences) and run exact `memmem`/Unicode search — zero false negatives!
+1. **Inline values (`<= 256 B`):** Scanned directly from the `SplitInline` prefix (zero `refs_stream` reads on partial/inline-only paths), gated by the per-mini-block inline trigram bloom (up to `32 KiB`) and skipped completely when `BLOCK_FLAG_NO_INLINE_PAYLOADS` is set.
+2. **Narrow `Utf8` columns (e.g. `spans.name`):** Phase-1 `LIKE`/`ILIKE` evaluates directly on raw bytes without `from_utf8` validation (`Const` once, `Dict` once per dictionary entry with word-level null bitmask AND, `Rle` once per unique run, `Fsst` via reusable `FsstBlockView` scratch buffer, `Plain` via raw slice scan); blocks with `HAS_TRIGRAM_INDEX` are pruned via per-block trigram filters in `LazyIndexDir`.
+3. **External `.stpk` payloads (`TS03` + `PB02` + `EB01` + `CR01`):**
+   - **Trigram extraction & Unicode `ILIKE`:** `simd/trigram.rs` performs exact ASCII-only lowercasing (`A..Z -> a..z`, non-ASCII untouched) and supports disjunctive multi-case 2-byte UTF-8 trigram probes (`NeedleTrigramProbes`) for Cyrillic, Greek, accented Latin, and caseless CJK scripts (zero false negatives; 2-byte masked SIMD anchors + windowed verification).
+   - **Step A (Interior matches via `PB02` + `CR01`):** Probe `TS03` pack bloom and lazy `PB02` posting buckets (intersecting disjoint trigrams / unioning case alternatives) to obtain the exact set of surviving 16 KiB frames (and chunks via `CR01` inverted `chunk_id -> row_ids` index, deferring `PayloadRefs` decoding when surviving chunks `<= 16_384`). Decompress only surviving frames and scan each unique chunk once via `memchr::memmem` / masked SIMD / Unicode fold.
+   - **Step B (Boundary matches via `EB01` & pigeonhole pruning):** For `needle.len() >= 5` (and long needles `> 64 B` windowed to best `<= 64 B` slice + `min_middle_chunk_raw_len` lower-bound check), probe `TS03` `edge_tail_bloom` / `edge_head_bloom` and lazy `EB01` chunk-level edge posting buckets (16 tail + 16 head, dispatched before local/S3 `FlatEdgeTable` reads so S3 avoids downloading `FlatEdgeTable`). Any surviving boundary candidate pair `(left, right)` is verified via `FlatEdgeTable` or exact chunk reconstruction — **0 false negatives** across chunk boundaries.
+   - **L0 files (`L0P2`):** File-local `L0P2` payload frames carry per-frame trigram blooms, scanned in parallel without an external `.stpk` file.
 
 ### 5.4 Airtight Single-Rewrite GDPR Erasure Protocol
 1. Identify affected `.statam` files in `(project_id, day)` and evaluate the erasure predicate on surviving rows.

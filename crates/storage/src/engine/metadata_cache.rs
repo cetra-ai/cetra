@@ -178,6 +178,79 @@ impl MetadataCache {
         state.remove_entry(MetaCacheKey::Pack(pack_id));
     }
 
+    fn refresh_entry_weight(&self, key: MetaCacheKey) {
+        if self.max_bytes == 0 {
+            return;
+        }
+        let mut state = self.lock();
+        let Some((old_weight, new_weight, old_tick)) = state
+            .entries
+            .get(&key)
+            .map(|entry| (entry.bytes, entry.value.memory_bytes().max(1), entry.tick))
+        else {
+            return;
+        };
+        if new_weight == old_weight {
+            return;
+        }
+        state.bytes = state
+            .bytes
+            .saturating_sub(old_weight)
+            .saturating_add(new_weight);
+        if let Some(entry) = state.entries.get_mut(&key) {
+            entry.bytes = new_weight;
+        }
+        if new_weight > self.max_bytes {
+            state.remove_entry(key);
+            return;
+        }
+        state.order.remove(&old_tick);
+        let new_tick = state.next_tick();
+        if let Some(entry) = state.entries.get_mut(&key) {
+            entry.tick = new_tick;
+        }
+        state.order.insert(new_tick, key);
+        while state.bytes > self.max_bytes {
+            let Some((oldest_tick, oldest_key)) = state.order.pop_first() else {
+                break;
+            };
+            if oldest_key == key {
+                state.order.insert(oldest_tick, oldest_key);
+                break;
+            }
+            if let Some(old) = state.entries.remove(&oldest_key) {
+                state.bytes = state.bytes.saturating_sub(old.bytes);
+            }
+        }
+    }
+
+    /// Recomputes and accounts for lazy heap growth on cached `.stpk` pack TOC `pack_id`.
+    pub(crate) fn refresh_pack_weight(&self, pack_id: [u8; 16]) {
+        self.refresh_entry_weight(MetaCacheKey::Pack(pack_id));
+    }
+
+    /// Recomputes and accounts for lazy heap growth on cached `.statam` metadata `file_id`.
+    pub(crate) fn refresh_statam_weight(&self, file_id: FileId) {
+        self.refresh_entry_weight(MetaCacheKey::File(file_id));
+    }
+
+    #[cfg(test)]
+    fn insert_with_weight_for_test(&self, key: MetaCacheKey, value: MetaCacheValue, weight: usize) {
+        let mut state = self.lock();
+        state.remove_entry(key);
+        let tick = state.next_tick();
+        state.order.insert(tick, key);
+        state.entries.insert(
+            key,
+            CacheEntry {
+                value,
+                bytes: weight,
+                tick,
+            },
+        );
+        state.bytes = state.bytes.saturating_add(weight);
+    }
+
     /// Currently cached metadata bytes.
     pub(crate) fn bytes(&self) -> usize {
         self.lock().bytes
@@ -203,16 +276,16 @@ mod tests {
 
     use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
     use cetra_statam::{
-        ChunkPackBuilder, PackToc, PackWriteOptions, SliceReader, StatamFileMeta, StatamWriter,
-        TableKind, WriteOptions, WriteProfile,
+        ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions, SliceReader, StatamFileMeta,
+        StatamWriter, TableKind, WriteOptions, WriteProfile,
     };
     use uuid::Uuid;
 
     use super::*;
 
-    fn sample_statam_meta(num_rows: usize) -> Arc<StatamFileMeta> {
+    fn sample_statam_meta_with_col(num_rows: usize, col_name: &str) -> Arc<StatamFileMeta> {
         let schema = Schema::try_new_arc(vec![Field::new(
-            "start_time",
+            col_name,
             DataType::TimestampNs { utc: true },
             false,
         )])
@@ -233,6 +306,10 @@ mod tests {
         w.finish().unwrap();
         let rr = SliceReader::new(buf.into_inner());
         Arc::new(StatamFileMeta::read_from(&rr, None).unwrap())
+    }
+
+    fn sample_statam_meta(num_rows: usize) -> Arc<StatamFileMeta> {
+        sample_statam_meta_with_col(num_rows, "start_time")
     }
 
     fn sample_pack_toc(pack_id: [u8; 16]) -> Arc<PackToc> {
@@ -314,5 +391,174 @@ mod tests {
         assert!(cache.get_pack([1u8; 16]).is_none());
         assert_eq!(cache.bytes(), m1.memory_bytes());
         assert!(cache.get_statam(id(1)).is_some());
+    }
+
+    fn build_pack_bytes(pack_id: [u8; 16], chunks: usize) -> Vec<u8> {
+        let mut builder = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        for i in 0..chunks {
+            let payload =
+                format!("pack-chunk-{i:04}-payload-trigram-data-abcdefghijklmnopqrstuvwxyz-{i}");
+            builder.intern_chunk(payload.as_bytes()).unwrap();
+        }
+        let mut buf = Cursor::new(Vec::new());
+        builder.finish(&mut buf).unwrap();
+        buf.into_inner()
+    }
+
+    #[test]
+    fn refresh_pack_weight_and_statam_weight_evict_older_entries_when_lazy_cache_grows() {
+        // 1. Real lazy PackToc growth: trigger trigram_cache load and verify MRU bump + eviction.
+        let pack_id = [9u8; 16];
+        let pack_bytes = build_pack_bytes(pack_id, 64);
+        let toc = PackToc::read_from_with_hint(&SliceReader::new(pack_bytes.clone()), Some(64))
+            .unwrap()
+            .0;
+        let initial_pack_bytes = toc.memory_bytes();
+
+        // Populate lazy trigram section on a throwaway reader first to measure exact grown size.
+        let probe_toc =
+            PackToc::read_from_with_hint(&SliceReader::new(pack_bytes.clone()), Some(64))
+                .unwrap()
+                .0;
+        let _ = ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(pack_bytes.clone())),
+            Arc::clone(&probe_toc),
+        )
+        .unwrap()
+        .read_pack_trigram_bloom()
+        .unwrap();
+        let grown_pack_bytes = probe_toc.memory_bytes();
+        assert!(
+            grown_pack_bytes > initial_pack_bytes,
+            "expected lazy trigram load to grow PackToc::memory_bytes() ({initial_pack_bytes} -> {grown_pack_bytes})"
+        );
+
+        let m_old = sample_statam_meta(1);
+        let m_mid = sample_statam_meta(2);
+        let m_size = m_old.memory_bytes();
+
+        // Capacity fits `grown_pack_bytes + m_size` (tight enough that keeping both m_old and m_mid overflows).
+        let cap = grown_pack_bytes + m_size;
+        assert!(initial_pack_bytes + m_size * 2 <= cap || grown_pack_bytes > initial_pack_bytes);
+        // Ensure initial_pack_bytes + m_size <= cap, and test with m_old + pack + m_mid:
+        // Use capacity = grown_pack_bytes + m_size, where m_old is inserted BEFORE pack, or
+        // touch m_mid after pack so m_old is oldest, pack is refreshed (becomes MRU), and m_old is evicted!
+        let cache = MetadataCache::new(cap);
+        cache.insert_statam(id(10), Arc::clone(&m_old));
+        cache.insert_pack(pack_id, Arc::clone(&toc));
+        // If `initial_pack_bytes + 2 * m_size <= cap`, insert m_mid too so all 3 initially fit.
+        let inserted_mid = if initial_pack_bytes + m_size * 2 <= cap {
+            cache.insert_statam(id(11), Arc::clone(&m_mid));
+            assert_eq!(cache.bytes(), initial_pack_bytes + m_size * 2);
+            true
+        } else {
+            assert_eq!(cache.bytes(), initial_pack_bytes + m_size);
+            false
+        };
+
+        // Load lazy trigram section on the cached `toc`, then refresh weight.
+        let reader = ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(pack_bytes)),
+            Arc::clone(&toc),
+        )
+        .unwrap();
+        let _ = reader.read_pack_trigram_bloom().unwrap();
+        assert_eq!(toc.memory_bytes(), grown_pack_bytes);
+
+        cache.refresh_pack_weight(pack_id);
+        assert!(cache.bytes() <= cap);
+        // `pack_id` was bumped to MRU and fits (`grown_pack_bytes <= cap`), so it MUST remain.
+        assert!(cache.get_pack(pack_id).is_some());
+        if inserted_mid {
+            // `id(10)` (oldest) was evicted, `id(11)` (newer) survived.
+            assert!(cache.get_statam(id(10)).is_none());
+            assert!(cache.get_statam(id(11)).is_some());
+            assert_eq!(cache.bytes(), grown_pack_bytes + m_size);
+        } else {
+            // Even if only `id(10)` was present and `grown_pack_bytes + m_size == cap`, `id(10)` fits.
+            assert!(cache.get_statam(id(10)).is_some());
+        }
+
+        // Exact-fit test: `max_bytes == grown_pack_bytes`: refreshing when self alone fits MUST NOT evict self.
+        let exact_cache = MetadataCache::new(grown_pack_bytes);
+        let toc_exact = PackToc::read_from_with_hint(
+            &SliceReader::new(build_pack_bytes([7u8; 16], 64)),
+            Some(64),
+        )
+        .unwrap()
+        .0;
+        exact_cache.insert_statam(id(20), Arc::clone(&m_old));
+        exact_cache.insert_pack([7u8; 16], Arc::clone(&toc_exact));
+        let exact_reader = ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(build_pack_bytes([7u8; 16], 64))),
+            Arc::clone(&toc_exact),
+        )
+        .unwrap();
+        let _ = exact_reader.read_pack_trigram_bloom().unwrap();
+        exact_cache.refresh_pack_weight([7u8; 16]);
+        assert!(exact_cache.get_statam(id(20)).is_none());
+        assert!(exact_cache.get_pack([7u8; 16]).is_some());
+        assert_eq!(exact_cache.bytes(), grown_pack_bytes);
+
+        // Oversized self test: when grown weight > max_bytes, refresh removes self cleanly.
+        let tiny_cache = MetadataCache::new(grown_pack_bytes - 1);
+        let toc_tiny = PackToc::read_from_with_hint(
+            &SliceReader::new(build_pack_bytes([8u8; 16], 64)),
+            Some(64),
+        )
+        .unwrap()
+        .0;
+        tiny_cache.insert_pack([8u8; 16], Arc::clone(&toc_tiny));
+        let tiny_reader = ChunkPackReader::open_with_toc(
+            Arc::new(SliceReader::new(build_pack_bytes([8u8; 16], 64))),
+            Arc::clone(&toc_tiny),
+        )
+        .unwrap();
+        let _ = tiny_reader.read_pack_trigram_bloom().unwrap();
+        tiny_cache.refresh_pack_weight([8u8; 16]);
+        assert!(tiny_cache.get_pack([8u8; 16]).is_none());
+        assert_eq!(tiny_cache.bytes(), 0);
+
+        // 2. StatamFileMeta weight refresh: MRU bump, older eviction, exact fit, and oversized removal.
+        let long_col = "s".repeat(2048);
+        let sm_big = sample_statam_meta_with_col(10, &long_col);
+        let sm_weight = sm_big.memory_bytes();
+        assert!(sm_weight > m_size);
+        let statam_cache = MetadataCache::new(sm_weight);
+        statam_cache.insert_statam(id(30), Arc::clone(&m_old));
+        // Simulate smaller pre-lazy-load weight on id(31) so id(30) and id(31) initially coexist.
+        statam_cache.insert_with_weight_for_test(
+            MetaCacheKey::File(id(31)),
+            MetaCacheValue::Statam(Arc::clone(&sm_big)),
+            1,
+        );
+        assert_eq!(statam_cache.bytes(), m_size + 1);
+        // Touch id(30) so id(31) would be LRU if refresh did not bump id(31) to MRU.
+        assert!(statam_cache.get_statam(id(30)).is_some());
+        statam_cache.refresh_statam_weight(id(31));
+        assert!(statam_cache.get_statam(id(30)).is_none());
+        assert!(statam_cache.get_statam(id(31)).is_some());
+        assert_eq!(statam_cache.bytes(), sm_weight);
+
+        // Oversized StatamFileMeta removes self and keeps other entry intact.
+        let small_statam_cache = MetadataCache::new(sm_weight - 1);
+        small_statam_cache.insert_statam(id(40), Arc::clone(&m_old));
+        small_statam_cache.insert_with_weight_for_test(
+            MetaCacheKey::File(id(41)),
+            MetaCacheValue::Statam(Arc::clone(&sm_big)),
+            1,
+        );
+        assert_eq!(small_statam_cache.bytes(), m_size + 1);
+        small_statam_cache.refresh_statam_weight(id(41));
+        assert!(small_statam_cache.get_statam(id(41)).is_none());
+        assert!(small_statam_cache.get_statam(id(40)).is_some());
+        assert_eq!(small_statam_cache.bytes(), m_size);
+
+        // Absent-key and zero-capacity no-ops.
+        small_statam_cache.refresh_statam_weight(id(999));
+        let zero_cache = MetadataCache::new(0);
+        zero_cache.refresh_pack_weight(pack_id);
+        zero_cache.refresh_statam_weight(id(1));
+        assert_eq!(zero_cache.bytes(), 0);
     }
 }

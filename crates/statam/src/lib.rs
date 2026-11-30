@@ -43,6 +43,8 @@ pub use gdpr::{
     GdprFileInput, GdprRewriteReport, GdprRewriteResult, GdprRewriteStats, RewrittenPackFile,
     RewrittenStatamFile, SingleFileGdprStats, gdpr_rewrite_day, gdpr_rewrite_single_file_streaming,
 };
+#[doc(hidden)]
+pub use gdpr::{extract_rg_non_payload_and_refs, repack_l1_statam_preserving_packs};
 pub use io::{
     FileReader, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
     SimulatedS3Reader, SliceReader, simulate_wave_latency_ms,
@@ -56,6 +58,7 @@ pub use payload::{
     },
     decode_payload_refs, encode_payload_refs,
     pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions, PackWriteStats},
+    posting::PackPostingGranularity,
     search::{search_pack_chunks, search_pack_rows},
 };
 pub use reader::{

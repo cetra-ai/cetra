@@ -28,6 +28,7 @@ use crate::format::{
     MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN,
     ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, TableKind, encode_schema,
 };
+use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, choose_cr01_num_buckets};
 use crate::payload::chunker::{DedupBypassDetector, INLINE_PAYLOAD_THRESHOLD};
 use crate::payload::pack::ChunkPackBuilder;
 use crate::payload::{
@@ -280,7 +281,12 @@ impl WriteOptions {
             TableKind::Traces | TableKind::Scores | TableKind::Generic => Vec::new(),
         };
         let narrow_trigram_cols = match (table_kind, profile) {
-            (TableKind::Spans, WriteProfile::L1Compact) => vec!["name".to_owned()],
+            (TableKind::Spans, WriteProfile::L1Compact) => vec![
+                "name".to_owned(),
+                "input".to_owned(),
+                "output".to_owned(),
+                "system_instructions".to_owned(),
+            ],
             _ => Vec::new(),
         };
         let row_group_size = ROW_GROUP_SIZE;
@@ -355,7 +361,13 @@ impl<PW: Write + Seek> PackBuilderTarget<'_, PW> {
     }
 }
 
-type PendingL0MiniBlock = (u16, u16, u8, EncodedPayloadRefs);
+pub(super) struct PendingPayloadMb {
+    pub(super) mb_len: u16,
+    pub(super) null_count: u16,
+    pub(super) extra_flags: u8,
+    pub(super) encoded: EncodedPayloadRefs,
+    pub(super) inline_trigram: Option<Vec<u8>>,
+}
 
 /// Streaming bounded-memory PAX writer producing `.statam` files.
 pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<Vec<u8>>> {
@@ -381,7 +393,7 @@ pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<
     rg_buf_cur_mb_col_raw: Vec<usize>,
     // Zero-copy L0Fast / local ExternalPayload accumulators for the current partial RG.
     pending_l0_local: LocalL0PayloadBuilder,
-    pending_l0_mbs: HashMap<usize, Vec<PendingL0MiniBlock>>,
+    pending_l0_mbs: HashMap<usize, Vec<PendingPayloadMb>>,
     pending_l0_partial: HashMap<usize, Vec<PayloadRefRow>>,
 
     // RG0-initialized file-level schema/dict state.
@@ -406,6 +418,8 @@ pub struct StatamWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<
     bypass_detectors: HashMap<usize, DedupBypassDetector>,
     // Per-column trigram blooms for narrow_trigram_cols (keyed by logical column index).
     narrow_trigrams: HashMap<usize, Vec<Option<Vec<u8>>>>,
+    // Per-column CR01 `(pack_idx, cid, global_row_id)` entries for `L1Compact` ExternalPayload.
+    cr01_entries: HashMap<usize, Vec<(u16, u32, u32)>>,
     // Highest chunk_id observed per logical payload col for dedup hit tracking.
     max_chunk_id_seen: HashMap<usize, u32>,
     // Precomputed RG0 FileDict codes + column null bitmaps from `init_rg0` to avoid double-hashing.
@@ -612,7 +626,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             for name in &options.narrow_trigram_cols {
                 if let Some(idx) = schema.index_of(name)
                     && fields[idx].data_type == DataType::Utf8
-                    && logical_locality[idx] != LocalityGroup::ExternalPayload
                 {
                     narrow_trigram_col_set.insert(idx);
                     narrow_trigrams.insert(idx, Vec::new());
@@ -671,6 +684,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             bloom_has_values,
             bypass_detectors: HashMap::new(),
             narrow_trigrams,
+            cr01_entries: HashMap::new(),
             max_chunk_id_seen: HashMap::new(),
             rg0_dict_codes: HashMap::new(),
         })
@@ -941,7 +955,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             .pending_l0_mbs
             .values()
             .flat_map(|v| v.iter())
-            .map(|(_, _, _, body)| body.byte_len().saturating_add(BLOCK_FRAME_HEADER_LEN))
+            .map(|mb| mb.encoded.byte_len().saturating_add(BLOCK_FRAME_HEADER_LEN))
             .sum();
         let partial_bytes: usize = self
             .pending_l0_partial
@@ -1271,31 +1285,39 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             .filter(|r| matches!(r, PayloadRefRow::Null))
                             .count();
                         let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-                        let raw_body = if null_count_usize == mb_size {
+                        let encoded = if null_count_usize == mb_size {
                             EncodedPayloadRefs::empty()
                         } else {
                             let mut rb = Vec::new();
                             encode_payload_refs_l0_direct(partial, &mut rb)?;
                             EncodedPayloadRefs::Raw(rb)
                         };
-                        self.pending_l0_mbs.entry(cidx).or_default().push((
-                            mb_size as u16,
-                            null_count,
-                            0,
-                            raw_body,
-                        ));
+                        self.pending_l0_mbs
+                            .entry(cidx)
+                            .or_default()
+                            .push(PendingPayloadMb {
+                                mb_len: mb_size as u16,
+                                null_count,
+                                extra_flags: 0,
+                                encoded,
+                                inline_trigram: None,
+                            });
                         partial.clear();
                     }
                 }
             }
             while take - pos >= mb_size {
                 let mb_u16 = mb_size as u16;
-                self.pending_l0_mbs.entry(cidx).or_default().push((
-                    mb_u16,
-                    mb_u16,
-                    0,
-                    EncodedPayloadRefs::empty(),
-                ));
+                self.pending_l0_mbs
+                    .entry(cidx)
+                    .or_default()
+                    .push(PendingPayloadMb {
+                        mb_len: mb_u16,
+                        null_count: mb_u16,
+                        extra_flags: 0,
+                        encoded: EncodedPayloadRefs::empty(),
+                        inline_trigram: None,
+                    });
                 pos += mb_size;
             }
             if pos < take {
@@ -1371,19 +1393,23 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     .filter(|r| matches!(r, PayloadRefRow::Null))
                     .count();
                 let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-                let raw_body = if null_count_usize == mb_size {
+                let encoded = if null_count_usize == mb_size {
                     EncodedPayloadRefs::empty()
                 } else {
                     let mut rb = Vec::new();
                     encode_payload_refs_l0_direct(&partial, &mut rb)?;
                     EncodedPayloadRefs::Raw(rb)
                 };
-                self.pending_l0_mbs.entry(cidx).or_default().push((
-                    mb_size as u16,
-                    null_count,
-                    0,
-                    raw_body,
-                ));
+                self.pending_l0_mbs
+                    .entry(cidx)
+                    .or_default()
+                    .push(PendingPayloadMb {
+                        mb_len: mb_size as u16,
+                        null_count,
+                        extra_flags: 0,
+                        encoded,
+                        inline_trigram: None,
+                    });
                 partial.clear();
             }
             if !partial.is_empty() {
@@ -1413,12 +1439,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 },
                 &mut raw_body,
             )?;
-            self.pending_l0_mbs.entry(cidx).or_default().push((
-                mb_size as u16,
-                null_count,
-                0,
-                EncodedPayloadRefs::Raw(raw_body),
-            ));
+            self.pending_l0_mbs
+                .entry(cidx)
+                .or_default()
+                .push(PendingPayloadMb {
+                    mb_len: mb_size as u16,
+                    null_count,
+                    extra_flags: 0,
+                    encoded: EncodedPayloadRefs::Raw(raw_body),
+                    inline_trigram: None,
+                });
             pos += mb_size;
         }
 
@@ -1461,39 +1491,52 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                             .filter(|r| matches!(r, PayloadRefRow::Null))
                             .count();
                         let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-                        let (extra_flags, raw_body) = if null_count_usize == mb_size {
-                            (0u8, EncodedPayloadRefs::empty())
+                        let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_size
+                        {
+                            (0u8, EncodedPayloadRefs::empty(), None)
                         } else {
-                            let rb = encode_payload_refs_adaptive(
-                                partial,
-                                self.options.profile,
-                                self.options.zstd_level,
-                            )?;
+                            let enc = encode_payload_refs_adaptive(partial, self.options.profile)?;
                             let f = if rg_encode::payload_ref_rows_all_external_or_null(partial) {
                                 BLOCK_FLAG_NO_INLINE_PAYLOADS
                             } else {
                                 0
                             };
-                            (f, rb)
+                            let tri = if self.narrow_trigram_col_set.contains(&cidx) {
+                                rg_encode::build_payload_inline_trigram_for_mb(
+                                    partial,
+                                    rg_encode::encoded_payload_refs_trigram_len(&enc),
+                                )
+                            } else {
+                                None
+                            };
+                            (f, enc, tri)
                         };
-                        self.pending_l0_mbs.entry(cidx).or_default().push((
-                            mb_size as u16,
-                            null_count,
-                            extra_flags,
-                            raw_body,
-                        ));
+                        self.pending_l0_mbs
+                            .entry(cidx)
+                            .or_default()
+                            .push(PendingPayloadMb {
+                                mb_len: mb_size as u16,
+                                null_count,
+                                extra_flags,
+                                encoded,
+                                inline_trigram,
+                            });
                         partial.clear();
                     }
                 }
             }
             while take - pos >= mb_size {
                 let mb_u16 = mb_size as u16;
-                self.pending_l0_mbs.entry(cidx).or_default().push((
-                    mb_u16,
-                    mb_u16,
-                    0,
-                    EncodedPayloadRefs::empty(),
-                ));
+                self.pending_l0_mbs
+                    .entry(cidx)
+                    .or_default()
+                    .push(PendingPayloadMb {
+                        mb_len: mb_u16,
+                        null_count: mb_u16,
+                        extra_flags: 0,
+                        encoded: EncodedPayloadRefs::empty(),
+                        inline_trigram: None,
+                    });
                 pos += mb_size;
             }
             if pos < take {
@@ -1514,6 +1557,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let fill = (mb_size - partial.len()).min(take);
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let rows = self.build_payload_ref_rows(cidx, &fc, offset, fill, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &rows);
+            }
             partial.extend(rows);
             pos += fill;
             if partial.len() == mb_size {
@@ -1522,27 +1570,35 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     .filter(|r| matches!(r, PayloadRefRow::Null))
                     .count();
                 let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-                let (extra_flags, raw_body) = if null_count_usize == mb_size {
-                    (0u8, EncodedPayloadRefs::empty())
+                let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_size {
+                    (0u8, EncodedPayloadRefs::empty(), None)
                 } else {
-                    let rb = encode_payload_refs_adaptive(
-                        &partial,
-                        self.options.profile,
-                        self.options.zstd_level,
-                    )?;
+                    let enc = encode_payload_refs_adaptive(&partial, self.options.profile)?;
                     let f = if rg_encode::payload_ref_rows_all_external_or_null(&partial) {
                         BLOCK_FLAG_NO_INLINE_PAYLOADS
                     } else {
                         0
                     };
-                    (f, rb)
+                    let tri = if self.narrow_trigram_col_set.contains(&cidx) {
+                        rg_encode::build_payload_inline_trigram_for_mb(
+                            &partial,
+                            rg_encode::encoded_payload_refs_trigram_len(&enc),
+                        )
+                    } else {
+                        None
+                    };
+                    (f, enc, tri)
                 };
-                self.pending_l0_mbs.entry(cidx).or_default().push((
-                    mb_size as u16,
-                    null_count,
-                    extra_flags,
-                    raw_body,
-                ));
+                self.pending_l0_mbs
+                    .entry(cidx)
+                    .or_default()
+                    .push(PendingPayloadMb {
+                        mb_len: mb_size as u16,
+                        null_count,
+                        extra_flags,
+                        encoded,
+                        inline_trigram,
+                    });
             } else {
                 self.pending_l0_partial.insert(cidx, partial);
             }
@@ -1552,32 +1608,45 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, mb_size, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &refs);
+            }
             let null_count_usize = refs
                 .iter()
                 .filter(|r| matches!(r, PayloadRefRow::Null))
                 .count();
             let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-            let (extra_flags, raw_body) = if null_count_usize == mb_size {
-                (0u8, EncodedPayloadRefs::empty())
+            let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_size {
+                (0u8, EncodedPayloadRefs::empty(), None)
             } else {
-                let rb = encode_payload_refs_adaptive(
-                    &refs,
-                    self.options.profile,
-                    self.options.zstd_level,
-                )?;
+                let enc = encode_payload_refs_adaptive(&refs, self.options.profile)?;
                 let f = if rg_encode::payload_ref_rows_all_external_or_null(&refs) {
                     BLOCK_FLAG_NO_INLINE_PAYLOADS
                 } else {
                     0
                 };
-                (f, rb)
+                let tri = if self.narrow_trigram_col_set.contains(&cidx) {
+                    rg_encode::build_payload_inline_trigram_for_mb(
+                        &refs,
+                        rg_encode::encoded_payload_refs_trigram_len(&enc),
+                    )
+                } else {
+                    None
+                };
+                (f, enc, tri)
             };
-            self.pending_l0_mbs.entry(cidx).or_default().push((
-                mb_size as u16,
-                null_count,
-                extra_flags,
-                raw_body,
-            ));
+            self.pending_l0_mbs
+                .entry(cidx)
+                .or_default()
+                .push(PendingPayloadMb {
+                    mb_len: mb_size as u16,
+                    null_count,
+                    extra_flags,
+                    encoded,
+                    inline_trigram,
+                });
             pos += mb_size;
         }
 
@@ -1585,6 +1654,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, take - pos, &mut dummy_l0)?;
+            if self.options.profile == WriteProfile::L1Compact {
+                let base_global_row =
+                    (self.total_rows as u32) + (self.rg_buf_rows as u32) + (pos as u32);
+                rg_encode::record_cr01_rows(&mut self.cr01_entries, cidx, base_global_row, &refs);
+            }
             let mut partial = self.pending_l0_partial.remove(&cidx).unwrap_or_default();
             partial.extend(refs);
             self.pending_l0_partial.insert(cidx, partial);
@@ -1802,16 +1876,41 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut trigram_indices: Vec<usize> = self.narrow_trigram_col_set.iter().copied().collect();
         trigram_indices.sort_unstable();
         for cidx in trigram_indices {
-            if !self.phys_col_meta[cidx].has_non_dict_data_block {
-                continue;
-            }
-            if let Some(filters) = self.narrow_trigrams.get(&cidx)
-                && let Some(sec_bytes) = encode_narrow_trigram_section(filters)?
-            {
-                trigram_items.push((cidx, sec_bytes));
+            if let Some(filters) = self.narrow_trigrams.get(&cidx) {
+                debug_assert_eq!(filters.len(), self.phys_blocks[cidx].len());
+                if !self.phys_col_meta[cidx].has_non_dict_data_block {
+                    continue;
+                }
+                if let Some(sec_bytes) = encode_narrow_trigram_section(filters)? {
+                    trigram_items.push((cidx, sec_bytes));
+                }
             }
         }
         let has_any_trigram = !trigram_items.is_empty();
+
+        let mut cr01_items: Vec<(usize, Vec<u8>)> = Vec::new();
+        if self.options.profile == WriteProfile::L1Compact && !self.cr01_entries.is_empty() {
+            let mut cr01_indices: Vec<usize> = self.cr01_entries.keys().copied().collect();
+            cr01_indices.sort_unstable();
+            let total_rows_u32 =
+                u32::try_from(self.total_rows).map_err(|_| StatamError::BoundsExceeded {
+                    reason: "cr01 total_rows overflows u32",
+                })?;
+            for cidx in cr01_indices {
+                if let Some(entries) = self.cr01_entries.remove(&cidx)
+                    && !entries.is_empty()
+                {
+                    let num_buckets = choose_cr01_num_buckets(entries.len());
+                    let sec_bytes = ChunkRowIndexBuilder::build(
+                        entries,
+                        total_rows_u32,
+                        num_buckets,
+                        self.options.write_threads,
+                    )?;
+                    cr01_items.push((cidx, sec_bytes));
+                }
+            }
+        }
 
         let mut dict_items: Vec<(usize, Vec<u8>, bool)> = Vec::new();
         for (pidx, state) in self.phys_col_meta.iter().enumerate() {
@@ -1839,8 +1938,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         // Keep smaller secondary blooms hot first; largest blooms spill first under tail budget.
         sec_blooms.sort_unstable_by_key(|(cidx, bytes, _)| (bytes.len(), *cidx));
 
-        let max_lazy_overhead = (trigram_items.len() + dict_items.len() + sec_blooms.len() + 1)
-            .saturating_mul(LAZY_INDEX_ENTRY_LEN);
+        let max_lazy_overhead =
+            (trigram_items.len() + cr01_items.len() * 2 + dict_items.len() + sec_blooms.len() + 1)
+                .saturating_mul(LAZY_INDEX_ENTRY_LEN);
         let fixed_overhead = POSTSCRIPT_LEN
             .saturating_add(base_compressed_len)
             .saturating_add(max_lazy_overhead)
@@ -1860,7 +1960,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         decide_hot_tail_placement(
             base_compressed_len,
             base_dirs_len,
-            trigram_items.len(),
+            trigram_items.len() + cr01_items.len() * 2,
             &mut primary_bloom,
             &mut dict_items,
             &mut sec_blooms,
@@ -1877,6 +1977,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
             &dict_items,
             &sec_blooms,
             &trigram_items,
+            &cr01_items,
         )?;
 
         // Spill secondary blooms, then small hot dicts if compressed Hot Tail exceeds 128 KiB
@@ -1905,6 +2006,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 &dict_items,
                 &sec_blooms,
                 &trigram_items,
+                &cr01_items,
             )?;
         }
 

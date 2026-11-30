@@ -2224,7 +2224,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     // - row 1: Inline non-matching
     // - row 2: NULL
     // - rows 3..44: Chunked JSON arrays (emitting both TAG_KEYFRAME and TAG_DELTA)
-    //   with enough unique bytes (>= 1024 B compressed) so TS02 + frame bloom are emitted.
+    //   with enough unique bytes (>= 1024 B compressed) so TS03 + PB02 are emitted.
     let mut ids = Vec::new();
     let mut inputs: Vec<Option<String>> = Vec::new();
     ids.push(0i64);
@@ -2297,7 +2297,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     let pack_reader = Arc::new(ChunkPackReader::open(pack_s3.clone()).unwrap());
     assert!(
         pack_reader.postscript().trigram_len > 0,
-        "pack must emit TS02 trigram section for short-circuit test"
+        "pack must emit TS03 trigram section for short-circuit test"
     );
     let mut resolver = InMemoryPackResolver::new();
     resolver.insert(pack_id, Arc::clone(&pack_reader));
@@ -2343,7 +2343,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     assert_eq!(matched_ids, vec![0]);
     assert!(
         pack_s3.counters().bytes_requested <= pack_reader.postscript().trigram_len as u64,
-        "short-circuit fast path must read only TS02 trigram section (got {} bytes > {})",
+        "short-circuit fast path must read only TS03 trigram section (got {} bytes > {})",
         pack_s3.counters().bytes_requested,
         pack_reader.postscript().trigram_len
     );
@@ -2956,7 +2956,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
             ("absent_token_xyz".as_bytes(), true),
         ] {
             let dict_bm = dict.map(|d| {
-                let mut matcher = Utf8Matcher::new(needle, ci);
+                let mut matcher = NeedleMatcher::new(needle, ci);
                 let mut bm = Bitmap::new_zeroed(d.len());
                 if let FlatData::Utf8(u) = d.values().data() {
                     for i in 0..u.len() {
@@ -3512,7 +3512,7 @@ fn reader_rejects_multi_chunk_payload_referencing_pack_without_edge_table() {
         }
     ));
 
-    // Direct `eval_payload_refs_substring` short-circuit loop also rejects the 2-chunk row.
+    // Direct `eval_payload_refs_substring_batch` short-circuit loop also rejects the 2-chunk row.
     let mut ref_bytes = Vec::new();
     encode_payload_refs(
         &[
@@ -3522,12 +3522,12 @@ fn reader_rejects_multi_chunk_payload_referencing_pack_without_edge_table() {
         &mut ref_bytes,
     )
     .unwrap();
-    let crafted_flat = decode_payload_refs_flat(&ref_bytes, 2, MAX_BATCH_DECODED_BYTES).unwrap();
+    let crafted_flat =
+        Arc::new(decode_payload_refs_flat(&ref_bytes, 2, MAX_BATCH_DECODED_BYTES).unwrap());
     let mask = Bitmap::new_ones(2);
     let err_eval = reader
-        .eval_payload_refs_substring(
-            &crafted_flat,
-            &mask,
+        .eval_payload_refs_substring_batch(
+            &[(crafted_flat, &mask)],
             b"XYZ_ABSENT_999",
             false,
             None,
@@ -3894,11 +3894,12 @@ fn b7_l0_aliased_chunks_budget_and_streaming_l0_substring_scan() {
     let info =
         crate::format::write_framed_pack_frame(&frame_raw, Codec::Lz4, 0, 3, &mut framed).unwrap();
     let chunk_count = 65u32;
-    let header_len = 12 + 16 + chunk_count as usize * 12;
+    let header_len = 16 + 16 + chunk_count as usize * 12;
     let mut l0_buf = Vec::with_capacity(header_len + framed.len());
     l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
     l0_buf.extend_from_slice(&1u32.to_le_bytes());
     l0_buf.extend_from_slice(&chunk_count.to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
     l0_buf.extend_from_slice(&(header_len as u64).to_le_bytes());
     l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
     l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
@@ -8193,6 +8194,8 @@ fn pass18_remote_stpk_open_only_prefetch_and_all_guards() {
             zstd_level: 1,
             target_frame_raw_bytes: 128 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8598,6 +8601,8 @@ fn pass19_remote_payload_substring_absent_skips_phase2_folding() {
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8803,6 +8808,8 @@ fn pass19_remote_cross_mb_batched_stpk_substring_dedup_seam_and_retention() {
             zstd_level: 1,
             target_frame_raw_bytes: 16 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -8966,12 +8973,28 @@ fn pass19_remote_cross_mb_batched_stpk_substring_dedup_seam_and_retention() {
         // Exclude one-time trailer metadata reads (trigram section + edge table when not inline)
         // under the tiny 256 B test tail hint, leaving ONLY data-frame waves.
         let ps = *remote_reader.resolve_pack(pack_id).unwrap().postscript();
+        let posting_off = ps.trigram_off - u64::from(ps.posting_len);
+        let is_posting_wave = |ranges: &[Range<u64>]| {
+            !ranges.is_empty()
+                && ranges
+                    .iter()
+                    .all(|r| r.start >= posting_off && r.end <= ps.trigram_off)
+        };
+        let posting_waves = rare_calls
+            .iter()
+            .filter(|ranges| is_posting_wave(ranges))
+            .count();
+        assert!(
+            posting_waves <= 1,
+            "expected at most 1 PB02 posting bucket wave (threads={read_threads}); got {posting_waves}"
+        );
         let frame_waves: Vec<&Vec<Range<u64>>> = rare_calls
             .iter()
             .filter(|ranges| {
-                !(ranges.len() == 1
-                    && (ranges[0].start == ps.trigram_off
-                        || (ps.edge_table_len > 0 && ranges[0].start == ps.edge_table_off)))
+                !is_posting_wave(ranges)
+                    && !(ranges.len() == 1
+                        && (ranges[0].start == ps.trigram_off
+                            || (ps.edge_table_len > 0 && ranges[0].start == ps.edge_table_off)))
             })
             .collect();
         assert_eq!(
@@ -10017,6 +10040,38 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     let mut p_small2_vals: Vec<Vec<u8>> = Vec::with_capacity(n);
     let mut p_mix_vals: Vec<String> = Vec::with_capacity(n);
     let mut p_nulls = Bitmap::new_ones(n);
+    let mut seed: u64 = 0x517cc1b727220a95;
+    fn next_u64(seed: &mut u64) -> u64 {
+        *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *seed;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    let make_incompressible_utf8 = |prefix: String, target_len: usize, seed: &mut u64| -> String {
+        const ALPHA: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = prefix;
+        s.reserve(target_len.saturating_sub(s.len()));
+        while s.len() < target_len {
+            let mut x = next_u64(seed);
+            for _ in 0..10 {
+                if s.len() >= target_len {
+                    break;
+                }
+                s.push(ALPHA[(x & 63) as usize] as char);
+                x >>= 6;
+            }
+        }
+        s
+    };
+    let make_incompressible_bytes = |len: usize, seed: &mut u64| -> Vec<u8> {
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            out.extend_from_slice(&next_u64(seed).to_le_bytes());
+        }
+        out.truncate(len);
+        out
+    };
     for i in 0..n {
         if i >= non_null_rows {
             let _ = p_nulls.set(i, false);
@@ -10027,21 +10082,29 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         } else {
             // ~12 KiB per row -> 128 rows = ~1.5 MiB (single-copy Stage B reconstruction, well above the 64 KiB parallel threshold).
             p_big_vals.push(format!("BIG_{i:03}_") + &"B".repeat(12 * 1024));
-            // Mix ~240 B inline payloads (<= INLINE_PAYLOAD_THRESHOLD = 256 B) + ~2 KiB chunked
-            // payloads so `PayloadRefs` raw_len exceeds `MIN_PARALLEL_WORK_BYTES` (48 KiB) while
-            // Stage B small cols exceed `64 KiB` (genuinely exercising both parallel paths).
+            // Mix ~240 B incompressible inline payloads (<= INLINE_PAYLOAD_THRESHOLD = 256 B) +
+            // ~2 KiB chunked payloads so `PayloadRefs` raw_len exceeds `MIN_PARALLEL_WORK_BYTES`
+            // (48 KiB) under SplitInline LZ4 while Stage B small cols exceed `64 KiB`.
             if i % 3 == 0 {
-                p_small1_vals.push(format!("INLINE_S1_{i:03}_") + &"s".repeat(226));
+                p_small1_vals.push(make_incompressible_utf8(
+                    format!("INLINE_S1_{i:03}_"),
+                    240,
+                    &mut seed,
+                ));
             } else {
                 p_small1_vals.push(format!("SMALL1_{i:03}_") + &"S".repeat(2 * 1024));
             }
             if i % 3 == 1 {
-                p_small2_vals.push(vec![(i as u8).wrapping_mul(13); 240]);
+                p_small2_vals.push(make_incompressible_bytes(240, &mut seed));
             } else {
                 p_small2_vals.push(vec![(i as u8).wrapping_mul(13); 2 * 1024]);
             }
             if i % 2 == 0 {
-                p_mix_vals.push(format!("inline_row_{i:03}_") + &"m".repeat(225));
+                p_mix_vals.push(make_incompressible_utf8(
+                    format!("inline_row_{i:03}_"),
+                    240,
+                    &mut seed,
+                ));
             } else {
                 p_mix_vals.push(format!("CHUNK_MIX_{i:03}_") + &"M".repeat(2 * 1024));
             }
@@ -10961,6 +11024,8 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: false,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: false,
             write_threads: 1,
             emit_hash_table: false,
@@ -12731,8 +12796,8 @@ fn m35_m1_multiframe_stpk_search_dispatches_on_task_executor() {
     )
     .unwrap();
 
-    // Test BOTH non-retained path (projection = [0], `scan_chunks_in_frames_parallel_static_cancellable`)
-    // AND retained path (projection = [0, 1], `scan_frames_parallel_static_cancellable`).
+    // Test BOTH non-retained path (projection = [0]) AND retained path (projection = [0, 1]),
+    // both of which use `scan_frames_parallel_static_cancellable`.
     for (label, proj) in [("non_retained", vec![0]), ("retained", vec![0, 1])] {
         let calls = Arc::new(AtomicUsize::new(0));
         let exec: Arc<dyn TaskExecutor> = Arc::new(CountingExecutor {
@@ -13178,6 +13243,8 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -13372,6 +13439,8 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             zstd_level: 1,
             target_frame_raw_bytes: 64 * 1024,
             enable_trigram_skip: true,
+            posting_granularity: crate::payload::posting::PackPostingGranularity::Frame,
+            max_frame_raw_bytes_cap: None,
             compress_toc_lz4: true,
             write_threads: 1,
             emit_hash_table: false,
@@ -13414,6 +13483,903 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
             blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS,
             0,
             "L0Fast PayloadRefs blocks must never set BLOCK_FLAG_NO_INLINE_PAYLOADS"
+        );
+    }
+}
+
+#[test]
+fn l0_substring_batch_dedups_frames_and_matches_parallel_parity() {
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("input", DataType::Utf8, true),
+            Field::new("output", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+
+    let num_rows = 512usize;
+    let filler = "lorem_ipsum_dolor_sit_amet_".repeat(130); // ~3,510 bytes/row/col (~3.5 MiB total)
+    let mut ids = Vec::with_capacity(num_rows);
+    let mut in_offs = vec![0u32];
+    let mut in_bytes = Vec::new();
+    let mut out_offs = vec![0u32];
+    let mut out_bytes = Vec::new();
+
+    for i in 0..num_rows {
+        ids.push(i as i64);
+        let in_val = match i {
+            7 | 200 | 450 => format!("row_{i:04}_AlphaHit_Exact_{filler}"),
+            133 | 380 => format!("row_{i:04}_alphahit_exact_{filler}"),
+            _ => format!("row_{i:04}_input_{filler}"),
+        };
+        let out_val = match i {
+            42 | 310 => format!("row_{i:04}_AlphaHit_Exact_{filler}"),
+            255 | 501 => format!("row_{i:04}_ALPHAHIT_EXACT_{filler}"),
+            _ => format!("row_{i:04}_output_{filler}"),
+        };
+        in_bytes.extend_from_slice(in_val.as_bytes());
+        in_offs.push(in_bytes.len() as u32);
+        out_bytes.extend_from_slice(out_val.as_bytes());
+        out_offs.push(out_bytes.len() as u32);
+    }
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(in_offs, in_bytes).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(out_offs, out_bytes).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        num_rows,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["input".to_owned(), "output".to_owned()];
+    opts.mini_block_size = 128;
+
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+    let rg0 = &reader.meta().rg_dir[0];
+    let mb_count = reader.meta().rg_blocks(1, 0).len();
+    assert!(mb_count >= 4, "expected >= 4 mini-blocks, got {mb_count}");
+    let l0_buf = reader
+        .reader
+        .read_range(rg0.l0_payload_offset..rg0.l0_payload_offset + u64::from(rg0.l0_payload_len))
+        .unwrap();
+    let l0_parsed = ParsedL0Payload::parse(l0_buf).unwrap();
+
+    // Decode all PayloadRefs mini-blocks for `input` (col 1) and `output` (col 2) to verify
+    // frame count / raw size and direct cross-MB/cross-column batch parity.
+    let file_all = reader
+        .reader
+        .read_range(0..reader.reader.file_len())
+        .unwrap();
+    let read_blk = BlockCacheReader::Slice {
+        base_offset: 0,
+        bytes: file_all,
+    };
+    let mut flat_refs_storage = Vec::with_capacity(mb_count * 2);
+    let mut active_masks = Vec::with_capacity(mb_count * 2);
+    for cidx in [1usize, 2usize] {
+        for mb_idx in 0..mb_count {
+            let blk = &reader.meta().rg_blocks(cidx, 0)[mb_idx];
+            let raw = read_blk.read_block(blk).unwrap();
+            let refs =
+                decode_payload_refs_flat(&raw, blk.row_count as usize, MAX_BATCH_DECODED_BYTES)
+                    .unwrap();
+            active_masks.push(Bitmap::new_ones(blk.row_count as usize));
+            flat_refs_storage.push(Arc::new(refs));
+        }
+    }
+    let all_cids: BTreeSet<u32> = flat_refs_storage
+        .iter()
+        .flat_map(|refs| {
+            (0..refs.len()).flat_map(move |r| {
+                let (_, cs) = refs.chunk_refs(r);
+                cs.iter().copied()
+            })
+        })
+        .collect();
+    let (total_chunk_bytes, total_frame_bytes) = l0_parsed.measure_chunks_bytes(&all_cids).unwrap();
+    assert!(
+        total_chunk_bytes > 2 * 1024 * 1024 && total_frame_bytes >= 6 * 512 * 1024,
+        "expected > 2 MiB raw L0 payload bytes and >= 6 frames, got chunk={total_chunk_bytes}, frame={total_frame_bytes}"
+    );
+
+    let mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> = flat_refs_storage
+        .iter()
+        .zip(active_masks.iter())
+        .map(|(refs, mask)| (Arc::clone(refs), mask))
+        .collect();
+
+    for (needle, case_insensitive, expected_scan_ids) in [
+        (
+            b"AlphaHit_Exact".as_slice(),
+            false,
+            vec![7i64, 42, 200, 310, 450],
+        ),
+        (
+            b"alphahit_exact".as_slice(),
+            true,
+            vec![7i64, 42, 133, 200, 255, 310, 380, 450, 501],
+        ),
+        (b"CETRA_ABSENT_NEEDLE_9X7Z".as_slice(), false, Vec::new()),
+        (b"cetra_absent_needle_9x7z".as_slice(), true, Vec::new()),
+    ] {
+        let bms_t1 = reader
+            .eval_payload_refs_substring_batch(
+                &mb_inputs,
+                needle,
+                case_insensitive,
+                Some(&l0_parsed),
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let bms_t4 = reader
+            .eval_payload_refs_substring_batch(
+                &mb_inputs,
+                needle,
+                case_insensitive,
+                Some(&l0_parsed),
+                4,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            bms_t1,
+            bms_t4,
+            "direct batch parity mismatch for needle={:?} ci={case_insensitive}",
+            String::from_utf8_lossy(needle)
+        );
+
+        let query = |read_threads: usize| ScanRequest {
+            projection: Some(vec![0]),
+            substrings: vec![vec![
+                SubstringQuery {
+                    column: "input".to_owned(),
+                    needle: needle.to_vec(),
+                    case_insensitive,
+                },
+                SubstringQuery {
+                    column: "output".to_owned(),
+                    needle: needle.to_vec(),
+                    case_insensitive,
+                },
+            ]],
+            read_threads,
+            ..ScanRequest::default()
+        };
+        let out1 = reader.scan(&query(1)).unwrap();
+        let out4 = reader.scan(&query(4)).unwrap();
+        let collect_ids = |batches: &[Batch]| -> Vec<i64> {
+            let mut got = Vec::new();
+            for b in batches {
+                let id_col = b.column(0).unwrap().materialize(None).unwrap();
+                if let FlatData::I64(vals) = id_col.data() {
+                    match b.selection() {
+                        Selection::All => got.extend_from_slice(vals),
+                        Selection::Mask(bm) => {
+                            for r in bm.iter_ones() {
+                                got.push(vals[r]);
+                            }
+                        }
+                        Selection::Indices(idxs) => {
+                            for &r in idxs {
+                                got.push(vals[r as usize]);
+                            }
+                        }
+                    }
+                }
+            }
+            got
+        };
+        let ids1 = collect_ids(&out1);
+        let ids4 = collect_ids(&out4);
+        assert_eq!(ids1, expected_scan_ids);
+        assert_eq!(ids4, expected_scan_ids);
+    }
+}
+
+#[test]
+fn l0_substring_batch_aliased_chunks_and_multi_chunk_rows() {
+    use crate::format::{ChunkLoc, write_framed_pack_frame};
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    // Build an L0 region with 5 frames so `read_threads = 4` takes the parallel frame path,
+    // including aliased chunks inside frame 0 and multi-chunk rows spanning frames 1+2 and 3+4.
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["body".to_owned()];
+    let seed_batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![0]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(vec![0, 4], b"seed".to_vec()).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&seed_batch).unwrap();
+    writer.finish().unwrap();
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+
+    // Frame 0: two chunks ("__ALIASED_HIT__" and "__MISS_CHUNK__")
+    let f0_raw = b"__ALIASED_HIT____MISS_CHUNK__".to_vec();
+    // Frame 1 & 2: cross-frame boundary hit ("BOUND" + "ARY_MATCH")
+    let f1_raw = b"prefix_BOUND".to_vec();
+    let f2_raw = b"ARY_MATCH_suffix".to_vec();
+    // Frame 3 & 4: cross-frame boundary miss ("BOU" + "ND_MISS")
+    let f3_raw = b"other_BOU".to_vec();
+    let f4_raw = b"ND_MISS_end".to_vec();
+
+    let frame_raws = [f0_raw, f1_raw, f2_raw, f3_raw, f4_raw];
+    let mut framed_frames = Vec::with_capacity(frame_raws.len());
+    let mut frame_infos = Vec::with_capacity(frame_raws.len());
+    for raw in &frame_raws {
+        let mut framed = Vec::new();
+        let info = write_framed_pack_frame(raw, Codec::Lz4, 0, 1, &mut framed).unwrap();
+        frame_infos.push(info);
+        framed_frames.push(framed);
+    }
+
+    // Chunks:
+    // cid 0, 1 -> aliased to frame 0 "__ALIASED_HIT__" (0..15)
+    // cid 2    -> frame 0 "__MISS_CHUNK__" (15..29)
+    // cid 3    -> frame 1 "prefix_BOUND" (0..12)
+    // cid 4    -> frame 2 "ARY_MATCH_suffix" (0..16)
+    // cid 5    -> frame 3 "other_BOU" (0..9)
+    // cid 6    -> frame 4 "ND_MISS_end" (0..11)
+    let chunk_locs = vec![
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 15,
+        },
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 15,
+        },
+        ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 15,
+            raw_len: 14,
+        },
+        ChunkLoc {
+            frame_id: 1,
+            offset_in_frame: 0,
+            raw_len: 12,
+        },
+        ChunkLoc {
+            frame_id: 2,
+            offset_in_frame: 0,
+            raw_len: 16,
+        },
+        ChunkLoc {
+            frame_id: 3,
+            offset_in_frame: 0,
+            raw_len: 9,
+        },
+        ChunkLoc {
+            frame_id: 4,
+            offset_in_frame: 0,
+            raw_len: 11,
+        },
+    ];
+
+    let header_len = 16 + frame_infos.len() * 16 + chunk_locs.len() * 12;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&(frame_infos.len() as u32).to_le_bytes());
+    l0_buf.extend_from_slice(&(chunk_locs.len() as u32).to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
+    let mut off = header_len as u64;
+    for info in &frame_infos {
+        l0_buf.extend_from_slice(&off.to_le_bytes());
+        l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+        l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+        off += (crate::format::PACK_FRAME_HEADER_LEN as u64) + u64::from(info.stored_len);
+    }
+    for loc in &chunk_locs {
+        l0_buf.extend_from_slice(&loc.encode());
+    }
+    for framed in &framed_frames {
+        l0_buf.extend_from_slice(framed);
+    }
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+
+    // Two mini-blocks:
+    // MB0: row 0 -> cid 0 (aliased hit, frame 0), row 1 -> cid 2 (miss, frame 0),
+    //      row 2 -> multi-chunk [cid 3, cid 4] (boundary hit, frames 1+2),
+    //      row 3 -> cid 3 (single-chunk, frame 1), row 4 -> cid 4 (single-chunk, frame 2)
+    // MB1: row 0 -> cid 1 (aliased hit, frame 0), row 1 -> multi-chunk [cid 5, cid 6] (boundary miss, frames 3+4),
+    //      row 2 -> multi-chunk [cid 3, cid 4] (boundary hit, frames 1+2),
+    //      row 3 -> cid 5 (single-chunk, frame 3), row 4 -> cid 6 (single-chunk, frame 4)
+    // Single-chunk rows cover frames 0..=4 (5 distinct frames >= L0_PARALLEL_MIN_FRAMES),
+    // so `read_threads = 4` exercises the parallel L0 frame path.
+    let mb0_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 0)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 2)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 4)]),
+    ];
+    let mb1_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 1)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 5), (L0_LOCAL_PACK_IDX, 6)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 3), (L0_LOCAL_PACK_IDX, 4)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 5)]),
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 6)]),
+    ];
+    let mut enc0 = Vec::new();
+    encode_payload_refs(&mb0_rows, &mut enc0).unwrap();
+    let flat0 =
+        Arc::new(decode_payload_refs_flat(&enc0, mb0_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap());
+    let mut enc1 = Vec::new();
+    encode_payload_refs(&mb1_rows, &mut enc1).unwrap();
+    let flat1 =
+        Arc::new(decode_payload_refs_flat(&enc1, mb1_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap());
+    let mask0 = Bitmap::new_ones(mb0_rows.len());
+    let mask1 = Bitmap::new_ones(mb1_rows.len());
+    let inputs = vec![(Arc::clone(&flat0), &mask0), (Arc::clone(&flat1), &mask1)];
+
+    // Test aliased single-chunk hits across both MBs, parallel single-chunk frame hits, and cross-frame boundary hits.
+    for (needle, ci, exp0, exp1) in [
+        (
+            b"ALIASED_HIT".as_slice(),
+            false,
+            vec![true, false, false, false, false],
+            vec![true, false, false, false, false],
+        ),
+        (
+            b"BOUNDARY_MATCH".as_slice(),
+            false,
+            vec![false, false, true, false, false],
+            vec![false, false, true, false, false],
+        ),
+        (
+            b"boundary_match".as_slice(),
+            true,
+            vec![false, false, true, false, false],
+            vec![false, false, true, false, false],
+        ),
+        (
+            b"BOUNDARY_MISS".as_slice(),
+            false,
+            vec![false, false, false, false, false],
+            vec![false, false, false, false, false],
+        ),
+        (
+            b"ARY_MATCH".as_slice(),
+            false,
+            vec![false, false, true, false, true],
+            vec![false, false, true, false, false],
+        ),
+        (
+            b"ND_MISS_end".as_slice(),
+            false,
+            vec![false, false, false, false, false],
+            vec![false, true, false, false, true],
+        ),
+    ] {
+        let out_t1 = reader
+            .eval_payload_refs_substring_batch(&inputs, needle, ci, Some(&l0), 1, None, None)
+            .unwrap();
+        let out_t4 = reader
+            .eval_payload_refs_substring_batch(&inputs, needle, ci, Some(&l0), 4, None, None)
+            .unwrap();
+        assert_eq!(out_t1, out_t4);
+        let got0: Vec<bool> = (0..mb0_rows.len()).map(|i| out_t4[0].get(i)).collect();
+        let got1: Vec<bool> = (0..mb1_rows.len()).map(|i| out_t4[1].get(i)).collect();
+        assert_eq!(
+            got0,
+            exp0,
+            "MB0 mismatch for needle {:?}",
+            String::from_utf8_lossy(needle)
+        );
+        assert_eq!(
+            got1,
+            exp1,
+            "MB1 mismatch for needle {:?}",
+            String::from_utf8_lossy(needle)
+        );
+    }
+}
+
+#[test]
+fn l0_substring_batch_rejects_corrupt_chunk_id() {
+    use crate::format::{ChunkLoc, write_framed_pack_frame};
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.payload_cols = vec!["body".to_owned()];
+    let seed_batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![0]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_new(vec![0, 4], b"seed".to_vec()).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&seed_batch).unwrap();
+    writer.finish().unwrap();
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+
+    let mut framed = Vec::new();
+    let info = write_framed_pack_frame(b"hello_world", Codec::Lz4, 0, 1, &mut framed).unwrap();
+    let header_len = 16 + 16 + 12;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&1u32.to_le_bytes());
+    l0_buf.extend_from_slice(&1u32.to_le_bytes());
+    l0_buf.extend_from_slice(&0u32.to_le_bytes());
+    l0_buf.extend_from_slice(&(header_len as u64).to_le_bytes());
+    l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+    l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+    l0_buf.extend_from_slice(
+        &ChunkLoc {
+            frame_id: 0,
+            offset_in_frame: 0,
+            raw_len: 11,
+        }
+        .encode(),
+    );
+    l0_buf.extend_from_slice(&framed);
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+
+    let mut enc = Vec::new();
+    encode_payload_refs(
+        &[PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 99)])],
+        &mut enc,
+    )
+    .unwrap();
+    let flat = Arc::new(decode_payload_refs_flat(&enc, 1, MAX_BATCH_DECODED_BYTES).unwrap());
+    let mask = Bitmap::new_ones(1);
+    let err = reader
+        .eval_payload_refs_substring_batch(
+            &[(flat, &mask)],
+            b"hello",
+            false,
+            Some(&l0),
+            1,
+            None,
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        }
+    ));
+}
+
+#[test]
+fn eval_payload_refs_substring_batch_preserves_inline_hits_and_multi_pack_parity() {
+    use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+
+    let pack_a_id = [0xA1u8; 16];
+    let pack_b_id = [0xB2u8; 16];
+    let pack_opts = PackWriteOptions {
+        codec: Codec::Lz4,
+        enable_trigram_skip: true,
+        ..PackWriteOptions::default()
+    };
+
+    let mut pb_a = ChunkPackBuilder::new(pack_a_id, pack_opts);
+    let pad = "x".repeat(300);
+    let a_alpha = pb_a
+        .intern_chunk(format!("{pad}p0_ALPHA_HIT{pad}").as_bytes())
+        .unwrap();
+    let a_shared = pb_a
+        .intern_chunk(format!("{pad}p0_SHARED_HIT{pad}").as_bytes())
+        .unwrap();
+    let a_miss = pb_a
+        .intern_chunk(format!("{pad}p0_MISS_ONLY{pad}").as_bytes())
+        .unwrap();
+    let mut pb_a_bytes = Vec::new();
+    pb_a.finish(&mut pb_a_bytes).unwrap();
+    let pack_a = Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(pb_a_bytes))).unwrap());
+
+    let mut pb_b = ChunkPackBuilder::new(pack_b_id, pack_opts);
+    let b_beta = pb_b
+        .intern_chunk(format!("{pad}p1_BETA_HIT{pad}").as_bytes())
+        .unwrap();
+    let b_shared = pb_b
+        .intern_chunk(format!("{pad}p1_SHARED_HIT{pad}").as_bytes())
+        .unwrap();
+    let b_miss = pb_b
+        .intern_chunk(format!("{pad}p1_MISS_ONLY{pad}").as_bytes())
+        .unwrap();
+    let mut pb_b_bytes = Vec::new();
+    pb_b.finish(&mut pb_b_bytes).unwrap();
+    let pack_b = Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(pb_b_bytes))).unwrap());
+
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, true),
+        ])
+        .unwrap(),
+    );
+    let mut dummy_pb = ChunkPackBuilder::new(pack_a_id, pack_opts);
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    opts.payload_cols = vec!["body".to_owned()];
+    opts.pack_id = Some(pack_a_id);
+    let seed_body = vec![b's'; 300];
+    let seed_batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![0]), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_new(vec![0, seed_body.len() as u32], seed_body).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        1,
+    )
+    .unwrap();
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        Some(&mut dummy_pb),
+    )
+    .unwrap();
+    writer.write_batch(&seed_batch).unwrap();
+    writer.set_pack_ids(vec![pack_a_id, pack_b_id]);
+    writer.finish().unwrap();
+
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert(pack_a_id, pack_a);
+    resolver.insert(pack_b_id, pack_b);
+    let reader = StatamReader::open(
+        Arc::new(SliceReader::new(file_bytes)),
+        Some(Arc::new(resolver)),
+    )
+    .unwrap();
+
+    // 8 mini-blocks x 2,700 rows = 21,600 active rows (>= MULTI_MB_PARALLEL_MIN_ROWS),
+    // mixing inline hits, pack-0 hits/misses, pack-1 hits/misses, and nulls.
+    let num_mbs = 8usize;
+    let rows_per_mb = 2_700usize;
+    let mut flat_slices = Vec::with_capacity(num_mbs);
+    let mut masks = Vec::with_capacity(num_mbs);
+    for _ in 0..num_mbs {
+        let mut rows = Vec::with_capacity(rows_per_mb);
+        for r in 0..rows_per_mb {
+            let row = match r % 9 {
+                0 => PayloadRefRow::Inline(b"inline_SHARED_HIT".to_vec()),
+                1 => PayloadRefRow::Inline(b"inline_ALPHA_HIT".to_vec()),
+                2 => PayloadRefRow::Inline(b"inline_miss".to_vec()),
+                3 => PayloadRefRow::Chunks(vec![(0, a_alpha)]),
+                4 => PayloadRefRow::Chunks(vec![(1, b_beta)]),
+                5 => PayloadRefRow::Chunks(vec![(0, a_shared), (0, a_miss)]),
+                6 => PayloadRefRow::Chunks(vec![(1, b_shared), (1, b_miss)]),
+                7 => PayloadRefRow::Chunks(vec![(0, a_miss)]),
+                _ => PayloadRefRow::Null,
+            };
+            rows.push(row);
+        }
+        let mut enc = Vec::new();
+        encode_payload_refs(&rows, &mut enc).unwrap();
+        let flat = Arc::new(decode_payload_refs_flat(&enc, rows.len(), 4 * 1024 * 1024).unwrap());
+        flat_slices.push(flat);
+        masks.push(Bitmap::new_ones(rows_per_mb));
+    }
+    let mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> = flat_slices
+        .iter()
+        .zip(masks.iter())
+        .map(|(f, m)| (Arc::clone(f), m))
+        .collect();
+
+    for (needle, ci, expected_mod9) in [
+        (b"SHARED_HIT".as_slice(), false, vec![0usize, 5, 6]),
+        (b"shared_hit".as_slice(), true, vec![0usize, 5, 6]),
+        (b"ALPHA_HIT".as_slice(), false, vec![1usize, 3]),
+        (b"BETA_HIT".as_slice(), false, vec![4usize]),
+        (b"ABSENT_MULTI_PACK_XYZ".as_slice(), false, Vec::new()),
+    ] {
+        let out_t1 = reader
+            .eval_payload_refs_substring_batch(&mb_inputs, needle, ci, None, 1, None, None)
+            .unwrap();
+        let out_t4 = reader
+            .eval_payload_refs_substring_batch(&mb_inputs, needle, ci, None, 4, None, None)
+            .unwrap();
+        assert_eq!(
+            out_t1,
+            out_t4,
+            "t1 vs t4 mismatch for needle {:?}",
+            String::from_utf8_lossy(needle)
+        );
+        for (m, bm) in out_t4.iter().enumerate() {
+            for r in 0..rows_per_mb {
+                let expected = expected_mod9.contains(&(r % 9));
+                assert_eq!(
+                    bm.get(r),
+                    expected,
+                    "mb={m} row={r} mismatch for needle {:?}",
+                    String::from_utf8_lossy(needle)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn l0p2_per_frame_bloom_prunes_non_matching_frames_and_preserves_hits_and_tiny_flushes() {
+    use crate::format::write_framed_pack_frame;
+    use crate::payload::{PayloadRefRow, encode_payload_refs};
+    use crate::simd::trigram::TrigramBloom;
+    use crate::writer::L0_LOCAL_PACK_IDX;
+
+    let schema = Arc::new(
+        Schema::try_new(vec![
+            Field::new("id", DataType::I64, false),
+            Field::new("body", DataType::Utf8, false),
+        ])
+        .unwrap(),
+    );
+
+    let write_l0 = |bodies: Vec<&str>| -> (Vec<u8>, ParsedL0Payload) {
+        let ids: Vec<i64> = (0..bodies.len() as i64).collect();
+        let mut offs = Vec::with_capacity(bodies.len() + 1);
+        offs.push(0u32);
+        let mut raw_utf8 = Vec::new();
+        for b in &bodies {
+            raw_utf8.extend_from_slice(b.as_bytes());
+            offs.push(raw_utf8.len() as u32);
+        }
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_new(offs, raw_utf8).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            bodies.len(),
+        )
+        .unwrap();
+        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        opts.payload_cols = vec!["body".to_owned()];
+        opts.hot_bloom_col = None;
+        let mut buf = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut buf),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        let reader = StatamReader::open(Arc::new(SliceReader::new(buf.clone())), None).unwrap();
+        let rg0 = &reader.meta().rg_dir[0];
+        let l0_buf = reader
+            .reader
+            .read_range(
+                rg0.l0_payload_offset..rg0.l0_payload_offset + u64::from(rg0.l0_payload_len),
+            )
+            .unwrap();
+        let l0 = ParsedL0Payload::parse(l0_buf).unwrap();
+        (buf, l0)
+    };
+
+    // 1. Tiny flush (< 1024 B raw) -> `frame_bloom_bytes == 0`.
+    let tiny_str = "t".repeat(320); // > 256 B inline threshold, < 1024 B total
+    let (_, l0_tiny) = write_l0(vec![&tiny_str]);
+    assert_eq!(l0_tiny.frame_bloom_bytes(), 0);
+
+    // 2. Small frames (1024..=65536 B max frame raw) -> `frame_bloom_bytes == 2048`.
+    let med_str = "m".repeat(2_048);
+    let (_, l0_small) = write_l0(vec![&med_str]);
+    assert_eq!(l0_small.frame_bloom_bytes(), 2048);
+
+    // 3. Large frame (> 64 KiB max frame raw) -> `frame_bloom_bytes == 8192`.
+    let big_str = "g".repeat(80 * 1024);
+    let (_, l0_big) = write_l0(vec![&big_str]);
+    assert_eq!(l0_big.frame_bloom_bytes(), 8192);
+
+    // 4. Construct a multi-frame L0P2 region with 8 KiB blooms where frame 0 has corrupt PF bytes
+    //    (proving `eval_l0_local_chunks_substring` skips decompressing frame 0 when its bloom
+    //    rejects the needle!), frame 1 has CJK + Cyrillic + Kelvin/long-s + ASCII, and frames 2+3
+    //    hold a 2-chunk boundary blob!
+    let c0_bytes = format!("frame0_alpha_only_{}", "x".repeat(400));
+    let c1_bytes = format!(
+        "frame1_日本語テスト_Привет_ᲀ_мир_Kelvin_K_long_ſ_TARGET_ASCII_{}",
+        "y".repeat(400)
+    );
+    let blob_part_a = format!("{}BOUNDARY_LEFT_", "z".repeat(400));
+    let blob_part_b = format!("BOUNDARY_RIGHT_{}", "w".repeat(400));
+
+    let chunks_raw: [&[u8]; 4] = [
+        c0_bytes.as_bytes(),
+        c1_bytes.as_bytes(),
+        blob_part_a.as_bytes(),
+        blob_part_b.as_bytes(),
+    ];
+    let mut framed_frames = Vec::with_capacity(4);
+    let mut frame_infos = Vec::with_capacity(4);
+    let mut blooms = Vec::with_capacity(4);
+    for &raw in &chunks_raw {
+        let mut framed = Vec::new();
+        let info = write_framed_pack_frame(raw, Codec::Lz4, 0, 1, &mut framed).unwrap();
+        let mut b = TrigramBloom::new(8192);
+        b.insert_bytes_ilike_folded(raw);
+        framed_frames.push(framed);
+        frame_infos.push(info);
+        blooms.push(b);
+    }
+    // Corrupt frame 0's payload bytes after building its bloom: any decompression attempt on frame 0
+    // will fail with ChecksumMismatch/Corrupt!
+    let f0_len = framed_frames[0].len();
+    framed_frames[0][f0_len - 1] ^= 0xFF;
+
+    let frame_bloom_bytes = 8192usize;
+    let dir_len = 16 + 4 * 16 + 4 * 12 + 4 * frame_bloom_bytes;
+    let mut l0_buf = Vec::new();
+    l0_buf.extend_from_slice(&L0_PAYLOAD_DIR_MAGIC);
+    l0_buf.extend_from_slice(&4u32.to_le_bytes());
+    l0_buf.extend_from_slice(&4u32.to_le_bytes());
+    l0_buf.extend_from_slice(&(frame_bloom_bytes as u32).to_le_bytes());
+    let mut off = dir_len as u64;
+    for info in &frame_infos {
+        l0_buf.extend_from_slice(&off.to_le_bytes());
+        l0_buf.extend_from_slice(&info.stored_len.to_le_bytes());
+        l0_buf.extend_from_slice(&info.raw_len.to_le_bytes());
+        off += (crate::format::PACK_FRAME_HEADER_LEN as u64) + u64::from(info.stored_len);
+    }
+    for (fid, &raw) in chunks_raw.iter().enumerate() {
+        l0_buf.extend_from_slice(
+            &ChunkLoc {
+                frame_id: fid as u32,
+                offset_in_frame: 0,
+                raw_len: raw.len() as u32,
+            }
+            .encode(),
+        );
+    }
+    for b in &blooms {
+        l0_buf.extend_from_slice(b.as_bytes());
+    }
+    for framed in &framed_frames {
+        l0_buf.extend_from_slice(framed);
+    }
+    let l0 = ParsedL0Payload::parse(Bytes::from(l0_buf)).unwrap();
+    assert_eq!(l0.frame_bloom_bytes(), 8192);
+
+    let ref_rows = vec![
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 0)]), // row 0: corrupt frame 0
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 1)]), // row 1: CJK/Cyrillic/K/s/ASCII
+        PayloadRefRow::Chunks(vec![(L0_LOCAL_PACK_IDX, 2), (L0_LOCAL_PACK_IDX, 3)]), // row 2: multi-chunk
+    ];
+    let mut enc = Vec::new();
+    encode_payload_refs(&ref_rows, &mut enc).unwrap();
+    let flat_refs =
+        Arc::new(decode_payload_refs_flat(&enc, ref_rows.len(), MAX_BATCH_DECODED_BYTES).unwrap());
+    let active = vec![Arc::new(vec![0usize, 1, 2])];
+
+    for (needle, ci, expected_rows) in [
+        ("target_ascii".as_bytes(), true, vec![1usize]),
+        ("日本語テスト".as_bytes(), false, vec![1usize]),
+        ("日本語テスト".as_bytes(), true, vec![1usize]),
+        ("привет".as_bytes(), true, vec![1usize]),
+        ("в_мир".as_bytes(), true, vec![1usize]), // ᲀ -> в
+        ("kelvin_k_long_s".as_bytes(), true, vec![1usize]), // K -> k, ſ -> s
+        (
+            "BOUNDARY_LEFT_BOUNDARY_RIGHT".as_bytes(),
+            false,
+            vec![2usize],
+        ),
+        (
+            "boundary_left_boundary_right".as_bytes(),
+            true,
+            vec![2usize],
+        ),
+        ("completely_absent_needle_xyz".as_bytes(), true, vec![]),
+    ] {
+        let mut matcher = NeedleMatcher::new(needle, ci);
+        let mut results = vec![Bitmap::new_zeroed(ref_rows.len())];
+        payload::eval_l0_local_chunks_substring(
+            &l0,
+            &[Arc::clone(&flat_refs)],
+            &active,
+            needle,
+            ci,
+            &mut matcher,
+            1,
+            None,
+            &mut results,
+        )
+        .unwrap();
+        assert_eq!(
+            results[0].iter_ones().collect::<Vec<_>>(),
+            expected_rows,
+            "mismatch for needle {:?} ci={ci}",
+            String::from_utf8_lossy(needle)
         );
     }
 }

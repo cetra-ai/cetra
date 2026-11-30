@@ -665,6 +665,11 @@ fn render_peak_mem_report(
         scale.label()
     );
     let _ = writeln!(out, "\n- **Host:** {}", machine_summary());
+    let _ = writeln!(
+        out,
+        "- **Statam Pack Posting Mode:** `{}`",
+        cetra_statam::PackPostingGranularity::env_mode_label()
+    );
     let _ = writeln!(out, "- **Formats:** `{}`", enabled.join("`, `"));
     let _ = writeln!(
         out,

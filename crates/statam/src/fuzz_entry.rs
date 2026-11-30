@@ -288,7 +288,13 @@ fn exercise_standalone_pack(data: &[u8]) {
     };
     let _ = pack.read_edge_table();
     let _ = pack.read_edge_table_flat();
-    let _ = pack.read_trigram_section();
+    let _ = pack.read_pack_trigram_bloom();
+    if let Ok(Some(meta)) = pack.read_posting_meta()
+        && meta.num_buckets > 0
+    {
+        let _ = pack.load_posting_buckets(&[0]);
+    }
+    let _ = crate::payload::posting::PostingBucket::decode(data);
     let _ = pack.read_hash_table();
 
     let n_frames = pack.toc().frames.len().min(MAX_FUZZ_PACK_FRAMES_TO_READ);
@@ -1713,10 +1719,16 @@ pub(crate) mod tests {
         .unwrap();
         let ps_rows = 520usize;
         let ps_ids: Vec<i64> = (0..ps_rows as i64).collect();
+        let mut ps_rng = 0x2323_cafe_babe_1234u64;
         let ps_bins: Vec<Vec<u8>> = (0..ps_rows)
             .map(|i| {
                 let mut v = format!("plain_subchunked_seed_row_{i:04}_").into_bytes();
-                v.extend_from_slice(&[b'A' + (i % 26) as u8; 110]);
+                for _ in 0..110 {
+                    ps_rng = ps_rng
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    v.push((ps_rng >> 56) as u8);
+                }
                 v
             })
             .collect();

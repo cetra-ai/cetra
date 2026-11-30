@@ -18,7 +18,7 @@ use crate::format::{
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
     MAX_COLUMNS, MAX_FRAME_RAW_BYTES, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
     RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind, write_framed_block,
-    write_framed_block_adaptive, write_precompressed_framed_block,
+    write_framed_block_adaptive,
 };
 use crate::parallel::{enter_executor_scope, parallel_map_in_order_static};
 use crate::payload::chunker::{
@@ -35,8 +35,8 @@ use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
     HIGH_CARDINALITY_ID_COLS, HOT_ANALYTICS_POST_TRACE_COLS, HOT_ANALYTICS_TIER1_SMALL_COLS,
     HOT_ANALYTICS_TIER1_TIME_COLS, HOT_ANALYTICS_TIER2_COLS, ID_CORE_COLS,
-    KNOWN_LOW_CARD_DICT_COLS, PackBuilderTarget, PhysColWriteState, PrechunkedRefs, Rg0DictResult,
-    StatamWriter, default_l1_codec,
+    KNOWN_LOW_CARD_DICT_COLS, PackBuilderTarget, PendingPayloadMb, PhysColWriteState,
+    PrechunkedRefs, Rg0DictResult, StatamWriter, default_l1_codec,
 };
 
 /// Minimum compressed mini-block bytes required to emit a narrow-column trigram filter.
@@ -47,6 +47,8 @@ const BLOOM_FPP: f64 = 0.01;
 pub(super) const MIN_PARALLEL_RG_ROWS: usize = 1_024;
 /// Maximum bit density for narrow-column trigram blooms.
 const MAX_NARROW_TRIGRAM_DENSITY: f64 = 0.50;
+/// Maximum bit density for `L1Compact` `ExternalPayload` inline-string trigram blooms.
+const MAX_PAYLOAD_INLINE_TRIGRAM_DENSITY: f64 = 0.72;
 
 type PayloadPrefixCacheEntry = (usize, usize, Vec<(u16, u32)>);
 type PayloadExactCacheEntry = (usize, Vec<(u16, u32)>);
@@ -68,6 +70,32 @@ pub(super) fn payload_ref_rows_all_external_or_null(rows: &[PayloadRefRow]) -> b
             !refs.is_empty() && refs.iter().all(|&(pidx, _)| pidx != L0_LOCAL_PACK_IDX)
         }
     })
+}
+
+/// Appends `(pack_idx, cid, base_global_row + local_r)` for every external `.stpk` chunk ref
+/// (`pack_idx != L0_LOCAL_PACK_IDX`) into `cr01_entries[cidx]`.
+pub(super) fn record_cr01_rows(
+    cr01_entries: &mut HashMap<usize, Vec<(u16, u32, u32)>>,
+    cidx: usize,
+    base_global_row: u32,
+    rows: &[PayloadRefRow],
+) {
+    let mut dst: Option<&mut Vec<(u16, u32, u32)>> = None;
+    for (local_r, row) in rows.iter().enumerate() {
+        if let PayloadRefRow::Chunks(refs) = row {
+            let global_row = base_global_row + local_r as u32;
+            for &(pack_idx, cid) in refs {
+                if pack_idx != L0_LOCAL_PACK_IDX {
+                    if dst.is_none() {
+                        dst = Some(cr01_entries.entry(cidx).or_default());
+                    }
+                    if let Some(vec) = dst.as_deref_mut() {
+                        vec.push((pack_idx, cid, global_row));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Returns the deterministic write ordering for `Core` columns and shredded map sub-columns.
@@ -1191,6 +1219,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         wide_buf: &mut Vec<u8>,
         l0_local: &mut LocalL0PayloadBuilder,
     ) -> Result<(), StatamError> {
+        let track_trigram = self.narrow_trigram_col_set.contains(&cidx);
         if prechunked.is_none()
             && (self.pending_l0_mbs.contains_key(&cidx)
                 || self.pending_l0_partial.contains_key(&cidx))
@@ -1205,36 +1234,53 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     .filter(|r| matches!(r, PayloadRefRow::Null))
                     .count();
                 let null_count = u16::try_from(null_count_usize).unwrap_or(u16::MAX);
-                let (extra_flags, raw_body) = if null_count_usize == mb_len {
-                    (0u8, EncodedPayloadRefs::empty())
+                let (extra_flags, encoded, inline_trigram) = if null_count_usize == mb_len {
+                    (0u8, EncodedPayloadRefs::empty(), None)
                 } else {
-                    let rb = if self.options.profile == WriteProfile::L0Fast {
+                    let enc = if self.options.profile == WriteProfile::L0Fast {
                         let mut v = Vec::new();
                         encode_payload_refs_l0_direct(&partial, &mut v)?;
                         EncodedPayloadRefs::Raw(v)
                     } else {
-                        encode_payload_refs_adaptive(&partial, self.options.profile, zstd_level)?
+                        encode_payload_refs_adaptive(&partial, self.options.profile)?
                     };
                     let f = if payload_ref_rows_all_external_or_null(&partial) {
                         BLOCK_FLAG_NO_INLINE_PAYLOADS
                     } else {
                         0
                     };
-                    (f, rb)
+                    let tri = if track_trigram
+                        && self.options.profile != WriteProfile::L0Fast
+                        && self.pack_builder.is_some()
+                    {
+                        build_payload_inline_trigram_for_mb(
+                            &partial,
+                            encoded_payload_refs_trigram_len(&enc),
+                        )
+                    } else {
+                        None
+                    };
+                    (f, enc, tri)
                 };
-                mbs.push((mb_len as u16, null_count, extra_flags, raw_body));
+                mbs.push(PendingPayloadMb {
+                    mb_len: mb_len as u16,
+                    null_count,
+                    extra_flags,
+                    encoded,
+                    inline_trigram,
+                });
             }
 
             let mut cur_first = first_row_u32;
-            for (mb_len_u16, null_count, extra_flags, encoded) in mbs {
+            for mb in mbs {
                 self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                     .null_count_total
-                    .saturating_add(u32::from(null_count));
-                if null_count == mb_len_u16 {
+                    .saturating_add(u32::from(mb.null_count));
+                if mb.null_count == mb.mb_len {
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: cur_first,
-                        row_count: mb_len_u16,
-                        null_count,
+                        row_count: mb.mb_len,
+                        null_count: mb.null_count,
                         offset: 0,
                         stored_len: 0,
                         raw_len: 0,
@@ -1247,24 +1293,27 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                        tris.push(None);
+                    }
                 } else {
                     let blk_off = base_offset + wide_buf.len() as u64;
                     let info = write_encoded_payload_refs_block(
-                        &encoded,
-                        self.options.profile,
+                        &mb.encoded,
                         preferred_codec,
                         zstd_level,
                         wide_buf,
                     )?;
-                    let block_flags = if null_count > 0 {
+                    let block_flags = if mb.null_count > 0 {
                         BLOCK_FLAG_HAS_NULLS
                     } else {
                         0
-                    } | extra_flags;
+                    } | mb.extra_flags;
+                    let min_inline = split_inline_min_inline(&mb.encoded);
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: cur_first,
-                        row_count: mb_len_u16,
-                        null_count,
+                        row_count: mb.mb_len,
+                        null_count: mb.null_count,
                         offset: blk_off,
                         stored_len: info.stored_len,
                         raw_len: info.raw_len,
@@ -1274,11 +1323,15 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline_len: 0,
                         max_inline_len: 0,
                         reserved: [0; 3],
-                        min_inline: [0; 16],
+                        min_inline,
                         max_inline: [0; 16],
                     });
+                    self.phys_col_meta[cidx].has_non_dict_data_block = true;
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                        tris.push(mb.inline_trigram);
+                    }
                 }
-                cur_first += u32::from(mb_len_u16);
+                cur_first += u32::from(mb.mb_len);
             }
             return Ok(());
         }
@@ -1312,6 +1365,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                        tris.push(None);
+                    }
                     row_off += mb_len;
                 }
                 return Ok(());
@@ -1374,12 +1430,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                        tris.push(None);
+                    }
                 } else {
-                    let block_codec = payload_refs_block_codec(
-                        self.options.profile,
-                        preferred_codec,
-                        raw_body.len(),
-                    );
+                    let block_codec = payload_refs_block_codec(preferred_codec);
                     let blk_off = base_offset + wide_buf.len() as u64;
                     let info = write_framed_block(
                         Encoding::PayloadRefs,
@@ -1409,6 +1464,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
+                    self.phys_col_meta[cidx].has_non_dict_data_block = true;
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                        tris.push(None);
+                    }
                 }
                 row_off += mb_len;
             }
@@ -1475,6 +1534,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 })?;
                 self.build_payload_ref_rows(cidx, fc, base_row_off + row_off, mb_len, l0_local)?
             };
+            if self.options.profile == WriteProfile::L1Compact {
+                record_cr01_rows(&mut self.cr01_entries, cidx, mb_first_row, &ref_rows);
+            }
 
             let null_count_usize = ref_rows
                 .iter()
@@ -1502,18 +1564,20 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     min_inline: [0; 16],
                     max_inline: [0; 16],
                 });
+                if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                    tris.push(None);
+                }
             } else {
                 let encoded = if self.options.profile == WriteProfile::L0Fast {
                     let mut raw_body = Vec::new();
                     encode_payload_refs_l0_direct(&ref_rows, &mut raw_body)?;
                     EncodedPayloadRefs::Raw(raw_body)
                 } else {
-                    encode_payload_refs_adaptive(&ref_rows, self.options.profile, zstd_level)?
+                    encode_payload_refs_adaptive(&ref_rows, self.options.profile)?
                 };
                 let blk_off = base_offset + wide_buf.len() as u64;
                 let info = write_encoded_payload_refs_block(
                     &encoded,
-                    self.options.profile,
                     preferred_codec,
                     zstd_level,
                     wide_buf,
@@ -1527,6 +1591,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 } else {
                     0
                 };
+                let min_inline = split_inline_min_inline(&encoded);
                 self.phys_blocks[cidx].push(BlockEntry {
                     first_row: mb_first_row,
                     row_count: mb_len as u16,
@@ -1540,9 +1605,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     min_inline_len: 0,
                     max_inline_len: 0,
                     reserved: [0; 3],
-                    min_inline: [0; 16],
+                    min_inline,
                     max_inline: [0; 16],
                 });
+                self.phys_col_meta[cidx].has_non_dict_data_block = true;
+                if let Some(tris) = self.narrow_trigrams.get_mut(&cidx) {
+                    tris.push(build_payload_inline_trigram_for_mb(
+                        &ref_rows,
+                        encoded_payload_refs_trigram_len(&encoded),
+                    ));
+                }
             }
 
             row_off += mb_len;
@@ -2581,19 +2653,11 @@ fn encode_shredded_map_to_local(
 }
 
 #[inline]
-fn payload_refs_block_codec(
-    profile: WriteProfile,
-    preferred_codec: Codec,
-    raw_len: usize,
-) -> Codec {
-    if profile == WriteProfile::L0Fast {
-        if raw_len < 1024 {
-            Codec::Lz4
-        } else {
-            default_l1_codec()
-        }
+fn payload_refs_block_codec(preferred_codec: Codec) -> Codec {
+    if preferred_codec == Codec::None {
+        Codec::None
     } else {
-        preferred_codec
+        Codec::Lz4
     }
 }
 
@@ -2831,6 +2895,9 @@ fn flat_row_bloom_hash(flat: &FlatColumn, row: usize) -> Option<u64> {
     }
 }
 
+/// Hard cap for `NT01` narrow string trigram blooms (`16 KiB`).
+const MAX_NARROW_TRIGRAM_BLOOM_BYTES: usize = 16_384;
+
 fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8>> {
     if stored_len < MIN_NARROW_TRIGRAM_STORED_BYTES || col.is_empty() {
         return None;
@@ -2840,7 +2907,7 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
         return None;
     };
 
-    let max_bytes = (stored_len / 10).min(MAX_TRIGRAM_BLOOM_BYTES);
+    let max_bytes = (stored_len / 10).min(MAX_NARROW_TRIGRAM_BLOOM_BYTES);
     if max_bytes < MIN_TRIGRAM_BLOOM_BYTES {
         return None;
     }
@@ -2871,29 +2938,122 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
     Some(bloom.as_bytes().to_vec())
 }
 
+fn split_inline_min_inline(encoded: &EncodedPayloadRefs) -> [u8; 16] {
+    let mut min_inline = [0u8; 16];
+    if let EncodedPayloadRefs::SplitInline {
+        inline_prefix_len, ..
+    } = encoded
+    {
+        min_inline[0..4].copy_from_slice(&inline_prefix_len.to_le_bytes());
+    }
+    min_inline
+}
+
+pub(super) fn encoded_payload_refs_trigram_len(encoded: &EncodedPayloadRefs) -> usize {
+    match encoded {
+        EncodedPayloadRefs::Raw(b) | EncodedPayloadRefs::Subchunked(b) => b.len(),
+        EncodedPayloadRefs::SplitInline {
+            uncompressed_len, ..
+        } => *uncompressed_len,
+    }
+}
+
 fn write_encoded_payload_refs_block(
     encoded: &EncodedPayloadRefs,
-    profile: WriteProfile,
     preferred_codec: Codec,
     zstd_level: i32,
     out: &mut Vec<u8>,
 ) -> Result<FramedWriteInfo, StatamError> {
     match encoded {
-        EncodedPayloadRefs::Subchunked(raw) => {
+        EncodedPayloadRefs::Subchunked(raw) | EncodedPayloadRefs::SplitInline { body: raw, .. } => {
             write_framed_block(Encoding::PayloadRefs, raw, Codec::None, zstd_level, out)
         }
-        EncodedPayloadRefs::PrecompressedZstd { raw_len, stored } => {
-            write_precompressed_framed_block(
-                Encoding::PayloadRefs,
-                Codec::Zstd,
-                *raw_len,
-                stored,
-                out,
-            )
-        }
         EncodedPayloadRefs::Raw(raw) => {
-            let block_codec = payload_refs_block_codec(profile, preferred_codec, raw.len());
+            let block_codec = payload_refs_block_codec(preferred_codec);
             write_framed_block(Encoding::PayloadRefs, raw, block_codec, zstd_level, out)
         }
+    }
+}
+
+pub(super) fn build_payload_inline_trigram_for_mb(
+    refs: &[PayloadRefRow],
+    raw_body_len: usize,
+) -> Option<Vec<u8>> {
+    if raw_body_len < 512 {
+        return None;
+    }
+    let max_bytes = (raw_body_len / 10).clamp(MIN_TRIGRAM_BLOOM_BYTES, MAX_TRIGRAM_BLOOM_BYTES);
+    let cap_pow2 = 1usize << (usize::BITS as usize - 1 - max_bytes.leading_zeros() as usize);
+
+    let mut bloom = TrigramBloom::new(cap_pow2);
+    let mut any_inline_trigram = false;
+    for row in refs {
+        if let PayloadRefRow::Inline(bytes) = row
+            && bytes.len() >= 3
+        {
+            any_inline_trigram = true;
+            bloom.insert_bytes_ilike_folded(bytes);
+        }
+    }
+    if !any_inline_trigram {
+        return Some(
+            TrigramBloom::new(MIN_TRIGRAM_BLOOM_BYTES)
+                .as_bytes()
+                .to_vec(),
+        );
+    }
+
+    while bloom.as_bytes().len() > MIN_TRIGRAM_BLOOM_BYTES && bloom.bit_density() < 0.25 {
+        bloom = bloom.fold_half();
+    }
+    if bloom.bit_density() > MAX_PAYLOAD_INLINE_TRIGRAM_DENSITY {
+        return None;
+    }
+    Some(bloom.as_bytes().to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_payload_inline_trigram_for_mb;
+    use crate::payload::PayloadRefRow;
+
+    #[test]
+    fn payload_inline_trigram_high_diversity_mb_emits_32k_bloom() {
+        // Generate >= 320 KiB of diverse inline UTF-8 payloads (~80k distinct trigrams) so the
+        // old 8 KiB cap would saturate (> 0.72 density) and drop the bloom, while the 32 KiB
+        // MAX_TRIGRAM_BLOOM_BYTES cap emits a 16 KiB or 32 KiB inline trigram bloom.
+        const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let mut refs = Vec::with_capacity(2_048);
+        let mut raw_body_len = 0usize;
+        for i in 0..2_048usize {
+            let mut token = [0u8; 48];
+            for slot in &mut token {
+                let idx = (next_u64() as usize) % ALPHABET.len();
+                *slot = ALPHABET[idx];
+            }
+            let tok = std::str::from_utf8(&token).unwrap();
+            let s = format!(
+                "{{\"id\":{i:04},\"nonce\":\"{tok}\",\"payload\":\"shared_template_padding_for_inline_bloom_size_0123456789abcdef0123456789abcdef\"}}"
+            );
+            raw_body_len += s.len();
+            refs.push(PayloadRefRow::Inline(s.into_bytes()));
+        }
+        assert!(raw_body_len >= 320 * 1024);
+
+        let bloom = build_payload_inline_trigram_for_mb(&refs, raw_body_len)
+            .expect("high-diversity >=320 KiB MB must emit inline trigram bloom");
+        assert!(
+            bloom.len() == 16_384 || bloom.len() == 32_768,
+            "expected 16 KiB or 32 KiB bloom, got {} bytes",
+            bloom.len()
+        );
     }
 }

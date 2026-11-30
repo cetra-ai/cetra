@@ -441,7 +441,7 @@ fn dump_spans_statam_l1_stats(
             0
         };
         eprintln!(
-            "[STATAM_STATS:{name}] .stpk={} KiB | frames={} chunks={} | frame_data={} KiB (raw {} KiB) | hash_tbl={} KiB | edge_tbl={} KiB | trigram={} KiB | dict={} KiB | toc={} KiB",
+            "[STATAM_STATS:{name}] .stpk={} KiB | frames={} chunks={} | frame_data={} KiB (raw {} KiB) | hash_tbl={} KiB | edge_tbl={} KiB | trigram={} KiB | posting={} KiB | dict={} KiB | toc={} KiB",
             pb.len() / 1024,
             ps.frame_count,
             ps.chunk_count,
@@ -450,6 +450,7 @@ fn dump_spans_statam_l1_stats(
             hash_bytes / 1024,
             ps.edge_table_len / 1024,
             ps.trigram_len / 1024,
+            ps.posting_len / 1024,
             ps.dict_len / 1024,
             ps.toc_stored_len / 1024,
         );
