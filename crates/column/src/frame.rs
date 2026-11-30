@@ -109,11 +109,13 @@ fn validate_header_fields(hdr: &[u8; FRAME_HEADER_LEN]) -> Result<ParsedHeader, 
 /// Maximum capacity retained per thread-local encode scratch buffer after a call (4 MiB).
 const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 
+/// Fast LZ4 block compression acceleration factor (liblz4 `LZ4_compress_fast`).
+/// Produces standard raw LZ4 block bytes compatible with `lz4_flex::block::decompress`.
+const LZ4_FAST_ACCEL: i32 = 4;
+
 struct EncodeScratch {
     body: Vec<u8>,
     lz4: Vec<u8>,
-    lz4_small: Option<lz4_flex::block::CompressTable>,
-    lz4_large: Option<lz4_flex::block::CompressTable>,
 }
 
 thread_local! {
@@ -121,8 +123,6 @@ thread_local! {
         RefCell::new(EncodeScratch {
             body: Vec::new(),
             lz4: Vec::new(),
-            lz4_small: None,
-            lz4_large: None,
         })
     };
 }
@@ -136,8 +136,6 @@ impl ScratchGuard {
         let empty = || EncodeScratch {
             body: Vec::new(),
             lz4: Vec::new(),
-            lz4_small: None,
-            lz4_large: None,
         };
         let scratch = ENCODE_SCRATCH
             .try_with(|cell| {
@@ -164,8 +162,6 @@ impl Drop for ScratchGuard {
             EncodeScratch {
                 body: Vec::new(),
                 lz4: Vec::new(),
-                lz4_small: None,
-                lz4_large: None,
             },
         );
         let _ = ENCODE_SCRATCH.try_with(|cell| {
@@ -868,7 +864,12 @@ fn encode_batch_inner(
     })?;
 
     let (flags, payload): (u8, &[u8]) = if body_len >= LZ4_MIN_COMPRESS_LEN {
-        let max_dst = lz4_flex::block::get_maximum_output_size(body_len);
+        let max_dst = lzzzz::lz4::max_compressed_size(body_len);
+        if max_dst == 0 {
+            return Err(ColumnError::Overflow {
+                reason: "lz4 input exceeds max compressed size",
+            });
+        }
         let peak_lz4 = body_len.checked_add(max_dst).ok_or(ColumnError::Overflow {
             reason: "encode scratch reservation overflow",
         })?;
@@ -876,21 +877,10 @@ fn encode_batch_inner(
         if scratch_guard.scratch.lz4.len() < max_dst {
             scratch_guard.scratch.lz4.resize(max_dst, 0);
         }
-        let table = if body_len < u16::MAX as usize {
-            scratch_guard
-                .scratch
-                .lz4_small
-                .get_or_insert_with(lz4_flex::block::CompressTable::small)
-        } else {
-            scratch_guard
-                .scratch
-                .lz4_large
-                .get_or_insert_with(lz4_flex::block::CompressTable::large)
-        };
-        let comp_len = lz4_flex::block::compress_into_with_table(
+        let comp_len = lzzzz::lz4::compress(
             &scratch_guard.scratch.body,
             &mut scratch_guard.scratch.lz4[..max_dst],
-            table,
+            LZ4_FAST_ACCEL,
         )
         .map_err(|_| ColumnError::InvalidFrame {
             reason: "lz4 compression failed",
@@ -5703,7 +5693,7 @@ mod tests {
         // 3. Tight pool rejection at peak_lz4 (between body_len and body_len + max_dst)
         // returns MemoryLimit, rolls back pool to before, and leaves non-empty out prefix unchanged.
         let body_len = estimate_body_len(&comp_batch, MAX_DECODED_BYTES).unwrap();
-        let max_dst = lz4_flex::block::get_maximum_output_size(body_len);
+        let max_dst = lzzzz::lz4::max_compressed_size(body_len);
         assert!(max_dst > 1);
         let before = 32usize;
         let tight_limit = before + body_len + 1;
@@ -5727,7 +5717,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_batch_reuses_lz4_tables_across_small_and_large_batches() {
+    fn encode_batch_roundtrips_lzzzz_across_small_and_large_batches() {
         let schema = Schema::try_new_arc(vec![Field::new("s", DataType::Utf8, false)]).unwrap();
         let make_batch = |payload: &str| {
             Batch::try_new_all(
@@ -5762,8 +5752,7 @@ mod tests {
 
         ENCODE_SCRATCH.with(|cell| {
             let s = cell.borrow();
-            assert!(s.lz4_small.is_some());
-            assert!(s.lz4_large.is_some());
+            assert!(s.lz4.capacity() > 0 && s.lz4.capacity() <= MAX_ENCODE_SCRATCH_RETAIN);
         });
     }
 }

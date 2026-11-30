@@ -988,6 +988,7 @@ version = "0.1.0-rc.4"
 dependencies = [
  "crc32c",
  "lz4_flex",
+ "lzzzz",
  "proptest",
  "thiserror 2.0.21",
 ]
@@ -1200,6 +1201,7 @@ dependencies = [
  "crc32c",
  "flate2",
  "lz4_flex",
+ "lzzzz",
  "memchr",
  "parquet",
  "proptest",
@@ -3563,6 +3565,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 dependencies = [
  "twox-hash",
+]
+
+[[package]]
+name = "lzzzz"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb42ba2edf1f0491b2e2c85fd49cf2a7adad3cab92ea0e29bff82d6fdafcefda"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -6068,7 +6079,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
