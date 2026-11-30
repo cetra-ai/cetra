@@ -7397,6 +7397,7 @@ pub(crate) mod tests {
         let opts = PackWriteOptions {
             codec: test_codec(),
             zstd_level: 1,
+            max_frame_raw_bytes_cap: None,
             ..PackWriteOptions::default()
         };
         let mut pb = ChunkPackBuilder::new([0xA3u8; 16], opts);

@@ -77,6 +77,7 @@ impl PackPostingGranularity {
     /// Returns `(granularity, max_frame_raw_bytes_cap, canonical_label)`.
     pub fn parse_mode(raw: &str) -> (Self, Option<usize>, &'static str) {
         match raw.trim().to_ascii_lowercase().as_str() {
+            "frame" => (Self::Frame, None, "frame"),
             "frame16" => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
             "frame64" => (Self::Frame, Some(FRAME64_CAP_BYTES), "frame64"),
             "block16" => (Self::Block16, None, "block16"),
@@ -84,7 +85,7 @@ impl PackPostingGranularity {
             "hybrid" => (Self::Hybrid, None, "hybrid"),
             "chunk" => (Self::Chunk, None, "chunk"),
             "chunk16" => (Self::Chunk, Some(FRAME16_CAP_BYTES), "chunk16"),
-            _ => (Self::Frame, None, "frame"),
+            _ => (Self::Frame, Some(FRAME16_CAP_BYTES), "frame16"),
         }
     }
 
@@ -100,7 +101,7 @@ impl PackPostingGranularity {
                 let (g, cap, _) = Self::parse_mode(&v);
                 (g, cap)
             }
-            Err(_) => (Self::Frame, None),
+            Err(_) => (Self::Frame, Some(FRAME16_CAP_BYTES)),
         }
     }
 
@@ -108,7 +109,7 @@ impl PackPostingGranularity {
     pub fn env_mode_label() -> &'static str {
         match std::env::var("STATAM_PACK_POSTING_MODE") {
             Ok(v) => Self::parse_mode(&v).2,
-            Err(_) => "frame",
+            Err(_) => "frame16",
         }
     }
 }
@@ -2065,11 +2066,19 @@ mod tests {
         );
         assert_eq!(
             PackPostingGranularity::parse_mode("unknown-mode"),
-            (PackPostingGranularity::Frame, None, "frame")
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
         );
         assert_eq!(
             PackPostingGranularity::parse_mode(""),
-            (PackPostingGranularity::Frame, None, "frame")
+            (
+                PackPostingGranularity::Frame,
+                Some(FRAME16_CAP_BYTES),
+                "frame16"
+            )
         );
     }
 

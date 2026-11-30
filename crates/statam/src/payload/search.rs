@@ -8458,6 +8458,7 @@ mod tests {
             PackWriteOptions {
                 codec: Codec::None,
                 target_frame_raw_bytes: 1024 * 1024,
+                max_frame_raw_bytes_cap: None,
                 enable_trigram_skip: true,
                 ..PackWriteOptions::default()
             },
