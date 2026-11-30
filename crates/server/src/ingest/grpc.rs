@@ -356,6 +356,7 @@ async fn export_request(
     let retention_cap = crate::entitlements::of(state, project.org_id).retention_cap_days();
     let Accepted {
         normalized,
+        prepared_batch,
         rewritten,
         reservation,
         ..
@@ -385,7 +386,7 @@ async fn export_request(
         request_bytes: bytes,
         now_ns: now,
     };
-    let receipt = commit_in_task(state, target, normalized, reservation)
+    let receipt = commit_in_task(state, target, normalized, prepared_batch, reservation)
         .await
         .map_err(|error| refused(state, error))?;
     if receipt.accepted > 0 {

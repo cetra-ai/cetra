@@ -177,6 +177,46 @@ pub struct AppendReceipt {
     pub rows: usize,
 }
 
+/// A validated spans batch together with its pre-encoded WAL frame payload and accounted size.
+///
+/// Built off the async reactor via [`prepare_spans_batch`] and passed to
+/// [`Storage::append_prepared_spans`]. `Debug` omits payload and column bytes.
+pub struct PreparedSpansBatch {
+    project: ProjectId,
+    batch: Batch,
+    payload: Vec<u8>,
+    bytes: usize,
+}
+
+impl std::fmt::Debug for PreparedSpansBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSpansBatch")
+            .field("project", &self.project)
+            .field("rows", &self.batch.num_rows())
+            .field("bytes", &self.bytes)
+            .field("payload_len", &self.payload.len())
+            .finish()
+    }
+}
+
+/// Validates a spans `batch` for `project`, computes its accounted memory size, and encodes its
+/// sequence-independent WAL payload frame. Designed to run on a blocking worker thread so Tokio
+/// async workers never run WAL framing or LZ4 compression.
+pub fn prepare_spans_batch(
+    project: ProjectId,
+    batch: Batch,
+) -> Result<PreparedSpansBatch, AppendError> {
+    validate_batch(Table::Spans, &project, &batch)?;
+    let bytes = batch.memory_bytes();
+    let payload = wal::writer::encode_batch_payload(&batch)?;
+    Ok(PreparedSpansBatch {
+        project,
+        batch,
+        payload,
+        bytes,
+    })
+}
+
 /// What [`Storage::health`] reports. Counters only: this does no I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageHealth {
@@ -822,6 +862,25 @@ impl Storage {
         self.append(Table::Spans, project, batch).await
     }
 
+    /// Appends a pre-validated, pre-encoded spans batch from [`prepare_spans_batch`].
+    pub async fn append_prepared_spans(
+        &self,
+        prepared: PreparedSpansBatch,
+    ) -> Result<AppendReceipt, AppendError> {
+        let _gate = self.append_gate.read().await;
+        let writer = self.writer(Table::Spans);
+        self.check_append_ready(writer, prepared.project)?;
+        self.check_append_capacity(writer, prepared.bytes)?;
+        writer
+            .append_encoded(
+                prepared.project,
+                prepared.batch,
+                prepared.payload,
+                prepared.bytes,
+            )
+            .await
+    }
+
     /// Appends a scores batch. Same durability rule as [`Self::append_spans`].
     pub async fn append_scores(
         &self,
@@ -1447,17 +1506,11 @@ impl Storage {
         }
     }
 
-    async fn append(
+    fn check_append_ready(
         &self,
-        table: Table,
+        writer: &WalWriterHandle,
         project: ProjectId,
-        batch: Batch,
-    ) -> Result<AppendReceipt, AppendError> {
-        // Held until `writer.append` returns, so `drop_project`'s write guard
-        // waits for every in-flight append and holds new ones while it
-        // commits (spec 03 §7).
-        let _gate = self.append_gate.read().await;
-        let writer = self.writer(table);
+    ) -> Result<(), AppendError> {
         if writer.shared().failed() {
             return Err(AppendError::WalFailed);
         }
@@ -1470,12 +1523,36 @@ impl Storage {
         if self.disk.low() {
             return Err(AppendError::DiskFull);
         }
-        validate_batch(table, &project, &batch)?;
-        let bytes = batch.memory_bytes();
+        Ok(())
+    }
+
+    fn check_append_capacity(
+        &self,
+        writer: &WalWriterHandle,
+        bytes: usize,
+    ) -> Result<(), AppendError> {
         let adding = u64::try_from(bytes).unwrap_or(u64::MAX);
         if writer.shared().memtable_bytes().saturating_add(adding) > self.hard_limit {
             return Err(AppendError::Backpressure);
         }
+        Ok(())
+    }
+
+    async fn append(
+        &self,
+        table: Table,
+        project: ProjectId,
+        batch: Batch,
+    ) -> Result<AppendReceipt, AppendError> {
+        // Held until `writer.append` returns, so `drop_project`'s write guard
+        // waits for every in-flight append and holds new ones while it
+        // commits (spec 03 §7).
+        let _gate = self.append_gate.read().await;
+        let writer = self.writer(table);
+        self.check_append_ready(writer, project)?;
+        validate_batch(table, &project, &batch)?;
+        let bytes = batch.memory_bytes();
+        self.check_append_capacity(writer, bytes)?;
         writer.append(project, batch, bytes).await
     }
 
@@ -4823,5 +4900,87 @@ mod tests {
             assert_eq!(bg_pool.num_workers(), expected_bg);
             assert!(!Arc::ptr_eq(&flush_pool, &bg_pool));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn append_prepared_spans_matches_append_spans_and_enforces_backpressure_and_drop() {
+        let secret_marker = "secret-prompt-payload-do-not-log";
+        let wrong_err = prepare_spans_batch(other_project(), spans_named(&[1], secret_marker))
+            .expect_err("mismatched project_id must fail validation");
+        assert_eq!(
+            wrong_err,
+            AppendError::InvalidBatch {
+                reason: "batch project_id does not match the project",
+            }
+        );
+
+        let prepared = prepare_spans_batch(project(), spans_named(&[100], secret_marker))
+            .expect("valid spans batch prepares");
+        let debug_output = format!("{prepared:?}");
+        assert!(
+            !debug_output.contains(secret_marker),
+            "Debug must omit payload content: {debug_output}"
+        );
+        assert!(debug_output.contains("PreparedSpansBatch"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = quiet_config_in(dir.path());
+        config.wal.sync = WalSync::Always;
+        config.memtable.hard_limit = ByteSize::mib(16);
+        let storage = Storage::open(config.clone()).await.unwrap();
+
+        let r1 = storage
+            .append_spans(project(), spans_named(&[50], "via-append-spans"))
+            .await
+            .unwrap();
+        let r2 = storage.append_prepared_spans(prepared).await.unwrap();
+        assert_eq!(r1.seq + 1, r2.seq);
+        assert_eq!(r2.rows, 1);
+
+        let names = span_names(
+            storage
+                .query(project(), QueryOptions::new(None, None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            names,
+            vec!["via-append-spans".to_owned(), secret_marker.to_owned()]
+        );
+
+        // Drop without flushing so reopening replays both WAL records (append_spans + append_prepared_spans).
+        drop(storage);
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(storage.replayed(Table::Spans), 2);
+        let replayed_names = span_names(
+            storage
+                .query(project(), QueryOptions::new(None, None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            replayed_names,
+            vec!["via-append-spans".to_owned(), secret_marker.to_owned()]
+        );
+
+        // Backpressure check when batch exceeds hard_limit.
+        let huge = prepare_spans_batch(
+            project(),
+            spans_named(&[200], &"x".repeat(17 * 1024 * 1024)),
+        )
+        .expect("huge batch prepares");
+        let bp_err = storage.append_prepared_spans(huge).await.unwrap_err();
+        assert_eq!(bp_err, AppendError::Backpressure);
+
+        // Dropped project check.
+        storage.drop_project(project()).await.unwrap();
+        let small = prepare_spans_batch(project(), spans_named(&[300], "after-drop"))
+            .expect("small batch prepares");
+        let drop_err = storage.append_prepared_spans(small).await.unwrap_err();
+        assert_eq!(drop_err, AppendError::ProjectDropped);
+
+        storage.shutdown().await.unwrap();
     }
 }

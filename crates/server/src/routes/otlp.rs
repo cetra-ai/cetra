@@ -238,6 +238,7 @@ async fn export_body(
     let retention_cap = crate::entitlements::of(state, project.org_id).retention_cap_days();
     let Accepted {
         normalized,
+        prepared_batch,
         request_bytes,
         decompressed_bytes,
         rewritten,
@@ -261,7 +262,7 @@ async fn export_body(
         request_bytes: decompressed_bytes,
         now_ns,
     };
-    let receipt = commit_in_task(state, target, normalized, reservation).await?;
+    let receipt = commit_in_task(state, target, normalized, prepared_batch, reservation).await?;
     if receipt.accepted > 0 {
         state.last_ingest.record(project.id, now_ns);
     }

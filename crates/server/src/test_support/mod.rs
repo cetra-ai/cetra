@@ -1168,6 +1168,7 @@ impl TestApp {
                     rejections: cetra_otel::Rejections::default(),
                     discarded: 0,
                 },
+                None,
             )
             .await
             .unwrap();

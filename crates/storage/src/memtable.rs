@@ -230,10 +230,8 @@ impl Memtable {
         }
         let time_col_name = self.table.time_column();
         let time_col = ts_column(&batch, time_col_name)?;
-        let mut by_day: BTreeMap<NaiveDate, Vec<u32>> = BTreeMap::new();
         let mut single_day: Option<NaiveDate> = None;
         let mut multi_day = false;
-        let mut active_days = Vec::with_capacity(batch.num_rows());
         for_each_active_row(&batch, |phys| {
             let Some(ts) = read_ts(time_col, phys) else {
                 return Err(MemtableError::BadColumn {
@@ -246,7 +244,6 @@ impl Memtable {
                 Some(first) if first != day => multi_day = true,
                 Some(_) => {}
             }
-            active_days.push((phys, day));
             Ok(())
         })?;
 
@@ -261,6 +258,17 @@ impl Memtable {
             }
             return Ok(());
         }
+
+        let mut active_days = Vec::with_capacity(batch.num_rows());
+        for_each_active_row(&batch, |phys| {
+            let Some(ts) = read_ts(time_col, phys) else {
+                return Err(MemtableError::BadColumn {
+                    column: time_col_name,
+                });
+            };
+            active_days.push((phys, utc_day(ts)?));
+            Ok(())
+        })?;
 
         if matches!(batch.selection(), Selection::All) {
             let mut distinct: Vec<NaiveDate> = active_days.iter().map(|(_, day)| *day).collect();
@@ -280,6 +288,7 @@ impl Memtable {
                 self.store(project, day, filtered, seq)?;
             }
         } else {
+            let mut by_day: BTreeMap<NaiveDate, Vec<u32>> = BTreeMap::new();
             for (phys, day) in active_days {
                 let idx = u32::try_from(phys).map_err(|_| {
                     MemtableError::from_column(ColumnError::Overflow {
@@ -329,18 +338,18 @@ impl Memtable {
             return Ok(());
         }
         let stored = MemBatch::from_batch(self.table, batch)?;
+        let stored_bytes = stored.bytes;
         let key = PartitionKey { project, day };
         let partition = self.active.partitions.entry(key).or_default();
         partition.push(stored);
-        coalesce(partition)?;
+        let (removed, added) = coalesce(partition)?;
         self.active.note(seq);
         self.active.bytes = self
             .active
-            .partitions
-            .values()
-            .flatten()
-            .map(|batch| batch.bytes)
-            .sum();
+            .bytes
+            .saturating_add(stored_bytes)
+            .saturating_sub(removed)
+            .saturating_add(added);
         Ok(())
     }
 }
@@ -493,13 +502,14 @@ fn utc_day(nanos: i64) -> Result<NaiveDate, MemtableError> {
 ///
 /// The coalesced batch takes the place of the first small batch. Large batches
 /// stay where they are. A run of only small batches therefore keeps row order.
-fn coalesce(batches: &mut Vec<MemBatch>) -> Result<(), MemtableError> {
+/// Returns `(removed_bytes, added_bytes)` for incremental `Active::bytes` tracking.
+fn coalesce(batches: &mut Vec<MemBatch>) -> Result<(usize, usize), MemtableError> {
     let small = batches
         .iter()
         .filter(|batch| batch.bytes < SMALL_BATCH)
         .count();
     if small <= MAX_SMALL_BATCHES {
-        return Ok(());
+        return Ok((0, 0));
     }
     let mut smalls = Vec::with_capacity(small);
     enum Slot {
@@ -517,7 +527,11 @@ fn coalesce(batches: &mut Vec<MemBatch>) -> Result<(), MemtableError> {
             slots.push(Slot::Large(batch));
         }
     }
+    let removed = smalls
+        .iter()
+        .fold(0usize, |acc, b| acc.saturating_add(b.bytes));
     let coalesced = concat_small(&smalls)?;
+    let added = coalesced.bytes;
     let mut pending = Some(coalesced);
     *batches = slots
         .into_iter()
@@ -526,7 +540,7 @@ fn coalesce(batches: &mut Vec<MemBatch>) -> Result<(), MemtableError> {
             Slot::Coalesced => pending.take(),
         })
         .collect();
-    Ok(())
+    Ok((removed, added))
 }
 
 fn concat_small(smalls: &[MemBatch]) -> Result<MemBatch, MemtableError> {
@@ -949,5 +963,50 @@ mod tests {
         assert_eq!(stored.min_time, 10);
         assert_eq!(stored.max_time, 30);
         assert_eq!(stored.min_ingest_time, 555);
+    }
+
+    #[test]
+    fn incremental_active_bytes_matches_sum_across_coalesce_and_multi_day() {
+        let sum_active_bytes = |table: &Memtable| -> usize {
+            table
+                .partitions()
+                .values()
+                .flatten()
+                .map(|batch| batch.bytes)
+                .sum()
+        };
+
+        let mut table = Memtable::new(Table::Spans);
+        // Insert more than MAX_SMALL_BATCHES single-day batches to trigger coalescing.
+        for i in 0..(MAX_SMALL_BATCHES + 10) {
+            let seq = u64::try_from(i + 1).unwrap();
+            table
+                .insert(project(), spans_col(&[i64::try_from(i).unwrap()]), seq)
+                .unwrap();
+            assert_eq!(
+                table.active_bytes(),
+                sum_active_bytes(&table),
+                "mismatch after single-day insert {i}"
+            );
+        }
+
+        // Insert a multi-day batch with Selection::All spanning 3 days.
+        let seq = u64::try_from(MAX_SMALL_BATCHES + 11).unwrap();
+        table
+            .insert(project(), spans_col(&[100, DAY + 10, 2 * DAY + 20]), seq)
+            .unwrap();
+        assert_eq!(table.active_bytes(), sum_active_bytes(&table));
+
+        // Insert a multi-day batch with Selection::Indices.
+        let base = spans_col(&[5, DAY + 15, 2 * DAY + 25]);
+        let filtered = Batch::try_new_shared(
+            Arc::clone(base.schema()),
+            base.columns().to_vec(),
+            3,
+            Selection::Indices(vec![2, 0]),
+        )
+        .unwrap();
+        table.insert(other_project(), filtered, seq + 1).unwrap();
+        assert_eq!(table.active_bytes(), sum_active_bytes(&table));
     }
 }

@@ -204,6 +204,7 @@ pub(crate) async fn commit_judge_trace(
             now_ns: now,
         },
         trace,
+        None,
         reservation,
     )
     .await

@@ -155,23 +155,20 @@ pub(crate) enum WriterExit {
     Panicked,
 }
 
+/// Encodes a batch's sequence-independent WAL payload frame for off-reactor preparation.
+pub(crate) fn encode_batch_payload(batch: &Batch) -> Result<Vec<u8>, AppendError> {
+    encode_payload(batch).map_err(|_| AppendError::InvalidBatch {
+        reason: "unencodable batch",
+    })
+}
+
 impl WalWriterHandle {
     /// Shared flags and the memtable.
     pub(crate) fn shared(&self) -> &Arc<WriterShared> {
         &self.state
     }
 
-    /// Queues `batch` and waits for its acknowledgement.
-    ///
-    /// A closed channel is `ShuttingDown` when the writer is healthy, and
-    /// `WalFailed` when the task has already failed. A dropped ack is
-    /// `WalFailed`.
-    pub(crate) async fn append(
-        &self,
-        project: ProjectId,
-        batch: Batch,
-        bytes: usize,
-    ) -> Result<AppendReceipt, AppendError> {
+    fn open_tx(&self) -> Result<mpsc::Sender<AppendRequest>, AppendError> {
         if self.state.failed() {
             return Err(AppendError::WalFailed);
         }
@@ -179,16 +176,23 @@ impl WalWriterHandle {
             let guard = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().cloned()
         };
-        let Some(tx) = tx else {
-            return Err(if self.state.failed() {
+        tx.ok_or_else(|| {
+            if self.state.failed() {
                 AppendError::WalFailed
             } else {
                 AppendError::ShuttingDown
-            });
-        };
-        let payload = encode_payload(&batch).map_err(|_| AppendError::InvalidBatch {
-            reason: "unencodable batch",
-        })?;
+            }
+        })
+    }
+
+    async fn send_encoded(
+        &self,
+        tx: mpsc::Sender<AppendRequest>,
+        project: ProjectId,
+        batch: Batch,
+        payload: Vec<u8>,
+        bytes: usize,
+    ) -> Result<AppendReceipt, AppendError> {
         let (ack, rx) = oneshot::channel();
         let request = AppendRequest {
             project,
@@ -205,6 +209,34 @@ impl WalWriterHandle {
             });
         }
         rx.await.unwrap_or(Err(AppendError::WalFailed))
+    }
+
+    /// Queues `batch` and waits for its acknowledgement.
+    ///
+    /// A closed channel is `ShuttingDown` when the writer is healthy, and
+    /// `WalFailed` when the task has already failed. A dropped ack is
+    /// `WalFailed`.
+    pub(crate) async fn append(
+        &self,
+        project: ProjectId,
+        batch: Batch,
+        bytes: usize,
+    ) -> Result<AppendReceipt, AppendError> {
+        let tx = self.open_tx()?;
+        let payload = encode_batch_payload(&batch)?;
+        self.send_encoded(tx, project, batch, payload, bytes).await
+    }
+
+    /// Queues `batch` with a pre-encoded WAL frame payload and waits for its acknowledgement.
+    pub(crate) async fn append_encoded(
+        &self,
+        project: ProjectId,
+        batch: Batch,
+        payload: Vec<u8>,
+        bytes: usize,
+    ) -> Result<AppendReceipt, AppendError> {
+        let tx = self.open_tx()?;
+        self.send_encoded(tx, project, batch, payload, bytes).await
     }
 
     /// Clones the queue sender. Dropping every clone is what ends the task.
