@@ -1199,4 +1199,49 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn simd_matches_scalar_for_small_and_large_blooms() {
+        let mut mixed = Vec::with_capacity(160);
+        let chunk =
+            "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_{}\"':,.Café_ÜBER_Привет_🚀ſKᲀ".as_bytes();
+        while mixed.len() < 160 {
+            mixed.extend_from_slice(chunk);
+        }
+        mixed.truncate(160);
+
+        // Also test a buffer starting with fold-lead bytes and a pure-ASCII buffer.
+        let mut fold_first = Vec::with_capacity(160);
+        fold_first.extend_from_slice("ſKᲀ".as_bytes());
+        fold_first.extend_from_slice(&mixed[..160 - fold_first.len()]);
+
+        let mut pure_ascii = Vec::with_capacity(160);
+        let ascii_chunk =
+            b"Authorization: Bearer SECRET_TOKEN_0123456789_abcdefghijklmnopqrstuvwxyz";
+        while pure_ascii.len() < 160 {
+            pure_ascii.extend_from_slice(ascii_chunk);
+        }
+        pure_ascii.truncate(160);
+
+        for &bloom_size in &[256usize, 4_096, 8_192, 16_384, 32_768] {
+            for pattern in [&mixed, &fold_first, &pure_ascii] {
+                for len in 0usize..=160 {
+                    let input = &pattern[..len];
+                    let mut simd = TrigramBloom::new(bloom_size);
+                    let mut scalar = TrigramBloom::new(bloom_size);
+                    let simd_fold = simd.insert_bytes_detect_fold(input);
+                    let scalar_fold = scalar.insert_bytes_scalar(input);
+                    assert_eq!(
+                        simd_fold, scalar_fold,
+                        "fold_lead mismatch for bloom_size={bloom_size}, len={len}"
+                    );
+                    assert_eq!(
+                        simd.as_bytes(),
+                        scalar.as_bytes(),
+                        "bloom mismatch for bloom_size={bloom_size}, len={len}"
+                    );
+                }
+            }
+        }
+    }
 }
