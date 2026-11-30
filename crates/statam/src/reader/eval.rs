@@ -1680,12 +1680,19 @@ impl StatamReader {
             let bm = if let Some(prefix_end) = item.split_prefix_end {
                 if item.cached_full {
                     let raw = block_reader.read_block(&item.blk)?;
+                    let expected_body_prefix_len = (prefix_end - item.blk.offset)
+                        .checked_sub(BLOCK_FRAME_HEADER_LEN as u64)
+                        .and_then(|v| usize::try_from(v).ok())
+                        .ok_or(StatamError::Corrupt {
+                            reason: "invalid split-inline prefix_len in block entry",
+                        })?;
                     scan_split_inline_body_substring(
                         &raw,
                         item.mb_row_count,
                         &item.mask,
                         counts,
                         edges,
+                        Some(expected_body_prefix_len),
                         |bytes| matcher.matches(bytes),
                     )?
                 } else {

@@ -973,16 +973,21 @@ impl<'a> LazySplitInline<'a> {
         }
     }
 
-    fn get_or_decode(&mut self, global_row: usize) -> Result<&[u8], StatamError> {
+    fn decode_all(&mut self) -> Result<&DecodedSplitInline<'a>, StatamError> {
         if self.decoded.is_none() {
             self.decoded = Some(decode_split_inline_entries(&self.prefix, self.row_count)?);
         }
-        let dec = self.decoded.as_ref().ok_or(StatamError::Corrupt {
+        self.decoded.as_ref().ok_or(StatamError::Corrupt {
             reason: "split-inline entries unavailable",
-        })?;
-        dec.get(global_row).ok_or(StatamError::Corrupt {
-            reason: "missing split-inline entry for TAG_SPLIT_INLINE row",
         })
+    }
+
+    fn get_or_decode(&mut self, global_row: usize) -> Result<&[u8], StatamError> {
+        self.decode_all()?
+            .get(global_row)
+            .ok_or(StatamError::Corrupt {
+                reason: "missing split-inline entry for TAG_SPLIT_INLINE row",
+            })
     }
 }
 
@@ -2503,9 +2508,10 @@ fn decode_payload_refs_selected_inner(
         let flags = prefix.flags;
         let refs = parse_split_inline_refs(src, &prefix, row_count)?;
         let mut lazy_inline = LazySplitInline::new(prefix, row_count);
-        return match refs {
+        let mut total_consumed = 0usize;
+        let out = match refs {
             SplitInlineRefs::Subchunked(view) => {
-                if selected_count == 0 {
+                if selected_count == 0 && !mask.all_ones() {
                     return Ok(Vec::new());
                 }
                 decode_payload_refs_selected_subchunked(
@@ -2517,7 +2523,8 @@ fn decode_payload_refs_selected_inner(
                     selected_vec_bytes,
                     used_fallback,
                     Some((&mut lazy_inline, flags)),
-                )
+                    &mut total_consumed,
+                )?
             }
             SplitInlineRefs::Monolithic(refs_raw) => decode_payload_refs_selected_monolithic(
                 &refs_raw,
@@ -2527,8 +2534,18 @@ fn decode_payload_refs_selected_inner(
                 effective_max,
                 used_fallback,
                 Some((&mut lazy_inline, 0, flags)),
-            ),
+                &mut total_consumed,
+            )?,
         };
+        if mask.all_ones() {
+            let decoded = lazy_inline.decode_all()?;
+            if total_consumed != decoded.entries.len() {
+                return Err(StatamError::Corrupt {
+                    reason: "split-inline unreferenced inline entries",
+                });
+            }
+        }
+        return Ok(out);
     }
 
     if src.first() == Some(&PAYLOAD_REFS_MODE_SUBCHUNKED) {
@@ -2536,6 +2553,7 @@ fn decode_payload_refs_selected_inner(
         if selected_count == 0 {
             return Ok(Vec::new());
         }
+        let mut total_consumed = 0usize;
         return decode_payload_refs_selected_subchunked(
             &view,
             row_count,
@@ -2545,9 +2563,11 @@ fn decode_payload_refs_selected_inner(
             selected_vec_bytes,
             used_fallback,
             None,
+            &mut total_consumed,
         );
     }
 
+    let mut total_consumed = 0usize;
     decode_payload_refs_selected_monolithic(
         src,
         row_count,
@@ -2556,6 +2576,7 @@ fn decode_payload_refs_selected_inner(
         effective_max,
         used_fallback,
         None,
+        &mut total_consumed,
     )
 }
 
@@ -2569,6 +2590,7 @@ fn decode_payload_refs_selected_subchunked(
     selected_vec_bytes: usize,
     used_fallback: &mut bool,
     mut lazy_ctx: Option<(&mut LazySplitInline<'_>, u16)>,
+    total_consumed: &mut usize,
 ) -> Result<Vec<(usize, PayloadRefRow)>, StatamError> {
     let mut out = Vec::with_capacity(selected_count);
     let mut used_bytes = selected_vec_bytes;
@@ -2607,6 +2629,7 @@ fn decode_payload_refs_selected_subchunked(
                 sub_budget.min(effective_max),
                 used_fallback,
                 Some((*lazy, start, *flags)),
+                total_consumed,
             )?
         } else {
             decode_payload_refs_selected_monolithic(
@@ -2617,6 +2640,7 @@ fn decode_payload_refs_selected_subchunked(
                 sub_budget.min(effective_max),
                 used_fallback,
                 None,
+                total_consumed,
             )?
         };
         for (local_r, row) in sub_selected {
@@ -2637,6 +2661,7 @@ fn decode_payload_refs_selected_subchunked(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decode_payload_refs_selected_monolithic(
     src: &[u8],
     row_count: usize,
@@ -2645,6 +2670,7 @@ fn decode_payload_refs_selected_monolithic(
     effective_max: usize,
     used_fallback: &mut bool,
     mut inline_ctx: Option<(&mut LazySplitInline<'_>, usize, u16)>,
+    total_consumed: &mut usize,
 ) -> Result<Vec<(usize, PayloadRefRow)>, StatamError> {
     if src.first() == Some(&PAYLOAD_REFS_MODE_SPLIT_INLINE)
         || src.first() == Some(&PAYLOAD_REFS_MODE_SUBCHUNKED)
@@ -2654,12 +2680,13 @@ fn decode_payload_refs_selected_monolithic(
         });
     }
     if selected_count > 0
-        && (mask.all_ones() || selected_count.saturating_mul(8) >= row_count)
+        && (mask.all_ones()
+            || (inline_ctx.is_none() && selected_count.saturating_mul(8) >= row_count))
         && row_count
             .checked_mul(size_of::<PayloadRefRow>())
             .is_some_and(|b| b <= effective_max)
     {
-        let mut total_consumed = 0usize;
+        let mut sub_consumed = 0usize;
         let full = if let Some((lazy, base_row, flags)) = inline_ctx.as_mut() {
             let mut resolve = SplitInlineResolve::Lazy {
                 lazy,
@@ -2671,17 +2698,12 @@ fn decode_payload_refs_selected_monolithic(
                 row_count,
                 effective_max,
                 Some(&mut resolve),
-                &mut total_consumed,
+                &mut sub_consumed,
             )?
         } else {
-            decode_payload_refs_monolithic(
-                src,
-                row_count,
-                effective_max,
-                None,
-                &mut total_consumed,
-            )?
+            decode_payload_refs_monolithic(src, row_count, effective_max, None, &mut sub_consumed)?
         };
+        *total_consumed += sub_consumed;
         return Ok(full
             .into_iter()
             .enumerate()
@@ -2769,6 +2791,7 @@ fn decode_payload_refs_selected_monolithic(
     let mut out = Vec::with_capacity(active_rows.len());
     let mut history: VecDeque<HistorySlot> = VecDeque::with_capacity(MAX_TAIL_SHARE_BACK);
     let mut total_decoded_bytes: usize = 0;
+    let mut local_consumed: usize = 0;
 
     let push_slot = |history: &mut VecDeque<HistorySlot>, slot: HistorySlot| {
         if history.len() == MAX_TAIL_SHARE_BACK {
@@ -2830,6 +2853,7 @@ fn decode_payload_refs_selected_monolithic(
                     total_decoded_bytes =
                         add_budget(total_decoded_bytes, bytes.len(), effective_max)?;
                     out.push((row_idx, PayloadRefRow::Inline(bytes.to_vec())));
+                    local_consumed += 1;
                 }
                 push_slot(&mut history, HistorySlot::Inline);
             }
@@ -3017,7 +3041,7 @@ fn decode_payload_refs_selected_monolithic(
                 } else {
                     let Some(parent_chunks) = parent_chunks_opt else {
                         *used_fallback = true;
-                        let mut total_consumed = 0usize;
+                        let mut fallback_consumed = 0usize;
                         let full = if let Some((lazy, base_row, flags)) = inline_ctx.as_mut() {
                             let mut resolve = SplitInlineResolve::Lazy {
                                 lazy,
@@ -3029,7 +3053,7 @@ fn decode_payload_refs_selected_monolithic(
                                 row_count,
                                 effective_max,
                                 Some(&mut resolve),
-                                &mut total_consumed,
+                                &mut fallback_consumed,
                             )?
                         } else {
                             decode_payload_refs_monolithic(
@@ -3037,9 +3061,10 @@ fn decode_payload_refs_selected_monolithic(
                                 row_count,
                                 effective_max,
                                 None,
-                                &mut total_consumed,
+                                &mut fallback_consumed,
                             )?
                         };
+                        *total_consumed += fallback_consumed;
                         return Ok(full
                             .into_iter()
                             .enumerate()
@@ -3146,6 +3171,7 @@ fn decode_payload_refs_selected_monolithic(
         });
     }
 
+    *total_consumed += local_consumed;
     Ok(out)
 }
 
@@ -3241,6 +3267,7 @@ pub(crate) fn scan_split_inline_body_substring(
     active_mask: &Bitmap,
     pack_chunk_counts: &[usize],
     pack_has_edges: &[bool],
+    expected_body_prefix_len: Option<usize>,
     mut match_inline: impl FnMut(&[u8]) -> bool,
 ) -> Result<Bitmap, StatamError> {
     if active_mask.len() != row_count {
@@ -3259,6 +3286,13 @@ pub(crate) fn scan_split_inline_body_substring(
         });
     }
     let prefix = parse_split_inline_prefix(body)?;
+    if let Some(expected) = expected_body_prefix_len
+        && prefix.after_crc_offset != expected
+    {
+        return Err(StatamError::Corrupt {
+            reason: "split-inline prefix_len does not match BlockEntry",
+        });
+    }
     for &bound in &prefix.pack_bounds {
         validate_pack_chunk(bound.pack_idx, bound.max_chunk_id, pack_chunk_counts)?;
         if (bound.pack_flags & SPLIT_INLINE_PACK_FLAG_MULTI_CHUNK) != 0
@@ -3353,6 +3387,7 @@ pub(crate) fn scan_split_inline_prefix_substring(
         active_mask,
         pack_chunk_counts,
         pack_has_edges,
+        Some(body.len()),
         match_inline,
     )
 }
@@ -5016,12 +5051,31 @@ mod tests {
             .unwrap();
             assert_eq!(hits_full.iter_ones().collect::<Vec<_>>(), expected_hits);
 
-            let hits_body =
-                scan_split_inline_body_substring(&body, row_count, &all, &[10_000], &[true], |b| {
-                    b.windows(10).any(|w| w == b"NEEDLE_HIT")
-                })
-                .unwrap();
+            let hits_body = scan_split_inline_body_substring(
+                &body,
+                row_count,
+                &all,
+                &[10_000],
+                &[true],
+                Some(inline_prefix_len as usize - BLOCK_FRAME_HEADER_LEN),
+                |b| b.windows(10).any(|w| w == b"NEEDLE_HIT"),
+            )
+            .unwrap();
             assert_eq!(hits_body.iter_ones().collect::<Vec<_>>(), expected_hits);
+            assert!(matches!(
+                scan_split_inline_body_substring(
+                    &body,
+                    row_count,
+                    &all,
+                    &[10_000],
+                    &[true],
+                    Some(inline_prefix_len as usize - BLOCK_FRAME_HEADER_LEN + 1),
+                    |_| false,
+                ),
+                Err(StatamError::Corrupt {
+                    reason: "split-inline prefix_len does not match BlockEntry"
+                })
+            ));
 
             let mut framed = Vec::new();
             let info =
@@ -5306,5 +5360,154 @@ mod tests {
                 .to_rows(),
             no_flag_rows
         );
+
+        // 7. Major 1: decode_payload_refs_selected with Bitmap::new_ones(row_count) rejects
+        //    SplitInline blocks with orphan unreferenced inline entries (both partial & 0-consumed,
+        //    and both Monolithic & Subchunked).
+        let build_split_inline_body = |inline_entries: &[(u16, &[u8])],
+                                       refs_per_row: &[&[u8]],
+                                       subchunked: bool|
+         -> Vec<u8> {
+            let mut inline_raw = Vec::new();
+            inline_raw.extend_from_slice(&(inline_entries.len() as u32).to_le_bytes());
+            for &(row_idx, bytes) in inline_entries {
+                inline_raw.extend_from_slice(&row_idx.to_le_bytes());
+                inline_raw.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                inline_raw.extend_from_slice(bytes);
+            }
+            let mut body = vec![
+                PAYLOAD_REFS_MODE_SPLIT_INLINE,
+                Codec::None as u8,
+                if subchunked {
+                    SPLIT_INLINE_REFS_CODEC_SUBCHUNKED
+                } else {
+                    Codec::None as u8
+                },
+                1u8, // pack_bound_count
+            ];
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&(inline_raw.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(inline_raw.len() as u32).to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.push(0u8);
+            body.extend_from_slice(&inline_raw);
+            let crc = crc32c::crc32c(&body);
+            body.extend_from_slice(&crc.to_le_bytes());
+            if subchunked {
+                body.extend_from_slice(&0u32.to_le_bytes());
+                body.push(PAYLOAD_REFS_MODE_SUBCHUNKED);
+                body.extend_from_slice(&(refs_per_row.len() as u32).to_le_bytes()); // chunk_count
+                body.extend_from_slice(&1u16.to_le_bytes()); // rows_per_chunk = 1
+                let mut sub_payloads = Vec::new();
+                for row_wire in refs_per_row {
+                    let mut chunk = Vec::with_capacity(1 + row_wire.len());
+                    chunk.push(0u8); // has_nulls = 0
+                    chunk.extend_from_slice(row_wire);
+                    body.push(Codec::None as u8);
+                    body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+                    body.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+                    sub_payloads.extend_from_slice(&chunk);
+                }
+                body.extend_from_slice(&sub_payloads);
+            } else {
+                let mut refs_raw = vec![0u8];
+                for row_wire in refs_per_row {
+                    refs_raw.extend_from_slice(row_wire);
+                }
+                body.extend_from_slice(&(refs_raw.len() as u32).to_le_bytes());
+                body.extend_from_slice(&refs_raw);
+            }
+            body
+        };
+
+        // Case A: 2 rows, inline_stream has 2 entries (rows 0 and 1), refs_stream uses only 1 TAG_SPLIT_INLINE.
+        let row_split = [TAG_SPLIT_INLINE];
+        let mut row_kf = vec![TAG_KEYFRAME];
+        row_kf.extend_from_slice(&1u16.to_le_bytes());
+        row_kf.extend_from_slice(&0u16.to_le_bytes());
+        row_kf.extend_from_slice(&0u32.to_le_bytes());
+        for sub in [false, true] {
+            let orphan_body = build_split_inline_body(
+                &[(0, b"used"), (1, b"orphan")],
+                &[&row_split, &row_kf],
+                sub,
+            );
+            assert!(matches!(
+                decode_payload_refs_selected(
+                    &orphan_body,
+                    2,
+                    &Bitmap::new_ones(2),
+                    MAX_BATCH_DECODED_BYTES,
+                ),
+                Err(StatamError::Corrupt {
+                    reason: "split-inline unreferenced inline entries"
+                })
+            ));
+        }
+
+        // Case B: 1 row, inline_stream has 1 entry, refs_stream has 0 TAG_SPLIT_INLINE rows (total_consumed == 0).
+        for sub in [false, true] {
+            let zero_consumed_body =
+                build_split_inline_body(&[(0, b"unreferenced")], &[&row_kf], sub);
+            assert!(matches!(
+                decode_payload_refs_selected(
+                    &zero_consumed_body,
+                    1,
+                    &Bitmap::new_ones(1),
+                    MAX_BATCH_DECODED_BYTES,
+                ),
+                Err(StatamError::Corrupt {
+                    reason: "split-inline unreferenced inline entries"
+                })
+            ));
+        }
+
+        // 8. Minor 3: partial mask selecting only Chunks rows (even when >= row_count / 8)
+        //    must NOT eagerly decompress SplitInline's inline_stream.
+        let mut partial_refs = vec![0u8]; // has_nulls = 0
+        for r in 0..8usize {
+            if r == 7 {
+                partial_refs.push(TAG_SPLIT_INLINE);
+            } else {
+                partial_refs.push(TAG_KEYFRAME);
+                partial_refs.extend_from_slice(&1u16.to_le_bytes());
+                partial_refs.extend_from_slice(&0u16.to_le_bytes());
+                partial_refs.extend_from_slice(&0u32.to_le_bytes());
+            }
+        }
+        // Build SplitInline with Codec::Lz4 and deliberately invalid LZ4 bytes (with valid CRC)
+        // so any attempt to decompress inline_stream fails immediately.
+        let invalid_lz4 = [0xFFu8; 8];
+        let mut lazy_body = vec![
+            PAYLOAD_REFS_MODE_SPLIT_INLINE,
+            Codec::Lz4 as u8,
+            Codec::None as u8,
+            1u8,
+        ];
+        lazy_body.extend_from_slice(&0u16.to_le_bytes());
+        lazy_body.extend_from_slice(&64u32.to_le_bytes()); // inline_raw_len
+        lazy_body.extend_from_slice(&(invalid_lz4.len() as u32).to_le_bytes());
+        lazy_body.extend_from_slice(&0u16.to_le_bytes());
+        lazy_body.extend_from_slice(&0u32.to_le_bytes());
+        lazy_body.push(0u8);
+        lazy_body.extend_from_slice(&invalid_lz4);
+        let lazy_crc = crc32c::crc32c(&lazy_body);
+        lazy_body.extend_from_slice(&lazy_crc.to_le_bytes());
+        lazy_body.extend_from_slice(&(partial_refs.len() as u32).to_le_bytes());
+        lazy_body.extend_from_slice(&partial_refs);
+
+        let mut mask_chunks_only = Bitmap::new_zeroed(8);
+        for r in 0..7 {
+            let _ = mask_chunks_only.set(r, true);
+        }
+        let selected_chunks =
+            decode_payload_refs_selected(&lazy_body, 8, &mask_chunks_only, MAX_BATCH_DECODED_BYTES)
+                .unwrap();
+        assert_eq!(selected_chunks.len(), 7);
+        for (idx, (r, row)) in selected_chunks.into_iter().enumerate() {
+            assert_eq!(r, idx);
+            assert_eq!(row, PayloadRefRow::Chunks(vec![(0, 0)]));
+        }
     }
 }

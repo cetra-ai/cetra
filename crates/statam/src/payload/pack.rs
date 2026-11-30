@@ -1318,11 +1318,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
                             edge_head_bloom.insert_bytes_ilike_folded(head.as_slice());
                             head_pb.push_bytes_ilike_folded(cid as u32, head.as_slice());
                         }
-                        if is_tail
-                            && is_head
-                            && !tail.as_slice().is_empty()
-                            && !head.as_slice().is_empty()
-                        {
+                        if is_tail && is_head {
                             min_middle_chunk_raw_len =
                                 min_middle_chunk_raw_len.min(self.chunk_locs[cid].raw_len);
                         }
@@ -5025,7 +5021,7 @@ impl ChunkPackReader {
             tail_offs.push(tail_off);
             pos = tail_end;
 
-            if head_len > 0 && tail_len > 0 {
+            if (head_len > 0 && tail_len > 0) || self.toc.chunks[cid].raw_len == 0 {
                 min_middle_chunk_raw_len =
                     min_middle_chunk_raw_len.min(self.toc.chunks[cid].raw_len);
             }

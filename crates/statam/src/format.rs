@@ -240,8 +240,8 @@ pub const MAX_POSTING_BUCKET_STORED_BYTES: usize = 12 + MAX_POSTING_BUCKET_RAW_B
 pub const MAX_CHUNK_ROW_INDEX_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum uncompressed body length of a single `CR01` bucket (`16 MiB`).
 pub const MAX_CR01_BUCKET_RAW_BYTES: usize = 16 * 1024 * 1024;
-/// Minimum byte length of a `SplitInline` framed prefix (`BLOCK_FRAME_HEADER_LEN + 14 + 4`).
-pub(crate) const SPLIT_INLINE_MIN_PREFIX_LEN: usize = BLOCK_FRAME_HEADER_LEN + 18;
+/// Minimum byte length of a `SplitInline` framed prefix (`BLOCK_FRAME_HEADER_LEN + 14 + 7 + 4`).
+pub(crate) const SPLIT_INLINE_MIN_PREFIX_LEN: usize = BLOCK_FRAME_HEADER_LEN + 25;
 /// Maximum byte length of a `LazyIndexKind::ChunkRowHeader` entry (`CR01` 16 B header + 65*4 B offsets + 4 B CRC).
 pub(crate) const MAX_CR01_HEADER_BYTES: usize = 280;
 

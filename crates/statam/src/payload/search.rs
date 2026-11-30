@@ -5943,32 +5943,18 @@ pub(crate) fn boundary_pair_rejects_all(
     Ok(false)
 }
 
-/// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
-/// boundary pairs on local packs, returning both the filter and its 1-to-1 aligned splits.
-pub(crate) fn build_boundary_pair_filter_with_splits(
+/// Builds a multi-split pigeonhole `PB02` filter from the main `PB02` posting index (after
+/// `EB01` edge posting either was absent or returned `EdgePostingBoundary::Fallback`).
+fn build_boundary_pair_filter_from_main_pb02(
     pack: &ChunkPackReader,
+    ts: &TrigramSectionData,
     needle: &[u8],
     case_insensitive: bool,
 ) -> Result<Option<(BoundaryPairFilter, Vec<BoundaryProbeSplit>)>, StatamError> {
-    if pack.toc().postscript.trigram_len == 0 || needle.len() < 6 {
-        return Ok(None);
-    }
-
-    let ts = pack.trigram_section_cached()?;
-    if let Some(ref ep) = ts.edge_posting {
-        match lookup_edge_posting_boundary(pack, ts, ep, needle, case_insensitive, 0)? {
-            EdgePostingBoundary::Skip => {
-                return Ok(Some((BoundaryPairFilter::RejectAll, Vec::new())));
-            }
-            EdgePostingBoundary::Candidates {
-                filter,
-                aligned_splits,
-                ..
-            } => return Ok(Some((filter, aligned_splits))),
-            EdgePostingBoundary::Fallback => {}
-        }
-    }
-    if !pack.supports_parallel_local_reads() {
+    if !pack.supports_parallel_local_reads()
+        || pack.toc().postscript.trigram_len == 0
+        || needle.len() < 6
+    {
         return Ok(None);
     }
 
@@ -6058,6 +6044,34 @@ pub(crate) fn build_boundary_pair_filter_with_splits(
         },
         aligned_splits,
     )))
+}
+
+/// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
+/// boundary pairs on local packs, returning both the filter and its 1-to-1 aligned splits.
+pub(crate) fn build_boundary_pair_filter_with_splits(
+    pack: &ChunkPackReader,
+    needle: &[u8],
+    case_insensitive: bool,
+) -> Result<Option<(BoundaryPairFilter, Vec<BoundaryProbeSplit>)>, StatamError> {
+    if pack.toc().postscript.trigram_len == 0 || needle.len() < 6 {
+        return Ok(None);
+    }
+
+    let ts = pack.trigram_section_cached()?;
+    if let Some(ref ep) = ts.edge_posting {
+        match lookup_edge_posting_boundary(pack, ts, ep, needle, case_insensitive, 0)? {
+            EdgePostingBoundary::Skip => {
+                return Ok(Some((BoundaryPairFilter::RejectAll, Vec::new())));
+            }
+            EdgePostingBoundary::Candidates {
+                filter,
+                aligned_splits,
+                ..
+            } => return Ok(Some((filter, aligned_splits))),
+            EdgePostingBoundary::Fallback => {}
+        }
+    }
+    build_boundary_pair_filter_from_main_pb02(pack, ts, needle, case_insensitive)
 }
 
 /// Builds a multi-split pigeonhole `PB02` filter for adjacent `(left_cid, right_cid)` chunk
@@ -6591,7 +6605,7 @@ fn resolve_cr01_boundary_plan(
         }
     }
 
-    match build_boundary_pair_filter_with_splits(pack, needle, case_insensitive)? {
+    match build_boundary_pair_filter_from_main_pb02(pack, ts, needle, case_insensitive)? {
         Some((filter, aligned_splits)) => {
             match sieve_boundary_filter_with_edge_table(
                 pack,
@@ -13542,6 +13556,84 @@ mod tests {
                 "16 B middle chunk must prevent false short-circuit (ci={ci})"
             );
             let bm = search_pack_rows(&pack_mid, &rows_mid, 0, tiny_needle, ci).unwrap();
+            assert_eq!(bm.iter_ones().collect::<Vec<_>>(), vec![0]);
+        }
+    }
+
+    #[test]
+    fn empty_middle_chunk_sets_min_middle_raw_len_zero_and_prevents_false_negative() {
+        let alphabet = b"abcdefghijklmnop0123456789";
+        let mut lfsr = 0xDEAD_BEEF_CAFE_1234u64;
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            zstd_level: 1,
+            target_frame_raw_bytes: 16 * 1024,
+            enable_trigram_skip: true,
+            posting_granularity: PackPostingGranularity::Chunk,
+            compress_toc_lz4: false,
+            write_threads: 1,
+            ..PackWriteOptions::default()
+        };
+        let mut pb = ChunkPackBuilder::new([0xE9u8; 16], opts);
+        pb.enable_boundary_tracking();
+        for _ in 0..320 {
+            let mut chunk = vec![0u8; 256];
+            for b in &mut chunk {
+                lfsr ^= lfsr << 13;
+                lfsr ^= lfsr >> 7;
+                lfsr ^= lfsr << 17;
+                *b = alphabet[(lfsr as usize) % alphabet.len()];
+            }
+            pb.intern_chunk(&chunk).unwrap();
+        }
+
+        let needle =
+            b"qxzw_EMPTY_MID_CHUNK_NEEDLE_SPANNING_LEFT_AND_RIGHT_CHUNKS_0123456789_ABCDEFGHIJKLMN";
+        assert_eq!(needle.len(), 84);
+        let mut chunk_l = vec![b'~'; 80];
+        chunk_l.extend_from_slice(&needle[..42]);
+        let mut chunk_r = needle[42..].to_vec();
+        chunk_r.extend_from_slice(&[b'!'; 80]);
+
+        let cid_l = pb.intern_chunk(&chunk_l).unwrap();
+        let cid_empty = pb.intern_chunk(b"").unwrap();
+        let cid_r = pb.intern_chunk(&chunk_r).unwrap();
+        pb.mark_boundary_chunks(&[cid_l, cid_empty, cid_r]);
+
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+
+        let pack = ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes))).unwrap();
+        let ts = pack.trigram_section_cached().unwrap();
+        let ep = ts.edge_posting.as_ref().expect("TS03 must emit EB01");
+        assert_eq!(ep.min_middle_chunk_raw_len, 0);
+
+        let edge_table = pack.read_edge_table_flat().unwrap();
+        assert_eq!(edge_table.min_middle_chunk_raw_len(), 0);
+
+        let rows = vec![PayloadRefRow::Chunks(vec![
+            (0, cid_l),
+            (0, cid_empty),
+            (0, cid_r),
+        ])];
+        for &ci in &[false, true] {
+            let w_max = max_haystack_match_bytes(needle, ci);
+            assert!(
+                !tiny_middle_sound_for_window(
+                    &pack,
+                    ts,
+                    false,
+                    pack.toc().min_chunk_raw_len as usize,
+                    w_max,
+                )
+                .unwrap(),
+                "0 B middle chunk must make tiny_middle_sound_for_window return false (ci={ci})"
+            );
+            assert!(
+                !pack_short_circuits_all(&pack, needle, ci).unwrap(),
+                "0 B middle chunk must prevent false short-circuit (ci={ci})"
+            );
+            let bm = search_pack_rows(&pack, &rows, 0, needle, ci).unwrap();
             assert_eq!(bm.iter_ones().collect::<Vec<_>>(), vec![0]);
         }
     }

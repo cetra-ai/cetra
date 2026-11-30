@@ -1814,9 +1814,17 @@ impl PostingBuilder {
                 self.shards[shard].push((u64::from(key) << 32) | u64::from(unit_id));
             }
         };
-        let mut lowered = Vec::new();
-        ascii_lowercase_into(bytes, &mut lowered);
-        push_folded(&lowered);
+        if bytes.len() <= 64 {
+            let mut stack_buf = [0u8; 64];
+            for (dst, &b) in stack_buf.iter_mut().zip(bytes.iter()) {
+                *dst = b.to_ascii_lowercase();
+            }
+            push_folded(&stack_buf[..bytes.len()]);
+        } else {
+            let mut lowered = Vec::new();
+            ascii_lowercase_into(bytes, &mut lowered);
+            push_folded(&lowered);
+        }
         if contains_kelvin_or_long_s(bytes) {
             let mut ks_folded = Vec::new();
             ascii_lowercase_fold_ks_into(bytes, &mut ks_folded);
@@ -1867,6 +1875,9 @@ impl PostingBuilder {
             num_buckets: 0,
             bucket_offsets: Vec::new(),
         };
+        if unit_count == 0 {
+            return Ok((Vec::new(), unindexed_meta, None));
+        }
         if self.shards.iter().all(Vec::is_empty) {
             let empty_meta = match forced_buckets {
                 Some(nb) => PostingIndexMeta {
@@ -1878,9 +1889,6 @@ impl PostingBuilder {
                 None => unindexed_meta,
             };
             return Ok((Vec::new(), empty_meta, None));
-        }
-        if unit_count == 0 {
-            return Ok((Vec::new(), unindexed_meta, None));
         }
 
         let num_buckets = if let Some(nb) = forced_buckets {
