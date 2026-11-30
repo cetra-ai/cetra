@@ -299,6 +299,8 @@ pub(crate) struct QeRuntime {
     workers_init: Mutex<()>,
     bg_workers: std::sync::OnceLock<Arc<cetra_query::exec::WorkerPool>>,
     bg_workers_init: Mutex<()>,
+    flush_workers: std::sync::OnceLock<Arc<cetra_query::exec::WorkerPool>>,
+    flush_workers_init: Mutex<()>,
     pub(crate) coordinator_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) metadata_cache: Arc<engine::metadata_cache::MetadataCache>,
     pub(crate) spill: Arc<cetra_query::exec::SpillManager>,
@@ -321,6 +323,8 @@ impl QeRuntime {
             workers_init: Mutex::new(()),
             bg_workers: std::sync::OnceLock::new(),
             bg_workers_init: Mutex::new(()),
+            flush_workers: std::sync::OnceLock::new(),
+            flush_workers_init: Mutex::new(()),
             coordinator_slots: Arc::new(tokio::sync::Semaphore::new(max_coordinators)),
             metadata_cache,
             spill,
@@ -370,6 +374,28 @@ impl QeRuntime {
         Ok(pool)
     }
 
+    /// Lazily initializes and returns the dedicated L0 flush [`cetra_query::exec::WorkerPool`]
+    /// (`(target_partitions / 2).clamp(1, 8)`), isolating latency-critical memtable flushes
+    /// from background compaction on `bg_workers`.
+    pub(crate) fn flush_workers(
+        &self,
+    ) -> Result<Arc<cetra_query::exec::WorkerPool>, cetra_query::QueryError> {
+        if let Some(pool) = self.flush_workers.get() {
+            return Ok(Arc::clone(pool));
+        }
+        let _guard = self
+            .flush_workers_init
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pool) = self.flush_workers.get() {
+            return Ok(Arc::clone(pool));
+        }
+        let count = (self.target_partitions / 2).clamp(1, 8);
+        let pool = Arc::new(cetra_query::exec::WorkerPool::new(count)?);
+        let _ = self.flush_workers.set(Arc::clone(&pool));
+        Ok(pool)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         Self::for_test_with_cache(64 << 20)
@@ -404,6 +430,10 @@ impl std::fmt::Debug for QeRuntime {
             .field("admission_used", &self.admission.used())
             .field("workers_initialized", &self.workers.get().is_some())
             .field("bg_workers_initialized", &self.bg_workers.get().is_some())
+            .field(
+                "flush_workers_initialized",
+                &self.flush_workers.get().is_some(),
+            )
             .field(
                 "coordinator_slots_available",
                 &self.coordinator_slots.available_permits(),
@@ -4696,5 +4726,44 @@ mod tests {
         replay_batch(&mut memtable, 3, dict_batch).unwrap();
         replay_batch(&mut memtable, 4, rle_batch).unwrap();
         assert_eq!(memtable.max_seq(), 4);
+    }
+
+    #[test]
+    fn flush_workers_is_lazy_bounded_to_eight_and_distinct_from_bg_workers() {
+        let make_runtime = |target_partitions: usize| {
+            QeRuntime::new(
+                Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
+                Arc::new(engine::metadata_cache::MetadataCache::new(64 << 20)),
+                Arc::new(cetra_query::exec::SpillManager::with_fixed_cap(
+                    PathBuf::new(),
+                    0,
+                )),
+                target_partitions,
+                QueryMemory {
+                    initial: 1 << 20,
+                    cap: 64 << 20,
+                    wait: Duration::from_secs(1),
+                },
+            )
+        };
+
+        for (target_partitions, expected_flush, expected_bg) in [(2, 1, 1), (12, 6, 4), (24, 8, 4)]
+        {
+            let runtime = make_runtime(target_partitions);
+            assert!(runtime.flush_workers.get().is_none());
+            assert!(runtime.bg_workers.get().is_none());
+            assert!(format!("{runtime:?}").contains("flush_workers_initialized: false"));
+
+            let flush_pool = runtime.flush_workers().unwrap();
+            assert_eq!(flush_pool.num_workers(), expected_flush);
+            assert!(runtime.flush_workers.get().is_some());
+            assert!(runtime.bg_workers.get().is_none());
+            assert!(format!("{runtime:?}").contains("flush_workers_initialized: true"));
+            assert!(Arc::ptr_eq(&flush_pool, &runtime.flush_workers().unwrap()));
+
+            let bg_pool = runtime.bg_workers().unwrap();
+            assert_eq!(bg_pool.num_workers(), expected_bg);
+            assert!(!Arc::ptr_eq(&flush_pool, &bg_pool));
+        }
     }
 }

@@ -133,7 +133,7 @@ impl Bounds {
 pub(crate) struct WriteParallelism {
     /// Worker thread budget (`0` or `1` = sequential `1T`).
     pub(crate) write_threads: usize,
-    /// Optional pluggable [`TaskExecutor`] (e.g. backed by `bg_workers`).
+    /// Optional pluggable [`TaskExecutor`] (e.g. backed by `bg_workers` or `flush_workers`).
     pub(crate) executor: Option<Arc<dyn TaskExecutor>>,
 }
 
@@ -174,9 +174,15 @@ pub(crate) fn write_file_batch_with_parallel(
         return Err(FileWriteError::invalid("empty batch"));
     }
 
-    let combined = Batch::concat(Arc::clone(&col_schema), &non_empty, None)
-        .map_err(FileWriteError::from_column)?;
-    let sorted = sort_batch(table, &combined)?;
+    let combined_owned;
+    let combined: &Batch = if non_empty.len() == 1 {
+        non_empty[0]
+    } else {
+        combined_owned = Batch::concat(Arc::clone(&col_schema), &non_empty, None)
+            .map_err(FileWriteError::from_column)?;
+        &combined_owned
+    };
+    let sorted = sort_batch(table, combined)?;
     let avg_row_bytes = sorted.memory_bytes() / sorted.num_rows().max(1);
     let mini_block_size = if avg_row_bytes > 1024 {
         Some(((1 << 20) / avg_row_bytes).clamp(64, 8_192))
@@ -302,7 +308,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         if let Some(mb) = mini_block_size {
             opts.mini_block_size = mb;
         }
-        opts.write_threads = parallel.write_threads.clamp(1, 4);
+        opts.write_threads = parallel.write_threads.clamp(1, 8);
         opts.executor = parallel.executor;
         let writer = StatamWriter::new_with_owned_pack(sink, Arc::clone(&col_schema), opts, pack)
             .map_err(FileWriteError::statam)?;
@@ -378,8 +384,8 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
 fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> {
     let schema = batch.schema();
     let names = sort_columns(table);
-    let mut keys = Vec::with_capacity(names.len());
-    let mut key_cols = Vec::with_capacity(names.len());
+    let mut col_indices = Vec::with_capacity(names.len());
+    let mut col_refs = Vec::with_capacity(names.len());
     for name in names {
         let idx = schema
             .index_of(name)
@@ -387,24 +393,82 @@ fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> 
         let col = batch
             .column(idx)
             .ok_or_else(|| FileWriteError::invalid("missing column"))?;
-        let dt = col.data_type();
-        keys.push(SortKey {
-            expr: Expr::Column {
-                index: idx,
-                name: (*name).to_owned(),
-                data_type: dt,
-            },
-            descending: false,
-            nulls_first: false,
-        });
-        key_cols.push(col.clone());
+        col_indices.push(idx);
+        col_refs.push(col);
     }
 
     let mut phys_indices = batch
         .selection()
         .to_indices(batch.raw_len())
         .map_err(FileWriteError::from_column)?;
-    phys_indices.sort_by(|&a, &b| compare_rows(&key_cols, &keys, a as usize, b as usize));
+
+    let mut used_fast = false;
+    match (table, col_refs.as_slice()) {
+        (FileTable::Spans, [Column::Flat(trace_flat), Column::Flat(time_flat)])
+            if trace_flat.nulls().is_none() && time_flat.nulls().is_none() =>
+        {
+            if let (FlatData::FixedBytes16(traces), FlatData::TimestampNs { values: times, .. }) =
+                (trace_flat.data(), time_flat.data())
+            {
+                phys_indices.sort_by(|&a, &b| {
+                    let (ai, bi) = (a as usize, b as usize);
+                    traces[ai]
+                        .cmp(&traces[bi])
+                        .then_with(|| times[ai].cmp(&times[bi]))
+                });
+                used_fast = true;
+            }
+        }
+        (FileTable::Traces, [Column::Flat(time_flat), Column::Flat(trace_flat)])
+            if time_flat.nulls().is_none() && trace_flat.nulls().is_none() =>
+        {
+            if let (FlatData::TimestampNs { values: times, .. }, FlatData::FixedBytes16(traces)) =
+                (time_flat.data(), trace_flat.data())
+            {
+                phys_indices.sort_by(|&a, &b| {
+                    let (ai, bi) = (a as usize, b as usize);
+                    times[ai]
+                        .cmp(&times[bi])
+                        .then_with(|| traces[ai].cmp(&traces[bi]))
+                });
+                used_fast = true;
+            }
+        }
+        (FileTable::Scores, [Column::Flat(time_flat)]) if time_flat.nulls().is_none() => {
+            if let FlatData::TimestampNs { values: times, .. } = time_flat.data() {
+                phys_indices.sort_by(|&a, &b| times[a as usize].cmp(&times[b as usize]));
+                used_fast = true;
+            }
+        }
+        _ => {}
+    }
+    if !used_fast {
+        let mut keys = Vec::with_capacity(names.len());
+        let mut key_cols = Vec::with_capacity(names.len());
+        for (&idx, (&name, &col)) in col_indices.iter().zip(names.iter().zip(col_refs.iter())) {
+            keys.push(SortKey {
+                expr: Expr::Column {
+                    index: idx,
+                    name: name.to_owned(),
+                    data_type: col.data_type(),
+                },
+                descending: false,
+                nulls_first: false,
+            });
+            key_cols.push(col.clone());
+        }
+        phys_indices.sort_by(|&a, &b| compare_rows(&key_cols, &keys, a as usize, b as usize));
+    }
+
+    if matches!(batch.selection(), Selection::All)
+        && phys_indices
+            .iter()
+            .enumerate()
+            .all(|(i, &idx)| idx as usize == i)
+    {
+        return Ok(batch.clone());
+    }
+
     batch
         .with_selection(Selection::Indices(phys_indices))
         .and_then(|reordered| reordered.compact(None))
@@ -1165,5 +1229,156 @@ mod tests {
         let total: usize = batches.iter().map(Batch::num_rows).sum();
         assert_eq!(total, 2, "only traces with last_ingest_time >= 2000");
         assert_eq!(batches[0].schema().len(), 4);
+    }
+
+    #[test]
+    fn sort_batch_fast_path_matches_generic_for_spans_traces_scores() {
+        use cetra_column::DictColumn;
+        use cetra_core::ids::SpanId;
+        use cetra_core::schema::spans;
+
+        fn col_strings(batch: &Batch, col_name: &str) -> Vec<String> {
+            let col = batch.column_by_name(col_name).unwrap();
+            (0..batch.num_rows())
+                .map(|row| match col.get_scalar(row).unwrap() {
+                    ScalarValue::Utf8(s) => s,
+                    other => panic!("expected utf8, got {other:?}"),
+                })
+                .collect()
+        }
+
+        fn make_dict_fallback(table: FileTable, batch: &Batch) -> Batch {
+            let first_sort_col = sort_columns(table)[0];
+            let col_idx = batch.schema().index_of(first_sort_col).unwrap();
+            let flat = match batch.column(col_idx).unwrap() {
+                Column::Flat(flat) => flat.clone(),
+                other => panic!("expected flat sort column, got {other:?}"),
+            };
+            let codes: Vec<u32> = (0..batch.raw_len() as u32).collect();
+            let mut cols = batch.columns().to_vec();
+            cols[col_idx] = Arc::new(Column::Dict(
+                DictColumn::try_new(flat, codes, None).unwrap(),
+            ));
+            Batch::try_new_shared(
+                Arc::clone(batch.schema()),
+                cols,
+                batch.raw_len(),
+                batch.selection().clone(),
+            )
+            .unwrap()
+        }
+
+        fn assert_sort_variants(
+            table: FileTable,
+            unsorted: &Batch,
+            name_col: &str,
+            expected_all: &[&str],
+            mask: &[bool],
+            expected_masked: &[&str],
+        ) {
+            let expected_all: Vec<String> = expected_all.iter().map(|s| (*s).to_owned()).collect();
+            let expected_masked: Vec<String> =
+                expected_masked.iter().map(|s| (*s).to_owned()).collect();
+
+            // 1. Unsorted -> fast path vs generic path.
+            let fast_sorted = sort_batch(table, unsorted).unwrap();
+            assert!(matches!(fast_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&fast_sorted, name_col), expected_all);
+
+            let generic_input = make_dict_fallback(table, unsorted);
+            let generic_sorted = sort_batch(table, &generic_input).unwrap();
+            assert!(matches!(generic_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&generic_sorted, name_col), expected_all);
+
+            // 2. Already sorted -> zero-copy Selection::All.
+            let already = sort_batch(table, &fast_sorted).unwrap();
+            assert!(matches!(already.selection(), Selection::All));
+            assert_eq!(col_strings(&already, name_col), expected_all);
+
+            // 3. All-ones Selection::Mask on already-sorted batch -> normalized to Selection::All.
+            let all_ones = fast_sorted
+                .with_selection(Selection::Mask(Bitmap::from_bools(&vec![
+                    true;
+                    fast_sorted
+                        .raw_len()
+                ])))
+                .unwrap();
+            let sorted_all_ones = sort_batch(table, &all_ones).unwrap();
+            assert!(matches!(sorted_all_ones.selection(), Selection::All));
+            assert_eq!(col_strings(&sorted_all_ones, name_col), expected_all);
+
+            // 4. Partial Selection::Mask on unsorted batch -> normalized to Selection::All.
+            let masked = unsorted
+                .with_selection(Selection::Mask(Bitmap::from_bools(mask)))
+                .unwrap();
+            let fast_masked = sort_batch(table, &masked).unwrap();
+            assert!(matches!(fast_masked.selection(), Selection::All));
+            assert_eq!(col_strings(&fast_masked, name_col), expected_masked);
+
+            let generic_masked = make_dict_fallback(table, &masked);
+            let generic_masked_sorted = sort_batch(table, &generic_masked).unwrap();
+            assert!(matches!(generic_masked_sorted.selection(), Selection::All));
+            assert_eq!(
+                col_strings(&generic_masked_sorted, name_col),
+                expected_masked
+            );
+        }
+
+        let span_with_name = |trace: u16, span: u8, start: i64, name: &str| {
+            let mut s = span_row(trace, span, start, start + 1);
+            s.span_id = SpanId::from_bytes([span + 1; 8]).unwrap();
+            s.name = name.to_owned();
+            s
+        };
+
+        // Spans: sort by (trace_id, start_time), preserving input order on ties.
+        let spans_unsorted = span_rows(&[
+            span_with_name(2, 1, 100, "t2-100"),
+            span_with_name(1, 2, 50, "t1-50-first"),
+            span_with_name(1, 3, 50, "t1-50-second"),
+            span_with_name(1, 1, 20, "t1-20"),
+        ]);
+        assert_sort_variants(
+            FileTable::Spans,
+            &spans_unsorted,
+            spans::NAME,
+            &["t1-20", "t1-50-first", "t1-50-second", "t2-100"],
+            &[true, false, true, true],
+            &["t1-20", "t1-50-second", "t2-100"],
+        );
+
+        // Traces: sort by (start_time, trace_id), preserving input order on ties.
+        let tr1 = trace_batch(&[
+            span_with_name(2, 1, 50, "t2-50"),
+            span_with_name(3, 1, 20, "t3-20"),
+        ]);
+        let tr2 = trace_batch(&[span_with_name(1, 1, 50, "t1-50-first")]);
+        let tr3 = trace_batch(&[span_with_name(1, 2, 50, "t1-50-second")]);
+        let traces_unsorted =
+            Batch::concat(FileTable::Traces.column_schema(), &[&tr1, &tr2, &tr3], None).unwrap();
+        assert_sort_variants(
+            FileTable::Traces,
+            &traces_unsorted,
+            traces::NAME,
+            &["t3-20", "t1-50-first", "t1-50-second", "t2-50"],
+            &[true, true, false, true],
+            &["t3-20", "t1-50-second", "t2-50"],
+        );
+
+        // Scores: sort by created_at, preserving input order on ties.
+        let scores_unsorted = score_rows(&[
+            score_row(1, 0, 200, 1, 1, false, "c200"),
+            score_row(2, 0, 100, 1, 1, false, "c100-first"),
+            score_row(3, 0, 100, 1, 1, false, "c100-second"),
+            score_row(4, 0, 50, 1, 1, false, "c50"),
+        ]);
+        assert_sort_variants(
+            FileTable::Scores,
+            &scores_unsorted,
+            scores::NAME,
+            &["c50", "c100-first", "c100-second", "c200"],
+            &[true, false, true, true],
+            &["c50", "c100-second", "c200"],
+        );
     }
 }

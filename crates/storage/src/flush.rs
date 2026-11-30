@@ -80,7 +80,7 @@ struct FlushParams {
     upload_concurrency: usize,
     /// Present only on the spans flush task.
     anchors: Option<Arc<Mutex<Anchors>>>,
-    /// Shared query runtime providing `bg_workers` for large single-partition flushes.
+    /// Shared query runtime providing `flush_workers` for large single-partition flushes.
     qe_runtime: Arc<QeRuntime>,
     stop: watch::Receiver<bool>,
     notify: Arc<Notify>,
@@ -111,7 +111,7 @@ pub(crate) struct FlushStart {
     pub upload_concurrency: usize,
     /// The spans task's anchor state. `None` for scores.
     pub anchors: Option<Arc<Mutex<Anchors>>>,
-    /// Shared query runtime providing `bg_workers` for large single-partition flushes.
+    /// Shared query runtime providing `flush_workers` for large single-partition flushes.
     pub qe_runtime: Arc<QeRuntime>,
 }
 
@@ -511,15 +511,15 @@ fn flush_write_parallelism(
     {
         return WriteParallelism::default();
     }
-    let Ok(bg_workers) = qe_runtime.bg_workers() else {
+    let Ok(flush_workers) = qe_runtime.flush_workers() else {
         return WriteParallelism::default();
     };
-    if bg_workers.num_workers() <= 1 {
+    if flush_workers.num_workers() <= 1 {
         return WriteParallelism::default();
     }
-    let write_threads = bg_workers.num_workers().clamp(2, 4);
+    let write_threads = flush_workers.num_workers().clamp(2, 8);
     let executor: Arc<dyn TaskExecutor> = Arc::new(WorkerPoolExecutor::new(
-        bg_workers,
+        flush_workers,
         CancelToken::new(),
         write_threads,
     ));
@@ -752,12 +752,51 @@ fn push_spans_files(
     parallel: WriteParallelism,
 ) -> Result<(), FlushError> {
     let batch = Arc::new(batch);
-    let spans_written =
-        write_file_batch_with_parallel(FileTable::Spans, 0, &[Arc::clone(&batch)], parallel)
-            .map_err(FlushError::prepare)?;
-    let partials = partials_from_spans_batch(&batch).map_err(FlushError::partials)?;
-    let traces_written = write_file_batch(FileTable::Traces, 0, &[Arc::new(partials)])
-        .map_err(FlushError::prepare)?;
+    let encode_traces = |b: &Arc<Batch>| -> Result<WrittenFile, FlushError> {
+        let partials = partials_from_spans_batch(b).map_err(FlushError::partials)?;
+        write_file_batch(FileTable::Traces, 0, &[Arc::new(partials)]).map_err(FlushError::prepare)
+    };
+    let (spans_written, traces_written) = if parallel.write_threads > 1 {
+        std::thread::scope(|scope| {
+            let traces_batch = Arc::clone(&batch);
+            let spawned = std::thread::Builder::new()
+                .name("cetra-flush-traces".to_owned())
+                .spawn_scoped(scope, move || encode_traces(&traces_batch));
+            match spawned {
+                Ok(traces_handle) => {
+                    let spans_res = write_file_batch_with_parallel(
+                        FileTable::Spans,
+                        0,
+                        &[Arc::clone(&batch)],
+                        parallel,
+                    )
+                    .map_err(FlushError::prepare);
+                    let traces_res = match traces_handle.join() {
+                        Ok(res) => res,
+                        Err(_) => Err(FlushError::Task),
+                    };
+                    Ok::<_, FlushError>((spans_res?, traces_res?))
+                }
+                Err(_) => {
+                    let spans_written = write_file_batch_with_parallel(
+                        FileTable::Spans,
+                        0,
+                        &[Arc::clone(&batch)],
+                        parallel,
+                    )
+                    .map_err(FlushError::prepare)?;
+                    let traces_written = encode_traces(&batch)?;
+                    Ok((spans_written, traces_written))
+                }
+            }
+        })?
+    } else {
+        let spans_written =
+            write_file_batch_with_parallel(FileTable::Spans, 0, &[Arc::clone(&batch)], parallel)
+                .map_err(FlushError::prepare)?;
+        let traces_written = encode_traces(&batch)?;
+        (spans_written, traces_written)
+    };
     let (spans_path, spans_id) =
         Objects::table_file_path(FileTable::Spans, key.project, key.day, 0);
     let (traces_path, traces_id) =
@@ -1546,5 +1585,146 @@ mod tests {
                 .any(|span| span.fields.get("outcome").map(String::as_str) == Some("error")),
             "no flush span failed: {flushes:?}"
         );
+    }
+
+    #[test]
+    fn large_flush_parallel_spans_and_traces_match_sequential() {
+        use std::sync::Arc;
+
+        use cetra_column::CancelToken;
+        use cetra_core::ids::SpanId;
+
+        use super::{
+            LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS, flush_write_parallelism, push_spans_files,
+        };
+        use crate::engine::WorkerPoolExecutor;
+        use crate::memtable::PartitionKey;
+        use crate::statam_io::WriteParallelism;
+        use crate::test_support::{span_row, span_rows, statam_rows};
+        use crate::{QeRuntime, QueryMemory, engine};
+
+        fn assert_batches_equal(left: &Batch, right: &Batch) {
+            assert_eq!(left.schema().fields(), right.schema().fields());
+            assert_eq!(left.num_rows(), right.num_rows());
+            assert_eq!(left.selection(), right.selection());
+            for col_idx in 0..left.schema().len() {
+                let lc = left.column(col_idx).unwrap();
+                let rc = right.column(col_idx).unwrap();
+                for row in 0..left.num_rows() {
+                    assert_eq!(
+                        lc.get_scalar(row).unwrap(),
+                        rc.get_scalar(row).unwrap(),
+                        "column {col_idx} row {row} differs"
+                    );
+                }
+            }
+        }
+
+        // Verify flush_write_parallelism uses flush_workers up to 8 without touching bg_workers.
+        let runtime = QeRuntime::new(
+            Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
+            Arc::new(engine::metadata_cache::MetadataCache::new(64 << 20)),
+            Arc::new(cetra_query::exec::SpillManager::with_fixed_cap(
+                std::path::PathBuf::new(),
+                0,
+            )),
+            16,
+            QueryMemory {
+                initial: 1 << 20,
+                cap: 64 << 20,
+                wait: Duration::from_secs(1),
+            },
+        );
+        let par_cfg =
+            flush_write_parallelism(&runtime, 1, LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS);
+        assert_eq!(par_cfg.write_threads, 8);
+        assert!(par_cfg.executor.is_some());
+        assert!(format!("{runtime:?}").contains("bg_workers_initialized: false"));
+
+        let mut spans_vec = Vec::with_capacity(240);
+        let base_ts = at(day(), 12, 0, 0);
+        for trace in (0_u16..60).rev() {
+            for span_idx in (0_u8..4).rev() {
+                let mut s = span_row(
+                    trace,
+                    span_idx,
+                    base_ts + i64::from(trace) * 1_000 + i64::from(span_idx),
+                    base_ts + 500_000 + i64::from(trace) * 10 + i64::from(span_idx),
+                );
+                s.span_id = SpanId::from_bytes([
+                    (trace >> 8) as u8,
+                    trace as u8,
+                    span_idx + 1,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                ])
+                .unwrap();
+                s.name = format!("span-{trace}-{span_idx}");
+                s.input = Some(format!("input-payload-{trace}-{span_idx}-").repeat(32));
+                spans_vec.push(s);
+            }
+        }
+        let batch = span_rows(&spans_vec);
+        let key = PartitionKey {
+            project: project(),
+            day: day(),
+        };
+
+        let mut seq_files = Vec::new();
+        let mut seq_sources = Vec::new();
+        push_spans_files(
+            &mut seq_files,
+            &mut seq_sources,
+            &key,
+            batch.clone(),
+            7,
+            WriteParallelism::default(),
+        )
+        .unwrap();
+
+        let pool = runtime.flush_workers().unwrap();
+        let mut par_files = Vec::new();
+        let mut par_sources = Vec::new();
+        push_spans_files(
+            &mut par_files,
+            &mut par_sources,
+            &key,
+            batch,
+            7,
+            WriteParallelism {
+                write_threads: 4,
+                executor: Some(Arc::new(WorkerPoolExecutor::new(
+                    pool,
+                    CancelToken::new(),
+                    4,
+                ))),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(seq_files.len(), 2);
+        assert_eq!(par_files.len(), 2);
+        assert_eq!(seq_sources.len(), 1);
+        assert_eq!(par_sources.len(), 1);
+        assert_eq!(par_sources[0], (par_files[1].meta.id, par_files[0].meta.id));
+
+        for idx in 0..2 {
+            let sm = &seq_files[idx].meta;
+            let pm = &par_files[idx].meta;
+            assert_eq!(pm.table, sm.table);
+            assert_eq!(pm.rows, sm.rows);
+            assert_eq!(pm.min_time, sm.min_time);
+            assert_eq!(pm.max_time, sm.max_time);
+            assert_eq!(pm.min_ingest_time, sm.min_ingest_time);
+            assert_eq!(pm.max_ingest_time, sm.max_ingest_time);
+            assert_eq!(pm.deletions_applied_seq, sm.deletions_applied_seq);
+
+            let seq_decoded = statam_rows(seq_files[idx].bytes.clone(), None);
+            let par_decoded = statam_rows(par_files[idx].bytes.clone(), None);
+            assert_batches_equal(&seq_decoded, &par_decoded);
+        }
     }
 }
