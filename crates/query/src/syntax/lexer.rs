@@ -983,6 +983,19 @@ pub fn tokenize<'a>(
     Ok(tokens)
 }
 
+fn has_exponent(cursor: &Cursor<'_>, start_offset: usize) -> bool {
+    if !matches!(cursor.peek_byte_at(start_offset), Some(b'e' | b'E')) {
+        return false;
+    }
+    let mut digit_offset = start_offset + 1;
+    if matches!(cursor.peek_byte_at(digit_offset), Some(b'+' | b'-')) {
+        digit_offset += 1;
+    }
+    cursor
+        .peek_byte_at(digit_offset)
+        .is_some_and(|d| d.is_ascii_digit())
+}
+
 fn lex_number<'a>(cursor: &mut Cursor<'a>, text: &'a str) -> TokenKind<'a> {
     let start = cursor.byte_pos;
     if cursor.peek_byte() == Some(b'.') {
@@ -1001,26 +1014,22 @@ fn lex_number<'a>(cursor: &mut Cursor<'a>, text: &'a str) -> TokenKind<'a> {
                 while cursor.peek_byte().is_some_and(|d| d.is_ascii_digit()) {
                     cursor.bump_ascii(1);
                 }
-            } else if !matches!(after_dot, Some(b) if b == b'.' || is_ident_start_byte(b)) {
+            } else if !matches!(after_dot, Some(b) if b == b'.' || is_ident_start_byte(b))
+                || has_exponent(cursor, 1)
+            {
                 cursor.bump_ascii(1);
             }
         }
     }
 
     // Optional exponent `[eE][+-]?[0-9]+`
-    if matches!(cursor.peek_byte(), Some(b'e' | b'E')) {
-        let mut exp_offset = 1;
-        if matches!(cursor.peek_byte_at(exp_offset), Some(b'+' | b'-')) {
-            exp_offset += 1;
+    if has_exponent(cursor, 0) {
+        cursor.bump_ascii(1);
+        if matches!(cursor.peek_byte(), Some(b'+' | b'-')) {
+            cursor.bump_ascii(1);
         }
-        if cursor
-            .peek_byte_at(exp_offset)
-            .is_some_and(|d| d.is_ascii_digit())
-        {
-            cursor.bump_ascii(exp_offset + 1);
-            while cursor.peek_byte().is_some_and(|d| d.is_ascii_digit()) {
-                cursor.bump_ascii(1);
-            }
+        while cursor.peek_byte().is_some_and(|d| d.is_ascii_digit()) {
+            cursor.bump_ascii(1);
         }
     }
 
@@ -1276,5 +1285,26 @@ mod tests {
         assert_eq!(Keyword::from_word("try_cast"), Some(Keyword::TryCast));
         assert_eq!(Keyword::TryCast.as_str(), "TRY_CAST");
         assert_eq!(Keyword::from_word("status"), None);
+    }
+
+    #[test]
+    fn lexer_handles_trailing_dot_with_and_without_exponent() {
+        let e5 = tokenize("1.e5", &SQL_LIMITS, TextKind::Sql).expect("1.e5");
+        assert_eq!(e5[0].kind, TokenKind::Number("1.e5"));
+        assert_eq!(e5[1].kind, TokenKind::Eof);
+
+        let e_neg = tokenize("1.E-2", &SQL_LIMITS, TextKind::Sql).expect("1.E-2");
+        assert_eq!(e_neg[0].kind, TokenKind::Number("1.E-2"));
+        assert_eq!(e_neg[1].kind, TokenKind::Eof);
+
+        let foo = tokenize("1.foo", &SQL_LIMITS, TextKind::Sql).expect("1.foo");
+        assert_eq!(foo[0].kind, TokenKind::Number("1"));
+        assert_eq!(foo[1].kind, TokenKind::Dot);
+        assert_eq!(foo[2].kind, TokenKind::Ident("foo"));
+
+        let bare_e = tokenize("1.e", &SQL_LIMITS, TextKind::Sql).expect("1.e");
+        assert_eq!(bare_e[0].kind, TokenKind::Number("1"));
+        assert_eq!(bare_e[1].kind, TokenKind::Dot);
+        assert_eq!(bare_e[2].kind, TokenKind::Ident("e"));
     }
 }

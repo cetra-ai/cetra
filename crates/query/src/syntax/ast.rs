@@ -664,7 +664,10 @@ pub struct TypedStringExpr {
 }
 
 /// Literal value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Implements a manual privacy-safe [`fmt::Debug`] that redacts string and hex
+/// literal payloads (`AGENTS.md` § Privacy).
+#[derive(Clone, PartialEq, Eq)]
 pub enum Literal {
     /// Unsigned numeric text (e.g. `"42"`, `"5e9"`, `"1.5"`).
     Number(String),
@@ -676,6 +679,18 @@ pub enum Literal {
     Bool(bool),
     /// `NULL`.
     Null,
+}
+
+impl fmt::Debug for Literal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Number(s) => f.debug_tuple("Number").field(s).finish(),
+            Self::String(s) => write!(f, "String(<{} bytes>)", s.len()),
+            Self::HexString(h) => write!(f, "HexString(<{} chars>)", h.len()),
+            Self::Bool(b) => f.debug_tuple("Bool").field(b).finish(),
+            Self::Null => f.write_str("Null"),
+        }
+    }
 }
 
 /// Unary prefix operator.
@@ -2561,5 +2576,25 @@ mod tests {
         handle
             .join()
             .expect("2 MiB thread completed without overflow");
+    }
+
+    #[test]
+    fn literal_debug_redacts_string_and_hex_payloads() {
+        let s = Literal::String("secret-prompt".to_owned());
+        let s_dbg = format!("{s:?}");
+        assert_eq!(s_dbg, "String(<13 bytes>)");
+        assert!(!s_dbg.contains("secret-prompt"));
+
+        let h = Literal::HexString("deadbeef".to_owned());
+        let h_dbg = format!("{h:?}");
+        assert_eq!(h_dbg, "HexString(<8 chars>)");
+        assert!(!h_dbg.contains("deadbeef"));
+
+        assert_eq!(
+            format!("{:?}", Literal::Number("42".to_owned())),
+            r#"Number("42")"#
+        );
+        assert_eq!(format!("{:?}", Literal::Bool(true)), "Bool(true)");
+        assert_eq!(format!("{:?}", Literal::Null), "Null");
     }
 }

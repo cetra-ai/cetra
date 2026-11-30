@@ -13,7 +13,12 @@ use super::span::Span;
 
 /// Parses a single Shape B SQL statement from pre-tokenized (and placeholder-indexed) tokens.
 pub fn parse_sql_tokens(tokens: Vec<Token<'_>>) -> Result<Statement, InvalidQuery> {
-    let mut parser = Parser::new(tokens, TextKind::Sql, Some(parse_query));
+    let mut parser = Parser::new(
+        tokens,
+        TextKind::Sql,
+        Some(parse_query),
+        Some(parse_query_tail),
+    );
     parser.parse_statement()
 }
 
@@ -25,6 +30,10 @@ pub fn parse_sql(text: &str) -> Result<Statement, InvalidQuery> {
 
 fn parse_query<'a>(parser: &mut Parser<'a>) -> Result<Query, InvalidQuery> {
     parser.parse_query()
+}
+
+fn parse_query_tail<'a>(parser: &mut Parser<'a>, subquery: Query) -> Result<Query, InvalidQuery> {
+    parser.continue_query_tail(subquery)
 }
 
 fn can_start_ident(kind: &TokenKind<'_>) -> bool {
@@ -107,6 +116,14 @@ impl<'a> Parser<'a> {
         let with = self.parse_optional_with()?;
         let body = self.parse_set_expr()?;
         self.parse_query_tail(with, body, span)
+    }
+
+    pub(crate) fn continue_query_tail(&mut self, subquery: Query) -> Result<Query, InvalidQuery> {
+        let span = subquery.span;
+        let first_term = SetExpr::Query(Box::new(subquery));
+        let body = self.parse_intersect_from(first_term)?;
+        let body = self.parse_union_except_from(body)?;
+        self.parse_query_tail(Vec::new(), body, span)
     }
 
     fn parse_query_tail(
@@ -636,8 +653,7 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(w)
                 if (w.eq_ignore_ascii_case("ASOF")
                     && self.peek_nth(1).kind == TokenKind::Keyword(Keyword::Join))
-                    || w.eq_ignore_ascii_case("STRAIGHT_JOIN")
-                    || w.eq_ignore_ascii_case("APPLY") =>
+                    || w.eq_ignore_ascii_case("STRAIGHT_JOIN") =>
             {
                 Err(self.error_at(span, "unsupported JOIN type"))
             }
@@ -760,8 +776,7 @@ impl<'a> Parser<'a> {
     fn parse_nested_join_inner(&mut self, span: Span) -> Result<TableFactor, InvalidQuery> {
         self.next(); // `(`
         let inner = self.parse_table_with_joins()?;
-        let continues_derived_query = inner.joins.is_empty()
-            && matches!(inner.relation, TableFactor::Derived { alias: None, .. })
+        let continues_derived_query = is_unaliased_derived(&inner)
             && matches!(
                 self.peek_kind(),
                 TokenKind::Keyword(
@@ -774,17 +789,11 @@ impl<'a> Parser<'a> {
                 )
             );
 
-        if continues_derived_query
-            && let TableFactor::Derived {
-                subquery,
-                span: first_span,
-                ..
-            } = inner.relation
-        {
-            let first_term = SetExpr::Query(subquery);
-            let body = self.parse_intersect_from(first_term)?;
-            let body = self.parse_union_except_from(body)?;
-            let full_query = self.parse_query_tail(Vec::new(), body, first_span)?;
+        if continues_derived_query {
+            let Some(subquery) = into_unaliased_derived(inner) else {
+                return Err(self.error_at(span, "expected derived query"));
+            };
+            let full_query = self.continue_query_tail(*subquery)?;
             self.expect(TokenKind::RParen)?;
             let alias = self.parse_optional_table_alias()?;
             self.reject_table_modifiers()?;
@@ -910,6 +919,40 @@ impl<'a> Parser<'a> {
                 Err(self.error_at(span, "`UNPIVOT` is not allowed in FROM"))
             }
             _ => Ok(()),
+        }
+    }
+}
+
+fn is_unaliased_derived(mut twj: &TableWithJoins) -> bool {
+    loop {
+        if !twj.joins.is_empty() {
+            return false;
+        }
+        match &twj.relation {
+            TableFactor::Derived { alias: None, .. } => return true,
+            TableFactor::NestedJoin {
+                inner, alias: None, ..
+            } => twj = inner,
+            _ => return false,
+        }
+    }
+}
+
+fn into_unaliased_derived(mut twj: TableWithJoins) -> Option<Box<Query>> {
+    loop {
+        if !twj.joins.is_empty() {
+            return None;
+        }
+        match twj.relation {
+            TableFactor::Derived {
+                subquery,
+                alias: None,
+                ..
+            } => return Some(subquery),
+            TableFactor::NestedJoin {
+                inner, alias: None, ..
+            } => twj = *inner,
+            _ => return None,
         }
     }
 }
@@ -1063,6 +1106,32 @@ mod tests {
             TableFactor::Derived { alias: Some(_), .. }
         ));
 
+        let Statement::Query(double_derived_union) =
+            ok_sql("SELECT * FROM (((SELECT 1)) UNION (SELECT 2)) t")
+        else {
+            panic!("expected query");
+        };
+        let SetExpr::Select(ddu_sel) = &double_derived_union.body else {
+            panic!("expected select");
+        };
+        assert!(matches!(
+            ddu_sel.from[0].relation,
+            TableFactor::Derived { alias: Some(_), .. }
+        ));
+
+        let Statement::Query(double_derived_order) =
+            ok_sql("SELECT * FROM (((SELECT 1)) ORDER BY 1) t")
+        else {
+            panic!("expected query");
+        };
+        let SetExpr::Select(ddo_sel) = &double_derived_order.body else {
+            panic!("expected select");
+        };
+        assert!(matches!(
+            ddo_sel.from[0].relation,
+            TableFactor::Derived { ref subquery, alias: Some(_), .. } if !subquery.order_by.is_empty()
+        ));
+
         // Comma UNNEST + JOIN and CROSS JOIN UNNEST
         ok_sql(
             "SELECT t.trace_id, u.tag FROM traces t, UNNEST(t.tags) AS u(tag) \
@@ -1162,6 +1231,17 @@ mod tests {
         ok_sql("SELECT left(name, 2) prefix FROM spans");
         // `asof` not followed by `JOIN` works as a bare alias
         ok_sql("SELECT * FROM spans asof WHERE asof.name = 'x'");
+        // `INTERVAL '1' DAY to` keeps `to` as a bare SELECT alias
+        let Statement::Query(iv_alias) = ok_sql("SELECT INTERVAL '1' DAY to FROM spans") else {
+            panic!("expected query");
+        };
+        let SetExpr::Select(iv_sel) = &iv_alias.body else {
+            panic!("expected select");
+        };
+        assert!(matches!(
+            iv_sel.projection[0],
+            SelectItem::Expr { alias: Some(ref id), .. } if id.canonical() == "to"
+        ));
     }
 
     #[test]
@@ -1524,5 +1604,18 @@ mod tests {
             })
             .expect("spawn 2 MiB thread");
         handle.join().expect("2 MiB thread join");
+    }
+
+    #[test]
+    fn in_nested_subquery_list_does_not_backtrack_exponentially() {
+        let mut sql = format!("SELECT {}", vec!["1"; 5_000].join(", "));
+        for _ in 0..16 {
+            sql = format!("SELECT 1 WHERE a IN (({sql}), 2)");
+        }
+        let start = Instant::now();
+        let stmt = ok_sql(&sql);
+        let elapsed = start.elapsed();
+        assert!(matches!(stmt, Statement::Query(_)));
+        assert!(elapsed.as_millis() < 200, "took {elapsed:?}");
     }
 }

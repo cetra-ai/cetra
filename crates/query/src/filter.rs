@@ -130,86 +130,119 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn expr(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        if matches!(expr.kind, ExprKind::Cast(_)) {
-            return self.cast(expr);
+    fn expr(&mut self, root: &mut Expr) -> Result<(), InvalidQuery> {
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop() {
+            if matches!(expr.kind, ExprKind::Cast(_)) {
+                let position = expr.span.position();
+                let ExprKind::Cast(cast) = &mut expr.kind else {
+                    continue;
+                };
+                match cast.kind {
+                    CastKind::TryCast => return Err(forbid(position, "TRY_CAST")),
+                    CastKind::SafeCast => return Err(forbid(position, "SAFE_CAST")),
+                    CastKind::Cast | CastKind::DoubleColon if !cast_allowed(&cast.ty) => {
+                        return Err(InvalidQuery::new(
+                            format!("casts to `{}` are not allowed", cast.ty),
+                            position,
+                        ));
+                    }
+                    CastKind::Cast | CastKind::DoubleColon => {}
+                }
+                cast.kind = CastKind::TryCast;
+                stack.push(&mut cast.expr);
+                continue;
+            }
+            if matches!(expr.kind, ExprKind::Function(_)) {
+                let position = expr.span.position();
+                if self.rewrite_score(position, expr)? {
+                    continue;
+                }
+                let ExprKind::Function(function) = &mut expr.kind else {
+                    continue;
+                };
+                function_shape(position, function)?;
+                for arg in function.args.iter_mut().rev() {
+                    if let FunctionArg::Expr(inner) = arg {
+                        stack.push(inner);
+                    }
+                }
+                continue;
+            }
+            let position = expr.span.position();
+            match &mut expr.kind {
+                ExprKind::Ident(ident) => self.column(ident)?,
+                ExprKind::QualifiedIdent(_) => return Err(forbid(position, "a qualified name")),
+                ExprKind::Subscript { expr: root, index } => {
+                    self.map_access(position, root, index)?;
+                }
+                ExprKind::Binary { left, op, right } => {
+                    if !binary_allowed(*op) {
+                        return Err(forbid(position, &format!("operator {op}")));
+                    }
+                    stack.push(right);
+                    stack.push(left);
+                }
+                ExprKind::Unary { op, expr } => {
+                    if !unary_allowed(*op) {
+                        return Err(forbid(position, &format!("operator {op}")));
+                    }
+                    stack.push(expr);
+                }
+                ExprKind::IsTest {
+                    expr,
+                    test: IsTestKind::Null,
+                    ..
+                } => stack.push(expr),
+                ExprKind::IsTest { .. } => return Err(forbid(position, "this expression")),
+                ExprKind::IsDistinctFrom { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+                ExprKind::InList(in_list) => {
+                    for item in in_list.list.iter_mut().rev() {
+                        stack.push(item);
+                    }
+                    stack.push(&mut in_list.expr);
+                }
+                ExprKind::InSubquery(_) | ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
+                    return Err(forbid(position, "a subquery"));
+                }
+                ExprKind::Between(between) => {
+                    stack.push(&mut between.high);
+                    stack.push(&mut between.low);
+                    stack.push(&mut between.expr);
+                }
+                ExprKind::Like(like) => {
+                    if let Some(esc) = &mut like.escape {
+                        stack.push(esc);
+                    }
+                    stack.push(&mut like.pattern);
+                    stack.push(&mut like.expr);
+                }
+                ExprKind::Paren(inner) => stack.push(inner),
+                ExprKind::Literal(lit) => literal(position, lit)?,
+                ExprKind::Interval(interval) => interval_value(position, interval)?,
+                ExprKind::Array { elements, named } => {
+                    if *named {
+                        return Err(forbid(position, "a named array"));
+                    }
+                    for element in elements.iter_mut().rev() {
+                        stack.push(element);
+                    }
+                }
+                ExprKind::Param(_) => return Err(forbid(position, "a placeholder")),
+                ExprKind::Case(_) => return Err(forbid(position, "CASE")),
+                ExprKind::Cast(_)
+                | ExprKind::Function(_)
+                | ExprKind::TypedString(_)
+                | ExprKind::Extract { .. }
+                | ExprKind::Substring(_)
+                | ExprKind::Trim(_)
+                | ExprKind::Position { .. } => return Err(forbid(position, "this expression")),
+            }
         }
-        if matches!(expr.kind, ExprKind::Function(_)) {
-            return self.function(expr);
-        }
-        let position = expr.span.position();
-        match &mut expr.kind {
-            ExprKind::Ident(ident) => self.column(ident),
-            ExprKind::QualifiedIdent(_) => Err(forbid(position, "a qualified name")),
-            ExprKind::Subscript { expr: root, index } => self.map_access(position, root, index),
-            ExprKind::Binary { left, op, right } => {
-                if !binary_allowed(*op) {
-                    return Err(forbid(position, &format!("operator {op}")));
-                }
-                self.expr(left)?;
-                self.expr(right)
-            }
-            ExprKind::Unary { op, expr } => {
-                if !unary_allowed(*op) {
-                    return Err(forbid(position, &format!("operator {op}")));
-                }
-                self.expr(expr)
-            }
-            ExprKind::IsTest {
-                expr,
-                test: IsTestKind::Null,
-                ..
-            } => self.expr(expr),
-            ExprKind::IsTest { .. } => Err(forbid(position, "this expression")),
-            ExprKind::IsDistinctFrom { left, right, .. } => {
-                self.expr(left)?;
-                self.expr(right)
-            }
-            ExprKind::InList(in_list) => {
-                self.expr(&mut in_list.expr)?;
-                for item in &mut in_list.list {
-                    self.expr(item)?;
-                }
-                Ok(())
-            }
-            ExprKind::InSubquery(_) | ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
-                Err(forbid(position, "a subquery"))
-            }
-            ExprKind::Between(between) => {
-                self.expr(&mut between.expr)?;
-                self.expr(&mut between.low)?;
-                self.expr(&mut between.high)
-            }
-            ExprKind::Like(like) => {
-                self.expr(&mut like.expr)?;
-                self.expr(&mut like.pattern)?;
-                if let Some(esc) = &mut like.escape {
-                    self.expr(esc)?;
-                }
-                Ok(())
-            }
-            ExprKind::Paren(inner) => self.expr(inner),
-            ExprKind::Literal(lit) => literal(position, lit),
-            ExprKind::Interval(interval) => interval_value(position, interval),
-            ExprKind::Array { elements, named } => {
-                if *named {
-                    return Err(forbid(position, "a named array"));
-                }
-                for element in elements {
-                    self.expr(element)?;
-                }
-                Ok(())
-            }
-            ExprKind::Param(_) => Err(forbid(position, "a placeholder")),
-            ExprKind::Case(_) => Err(forbid(position, "CASE")),
-            ExprKind::Cast(_)
-            | ExprKind::Function(_)
-            | ExprKind::TypedString(_)
-            | ExprKind::Extract { .. }
-            | ExprKind::Substring(_)
-            | ExprKind::Trim(_)
-            | ExprKind::Position { .. } => Err(forbid(position, "this expression")),
-        }
+        Ok(())
     }
 
     fn column(&mut self, ident: &Ident) -> Result<(), InvalidQuery> {
@@ -259,43 +292,6 @@ impl Walk<'_> {
                 "map keys must be string literals",
                 index.span.position(),
             ));
-        }
-        Ok(())
-    }
-
-    fn cast(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        let position = expr.span.position();
-        let ExprKind::Cast(cast) = &mut expr.kind else {
-            return Ok(());
-        };
-        match cast.kind {
-            CastKind::TryCast => return Err(forbid(position, "TRY_CAST")),
-            CastKind::SafeCast => return Err(forbid(position, "SAFE_CAST")),
-            CastKind::Cast | CastKind::DoubleColon if !cast_allowed(&cast.ty) => {
-                return Err(InvalidQuery::new(
-                    format!("casts to `{}` are not allowed", cast.ty),
-                    position,
-                ));
-            }
-            CastKind::Cast | CastKind::DoubleColon => {}
-        }
-        cast.kind = CastKind::TryCast;
-        self.expr(&mut cast.expr)
-    }
-
-    fn function(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        let position = expr.span.position();
-        if self.rewrite_score(position, expr)? {
-            return Ok(());
-        }
-        let ExprKind::Function(function) = &mut expr.kind else {
-            return Ok(());
-        };
-        function_shape(position, function)?;
-        for arg in &mut function.args {
-            if let FunctionArg::Expr(inner) = arg {
-                self.expr(inner)?;
-            }
         }
         Ok(())
     }

@@ -23,6 +23,9 @@ const EOF_TOKEN: Token<'static> = Token {
 /// Callback signature for parsing a subquery (injected by `sql.rs`).
 pub(crate) type ParseQueryFn<'a> = fn(&mut Parser<'a>) -> Result<Query, InvalidQuery>;
 
+/// Callback signature for continuing a parenthesized subquery with trailing set-ops / `ORDER BY` / `LIMIT` / `OFFSET` (injected by `sql.rs`).
+pub(crate) type ParseQueryTailFn<'a> = fn(&mut Parser<'a>, Query) -> Result<Query, InvalidQuery>;
+
 /// Internal parser state shared by `expr.rs` and `sql.rs`.
 pub(crate) struct Parser<'a> {
     pub(crate) tokens: Vec<Token<'a>>,
@@ -31,12 +34,14 @@ pub(crate) struct Parser<'a> {
     pub(crate) kind: TextKind,
     /// Query parser callback injected by `sql.rs` (`None` in expression/filter mode).
     pub(crate) parse_query_fn: Option<ParseQueryFn<'a>>,
+    /// Trailing query clause callback injected by `sql.rs` (`None` in expression/filter mode).
+    pub(crate) parse_query_tail_fn: Option<ParseQueryTailFn<'a>>,
 }
 
 /// Parses a single standalone SQL expression (used by tests, `eval.rs`, and fuzzing).
 pub fn parse_expr(text: &str, limits: &TextLimits, kind: TextKind) -> Result<Expr, InvalidQuery> {
     let tokens = tokenize(text, limits, kind)?;
-    let mut parser = Parser::new(tokens, kind, None);
+    let mut parser = Parser::new(tokens, kind, None, None);
     let expr = parser.parse_expr_bp(0)?;
     parser.expect_end()?;
     Ok(expr)
@@ -52,6 +57,7 @@ impl<'a> Parser<'a> {
         tokens: Vec<Token<'a>>,
         kind: TextKind,
         parse_query_fn: Option<ParseQueryFn<'a>>,
+        parse_query_tail_fn: Option<ParseQueryTailFn<'a>>,
     ) -> Self {
         Self {
             tokens,
@@ -59,6 +65,7 @@ impl<'a> Parser<'a> {
             depth: 0,
             kind,
             parse_query_fn,
+            parse_query_tail_fn,
         }
     }
 
@@ -181,12 +188,6 @@ impl<'a> Parser<'a> {
                 self.peek_nth(idx).kind,
                 TokenKind::Keyword(Keyword::Select | Keyword::With | Keyword::Values)
             )
-    }
-
-    /// Alias kept for Phase 3 callers that expect `looks_like_query`.
-    #[allow(dead_code)]
-    pub(crate) fn looks_like_query(&self) -> bool {
-        self.looks_like_query_deep()
     }
 
     pub(crate) fn parse_ident(&mut self) -> Result<Ident, InvalidQuery> {
@@ -411,8 +412,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_expr_bp_inner(&mut self, min_bp: u8) -> Result<Expr, InvalidQuery> {
-        let mut lhs = self.parse_primary()?;
+        let lhs = self.parse_primary()?;
+        self.parse_infix_loop(lhs, min_bp)
+    }
 
+    fn parse_infix_loop(&mut self, mut lhs: Expr, min_bp: u8) -> Result<Expr, InvalidQuery> {
         loop {
             let kind = self.peek_kind();
 
@@ -614,39 +618,58 @@ impl<'a> Parser<'a> {
                         span,
                     ));
                 }
-                if self.peek_nth(1).kind == TokenKind::LParen
-                    && self.looks_like_query_deep()
-                    && let Some(parse_query) = self.parse_query_fn
+                self.next(); // consume `(`
+                if self.eat(TokenKind::RParen) {
+                    return Ok(Expr::new(
+                        ExprKind::InList(Box::new(InListExpr {
+                            expr: lhs,
+                            negated,
+                            list: Vec::new(),
+                        })),
+                        span,
+                    ));
+                }
+                let first = self.parse_expr_bp(0)?;
+                if let Some(tail_fn) = self.parse_query_tail_fn
+                    && is_paren_subquery(&first)
                 {
-                    let saved_pos = self.pos;
-                    let saved_depth = self.depth;
-                    self.next(); // consume `(`
-                    if let Ok(subquery) = parse_query(self)
-                        && self.eat(TokenKind::RParen)
-                    {
+                    let continues_tail = matches!(
+                        self.peek_kind(),
+                        TokenKind::Keyword(
+                            Keyword::Union
+                                | Keyword::Intersect
+                                | Keyword::Except
+                                | Keyword::Order
+                                | Keyword::Limit
+                                | Keyword::Offset
+                        )
+                    );
+                    if continues_tail || self.eat(TokenKind::RParen) {
+                        let Ok(subq) = unwrap_paren_subquery(first) else {
+                            return Err(self.error_at(span, "expected subquery"));
+                        };
+                        let subquery = if continues_tail {
+                            let full_q = tail_fn(self, *subq)?;
+                            self.expect(TokenKind::RParen)?;
+                            Box::new(full_q)
+                        } else {
+                            subq
+                        };
                         return Ok(Expr::new(
                             ExprKind::InSubquery(Box::new(InSubqueryExpr {
                                 expr: lhs,
                                 negated,
-                                subquery: Box::new(subquery),
+                                subquery,
                             })),
                             span,
                         ));
                     }
-                    self.pos = saved_pos;
-                    self.depth = saved_depth;
                 }
-                self.next(); // consume `(`
-                let mut list = Vec::new();
-                if !self.eat(TokenKind::RParen) {
-                    loop {
-                        list.push(self.parse_expr_bp(0)?);
-                        if !self.eat(TokenKind::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(TokenKind::RParen)?;
+                let mut list = vec![first];
+                while self.eat(TokenKind::Comma) {
+                    list.push(self.parse_expr_bp(0)?);
                 }
+                self.expect(TokenKind::RParen)?;
                 Ok(Expr::new(
                     ExprKind::InList(Box::new(InListExpr {
                         expr: lhs,
@@ -1058,8 +1081,8 @@ impl<'a> Parser<'a> {
             None
         };
 
-        if self.eat_kw(Keyword::To)
-            && matches!(self.peek_kind(), TokenKind::Ident(word) if is_interval_unit(word))
+        if self.peek_kind() == TokenKind::Keyword(Keyword::To)
+            && matches!(self.peek_nth(1).kind, TokenKind::Ident(word) if is_interval_unit(word))
         {
             return Err(self.error_at(
                 span,
@@ -1071,6 +1094,15 @@ impl<'a> Parser<'a> {
             ExprKind::Interval(Box::new(IntervalExpr { value, unit })),
             span,
         ))
+    }
+
+    fn should_finish_as_function_call(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::RParen
+                | TokenKind::Star
+                | TokenKind::Keyword(Keyword::Distinct | Keyword::All)
+        ) || self.is_named_arg_ahead()
     }
 
     fn parse_extract_expr(&mut self) -> Result<Expr, InvalidQuery> {
@@ -1111,7 +1143,7 @@ impl<'a> Parser<'a> {
         let span = self.next().span; // consume `SUBSTRING`
         self.next(); // consume `(`
 
-        if self.peek_kind() == TokenKind::RParen {
+        if self.should_finish_as_function_call() {
             let name = vec![Ident {
                 value: Keyword::Substring.as_str().to_owned(),
                 quoted: false,
@@ -1188,6 +1220,19 @@ impl<'a> Parser<'a> {
             ));
         }
 
+        if self.eat_kw(Keyword::From) {
+            let expr = self.parse_expr_bp(0)?;
+            self.expect(TokenKind::RParen)?;
+            return Ok(Expr::new(
+                ExprKind::Trim(Box::new(TrimExpr {
+                    expr,
+                    kind: TrimKind::Both,
+                    chars: None,
+                })),
+                span,
+            ));
+        }
+
         let first = self.parse_expr_bp(0)?;
         if self.eat_kw(Keyword::From) {
             let expr = self.parse_expr_bp(0)?;
@@ -1231,7 +1276,7 @@ impl<'a> Parser<'a> {
         let span = self.next().span; // consume `POSITION`
         self.next(); // consume `(`
 
-        if self.peek_kind() == TokenKind::RParen {
+        if self.should_finish_as_function_call() {
             let name = vec![Ident {
                 value: Keyword::Position.as_str().to_owned(),
                 quoted: false,
@@ -1255,6 +1300,12 @@ impl<'a> Parser<'a> {
             ));
         }
 
+        let first = if !matches!(self.peek_kind(), TokenKind::Comma | TokenKind::RParen) {
+            self.parse_infix_loop(first, 0)?
+        } else {
+            first
+        };
+
         let name = vec![Ident {
             value: Keyword::Position.as_str().to_owned(),
             quoted: false,
@@ -1277,7 +1328,7 @@ impl<'a> Parser<'a> {
             span,
         }];
 
-        if self.peek_kind() == TokenKind::RParen {
+        if self.should_finish_as_function_call() {
             return self.finish_function_call(name, span);
         }
 
@@ -1623,6 +1674,27 @@ impl<'a> Parser<'a> {
                 self.peek().span,
                 "expected PRECEDING or FOLLOWING in window frame bound",
             ))
+        }
+    }
+}
+
+fn is_paren_subquery(mut expr: &Expr) -> bool {
+    while let ExprKind::Paren(inner) = &expr.kind {
+        expr = inner;
+    }
+    matches!(expr.kind, ExprKind::Subquery(_))
+}
+
+fn unwrap_paren_subquery(mut expr: Expr) -> Result<Box<Query>, Expr> {
+    loop {
+        let kind = std::mem::replace(&mut expr.kind, ExprKind::Literal(Literal::Null));
+        match kind {
+            ExprKind::Paren(inner) => expr = *inner,
+            ExprKind::Subquery(subq) => return Ok(subq),
+            other => {
+                expr.kind = other;
+                return Err(expr);
+            }
         }
     }
 }
@@ -2016,7 +2088,23 @@ mod tests {
             ExprKind::Function(ref f)
                 if f.name[0].canonical() == "substring" && f.args.len() == 3
         ));
+        assert_eq!(
+            sql_err("substring(x => 'a', 1)").message,
+            "named function arguments are not supported"
+        );
+        assert_eq!(
+            filter_err("substring(x => 'a', 1)").message,
+            "a named argument is not allowed in a filter"
+        );
 
+        let trim_from = sql_expr("TRIM(FROM name)");
+        assert!(matches!(
+            trim_from.kind,
+            ExprKind::Trim(ref t)
+                if t.kind == TrimKind::Both
+                    && t.chars.is_none()
+                    && matches!(t.expr.kind, ExprKind::Ident(ref id) if id.canonical() == "name")
+        ));
         let trim_leading = sql_expr("TRIM(LEADING 'x' FROM name)");
         assert!(matches!(
             trim_leading.kind,
@@ -2055,6 +2143,22 @@ mod tests {
             ExprKind::Function(ref f)
                 if f.name[0].canonical() == "position" && f.args.len() == 2
         ));
+        let pos_cmp_fn = sql_expr("position(a = b, c)");
+        assert!(matches!(
+            pos_cmp_fn.kind,
+            ExprKind::Function(ref f)
+                if f.name[0].canonical() == "position"
+                    && matches!(
+                        f.args.as_slice(),
+                        [
+                            FunctionArg::Expr(Expr {
+                                kind: ExprKind::Binary { op: AstBinaryOp::Eq, .. },
+                                ..
+                            }),
+                            FunctionArg::Expr(_)
+                        ]
+                    )
+        ));
 
         let ceil_e = sql_expr("CEIL(duration_ns)");
         assert!(matches!(
@@ -2065,6 +2169,13 @@ mod tests {
         assert!(matches!(
             floor_e.kind,
             ExprKind::Function(ref f) if f.name[0].value == "floor" && f.args.len() == 1
+        ));
+        let floor_star = sql_expr("floor(*)");
+        assert!(matches!(
+            floor_star.kind,
+            ExprKind::Function(ref f)
+                if f.name[0].value == "floor"
+                    && matches!(f.args.as_slice(), [FunctionArg::Wildcard(_)])
         ));
         assert_eq!(
             sql_err("CEIL(ts TO DAY)").message,

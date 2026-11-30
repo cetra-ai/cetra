@@ -119,8 +119,8 @@ pub fn fuzz_query_expr(data: &[u8]) {
     }
 
     // 2. Arbitrary SQL expression tokenization, parsing, binding, and evaluation.
-    let _ = tokenize(text, &FILTER_LIMITS, TextKind::Filter);
-    if let Ok(ast) = parse_expr(bounded, &FILTER_LIMITS, TextKind::Filter)
+    let _ = tokenize(text, &FILTER_LIMITS, TextKind::Sql);
+    if let Ok(ast) = parse_expr(bounded, &FILTER_LIMITS, TextKind::Sql)
         && let Ok(expr) = bind_expr(&ast, schema)
     {
         let _ = expr.fmt_plan();
