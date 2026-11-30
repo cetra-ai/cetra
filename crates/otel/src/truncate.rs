@@ -74,6 +74,19 @@ fn apply_payload(payload: Payload, limit: usize) -> (Payload, Change) {
             Fitted::Messages(messages) => (Payload::Messages(messages), Change::Cut),
             Fitted::Text(text) => (Payload::Text(text), Change::Text),
         },
+        Payload::RawMessages { json, preview } => {
+            if json.len() <= limit {
+                (Payload::RawMessages { json, preview }, Change::Same)
+            } else if let Ok(messages) = cetra_core::message::parse_messages(&json) {
+                match fit_messages(messages, limit) {
+                    Fitted::Same(messages) => (Payload::Messages(messages), Change::Same),
+                    Fitted::Messages(messages) => (Payload::Messages(messages), Change::Cut),
+                    Fitted::Text(text) => (Payload::Text(text), Change::Text),
+                }
+            } else {
+                (Payload::Text(cut_string(&json, limit)), Change::Text)
+            }
+        }
         Payload::Json(value) => {
             if json_upper_bound(&value) <= limit {
                 return (Payload::Json(value), Change::Same);

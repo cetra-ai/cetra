@@ -258,7 +258,7 @@ fn accept_span(
         return None;
     }
 
-    let mut warnings = resource.warnings.clone();
+    let mut warnings = resource.warnings;
     let end_time = clamp_end(start_time, end_time, span.end_time_unix_nano, &mut warnings);
     let (mut status, mut status_message) = map_status(span.status.as_ref());
 
@@ -321,6 +321,14 @@ fn accept_span(
     if fields.provider.is_none() {
         fields.provider = priced.provider;
     }
+    let raw_fast_path = (!matches!(
+        agent,
+        Some(agents::CodingAgent::ClaudeCode | agents::CodingAgent::GeminiCli)
+    ))
+    .then_some(payload::RawFastPath {
+        max_attribute_bytes: batch.ctx.limits.max_attribute_bytes,
+        media_min_bytes: batch.ctx.limits.media_min_bytes,
+    });
     let mut assembled = payload::assemble(
         &mut bag,
         &span.events,
@@ -330,6 +338,7 @@ fn accept_span(
         &mut warnings,
         crate::conventions::READERS,
         crate::conventions::REGISTRIES,
+        raw_fast_path,
     );
     agents::payload(
         agent,

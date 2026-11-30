@@ -5,13 +5,14 @@
 //! `service_name` is filled while the resource is encoded. A missing provider
 //! is filled from the matched price row.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use cetra_core::enums::{Convention, SpanKind};
 use cetra_core::names::{attr, metadata_key};
 use serde_json::Value as Json;
 
-use crate::bag::{AttrBag, Use};
+use crate::bag::{AttrBag, Use, prefix_bit};
 use crate::fields::{ResourceView, Source, first_string, resource, span};
 use crate::value::{as_i64, as_str, as_string_list, to_json, to_map_string};
 use crate::warn::{Warning, Warnings};
@@ -268,7 +269,7 @@ pub(crate) fn fill(
     let request_model = voltagent_model(bag, conventions, request_model);
     let (request_model, response_model) =
         promptflow_models(bag, scope_name, request_model, response_model, warnings);
-    let provider = provider(bag, resource, scope_name);
+    let provider = provider(bag, scope_name);
     let operation = string_field(bag, resource, OPERATION);
     let request_params = request_params(bag, warnings);
     let session_id = string_field(bag, resource, SESSION_ID);
@@ -339,22 +340,26 @@ fn prompt(bag: &mut AttrBag<'_>, warnings: &mut Warnings) -> (Option<String>, Op
 /// that names a framework ([`FRAMEWORK_NAMES`], D-IN-15, D-B1-8, D-IN-23) is
 /// skipped and left unread, so the next source or the price table decides.
 /// On scope `livekit-agents` a host-shaped provider decides first ([`livekit_provider`]).
-fn provider(
-    bag: &mut AttrBag<'_>,
-    resource: &ResourceView<'_>,
-    scope_name: &str,
-) -> Option<String> {
+fn provider(bag: &mut AttrBag<'_>, scope_name: &str) -> Option<String> {
     if let Some(provider) = livekit_provider(bag, scope_name) {
         return provider;
     }
-    let sources: Vec<Source> = PROVIDER
-        .iter()
-        .copied()
-        .filter(|source| !names_framework(bag, source.key))
-        .collect();
-    first_string(bag, resource, &sources).map(|resolved| {
-        canonical_provider(&resolved.value, resolved.source.key == "ai.model.provider")
-    })
+    for source in PROVIDER {
+        if names_framework(bag, source.key) {
+            continue;
+        }
+        let Some(value) = bag
+            .get(source.key)
+            .and_then(as_str)
+            .filter(|text| !text.is_empty())
+        else {
+            continue;
+        };
+        let canonical = canonical_provider(value, source.key == "ai.model.provider");
+        bag.take(source.key);
+        return Some(canonical);
+    }
+    None
 }
 
 /// R-LK-1 (D-IN-5, D-IN-2): on scope `livekit-agents`, a `gen_ai.provider.name`
@@ -391,8 +396,8 @@ fn names_framework(bag: &AttrBag<'_>, key: &str) -> bool {
     matches!(key, "gen_ai.provider.name" | "gen_ai.system")
         && bag.get(key).and_then(as_str).is_some_and(|value| {
             FRAMEWORK_NAMES
-                .binary_search(&value.to_lowercase().as_str())
-                .is_ok()
+                .iter()
+                .any(|name| value.eq_ignore_ascii_case(name))
         })
 }
 
@@ -462,11 +467,14 @@ fn promptflow_models(
     response: Option<String>,
     warnings: &mut Warnings,
 ) -> (Option<String>, Option<String>) {
+    if scope_name != "promptflow" {
+        return (request, response);
+    }
     let model_span = bag
         .get("span_type")
         .and_then(as_str)
         .is_some_and(|text| matches!(text, "LLM" | "Embedding"));
-    if scope_name != "promptflow" || !model_span {
+    if !model_span {
         return (request, response);
     }
     let response = response.or_else(|| {
@@ -606,20 +614,25 @@ fn string_field(
 /// `value` after rule 12: lowercased, then mapped through the alias table. Cost also maps a
 /// model's `prefix/` with it (D-IN-33).
 pub(crate) fn canonical_provider(value: &str, from_vercel: bool) -> String {
-    let lower = value.to_lowercase();
+    let lower: Cow<'_, str> = if !value.is_ascii() || value.bytes().any(|b| b.is_ascii_uppercase())
+    {
+        Cow::Owned(value.to_lowercase())
+    } else {
+        Cow::Borrowed(value)
+    };
     if lower.starts_with("vertex_ai-") {
         return "gcp.vertex_ai".to_owned();
     }
     if let Some(alias) = exact_alias(&lower) {
         return alias.to_owned();
     }
-    if WELL_KNOWN_PROVIDERS.binary_search(&lower.as_str()).is_ok() {
-        return lower;
+    if WELL_KNOWN_PROVIDERS.binary_search(&lower.as_ref()).is_ok() {
+        return lower.into_owned();
     }
     if from_vercel {
         return vercel_provider(&lower);
     }
-    lower
+    lower.into_owned()
 }
 
 /// Provider names that instrumentations write for a semconv name. Checked before the
@@ -680,27 +693,36 @@ fn vercel_provider(value: &str) -> String {
 
 fn request_params(bag: &mut AttrBag<'_>, warnings: &mut Warnings) -> Option<String> {
     let mut params = BTreeMap::new();
-    for key in prefixed(bag, "gen_ai.request.") {
-        if key == "gen_ai.request.model" {
-            continue;
+    if bag.has_any_prefix(prefix_bit::GEN_AI_REQUEST) {
+        let keys: Vec<String> = bag
+            .keys_with_prefix("gen_ai.request.")
+            .filter(|k| *k != "gen_ai.request.model")
+            .map(str::to_owned)
+            .collect();
+        for key in keys {
+            if let Some(name) = key.strip_prefix("gen_ai.request.") {
+                insert_param(bag, &key, name, &mut params, warnings);
+            }
         }
-        let Some(name) = key.strip_prefix("gen_ai.request.") else {
-            continue;
-        };
-        insert_param(bag, &key, name, &mut params, warnings);
     }
-    expand_param_object(bag, "llm.invocation_parameters", &mut params);
-    for key in prefixed(bag, "ai.settings.") {
-        // v7 runtime context is session, user, and metadata (D-B1-5).
-        if key.starts_with(VERCEL_CONTEXT) {
-            continue;
+    if bag.has_any_prefix(prefix_bit::LLM) {
+        expand_param_object(bag, "llm.invocation_parameters", &mut params);
+    }
+    if bag.has_any_prefix(prefix_bit::AI_SETTINGS) {
+        for key in prefixed(bag, "ai.settings.") {
+            // v7 runtime context is session, user, and metadata (D-B1-5).
+            if key.starts_with(VERCEL_CONTEXT) {
+                continue;
+            }
+            let Some(name) = key.strip_prefix("ai.settings.") else {
+                continue;
+            };
+            insert_param(bag, &key, name, &mut params, warnings);
         }
-        let Some(name) = key.strip_prefix("ai.settings.") else {
-            continue;
-        };
-        insert_param(bag, &key, name, &mut params, warnings);
     }
-    expand_param_object(bag, "langfuse.observation.model.parameters", &mut params);
+    if bag.has_any_prefix(prefix_bit::LANGFUSE) {
+        expand_param_object(bag, "langfuse.observation.model.parameters", &mut params);
+    }
     if params.is_empty() {
         None
     } else {

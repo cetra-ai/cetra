@@ -17,7 +17,7 @@ use serde_json::{Map, Value as Json};
 use sha2::{Digest, Sha256};
 
 use crate::normalize::IngestLimits;
-use crate::payload::{Io, Payload};
+use crate::payload::{Io, Payload, SystemInstructions};
 
 /// Standard alphabet, padding optional. Whitespace is rejected.
 const DECODER: GeneralPurpose = GeneralPurpose::new(&STANDARD_ALPHABET, PAD_INDIFFERENT);
@@ -124,6 +124,7 @@ pub(crate) fn extract_payload(payload: &mut Payload, sink: &mut MediaSink<'_>) {
                 extract_message(message, sink);
             }
         }
+        Payload::RawMessages { .. } => {}
         Payload::Json(value) => extract_json(value, sink),
         Payload::Text(text) => replace_text(text, sink),
     }
@@ -162,7 +163,7 @@ pub(crate) fn extract_io(io: &mut Io, sink: &mut MediaSink<'_>) {
     if let Some(payload) = io.output.as_mut() {
         extract_payload(payload, sink);
     }
-    if let Some(value) = io.system_instructions.as_mut() {
+    if let Some(SystemInstructions::Json(value)) = io.system_instructions.as_mut() {
         extract_json(value, sink);
     }
     if let Some(items) = io.tool_definitions.as_mut() {
@@ -419,31 +420,33 @@ fn entire_data_uri(text: &str) -> Option<DataUri<'_>> {
 }
 
 fn replace_data_uris(text: &str, sink: &mut MediaSink<'_>) -> Option<String> {
-    if !text.contains("data:") {
+    if text.len() < crate::canonical::min_data_uri_len(sink.limits.media_min_bytes) {
         return None;
     }
-    let mut out = String::new();
-    let mut cursor = 0;
-    let mut changed = false;
-    while let Some(offset) = text[cursor..].find("data:") {
-        let start = cursor + offset;
-        out.push_str(&text[cursor..start]);
-        if let Some(data) = match_data_uri(&text[start..])
+    let bytes = text.as_bytes();
+    let mut search = memchr::memmem::find(bytes, b"data:")?;
+    let mut out: Option<String> = None;
+    let mut copied = 0usize;
+    loop {
+        if let Some(data) = match_data_uri(&text[search..])
             && let Some(replacement) = replacement_text(sink.extract(data.payload, Some(data.mime)))
         {
-            out.push_str(&replacement);
-            changed = true;
-            cursor = start + data.len;
-            continue;
+            let buf = out.get_or_insert_with(|| String::with_capacity(text.len()));
+            buf.push_str(&text[copied..search]);
+            buf.push_str(&replacement);
+            search += data.len;
+            copied = search;
+        } else {
+            search += "data:".len();
         }
-        out.push_str("data:");
-        cursor = start + "data:".len();
+        match memchr::memmem::find(&bytes[search..], b"data:") {
+            Some(rel) => search += rel,
+            None => break,
+        }
     }
-    if !changed {
-        return None;
-    }
-    out.push_str(&text[cursor..]);
-    Some(out)
+    let mut buf = out?;
+    buf.push_str(&text[copied..]);
+    Some(buf)
 }
 
 fn match_data_uri(text: &str) -> Option<DataUri<'_>> {
@@ -943,5 +946,31 @@ mod tests {
         extract_json(&mut raw, &mut sink);
         assert_eq!(raw["input_audio"]["data"], json!(DROPPED_URI));
         assert!(sink.blobs.is_empty());
+    }
+
+    #[test]
+    fn replace_data_uris_false_positive_prefix_before_real_uri() {
+        let encoded = encode(&png());
+        let text = format!(
+            "prefix data:;base64,! middle data:text/plain;base64,AAAA tail data:image/png;base64,{encoded}"
+        );
+
+        let min_limits = limits(png().len(), 1024);
+        let mut sink = MediaSink::new(&min_limits);
+        let replaced = replace_data_uris(&text, &mut sink).expect("replaced");
+        let sha = sink.media_refs().pop().expect("ref");
+        assert_eq!(
+            replaced,
+            format!("prefix data:;base64,! middle data:text/plain;base64,AAAA tail media://{sha}")
+        );
+
+        let too_high = limits(png().len() + 1, 1024);
+        let mut sink_high = MediaSink::new(&too_high);
+        assert_eq!(replace_data_uris(&text, &mut sink_high), None);
+
+        let zero_min = limits(0, 1024);
+        let mut sink_zero = MediaSink::new(&zero_min);
+        let tiny = format!("data:;base64,{}", encode(b"x"));
+        assert!(replace_data_uris(&tiny, &mut sink_zero).is_some());
     }
 }

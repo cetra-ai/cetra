@@ -107,6 +107,7 @@ mod tests {
             scope: SCOPE,
             conventions,
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag, warnings)
     }
@@ -249,6 +250,7 @@ mod tests {
             &mut warnings,
             crate::conventions::READERS,
             crate::conventions::REGISTRIES,
+            None,
         );
         let Some(Payload::Messages(messages)) = assembled.io.input else {
             panic!("expected genai messages");

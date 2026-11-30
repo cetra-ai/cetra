@@ -243,6 +243,7 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag)
     }
@@ -431,6 +432,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         let Payload::Messages(messages) = assembled.io.output.expect("output") else {
             panic!("output is messages");

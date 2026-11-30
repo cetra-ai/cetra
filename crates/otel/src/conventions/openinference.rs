@@ -288,6 +288,7 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         })
     }
 

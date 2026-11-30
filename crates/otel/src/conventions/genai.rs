@@ -12,8 +12,8 @@ use serde_json::{Map, Value as Json};
 use super::{messages_from_decoded_json, parse_tool_values, present_json};
 use crate::convert::{converse_message, converse_text, openai_messages};
 use crate::payload::{
-    Field, Io, KeyPattern, Payload, ReadContext, decode_json_text, non_message_payload,
-    parse_tool_arguments, tool_definitions,
+    Field, Io, KeyPattern, Payload, RawFastPath, ReadContext, SystemInstructions, decode_json_text,
+    non_message_payload, parse_tool_arguments, tool_definitions,
 };
 use crate::value::{as_str, to_json};
 use crate::warn::Warnings;
@@ -150,7 +150,7 @@ fn read_messages(
     input: bool,
     legacy: &mut Vec<usize>,
 ) {
-    let found = if let Some(found) = span_messages(ctx, key) {
+    let found = if let Some(found) = span_messages(ctx, key, input) {
         // `None` inside is masked content (Koog, D-IN-30 item 4): the key is
         // consumed, and no payload, no error and no later source follows.
         found
@@ -182,7 +182,11 @@ fn read_messages(
 /// absent, and the later sources decide. `Some(None)`: masked content
 /// (`HIDDEN:`, Koog, D-IN-30 item 4), consumed, with no payload and no later
 /// source. `Some(Some(..))`: the payload, and whether it failed to convert.
-fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Payload, bool)>> {
+fn span_messages(
+    ctx: &mut ReadContext<'_, '_>,
+    key: &str,
+    is_input: bool,
+) -> Option<Option<(Payload, bool)>> {
     if as_str(ctx.bag.get(key)?) == Some("") {
         return None;
     }
@@ -195,6 +199,33 @@ fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Pay
     // tool result or the answer. That scope decodes the value once, in
     // [`bifrost_payload`].
     if ctx.scope != "bifrost" {
+        if let Some(fp) = ctx.raw_fast_path
+            && let Some(text) = as_str(value)
+            && let Some(cm) = crate::canonical::try_canonical_messages(
+                text,
+                is_input,
+                fp.max_attribute_bytes,
+                fp.media_min_bytes,
+            )
+        {
+            let needs_slow = !is_input
+                && ((cm.is_empty_assistant
+                    && ctx
+                        .bag
+                        .get(LITELLM_CALL_NAME)
+                        .and_then(as_str)
+                        .is_some_and(|s| !s.is_empty()))
+                    || (cm.has_missing_finish_reason && ctx.bag.get(FINISH_REASONS).is_some()));
+            if !needs_slow {
+                return Some(Some((
+                    Payload::RawMessages {
+                        json: cm.json,
+                        preview: cm.preview,
+                    },
+                    false,
+                )));
+            }
+        }
         return Some(Some(genai_messages(value, ctx.warnings)));
     }
     Some(Some(bifrost_payload(value, ctx.warnings)))
@@ -231,8 +262,8 @@ fn plain_payload(value: &AnyValue, decoded: Option<Json>, warnings: &mut Warning
 }
 
 fn details_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<(Payload, bool)> {
-    let value = details_attr(ctx.events, key)?.clone();
-    Some(genai_messages(&value, ctx.warnings))
+    let value = details_attr(ctx.events, key)?;
+    Some(genai_messages(value, ctx.warnings))
 }
 
 fn has_pydantic_tool_result(messages: &[Message]) -> bool {
@@ -321,24 +352,41 @@ fn openai_shaped(json: &Json) -> Option<&Vec<Json>> {
 /// The same three states as [`span_messages`], for `gen_ai.system_instructions`:
 /// absent (the details event decides), masked (consumed, nothing recorded), or
 /// the value.
-fn instruction(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<Json>> {
+fn instruction(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<SystemInstructions>> {
     if let Some(value) = ctx.bag.get(key)
         && as_str(value) != Some("")
     {
-        let value = value.clone();
         ctx.bag.take_payload(key);
-        if as_str(&value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
+        if as_str(value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
             return Some(None);
         }
-        return Some(present_json(&value, ctx.warnings));
+        return Some(instruction_value(value, ctx.raw_fast_path, ctx.warnings));
     }
-    let value = details_attr(ctx.events, key)?.clone();
-    Some(present_json(&value, ctx.warnings))
+    let value = details_attr(ctx.events, key)?;
+    Some(instruction_value(value, ctx.raw_fast_path, ctx.warnings))
+}
+
+fn instruction_value(
+    value: &AnyValue,
+    raw_fast_path: Option<RawFastPath>,
+    warnings: &mut Warnings,
+) -> Option<SystemInstructions> {
+    if let Some(fp) = raw_fast_path
+        && let Some(text) = as_str(value)
+        && let Some(raw) = crate::canonical::try_canonical_system_instructions(
+            text,
+            fp.max_attribute_bytes,
+            fp.media_min_bytes,
+        )
+    {
+        return Some(SystemInstructions::RawCompact(raw));
+    }
+    present_json(value, warnings).map(SystemInstructions::Json)
 }
 
 fn definitions(ctx: &mut ReadContext<'_, '_>) -> Option<Vec<Json>> {
-    let value = ctx.bag.get(TOOLS)?.clone();
-    let Json::Array(items) = present_json(&value, ctx.warnings)? else {
+    let value = ctx.bag.get(TOOLS)?;
+    let Json::Array(items) = present_json(value, ctx.warnings)? else {
         return None;
     };
     let items = tool_definitions(items);
@@ -408,11 +456,11 @@ fn attribute_payload(
     if as_str(ctx.bag.get(key)?) == Some("") {
         return None;
     }
-    let value = ctx.bag.take_payload(key)?.clone();
+    let value = ctx.bag.take_payload(key)?;
     Some(if messages {
-        genai_messages(&value, ctx.warnings)
+        genai_messages(value, ctx.warnings)
     } else {
-        (non_message_payload(&value, ctx.warnings), false)
+        (non_message_payload(value, ctx.warnings), false)
     })
 }
 
@@ -683,13 +731,16 @@ fn event_message(event: &Event, role: &str, warnings: &mut Warnings) -> Json {
 }
 
 fn fill_finish_reasons(ctx: &mut ReadContext<'_, '_>, io: &mut Io) {
-    if !matches!(io.output, Some(Payload::Messages(_))) {
+    if !matches!(
+        io.output,
+        Some(Payload::Messages(_) | Payload::RawMessages { .. })
+    ) {
         return;
     }
-    let Some(value) = ctx.bag.get(FINISH_REASONS).cloned() else {
+    let Some(value) = ctx.bag.get(FINISH_REASONS) else {
         return;
     };
-    let Some(reasons) = reason_list(&value, ctx.warnings) else {
+    let Some(reasons) = reason_list(value, ctx.warnings) else {
         return;
     };
     ctx.bag.take(FINISH_REASONS);
@@ -763,7 +814,7 @@ fn details_attr<'a>(events: &'a [Event], key: &str) -> Option<&'a AnyValue> {
 mod tests {
     use super::read;
     use crate::bag::{AttrBag, Use};
-    use crate::payload::{Io, Payload, ReadContext};
+    use crate::payload::{Io, Payload, ReadContext, SystemInstructions};
     use crate::warn::Warnings;
     use cetra_core::enums::SpanKind;
     use cetra_core::message::messages_to_json;
@@ -807,6 +858,7 @@ mod tests {
             scope,
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         })
     }
 
@@ -821,6 +873,7 @@ mod tests {
             scope,
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag)
     }
@@ -1030,7 +1083,9 @@ mod tests {
         );
         assert_eq!(
             io.system_instructions,
-            Some(json!([{"type": "text", "content": "be brief"}]))
+            Some(SystemInstructions::Json(
+                json!([{"type": "text", "content": "be brief"}])
+            ))
         );
     }
 
@@ -1543,6 +1598,7 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         assert_eq!(io.input, None);
         assert!(io.errors.is_empty());

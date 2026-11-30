@@ -13,8 +13,8 @@ use serde_json::{Map, Value as Json};
 
 use crate::convert::{gemini_contents, gemini_system_instruction};
 use crate::payload::{
-    Field, Io, KeyPattern, Payload, ReadContext, decode_json_text, non_message_payload,
-    parse_tool_arguments,
+    Field, Io, KeyPattern, Payload, ReadContext, SystemInstructions, decode_json_text,
+    non_message_payload, parse_tool_arguments,
 };
 use crate::value::as_str;
 
@@ -75,7 +75,7 @@ pub(crate) fn read(ctx: &mut ReadContext<'_, '_>) -> Io {
 /// A tool span's `{}` placeholder therefore does not hide `tool_call_args`.
 fn request_input(
     ctx: &mut ReadContext<'_, '_>,
-    system_instructions: &mut Option<Json>,
+    system_instructions: &mut Option<SystemInstructions>,
     tool_definitions: &mut Option<Vec<Json>>,
     errors: &mut Vec<&'static str>,
 ) -> Option<Payload> {
@@ -91,7 +91,8 @@ fn request_input(
     *system_instructions = json
         .pointer("/config/system_instruction")
         .or_else(|| json.pointer("/config/systemInstruction"))
-        .map(gemini_system_instruction);
+        .map(gemini_system_instruction)
+        .map(SystemInstructions::Json);
     *tool_definitions = match json.get("config").and_then(|config| config.get("tools")) {
         Some(value) => match tool_list(value) {
             Ok(items) => items,
@@ -250,6 +251,7 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         })
     }
 

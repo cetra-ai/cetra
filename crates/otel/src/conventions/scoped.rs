@@ -179,6 +179,7 @@ mod tests {
                 scope,
                 conventions: &[],
                 warnings: &mut warnings,
+                raw_fast_path: None,
             },
             filled,
         );
@@ -326,6 +327,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         assert_eq!(
             assembled.io.input,
@@ -365,6 +367,7 @@ mod tests {
                 scope,
                 conventions: &[],
                 warnings: &mut warnings,
+                raw_fast_path: None,
             },
             &Io::default(),
         );
@@ -538,6 +541,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         assert_eq!(
             assembled.io.input,
@@ -560,6 +564,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         assert_eq!(
             assembled.io.input,

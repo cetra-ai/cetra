@@ -7,7 +7,7 @@
 use cetra_core::enums::SpanStatus;
 use opentelemetry_proto::tonic::common::v1::AnyValue;
 
-use crate::bag::AttrBag;
+use crate::bag::{AttrBag, prefix_bit};
 use crate::convert::openai_messages;
 use crate::payload::{
     Field, Io, KeyPattern, Payload, ReadContext, decode_json_text, non_message_payload,
@@ -48,6 +48,9 @@ pub(crate) fn apply_status(
     status: &mut SpanStatus,
     message: &mut Option<String>,
 ) {
+    if !bag.has_any_prefix(prefix_bit::LANGFUSE) {
+        return;
+    }
     if *status == SpanStatus::Unset && bag.get(LEVEL).and_then(as_str) == Some("ERROR") {
         *status = SpanStatus::Error;
         bag.take(LEVEL);
@@ -129,6 +132,7 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag)
     }

@@ -283,6 +283,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         let messages = match assembled.io.input {
             Some(crate::payload::Payload::Messages(messages)) => messages,
