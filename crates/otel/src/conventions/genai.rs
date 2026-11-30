@@ -9,7 +9,7 @@ use opentelemetry_proto::tonic::common::v1::AnyValue;
 use opentelemetry_proto::tonic::trace::v1::span::Event;
 use serde_json::{Map, Value as Json};
 
-use super::{messages_from_value, present_json};
+use super::{messages_from_decoded_json, parse_tool_values, present_json};
 use crate::convert::{converse_message, converse_text, openai_messages};
 use crate::payload::{
     Field, Io, KeyPattern, Payload, ReadContext, decode_json_text, non_message_payload,
@@ -206,12 +206,12 @@ fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Pay
 /// value is what the plain branch stores.
 fn bifrost_payload(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) {
     let decoded = decode_json_text(value, warnings);
-    let messages = decoded.as_ref().is_some_and(|json| {
+    let is_messages = decoded.as_ref().is_some_and(|json| {
         json.as_array()
             .is_some_and(|items| items.iter().all(Json::is_object))
     });
-    if messages {
-        return genai_messages(value, warnings);
+    if is_messages && let Some(json) = decoded {
+        return genai_messages_from_json(json, value);
     }
     (plain_payload(value, decoded, warnings), false)
 }
@@ -235,14 +235,43 @@ fn details_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<(Payload
     Some(genai_messages(&value, ctx.warnings))
 }
 
+fn has_pydantic_tool_result(messages: &[Message]) -> bool {
+    messages.iter().any(|message| {
+        message.parts.iter().any(|part| {
+            let Part::Unknown(Json::Object(object)) = part else {
+                return false;
+            };
+            object.get("type").and_then(Json::as_str) == Some("tool_call_response")
+                && !object.contains_key("response")
+                && object.contains_key("result")
+        })
+    })
+}
+
 /// Canonical messages, or OpenAI chat messages when no element has `parts`.
 ///
 /// Laminar writes OpenAI request messages and response `choices` under the
 /// GenAI keys (D-B1-3). A choice is `{message, finish_reason}`.
 fn genai_messages(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) {
-    if let Some(json) = decode_json_text(value, warnings)
-        && let Some(items) = openai_shaped(&json)
+    if let Some(text) = as_str(value)
+        && let Ok((mut messages, any_has_parts)) = cetra_core::message::parse_messages_checked(text)
+        && (messages.is_empty() || any_has_parts)
+        && !has_pydantic_tool_result(&messages)
     {
+        parse_tool_values(&mut messages);
+        return (Payload::Messages(messages), false);
+    }
+    let Some(json) = decode_json_text(value, warnings) else {
+        return match as_str(value) {
+            Some(text) => (Payload::Text(text.to_owned()), true),
+            None => (Payload::Json(to_json(value, warnings)), true),
+        };
+    };
+    genai_messages_from_json(json, value)
+}
+
+fn genai_messages_from_json(json: Json, value: &AnyValue) -> (Payload, bool) {
+    if let Some(items) = openai_shaped(&json) {
         let mut reasons = Vec::with_capacity(items.len());
         let mut raw = Vec::with_capacity(items.len());
         for item in items {
@@ -271,7 +300,7 @@ fn genai_messages(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) 
             return (Payload::Messages(messages), false);
         }
     }
-    messages_from_value(value, warnings)
+    messages_from_decoded_json(json, value)
 }
 
 /// The elements of a non-empty array of objects where none has `parts` and
@@ -1581,5 +1610,73 @@ mod tests {
             io.tool_definitions,
             Some(vec![json!({"name": "lookup"}), json!({"name": "search"})])
         );
+    }
+
+    #[test]
+    fn genai_messages_fast_path_and_fallbacks_preserve_semantics() {
+        let str_val = |s: &str| AnyValue {
+            value: Some(Value::StringValue(s.to_owned())),
+        };
+        let mut warnings = Warnings::default();
+
+        // 1. Canonical text + reasoning + tool_call arguments JSON-string parsing (fast path).
+        let canonical = r#"[{"role":"assistant","parts":[{"type":"reasoning","content":"think"},{"type":"text","content":"hi"},{"type":"tool_call","name":"f","arguments":"{\"a\":1}"}]}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(canonical), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"assistant","parts":[{"type":"reasoning","content":"think"},{"type":"text","content":"hi"},{"type":"tool_call","name":"f","arguments":{"a":1}}]}]"#
+        );
+
+        // 2. OpenAI-shaped messages without `parts` must NOT take the canonical fast path.
+        let openai = r#"[{"role":"user","content":"hello"}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(openai), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"user","parts":[{"type":"text","content":"hello"}]}]"#
+        );
+
+        // 3. Pydantic AI `tool_call_response` with `result` instead of `response`.
+        let pydantic = r#"[{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","result":"{\"ok\":true}"}]}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(pydantic), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","response":{"ok":true}}]}]"#
+        );
+
+        // 4. Double-encoded JSON string.
+        let double_encoded =
+            serde_json::to_string(r#"[{"role":"user","parts":[{"type":"text","content":"x"}]}]"#)
+                .unwrap();
+        let (payload, failed) = super::genai_messages(&str_val(&double_encoded), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"user","parts":[{"type":"text","content":"x"}]}]"#
+        );
+
+        // 5. Invalid `"parts": null` records failure and preserves raw JSON.
+        let invalid = r#"[{"role":"user","parts":null}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(invalid), &mut warnings);
+        assert!(failed);
+        assert_eq!(
+            payload,
+            Payload::Json(json!([{"role": "user", "parts": null}]))
+        );
+        assert_eq!(warnings.to_attribute(), None);
     }
 }
