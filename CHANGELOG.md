@@ -7,6 +7,8 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+## [0.1.0-rc.4] - 2026-11-29
+
 ### Added
 
 - On cetra Cloud, the Plan page lists the plans, the Teams add-on and usage credits, and starts Checkout.
