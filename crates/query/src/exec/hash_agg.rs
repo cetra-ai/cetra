@@ -71,14 +71,535 @@ fn ln_gamma() -> f64 {
     *LN_GAMMA
 }
 
+/// Strict upper bound on `DdSketch::heap_bytes()` across both `pos` and `neg` stores:
+/// each `Dense` side caps `capacity <= DDSKETCH_MAX_BUCKETS` (`16 KiB`), and each `Sparse` side
+/// caps `capacity <= DDSKETCH_MAX_BUCKETS` (`32 KiB`, or `<= 32 KiB + 16 B` transiently before collapse).
+#[cfg_attr(not(test), allow(dead_code))]
+const MAX_DDSKETCH_HEAP_BYTES: usize = 2 * (DDSKETCH_MAX_BUCKETS + 1) * size_of::<(i32, u64)>();
+
+/// Hybrid bucket store for one sign (`pos` or `neg`) of [`DdSketch`].
+///
+/// Invariants:
+/// - `Empty`: zero buckets, zero heap bytes.
+/// - `Dense { offset, counts, non_zero }`:
+///   - `!counts.is_empty()`, `counts.len() <= DDSKETCH_MAX_BUCKETS`,
+///     `counts.capacity() <= DDSKETCH_MAX_BUCKETS` (enforced via exact capacity allocation).
+///   - `counts[0] > 0 && counts[counts.len() - 1] > 0` (no leading/trailing zero slots).
+///   - `non_zero` equals the exact count of slots with `c > 0` (`1 <= non_zero <= counts.len()`).
+///   - All key differences (`key - offset`, `max_key - min_key + 1`) are computed in `i64`
+///     (never `i32`, preventing overflow panics on extreme or untrusted `from_bytes` keys).
+/// - `Sparse(Vec<(i32, u64)>)`:
+///   - Non-empty, strictly ascending keys, every `cnt > 0`.
+///   - Used only when the bucket key span exceeds `DDSKETCH_MAX_BUCKETS` (e.g. `1e-6..1e12` or `cost_total`).
+#[derive(Clone, Default)]
+enum BucketStore {
+    #[default]
+    Empty,
+    Dense {
+        offset: i32,
+        counts: Vec<u64>,
+        non_zero: usize,
+    },
+    Sparse(Vec<(i32, u64)>),
+}
+
+enum BucketIter<'a> {
+    Empty,
+    Dense {
+        offset: i32,
+        iter: std::iter::Enumerate<std::slice::Iter<'a, u64>>,
+    },
+    Sparse(std::slice::Iter<'a, (i32, u64)>),
+}
+
+impl Iterator for BucketIter<'_> {
+    type Item = (i32, u64);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::Dense { offset, iter } => {
+                for (idx, &cnt) in iter.by_ref() {
+                    if cnt > 0 {
+                        return Some(((i64::from(*offset) + idx as i64) as i32, cnt));
+                    }
+                }
+                None
+            }
+            Self::Sparse(iter) => iter.next().copied(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for BucketIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::Dense { offset, iter } => {
+                while let Some((idx, &cnt)) = iter.next_back() {
+                    if cnt > 0 {
+                        return Some(((i64::from(*offset) + idx as i64) as i32, cnt));
+                    }
+                }
+                None
+            }
+            Self::Sparse(iter) => iter.next_back().copied(),
+        }
+    }
+}
+
+impl PartialEq for BucketStore {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter_non_zero().eq(other.iter_non_zero())
+    }
+}
+
+impl BucketStore {
+    fn iter_non_zero(&self) -> BucketIter<'_> {
+        match self {
+            Self::Empty => BucketIter::Empty,
+            Self::Dense { offset, counts, .. } => BucketIter::Dense {
+                offset: *offset,
+                iter: counts.iter().enumerate(),
+            },
+            Self::Sparse(v) => BucketIter::Sparse(v.iter()),
+        }
+    }
+
+    fn iter_non_zero_rev(&self) -> std::iter::Rev<BucketIter<'_>> {
+        self.iter_non_zero().rev()
+    }
+
+    fn non_zero(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Dense { non_zero, .. } => *non_zero,
+            Self::Sparse(v) => v.len(),
+        }
+    }
+
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::Dense { counts, .. } => counts.capacity() * size_of::<u64>(),
+            Self::Sparse(v) => v.capacity() * size_of::<(i32, u64)>(),
+        }
+    }
+
+    fn promote_dense_to_sparse(offset: i32, counts: &[u64], non_zero: usize) -> Vec<(i32, u64)> {
+        let mut vec = Vec::with_capacity(non_zero + 1);
+        for (i, &c) in counts.iter().enumerate() {
+            if c > 0 {
+                vec.push(((i64::from(offset) + i as i64) as i32, c));
+            }
+        }
+        vec
+    }
+
+    fn add(&mut self, key: i32, count: u64) {
+        if count == 0 {
+            return;
+        }
+        match self {
+            Self::Empty => {
+                let mut counts = Vec::new();
+                counts.reserve_exact(1);
+                counts.push(count);
+                *self = Self::Dense {
+                    offset: key,
+                    counts,
+                    non_zero: 1,
+                };
+            }
+            Self::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                let diff = i64::from(key) - i64::from(*offset);
+                if diff >= 0 && diff < counts.len() as i64 {
+                    let slot = &mut counts[diff as usize];
+                    if *slot == 0 {
+                        *non_zero += 1;
+                    }
+                    *slot = slot.saturating_add(count);
+                } else if diff >= counts.len() as i64 {
+                    let new_len_i64 = diff + 1;
+                    if new_len_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+                        let new_len = new_len_i64 as usize;
+                        if new_len > counts.capacity() {
+                            let target_cap = (counts.capacity().saturating_mul(2))
+                                .max(new_len)
+                                .min(DDSKETCH_MAX_BUCKETS);
+                            counts.reserve_exact(target_cap - counts.len());
+                        }
+                        counts.resize(new_len, 0);
+                        counts[new_len - 1] = count;
+                        *non_zero += 1;
+                    } else {
+                        let mut vec = Self::promote_dense_to_sparse(*offset, counts, *non_zero);
+                        insert_bucket(&mut vec, key, count);
+                        *self = Self::Sparse(vec);
+                    }
+                } else {
+                    let prepend_i64 = -diff;
+                    let new_len_i64 = prepend_i64 + counts.len() as i64;
+                    if new_len_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+                        let prepend = prepend_i64 as usize;
+                        let new_len = new_len_i64 as usize;
+                        if new_len <= counts.capacity() {
+                            let old_len = counts.len();
+                            counts.resize(new_len, 0);
+                            counts.copy_within(0..old_len, prepend);
+                            counts[0] = count;
+                            counts[1..prepend].fill(0);
+                            *offset = key;
+                            *non_zero += 1;
+                        } else {
+                            let target_cap = (counts.capacity().saturating_mul(2))
+                                .max(new_len)
+                                .min(DDSKETCH_MAX_BUCKETS);
+                            let mut new_counts = Vec::with_capacity(target_cap);
+                            new_counts.resize(new_len, 0);
+                            new_counts[0] = count;
+                            new_counts[prepend..new_len].copy_from_slice(counts);
+                            *offset = key;
+                            *counts = new_counts;
+                            *non_zero += 1;
+                        }
+                    } else {
+                        let mut vec = Self::promote_dense_to_sparse(*offset, counts, *non_zero);
+                        insert_bucket(&mut vec, key, count);
+                        *self = Self::Sparse(vec);
+                    }
+                }
+            }
+            Self::Sparse(vec) => {
+                insert_bucket(vec, key, count);
+            }
+        }
+    }
+
+    fn collapse_largest_key(&mut self) {
+        match self {
+            Self::Empty => {}
+            Self::Dense {
+                counts, non_zero, ..
+            } => {
+                if *non_zero <= 1 {
+                    return;
+                }
+                if let Some(last_cnt) = counts.pop() {
+                    while counts.last() == Some(&0) {
+                        counts.pop();
+                    }
+                    if let Some(last) = counts.last_mut() {
+                        *last = last.saturating_add(last_cnt);
+                        *non_zero -= 1;
+                    }
+                }
+            }
+            Self::Sparse(vec) => {
+                if vec.len() <= 1 {
+                    return;
+                }
+                if let Some((_, cnt)) = vec.pop()
+                    && let Some(last) = vec.last_mut()
+                {
+                    last.1 = last.1.saturating_add(cnt);
+                }
+            }
+        }
+    }
+
+    fn collapse_smallest_key(&mut self) {
+        match self {
+            Self::Empty => {}
+            Self::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                if *non_zero <= 1 {
+                    return;
+                }
+                let first_cnt = counts[0];
+                let mut next_idx = 1;
+                while next_idx < counts.len() && counts[next_idx] == 0 {
+                    next_idx += 1;
+                }
+                if next_idx < counts.len() {
+                    counts[next_idx] = counts[next_idx].saturating_add(first_cnt);
+                    counts.drain(0..next_idx);
+                    *offset = (i64::from(*offset) + next_idx as i64) as i32;
+                    *non_zero -= 1;
+                }
+            }
+            Self::Sparse(vec) => {
+                if vec.len() <= 1 {
+                    return;
+                }
+                let first_cnt = vec[0].1;
+                vec.remove(0);
+                vec[0].1 = vec[0].1.saturating_add(first_cnt);
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        if matches!(other, Self::Empty) {
+            return;
+        }
+        if matches!(self, Self::Empty) {
+            *self = other.clone();
+            return;
+        }
+        if let (
+            Self::Dense {
+                offset: o1,
+                counts: c1,
+                non_zero: nz1,
+            },
+            Self::Dense {
+                offset: o2,
+                counts: c2,
+                ..
+            },
+        ) = (&mut *self, other)
+        {
+            let o1_i64 = i64::from(*o1);
+            let o2_i64 = i64::from(*o2);
+            let min_k = o1_i64.min(o2_i64);
+            let max_k = (o1_i64 + c1.len() as i64 - 1).max(o2_i64 + c2.len() as i64 - 1);
+            let span_i64 = max_k - min_k + 1;
+            if span_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+                let span = span_i64 as usize;
+                let mut merged = vec![0; span];
+                let shift1 = (o1_i64 - min_k) as usize;
+                let shift2 = (o2_i64 - min_k) as usize;
+                let mut nz = 0usize;
+                for (i, &c) in c1.iter().enumerate() {
+                    if c > 0 {
+                        merged[shift1 + i] = c;
+                        nz += 1;
+                    }
+                }
+                for (i, &c) in c2.iter().enumerate() {
+                    if c > 0 {
+                        let slot = &mut merged[shift2 + i];
+                        if *slot == 0 {
+                            nz += 1;
+                        }
+                        *slot = slot.saturating_add(c);
+                    }
+                }
+                *o1 = min_k as i32;
+                *c1 = merged;
+                *nz1 = nz;
+                return;
+            }
+        }
+        // At least one side is Sparse, or two Dense stores whose combined span exceeds DDSKETCH_MAX_BUCKETS.
+        if let Self::Dense {
+            offset,
+            counts,
+            non_zero,
+        } = self
+        {
+            let mut vec = Vec::with_capacity(*non_zero);
+            for (i, &c) in counts.iter().enumerate() {
+                if c > 0 {
+                    vec.push(((i64::from(*offset) + i as i64) as i32, c));
+                }
+            }
+            *self = Self::Sparse(vec);
+        }
+        if let Self::Sparse(dst) = self {
+            match other {
+                Self::Empty => {}
+                Self::Sparse(src) => merge_bucket_vecs(dst, src),
+                Self::Dense { .. } => {
+                    let mut src = Vec::with_capacity(other.non_zero());
+                    src.extend(other.iter_non_zero());
+                    merge_bucket_vecs(dst, &src);
+                }
+            }
+        }
+    }
+
+    fn estimate_add_growth(&self, key: i32) -> usize {
+        match self {
+            Self::Empty => size_of::<u64>(),
+            Self::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                let diff = i64::from(key) - i64::from(*offset);
+                if diff >= 0 && diff < counts.len() as i64 {
+                    0
+                } else if diff >= counts.len() as i64 {
+                    let new_len_i64 = diff + 1;
+                    if new_len_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+                        let new_len = new_len_i64 as usize;
+                        if new_len <= counts.capacity() {
+                            0
+                        } else {
+                            let target_cap = (counts.capacity().saturating_mul(2))
+                                .max(new_len)
+                                .min(DDSKETCH_MAX_BUCKETS);
+                            target_cap
+                                .saturating_sub(counts.capacity())
+                                .saturating_mul(size_of::<u64>())
+                        }
+                    } else {
+                        (*non_zero + 1).saturating_mul(size_of::<(i32, u64)>())
+                    }
+                } else {
+                    let prepend_i64 = -diff;
+                    let new_len_i64 = prepend_i64 + counts.len() as i64;
+                    if new_len_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+                        let new_len = new_len_i64 as usize;
+                        if new_len <= counts.capacity() {
+                            0
+                        } else {
+                            let target_cap = (counts.capacity().saturating_mul(2))
+                                .max(new_len)
+                                .min(DDSKETCH_MAX_BUCKETS);
+                            target_cap
+                                .saturating_sub(counts.capacity())
+                                .saturating_mul(size_of::<u64>())
+                        }
+                    } else {
+                        (*non_zero + 1).saturating_mul(size_of::<(i32, u64)>())
+                    }
+                }
+            }
+            Self::Sparse(v) => {
+                vec_growth_slots(v.len(), v.capacity(), 1).saturating_mul(size_of::<(i32, u64)>())
+            }
+        }
+    }
+
+    fn estimate_merge_span_growth(
+        &self,
+        other_first: i32,
+        other_last: i32,
+        other_len: usize,
+        other_is_dense: bool,
+    ) -> usize {
+        if other_len == 0 {
+            return 0;
+        }
+        let other_span = i64::from(other_last) - i64::from(other_first) + 1;
+        let other_dense =
+            other_is_dense && other_span >= 1 && other_span <= DDSKETCH_MAX_BUCKETS as i64;
+        match self {
+            Self::Empty => {
+                if other_dense {
+                    (other_span as usize) * size_of::<u64>()
+                } else {
+                    other_len * size_of::<(i32, u64)>()
+                }
+            }
+            Self::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                let min_k = i64::from(*offset).min(i64::from(other_first));
+                let max_k =
+                    (i64::from(*offset) + counts.len() as i64 - 1).max(i64::from(other_last));
+                let span = max_k - min_k + 1;
+                if other_dense && span >= 1 && span <= DDSKETCH_MAX_BUCKETS as i64 {
+                    ((span as usize) * size_of::<u64>()).saturating_sub(self.heap_bytes())
+                } else {
+                    ((*non_zero + other_len).min(DDSKETCH_MAX_BUCKETS + 1)
+                        * size_of::<(i32, u64)>())
+                    .saturating_sub(self.heap_bytes())
+                }
+            }
+            Self::Sparse(v) => ((v.len() + other_len).min(DDSKETCH_MAX_BUCKETS + 1)
+                * size_of::<(i32, u64)>())
+            .saturating_sub(self.heap_bytes()),
+        }
+    }
+
+    fn estimate_merge_wire_growth(&self, bytes: &[u8], off: usize, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        let Some(end) = len.checked_mul(12).and_then(|n| off.checked_add(n)) else {
+            return 0;
+        };
+        if end > bytes.len() {
+            return 0;
+        }
+        let Ok(first_bytes) = bytes[off..off + 4].try_into() else {
+            return 0;
+        };
+        let Ok(last_bytes) = bytes[end - 12..end - 8].try_into() else {
+            return 0;
+        };
+        let b_first = i32::from_le_bytes(first_bytes);
+        let b_last = i32::from_le_bytes(last_bytes);
+        self.estimate_merge_span_growth(b_first, b_last, len, true)
+    }
+
+    fn estimate_merge_store_growth(&self, other: &Self) -> usize {
+        match other {
+            Self::Empty => 0,
+            Self::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                let last = (i64::from(*offset) + counts.len() as i64 - 1) as i32;
+                self.estimate_merge_span_growth(*offset, last, *non_zero, true)
+            }
+            Self::Sparse(v) => match (v.first(), v.last()) {
+                (Some(&(first, _)), Some(&(last, _))) => {
+                    self.estimate_merge_span_growth(first, last, v.len(), false)
+                }
+                _ => 0,
+            },
+        }
+    }
+
+    fn from_sorted_pairs(pairs: Vec<(i32, u64)>) -> Self {
+        if pairs.is_empty() {
+            return Self::Empty;
+        }
+        let first_key = pairs[0].0;
+        let last_key = pairs[pairs.len() - 1].0;
+        let span_i64 = i64::from(last_key) - i64::from(first_key) + 1;
+        if span_i64 <= DDSKETCH_MAX_BUCKETS as i64 {
+            let span = span_i64 as usize;
+            let mut counts = vec![0; span];
+            let non_zero = pairs.len();
+            for (k, cnt) in pairs {
+                let idx = (i64::from(k) - i64::from(first_key)) as usize;
+                counts[idx] = cnt;
+            }
+            Self::Dense {
+                offset: first_key,
+                counts,
+                non_zero,
+            }
+        } else {
+            Self::Sparse(pairs)
+        }
+    }
+}
+
 /// Bounded-memory logarithmic quantile sketch (`alpha = 0.005`, `<= 0.5%` relative error,
 /// `max_buckets = 2048` collapsing lowest-value buckets).
 ///
 /// Handles positive, zero, and negative finite `f64` values and ignores `NaN` / non-finite inputs.
 #[derive(Clone, PartialEq)]
 pub struct DdSketch {
-    pos: Vec<(i32, u64)>,
-    neg: Vec<(i32, u64)>,
+    pos: BucketStore,
+    neg: BucketStore,
     zero_count: u64,
     total_count: u64,
     min: f64,
@@ -89,7 +610,7 @@ impl fmt::Debug for DdSketch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DdSketch")
             .field("count", &self.total_count)
-            .field("buckets", &(self.pos.len() + self.neg.len()))
+            .field("buckets", &(self.pos.non_zero() + self.neg.non_zero()))
             .finish()
     }
 }
@@ -104,8 +625,8 @@ impl DdSketch {
     /// Creates an empty [`DdSketch`].
     pub fn new() -> Self {
         Self {
-            pos: Vec::new(),
-            neg: Vec::new(),
+            pos: BucketStore::Empty,
+            neg: BucketStore::Empty,
             zero_count: 0,
             total_count: 0,
             min: f64::INFINITY,
@@ -118,12 +639,8 @@ impl DdSketch {
         self.total_count
     }
 
-    /// Inserts one value, ignoring `NaN` and non-finite floats.
-    pub fn add(&mut self, value: f64) {
-        if !value.is_finite() {
-            return;
-        }
-        let v = if value == 0.0 { 0.0 } else { value };
+    #[inline]
+    fn record_finite_value(&mut self, v: f64) {
         if self.total_count == 0 {
             self.min = v;
             self.max = v;
@@ -136,6 +653,15 @@ impl DdSketch {
             }
         }
         self.total_count = self.total_count.saturating_add(1);
+    }
+
+    /// Inserts one value, ignoring `NaN` and non-finite floats.
+    pub fn add(&mut self, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let v = if value == 0.0 { 0.0 } else { value };
+        self.record_finite_value(v);
 
         if v == 0.0 {
             self.zero_count = self.zero_count.saturating_add(1);
@@ -145,12 +671,57 @@ impl DdSketch {
         let lg = ln_gamma();
         if v > 0.0 {
             let key = (v.ln() / lg).floor() as i32;
-            insert_bucket(&mut self.pos, key, 1);
+            self.pos.add(key, 1);
         } else {
             let key = ((-v).ln() / lg).floor() as i32;
-            insert_bucket(&mut self.neg, key, 1);
+            self.neg.add(key, 1);
         }
         self.collapse_if_needed();
+    }
+
+    /// Inserts one value and returns the exact `heap_bytes()` delta (`isize`),
+    /// avoiding `collapse_if_needed()` on occupied `Dense` buckets where `non_zero` cannot grow.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn add_returning_delta(&mut self, value: f64) -> isize {
+        if !value.is_finite() {
+            return 0;
+        }
+        if value != 0.0 {
+            let (store, mag) = if value > 0.0 {
+                (&mut self.pos, value)
+            } else {
+                (&mut self.neg, -value)
+            };
+            let key = (mag.ln() / ln_gamma()).floor() as i32;
+            if let BucketStore::Dense { offset, counts, .. } = store {
+                let diff = i64::from(key) - i64::from(*offset);
+                if diff >= 0 && diff < counts.len() as i64 {
+                    let idx = diff as usize;
+                    if counts[idx] > 0 {
+                        counts[idx] = counts[idx].saturating_add(1);
+                        self.record_finite_value(value);
+                        return 0;
+                    }
+                }
+            }
+        }
+        let before = self.heap_bytes();
+        self.add(value);
+        (self.heap_bytes() as isize) - (before as isize)
+    }
+
+    fn estimate_add_growth(&self, v: f64) -> usize {
+        if !v.is_finite() || v == 0.0 {
+            return 0;
+        }
+        let lg = ln_gamma();
+        if v > 0.0 {
+            let key = (v.ln() / lg).floor() as i32;
+            self.pos.estimate_add_growth(key)
+        } else {
+            let key = ((-v).ln() / lg).floor() as i32;
+            self.neg.estimate_add_growth(key)
+        }
     }
 
     /// Merges `other` into `self`, collapsing lowest-value buckets if total buckets exceed 2048.
@@ -170,8 +741,8 @@ impl DdSketch {
         }
         self.total_count = self.total_count.saturating_add(other.total_count);
         self.zero_count = self.zero_count.saturating_add(other.zero_count);
-        merge_bucket_vecs(&mut self.pos, &other.pos);
-        merge_bucket_vecs(&mut self.neg, &other.neg);
+        self.pos.merge(&other.pos);
+        self.neg.merge(&other.neg);
         self.collapse_if_needed();
     }
 
@@ -200,7 +771,7 @@ impl DdSketch {
         let lg = ln_gamma();
         let factor = (2.0 * g) / (g + 1.0);
 
-        for &(k, cnt) in self.neg.iter().rev() {
+        for (k, cnt) in self.neg.iter_non_zero_rev() {
             seen = seen.saturating_add(cnt);
             if seen > target {
                 let mag = (f64::from(k) * lg).exp() * factor;
@@ -216,7 +787,7 @@ impl DdSketch {
             }
         }
 
-        for &(k, cnt) in &self.pos {
+        for (k, cnt) in self.pos.iter_non_zero() {
             seen = seen.saturating_add(cnt);
             if seen > target {
                 let val = (f64::from(k) * lg).exp() * factor;
@@ -230,19 +801,20 @@ impl DdSketch {
 
     /// Encodes the sketch into a compact little-endian byte buffer for partial-state batches.
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out =
-            Vec::with_capacity(DDSKETCH_HEADER_BYTES + (self.pos.len() + self.neg.len()) * 12);
+        let pos_len = self.pos.non_zero();
+        let neg_len = self.neg.non_zero();
+        let mut out = Vec::with_capacity(DDSKETCH_HEADER_BYTES + (pos_len + neg_len) * 12);
         out.push(DDSKETCH_MAGIC_VERSION);
         out.extend_from_slice(&self.zero_count.to_le_bytes());
         out.extend_from_slice(&self.min.to_le_bytes());
         out.extend_from_slice(&self.max.to_le_bytes());
-        out.extend_from_slice(&(self.pos.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.neg.len() as u32).to_le_bytes());
-        for &(k, cnt) in &self.pos {
+        out.extend_from_slice(&(pos_len as u32).to_le_bytes());
+        out.extend_from_slice(&(neg_len as u32).to_le_bytes());
+        for (k, cnt) in self.pos.iter_non_zero() {
             out.extend_from_slice(&k.to_le_bytes());
             out.extend_from_slice(&cnt.to_le_bytes());
         }
-        for &(k, cnt) in &self.neg {
+        for (k, cnt) in self.neg.iter_non_zero() {
             out.extend_from_slice(&k.to_le_bytes());
             out.extend_from_slice(&cnt.to_le_bytes());
         }
@@ -301,8 +873,18 @@ impl DdSketch {
 
         let mut offset = DDSKETCH_HEADER_BYTES;
         let mut total_count = zero_count;
-        let pos = decode_buckets(bytes, &mut offset, pos_len, &mut total_count)?;
-        let neg = decode_buckets(bytes, &mut offset, neg_len, &mut total_count)?;
+        let pos = BucketStore::from_sorted_pairs(decode_buckets(
+            bytes,
+            &mut offset,
+            pos_len,
+            &mut total_count,
+        )?);
+        let neg = BucketStore::from_sorted_pairs(decode_buckets(
+            bytes,
+            &mut offset,
+            neg_len,
+            &mut total_count,
+        )?);
 
         if total_count > 0 && (!min.is_finite() || !max.is_finite() || min > max) {
             return Err(QueryError::internal("corrupt DDSketch min/max bounds"));
@@ -319,26 +901,70 @@ impl DdSketch {
     }
 
     fn collapse_if_needed(&mut self) {
-        while self.pos.len() + self.neg.len() > DDSKETCH_MAX_BUCKETS {
-            if self.neg.len() > 1 {
+        while self.pos.non_zero() + self.neg.non_zero() > DDSKETCH_MAX_BUCKETS {
+            if self.neg.non_zero() > 1 {
                 // Largest key in `neg` corresponds to the lowest (most-negative) value.
-                if let Some((_, cnt)) = self.neg.pop()
-                    && let Some(last) = self.neg.last_mut()
-                {
-                    last.1 = last.1.saturating_add(cnt);
-                }
-            } else if self.pos.len() > 1 {
-                let first_cnt = self.pos[0].1;
-                self.pos.remove(0);
-                self.pos[0].1 = self.pos[0].1.saturating_add(first_cnt);
+                self.neg.collapse_largest_key();
+            } else if self.pos.non_zero() > 1 {
+                self.pos.collapse_smallest_key();
             } else {
                 break;
             }
         }
+        if let BucketStore::Sparse(v) = &mut self.pos
+            && v.capacity() > DDSKETCH_MAX_BUCKETS + 1
+        {
+            v.shrink_to(DDSKETCH_MAX_BUCKETS);
+        }
+        if let BucketStore::Sparse(v) = &mut self.neg
+            && v.capacity() > DDSKETCH_MAX_BUCKETS + 1
+        {
+            v.shrink_to(DDSKETCH_MAX_BUCKETS);
+        }
     }
 
     fn heap_bytes(&self) -> usize {
-        (self.pos.capacity() + self.neg.capacity()) * size_of::<(i32, u64)>()
+        self.pos.heap_bytes() + self.neg.heap_bytes()
+    }
+
+    #[cfg(test)]
+    fn bucket_count(&self) -> usize {
+        self.pos.non_zero() + self.neg.non_zero()
+    }
+
+    #[cfg(test)]
+    fn pos_buckets(&self) -> Vec<(i32, u64)> {
+        self.pos.iter_non_zero().collect()
+    }
+
+    #[cfg(test)]
+    fn neg_buckets(&self) -> Vec<(i32, u64)> {
+        self.neg.iter_non_zero().collect()
+    }
+
+    #[cfg(test)]
+    fn with_dense_cap_for_test(cap: usize, len: usize) -> Self {
+        assert!(len >= 1 && len <= cap && cap <= DDSKETCH_MAX_BUCKETS);
+        let mut pos_counts = Vec::with_capacity(cap);
+        pos_counts.resize(len, 1);
+        let mut neg_counts = Vec::with_capacity(cap);
+        neg_counts.resize(len, 1);
+        Self {
+            pos: BucketStore::Dense {
+                offset: 0,
+                counts: pos_counts,
+                non_zero: len,
+            },
+            neg: BucketStore::Dense {
+                offset: 0,
+                counts: neg_counts,
+                non_zero: len,
+            },
+            zero_count: 0,
+            total_count: (len * 2) as u64,
+            min: -10.0,
+            max: 10.0,
+        }
     }
 }
 
@@ -362,6 +988,9 @@ fn decode_buckets(
                 .map_err(|_| QueryError::internal("corrupt DDSketch bucket count"))?,
         );
         *offset += 12;
+        if cnt == 0 {
+            return Err(QueryError::internal("corrupt DDSketch zero bucket count"));
+        }
         if let Some(pk) = prev_key
             && key <= pk
         {
@@ -380,6 +1009,14 @@ fn insert_bucket(buckets: &mut Vec<(i32, u64)>, key: i32, count: u64) {
             buckets[idx].1 = buckets[idx].1.saturating_add(count);
         }
         Err(idx) => {
+            if buckets.len() == buckets.capacity() {
+                let target_cap = (buckets.capacity().saturating_mul(2))
+                    .max(buckets.len() + 1)
+                    .min(DDSKETCH_MAX_BUCKETS + 1);
+                if target_cap > buckets.len() {
+                    buckets.reserve_exact(target_cap - buckets.len());
+                }
+            }
             buckets.insert(idx, (key, count));
         }
     }
@@ -393,7 +1030,7 @@ fn merge_bucket_vecs(dst: &mut Vec<(i32, u64)>, src: &[(i32, u64)]) {
         dst.extend_from_slice(src);
         return;
     }
-    let mut merged = Vec::with_capacity((dst.len() + src.len()).min(DDSKETCH_MAX_BUCKETS + 4));
+    let mut merged = Vec::with_capacity(dst.len() + src.len());
     let mut i = 0;
     let mut j = 0;
     while i < dst.len() && j < src.len() {
@@ -1722,19 +2359,9 @@ impl AccState {
                 }
             }
             (Self::ApproxPercentile(sk), AccKind::ApproxPercentile { input_type, .. }) => {
-                match read_numeric_as_f64(inputs[0], row, input_type) {
-                    Some(v) if v.is_finite() && v > 0.0 => (
-                        vec_growth_slots(sk.pos.len(), sk.pos.capacity(), 1)
-                            .saturating_mul(size_of::<(i32, u64)>()),
-                        0,
-                    ),
-                    Some(v) if v.is_finite() && v < 0.0 => (
-                        vec_growth_slots(sk.neg.len(), sk.neg.capacity(), 1)
-                            .saturating_mul(size_of::<(i32, u64)>()),
-                        0,
-                    ),
-                    _ => (0, 0),
-                }
+                let bytes = read_numeric_as_f64(inputs[0], row, input_type)
+                    .map_or(0, |v| sk.estimate_add_growth(v));
+                (bytes, 0)
             }
             (Self::Percentile(vals), _) => {
                 let col = inputs[0];
@@ -1878,9 +2505,46 @@ impl AccState {
                     (col_row_heap_estimate(col, row), 0)
                 }
             }
-            Self::ApproxPercentile(_) => {
+            Self::ApproxPercentile(sk) => {
                 let col = partial_cols[0];
-                (eval::read_bytes(col, row).map_or(0, <[u8]>::len) * 2, 0)
+                let Some(b) = eval::read_bytes(col, row) else {
+                    return (0, 0);
+                };
+                if b.len() < DDSKETCH_HEADER_BYTES {
+                    return (0, 0);
+                }
+                let Ok(pos_bytes) = b[25..29].try_into() else {
+                    return (0, 0);
+                };
+                let Ok(neg_bytes) = b[29..33].try_into() else {
+                    return (0, 0);
+                };
+                let pos_len = u32::from_le_bytes(pos_bytes) as usize;
+                let neg_len = u32::from_le_bytes(neg_bytes) as usize;
+                let Some(total_buckets) = pos_len.checked_add(neg_len) else {
+                    return (0, 0);
+                };
+                if total_buckets > DDSKETCH_MAX_BUCKETS {
+                    return (0, 0);
+                }
+                let Some(expected_len) = total_buckets
+                    .checked_mul(12)
+                    .and_then(|n| n.checked_add(DDSKETCH_HEADER_BYTES))
+                else {
+                    return (0, 0);
+                };
+                if b.len() != expected_len {
+                    return (0, 0);
+                }
+                let pos_delta =
+                    sk.pos
+                        .estimate_merge_wire_growth(b, DDSKETCH_HEADER_BYTES, pos_len);
+                let neg_delta = sk.neg.estimate_merge_wire_growth(
+                    b,
+                    DDSKETCH_HEADER_BYTES + pos_len * 12,
+                    neg_len,
+                );
+                (pos_delta.saturating_add(neg_delta), 0)
             }
             Self::Percentile(vals) => {
                 let col = partial_cols[0];
@@ -2051,19 +2715,9 @@ impl AccState {
                 } else if sk.total_count == 0 {
                     (other_sk.heap_bytes(), 0)
                 } else {
-                    let pos_after = if other_sk.pos.is_empty() {
-                        sk.pos.capacity()
-                    } else {
-                        (sk.pos.len() + other_sk.pos.len()).min(DDSKETCH_MAX_BUCKETS + 4)
-                    };
-                    let neg_after = if other_sk.neg.is_empty() {
-                        sk.neg.capacity()
-                    } else {
-                        (sk.neg.len() + other_sk.neg.len()).min(DDSKETCH_MAX_BUCKETS + 4)
-                    };
-                    let after_bytes =
-                        (pos_after + neg_after).saturating_mul(size_of::<(i32, u64)>());
-                    (after_bytes.saturating_sub(sk.heap_bytes()), 0)
+                    let pos_delta = sk.pos.estimate_merge_store_growth(&other_sk.pos);
+                    let neg_delta = sk.neg.estimate_merge_store_growth(&other_sk.neg);
+                    (pos_delta.saturating_add(neg_delta), 0)
                 }
             }
             (Self::Percentile(vals), Self::Percentile(other_vals)) => {
@@ -9107,7 +9761,7 @@ mod tests {
                 wide.add(v);
             }
         }
-        assert!(wide.pos.len() + wide.neg.len() <= DDSKETCH_MAX_BUCKETS);
+        assert!(wide.bucket_count() <= DDSKETCH_MAX_BUCKETS);
         let p99 = wide.quantile(0.99).unwrap().unwrap();
         assert!(p99.is_finite() && p99 > 0.0);
 
@@ -9139,8 +9793,8 @@ mod tests {
                 insert_bucket(&mut expected_neg, k, 1);
             }
         }
-        assert_eq!(sketch.pos, expected_pos);
-        assert_eq!(sketch.neg, expected_neg);
+        assert_eq!(sketch.pos_buckets(), expected_pos);
+        assert_eq!(sketch.neg_buckets(), expected_neg);
         assert_eq!(sketch.zero_count, 2);
 
         let g = gamma();
@@ -9151,6 +9805,256 @@ mod tests {
             .clamp(-1e12, 1e12);
         assert_eq!(q50.to_bits(), 0.0f64.to_bits());
         assert_eq!(q95.to_bits(), expected_q95.to_bits());
+    }
+
+    #[test]
+    fn ddsketch_hybrid_dense_and_sparse_wide_range_accuracy_and_bounds() {
+        // 1ms..10s latencies stay in Dense with bounded heap bytes.
+        let mut lat_sk = DdSketch::new();
+        for i in 0..=1000 {
+            let v = 0.001 + (i as f64) * (9.999 / 1000.0);
+            lat_sk.add(v);
+        }
+        assert!(matches!(lat_sk.pos, BucketStore::Dense { .. }));
+        assert!(lat_sk.heap_bytes() <= MAX_DDSKETCH_HEAP_BYTES);
+
+        // Wide-range positive values promote cleanly to Sparse, keeping all 5 buckets exact.
+        let mut wide_sk = DdSketch::new();
+        for v in [1e-200, 1e-9, 1.0, 1e9, 1e200] {
+            wide_sk.add(v);
+        }
+        assert!(matches!(wide_sk.pos, BucketStore::Sparse(_)));
+        assert_eq!(wide_sk.bucket_count(), 5);
+        let p50 = wide_sk.quantile(0.5).unwrap().unwrap();
+        assert!((p50 - 1.0).abs() / 1.0 <= 0.01, "p50={p50}");
+
+        // Wide-range negative values also promote cleanly to Sparse and round-trip via bytes.
+        let mut combined = wide_sk.clone();
+        for v in [-1e9, -1e3, -1.0, -1e-3, -1e-9] {
+            combined.add(v);
+        }
+        assert!(matches!(combined.neg, BucketStore::Sparse(_)));
+        let roundtrip = DdSketch::from_bytes(&combined.to_bytes()).unwrap();
+        assert_eq!(roundtrip, combined);
+
+        // Dense + Dense (within 2048 span, including downward overlap) stays Dense.
+        let mut d1 = DdSketch::new();
+        let mut d2 = DdSketch::new();
+        d1.add(10.0);
+        d1.add(20.0);
+        d2.add(5.0);
+        d2.add(15.0);
+        let mut d_merged = d1.clone();
+        d_merged.merge(&d2);
+        assert!(matches!(d_merged.pos, BucketStore::Dense { .. }));
+        assert_eq!(d_merged.count(), 4);
+
+        // Dense + Dense (wide span > 2048) promotes to Sparse.
+        let mut d_far = DdSketch::new();
+        d_far.add(1e30);
+        let mut d_wide = d1.clone();
+        d_wide.merge(&d_far);
+        assert!(matches!(d_wide.pos, BucketStore::Sparse(_)));
+        assert_eq!(d_wide.count(), 3);
+
+        // Dense + Sparse and Sparse + Dense.
+        let mut ds = d1.clone();
+        ds.merge(&wide_sk);
+        let mut sd = wide_sk.clone();
+        sd.merge(&d1);
+        assert_eq!(ds, sd);
+        assert!(ds.heap_bytes() <= MAX_DDSKETCH_HEAP_BYTES);
+
+        // Sparse + Sparse: two full 2048-bucket wide-range sketches with non-empty `neg`
+        // (both disjoint keys and identical keys) must stay <= MAX_DDSKETCH_HEAP_BYTES.
+        let lg = ln_gamma();
+        let val_for_key = |k: i32| -> f64 { ((k as f64 + 0.5) * lg).exp() };
+
+        let mut sp_a = DdSketch::new();
+        let mut sp_b = DdSketch::new();
+        for i in 0..1024 {
+            sp_a.add(val_for_key(i * 10));
+            sp_a.add(-val_for_key(i * 10));
+            sp_b.add(val_for_key(i * 10 + 5));
+            sp_b.add(-val_for_key(i * 10 + 5));
+        }
+        assert!(matches!(sp_a.pos, BucketStore::Sparse(_)));
+        assert!(matches!(sp_a.neg, BucketStore::Sparse(_)));
+        assert_eq!(sp_a.bucket_count(), DDSKETCH_MAX_BUCKETS);
+        assert_eq!(sp_b.bucket_count(), DDSKETCH_MAX_BUCKETS);
+
+        let mut sp_disjoint = sp_a.clone();
+        sp_disjoint.merge(&sp_b);
+        assert!(sp_disjoint.bucket_count() <= DDSKETCH_MAX_BUCKETS);
+        assert!(
+            sp_disjoint.heap_bytes() <= MAX_DDSKETCH_HEAP_BYTES,
+            "disjoint sparse merge heap {} > {}",
+            sp_disjoint.heap_bytes(),
+            MAX_DDSKETCH_HEAP_BYTES
+        );
+
+        let mut sp_identical = sp_a.clone();
+        sp_identical.merge(&sp_a);
+        assert_eq!(sp_identical.bucket_count(), DDSKETCH_MAX_BUCKETS);
+        assert!(
+            sp_identical.heap_bytes() <= MAX_DDSKETCH_HEAP_BYTES,
+            "identical sparse merge heap {} > {}",
+            sp_identical.heap_bytes(),
+            MAX_DDSKETCH_HEAP_BYTES
+        );
+    }
+
+    #[test]
+    fn ddsketch_dense_collapse_skips_zero_holes_and_preserves_invariants() {
+        let lg = ln_gamma();
+        let val_for_key = |k: i32| -> f64 { ((k as f64 + 0.5) * lg).exp() };
+
+        // 1. Direct Dense collapse skips multi-slot zero holes on both ends and keeps invariants.
+        let mut store = BucketStore::Empty;
+        for k in [0, 500, 1000, 1500, 2000] {
+            store.add(k, 1);
+        }
+        store.collapse_smallest_key();
+        assert!(matches!(
+            &store,
+            BucketStore::Dense {
+                offset: 500,
+                counts,
+                non_zero: 4
+            } if counts[0] == 2 && counts[counts.len() - 1] == 1 && counts.len() == 1501
+        ));
+        store.collapse_largest_key();
+        assert!(matches!(
+            &store,
+            BucketStore::Dense {
+                offset: 500,
+                counts,
+                non_zero: 3
+            } if counts[0] == 2 && counts[counts.len() - 1] == 2 && counts.len() == 1001
+        ));
+
+        // 2. Sparse keys in pos + 2045 negative keys trigger collapse_if_needed() cleanly.
+        let mut sk = DdSketch::new();
+        for k in [0, 500, 1000, 1500, 2000] {
+            sk.add(val_for_key(k));
+        }
+        for k in 0..2045 {
+            sk.add(-val_for_key(k));
+        }
+        assert!(sk.bucket_count() <= DDSKETCH_MAX_BUCKETS);
+        assert_eq!(sk.count(), 2050);
+
+        // 3. add_returning_delta hitting a zero hole when non_zero == DDSKETCH_MAX_BUCKETS
+        // must NOT skip collapse_if_needed().
+        let mut hole_sk = DdSketch::new();
+        hole_sk.add(val_for_key(0));
+        for k in 2..2048 {
+            hole_sk.add(val_for_key(k));
+        }
+        hole_sk.add(-val_for_key(0));
+        assert_eq!(hole_sk.bucket_count(), DDSKETCH_MAX_BUCKETS);
+        assert!(matches!(
+            &hole_sk.pos,
+            BucketStore::Dense { counts, non_zero: 2047, .. } if counts[1] == 0
+        ));
+
+        let delta = hole_sk.add_returning_delta(val_for_key(1));
+        let _ = delta;
+        assert!(hole_sk.bucket_count() <= DDSKETCH_MAX_BUCKETS);
+        assert_eq!(hole_sk.count(), 2049);
+        match &hole_sk.pos {
+            BucketStore::Dense {
+                offset,
+                counts,
+                non_zero,
+            } => {
+                assert_eq!(*offset, 1);
+                assert_eq!(*non_zero, 2047);
+                assert!(counts[0] > 0 && counts[counts.len() - 1] > 0);
+                assert_eq!(counts.iter().filter(|&&c| c > 0).count(), *non_zero);
+            }
+            other => panic!("expected Dense pos store, got {:?}", other.non_zero()),
+        }
+    }
+
+    #[test]
+    fn ddsketch_from_bytes_extreme_keys_and_zero_count_no_panic() {
+        let craft = |pos: &[(i32, u64)]| -> Vec<u8> {
+            let mut buf = Vec::new();
+            buf.push(DDSKETCH_MAGIC_VERSION);
+            buf.extend_from_slice(&0u64.to_le_bytes()); // zero_count
+            buf.extend_from_slice(&1.0f64.to_le_bytes()); // min
+            buf.extend_from_slice(&100.0f64.to_le_bytes()); // max
+            buf.extend_from_slice(&(pos.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes()); // neg_len
+            for &(k, cnt) in pos {
+                buf.extend_from_slice(&k.to_le_bytes());
+                buf.extend_from_slice(&cnt.to_le_bytes());
+            }
+            buf
+        };
+
+        // Extreme span [i32::MIN, i32::MAX] with u64::MAX counts decodes to Sparse without overflow.
+        let extreme_bytes = craft(&[(i32::MIN, u64::MAX), (i32::MAX, u64::MAX)]);
+        let extreme = DdSketch::from_bytes(&extreme_bytes).unwrap();
+        assert!(matches!(extreme.pos, BucketStore::Sparse(_)));
+        assert_eq!(extreme.count(), u64::MAX);
+        assert!(extreme.quantile(0.5).unwrap().is_some());
+        assert_eq!(DdSketch::from_bytes(&extreme.to_bytes()).unwrap(), extreme);
+
+        // Boundary Dense spans near i32::MIN and i32::MAX decode without overflow.
+        let min_dense = DdSketch::from_bytes(&craft(&[(i32::MIN, 1), (i32::MIN + 5, 2)])).unwrap();
+        assert!(matches!(min_dense.pos, BucketStore::Dense { .. }));
+        let max_dense = DdSketch::from_bytes(&craft(&[(i32::MAX - 5, 2), (i32::MAX, 1)])).unwrap();
+        assert!(matches!(max_dense.pos, BucketStore::Dense { .. }));
+
+        // Zero bucket count rejected cleanly.
+        let zero_cnt = craft(&[(0, 0)]);
+        assert!(DdSketch::from_bytes(&zero_cnt).is_err());
+    }
+
+    #[test]
+    fn ddsketch_add_returning_delta_matches_heap_bytes() {
+        let mut sk = DdSketch::new();
+        let mut tracked: isize = 0;
+
+        // Edge inputs: NaN, +/-Inf, +/-0.0.
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -0.0] {
+            tracked += sk.add_returning_delta(v);
+            assert_eq!(tracked as usize, sk.heap_bytes());
+        }
+
+        let lg = ln_gamma();
+        let val_for_key = |k: i32| -> f64 { ((k as f64 + 0.5) * lg).exp() };
+
+        // 10k inserts: Dense hits, upward growth, downward in-place & reallocating prepends,
+        // Dense -> Sparse promotion, and collapse across pos and neg.
+        let mut state: u64 = 0x1234_5678_9abc_def0;
+        for i in 0..10_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let v = match i {
+                0..=999 => val_for_key(100 + (i % 50)),
+                1000..=1999 => val_for_key(100 - ((i - 1000) % 90)),
+                2000..=2999 => val_for_key(200 + (i - 2000)),
+                3000..=3999 => -val_for_key(500 - ((i - 3000) % 400)),
+                4000..=6999 => val_for_key(((state % 10_000) as i32) - 5_000),
+                _ => {
+                    let sign = if (state & 1) == 0 { 1.0 } else { -1.0 };
+                    sign * val_for_key(((state % 100_000) as i32) - 50_000)
+                }
+            };
+            tracked += sk.add_returning_delta(v);
+            assert_eq!(
+                tracked as usize,
+                sk.heap_bytes(),
+                "mismatch at iter {i}: tracked={tracked}, actual={}",
+                sk.heap_bytes()
+            );
+            assert!(sk.heap_bytes() <= MAX_DDSKETCH_HEAP_BYTES);
+            assert!(sk.bucket_count() <= DDSKETCH_MAX_BUCKETS);
+        }
     }
 
     #[test]
@@ -12179,17 +13083,7 @@ mod tests {
 
     #[test]
     fn hash_agg_approx_percentile_zero_growth_on_spare_capacity_and_nulls() {
-        let mut sk = DdSketch {
-            pos: Vec::with_capacity(8),
-            neg: Vec::with_capacity(8),
-            zero_count: 0,
-            total_count: 0,
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
-        };
-        sk.pos.push((0, 1));
-        sk.neg.push((0, 1));
-        sk.total_count = 2;
+        let sk = DdSketch::with_dense_cap_for_test(512, 1);
         let st = AccState::ApproxPercentile(sk);
         let kind = AccKind::ApproxPercentile {
             input_type: DataType::F64,
@@ -12215,18 +13109,7 @@ mod tests {
         }
 
         // When pos/neg are full (len == capacity), finite pos/neg return > 0 growth.
-        let mut full_sk = DdSketch {
-            pos: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
-            neg: vec![(0, 1), (1, 1), (2, 1), (3, 1)],
-            zero_count: 0,
-            total_count: 8,
-            min: -10.0,
-            max: 10.0,
-        };
-        full_sk.pos.shrink_to_fit();
-        full_sk.neg.shrink_to_fit();
-        assert_eq!(full_sk.pos.len(), full_sk.pos.capacity());
-        assert_eq!(full_sk.neg.len(), full_sk.neg.capacity());
+        let full_sk = DdSketch::with_dense_cap_for_test(4, 4);
         let full_st = AccState::ApproxPercentile(full_sk);
         assert!(full_st.estimate_fold_growth(&kind, &[&col], 5).0 > 0);
         assert!(full_st.estimate_fold_growth(&kind, &[&col], 6).0 > 0);
