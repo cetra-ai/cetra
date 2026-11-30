@@ -359,16 +359,27 @@ impl StatamSource {
             .map(|_| std::sync::Mutex::new(None))
             .collect();
 
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let mut first_err: Option<QueryError> = None;
+
         std::thread::scope(|s| {
+            let mut handles: Vec<std::thread::ScopedJoinHandle<'_, ()>> =
+                Vec::with_capacity(workers);
             for _ in 0..workers {
-                s.spawn(|| {
+                handles.push(s.spawn(|| {
                     loop {
+                        if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
                         let idx = next_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         if idx >= file_jobs.len() {
                             break;
                         }
                         let result = if ctx.eval.cancel.is_cancelled() {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
                             Err(QueryError::Cancelled)
+                        } else if failed.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
                         } else {
                             let (file_ord, row_ids) = file_jobs[idx];
                             let mut file_res = ctx.pool.register("statam_take_file", false);
@@ -384,36 +395,63 @@ impl StatamSource {
                             )
                             .map(|batches| (batches, file_res))
                         };
+                        if result.is_err() {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                         if let Ok(mut guard) = slots[idx].lock() {
                             *guard = Some(result);
                         }
                     }
-                });
+                }));
+            }
+            for handle in handles {
+                if handle.join().is_err() {
+                    failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if first_err.is_none() {
+                        first_err = Some(QueryError::internal("statam take_rows worker panicked"));
+                    }
+                }
             }
         });
 
         let mut out_batches: Vec<Batch> = Vec::new();
+        let mut missing_slot = false;
         for slot in slots {
-            let result = slot
-                .into_inner()
-                .map_err(|_| {
-                    rollback_res(Some(res), res_before);
-                    QueryError::internal("statam take_rows worker panicked")
-                })?
-                .ok_or_else(|| {
-                    rollback_res(Some(res), res_before);
-                    QueryError::internal("statam take_rows missing file result")
-                })?;
-            match result {
-                Ok((batches, file_res)) => {
-                    out_batches.extend(batches);
+            let entry = match slot.into_inner() {
+                Ok(entry) => entry,
+                Err(_) => {
+                    if first_err.is_none() {
+                        first_err = Some(QueryError::internal("statam take_rows worker panicked"));
+                    }
+                    continue;
+                }
+            };
+            match entry {
+                Some(Ok((batches, file_res))) => {
+                    if first_err.is_none() && !missing_slot {
+                        out_batches.extend(batches);
+                    }
                     drop(file_res);
                 }
-                Err(err) => {
-                    rollback_res(Some(res), res_before);
-                    return Err(err);
+                Some(Err(err)) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+                None => {
+                    if first_err.is_none() {
+                        missing_slot = true;
+                    }
                 }
             }
+        }
+        if first_err.is_none() && missing_slot {
+            first_err = Some(QueryError::internal("missing statam take_rows slot"));
+        }
+        if let Some(err) = first_err {
+            drop(out_batches);
+            rollback_res(Some(res), res_before);
+            return Err(err);
         }
 
         Ok(out_batches)

@@ -5315,32 +5315,25 @@ mod tests {
         // `Cr01BoundaryPlan::Skip` with ZERO `PayloadRefs` block reads!
         {
             let pack_id_sieve = [0xC3u8; 16];
-            let mut pb_sieve = crate::payload::pack::ChunkPackBuilder::new(
-                pack_id_sieve,
-                make_opt_test_pack_opts(),
-            );
+            let mut sieve_pack_opts = make_opt_test_pack_opts();
+            sieve_pack_opts.target_frame_raw_bytes = 4 * 1024;
+            let mut pb_sieve =
+                crate::payload::pack::ChunkPackBuilder::new(pack_id_sieve, sieve_pack_opts);
             pb_sieve.enable_boundary_tracking();
             let n_sieve = 160usize;
             let mut s_rows: Vec<Option<String>> = Vec::with_capacity(n_sieve);
             let mut s_refs: Vec<PayloadRefRow> = Vec::with_capacity(n_sieve);
             for i in 0..n_sieve {
                 let txt = if i == 0 {
-                    format!(
-                        "{}sievelft_{}_end_pad_{}",
-                        "pad_l_".repeat(50),
-                        "m".repeat(80),
-                        "x".repeat(80)
-                    )
+                    format!("{}siev_q_vel_q_lft_q_t_si", "pad_l_".repeat(50))
                 } else if i == 1 {
-                    format!(
-                        "start_pad_{}_sievergt_{}",
-                        "y".repeat(80),
-                        "pad_r_".repeat(50)
-                    )
-                } else if i % 2 == 0 {
+                    format!("{}xeve_q_elf_q_ft_", "pad_m_".repeat(50))
+                } else if i < 60 {
                     format!("{}sievelft_{i:04}{}", "s1_".repeat(45), "z".repeat(40))
-                } else {
+                } else if i < 120 {
                     format!("{}sievergt_{i:04}{}", "s2_".repeat(45), "w".repeat(40))
+                } else {
+                    format!("{}neutral_{i:04}{}", "s3_".repeat(45), "n".repeat(40))
                 };
                 if i == 0 {
                     let c0 = pb_sieve.intern_chunk(txt.as_bytes()).unwrap();
@@ -5352,6 +5345,16 @@ mod tests {
                     let c1 = pb_sieve.intern_chunk(t1.as_bytes()).unwrap();
                     pb_sieve.mark_boundary_chunks(&[c0, c1]);
                     s_refs.push(PayloadRefRow::Chunks(vec![(0, c0), (0, c1)]));
+                } else if i == 1 {
+                    let c2 = pb_sieve.intern_chunk(txt.as_bytes()).unwrap();
+                    let t3 = format!(
+                        "start_pad_{}_sievergt_{}",
+                        "y".repeat(80),
+                        "pad_r_".repeat(50)
+                    );
+                    let c3 = pb_sieve.intern_chunk(t3.as_bytes()).unwrap();
+                    pb_sieve.mark_boundary_chunks(&[c2, c3]);
+                    s_refs.push(PayloadRefRow::Chunks(vec![(0, c2), (0, c3)]));
                 } else {
                     let c = pb_sieve.intern_chunk(txt.as_bytes()).unwrap();
                     s_refs.push(PayloadRefRow::Chunks(vec![(0, c)]));
@@ -5437,6 +5440,18 @@ mod tests {
             )
             .unwrap();
             let pack_s = reader_s.resolve_pack(pack_id_sieve).unwrap();
+            assert!(
+                !crate::payload::search::pack_rejects_boundary_pigeonhole(
+                    pack_s
+                        .trigram_section_cached()
+                        .unwrap()
+                        .edge_blooms
+                        .as_ref(),
+                    b"sievelft_sievergt",
+                    false,
+                ),
+                "EdgeBloom must not reject so prepare_cr01_pack_plan reaches sieve_boundary_filter_with_edge_table"
+            );
             let plan_s =
                 super::prepare_cr01_pack_plan(&pack_s, b"sievelft_sievergt", false, 1, None)
                     .unwrap()

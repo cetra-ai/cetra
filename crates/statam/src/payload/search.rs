@@ -6125,7 +6125,6 @@ fn for_each_boundary_side_cid(
 fn edge_slice_matches_side(
     edge: &[u8],
     is_tail: bool,
-    needle_side: &[u8],
     unicode_folded: bool,
     matcher: &mut NeedleMatcher,
     fold_buf: &mut String,
@@ -6134,7 +6133,6 @@ fn edge_slice_matches_side(
         return false;
     }
     if !unicode_folded {
-        let _ = needle_side;
         return matcher.matches(edge);
     }
     let mut start = 0usize;
@@ -6147,7 +6145,6 @@ fn edge_slice_matches_side(
     match std::str::from_utf8(trimmed) {
         Ok(s) => {
             unicode_lowercase_context_free_into(s, fold_buf);
-            let _ = needle_side;
             matcher.matches(fold_buf.as_bytes())
         }
         Err(e) if !is_tail && e.error_len().is_none() => {
@@ -6192,20 +6189,8 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
     }
 
     let edge_table = pack.read_edge_table_flat()?;
-    let frame_scale = pack
-        .toc()
-        .chunks
-        .len()
-        .div_ceil(pack.toc().frames.len().max(1))
-        .max(1);
-    let best_idx = splits
-        .iter()
-        .enumerate()
-        .min_by_key(|(_, (l, r))| {
-            l.estimated_hits(frame_scale)
-                .saturating_add(r.estimated_hits(frame_scale))
-        })
-        .map_or(0, |(idx, _)| idx);
+    // `build_boundary_pair_filter_with_splits` already sorts splits by ascending estimated hits.
+    let best_idx = 0;
 
     let (left_side, right_side) = &splits[best_idx];
     let ps = &aligned_splits[best_idx];
@@ -6222,7 +6207,6 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
             if edge_slice_matches_side(
                 edge_table.tail(cid),
                 true,
-                &ps.left_bytes,
                 ps.unicode_folded,
                 &mut left_matcher,
                 &mut fold_buf,
@@ -6251,7 +6235,6 @@ pub(crate) fn sieve_boundary_filter_with_edge_table(
             if edge_slice_matches_side(
                 edge_table.head(cid),
                 false,
-                &ps.right_bytes,
                 ps.unicode_folded,
                 &mut right_matcher,
                 &mut fold_buf,
@@ -13461,13 +13444,10 @@ mod tests {
 
             //    (c) 63-byte UTF-8 boundary cut right before the matched left/right Unicode edge:
             //        Put 4-byte '🚀' straddling byte -63 of tail(left) and byte +63 of head(right)!
-            let mut cut_l = vec![b'a'; 80];
-            cut_l.extend_from_slice("🚀".as_bytes()); // 4 bytes: cut_l.len()-63 slices inside '🚀' when suffix is ~60 B
-            cut_l.extend_from_slice("PROGRA".as_bytes());
-            cut_l.extend_from_slice("filler_between".as_bytes());
-            // Ensure 'PROGRA' is at the very end and '🚀' straddles the 63-byte tail start:
+            //        Ensure 'PROGRA' is at the very end and '🚀' straddles the 63-byte tail start,
+            //        and "MACIÓN" (7 bytes) + 54*'c' (61 bytes) puts '🚀' across byte 63 of head(right).
             let cut_l_str = format!("{}🚀{}PROGRA", "a".repeat(80), "b".repeat(55));
-            let cut_r_str = format!("MACIÓN{}🚀{}", "c".repeat(52), "d".repeat(80));
+            let cut_r_str = format!("MACIÓN{}🚀{}", "c".repeat(54), "d".repeat(80));
             let cid_cut_l = pb.intern_chunk(cut_l_str.as_bytes()).unwrap();
             let cid_cut_r = pb.intern_chunk(cut_r_str.as_bytes()).unwrap();
             pb.mark_boundary_chunks(&[cid_cut_l, cid_cut_r]);
@@ -13522,16 +13502,13 @@ mod tests {
                 let sieved =
                     sieve_boundary_filter_with_edge_table(&pack, &bf, &splits, ci, 65_536, 2_048)
                         .unwrap();
-                match sieved {
-                    SievedBoundary::Candidates(cids) => {
-                        assert!(
-                            cids.contains(&exp_l) || cids.contains(&exp_r),
-                            "gran={gran:?} {label}: missing boundary pair ({exp_l}, {exp_r}) in {cids:?}"
-                        );
-                    }
-                    SievedBoundary::Skip => panic!("gran={gran:?} {label}: false Skip!"),
-                    SievedBoundary::Fallback => {}
-                }
+                let SievedBoundary::Candidates(cids) = sieved else {
+                    panic!("gran={gran:?} {label}: expected SievedBoundary::Candidates");
+                };
+                assert!(
+                    cids.contains(&exp_l) || cids.contains(&exp_r),
+                    "gran={gran:?} {label}: missing boundary pair ({exp_l}, {exp_r}) in {cids:?}"
+                );
             }
         }
     }

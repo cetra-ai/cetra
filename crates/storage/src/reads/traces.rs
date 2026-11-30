@@ -1917,10 +1917,11 @@ enum SpanSortKeyVal {
 }
 
 /// Walks Phase-1 sorted `batches` (already ordered by `(sort_col, span_id, trace_id, ingest_time
-/// DESC)`), drops adjacent duplicate span copies matching [`drop_adjacent_span_copies`], and
-/// truncates to `distinct_needed`. If heavy duplicates leave fewer than `distinct_needed`
-/// distinct coordinates on a full page (`raw_disk_rows >= fetch`), falls back to all raw
-/// coordinates so `span_list`'s `read == fetch` check still triggers `fetch *= 2`.
+/// DESC)`), drops adjacent duplicate span copies with identical sort values before memtable merge,
+/// and truncates once `distinct_needed` distinct `(start_time, span_id, trace_id)` keys are
+/// collected. If heavy duplicates leave fewer than `distinct_needed` distinct span keys on a full
+/// page (`raw_disk_rows >= fetch`), falls back to all raw coordinates so `span_list`'s
+/// `read == fetch` check still triggers `fetch *= 2`.
 fn extract_distinct_row_coords(
     batches: &[Batch],
     sort: SpanSort,
@@ -1931,6 +1932,7 @@ fn extract_distinct_row_coords(
     if distinct_needed == 0 {
         return Ok(Vec::new());
     }
+    type SpanKey = (Option<i64>, Option<[u8; 8]>, Option<[u8; 16]>);
     type SpanDistinctKey = (
         SpanSortKeyVal,
         Option<i64>,
@@ -1939,7 +1941,9 @@ fn extract_distinct_row_coords(
     );
     let raw_disk_rows: usize = batches.iter().map(Batch::num_rows).sum();
     let mut coords = Vec::with_capacity(distinct_needed.min(raw_disk_rows));
-    let mut prev: Option<SpanDistinctKey> = None;
+    let mut prev_full: Option<SpanDistinctKey> = None;
+    let mut prev_span_key: Option<SpanKey> = None;
+    let mut distinct_span_keys: usize = 0;
 
     'outer: for batch in batches {
         if batch.is_empty() {
@@ -1996,8 +2000,9 @@ fn extract_distinct_row_coords(
             } else {
                 Some(raw_trace_id_at(trace_col, phys_row)?)
             };
-            let cur = (sort_val, start, span_id, trace_id);
-            if prev.as_ref() != Some(&cur) {
+            let cur_span_key = (start, span_id, trace_id);
+            let cur_full = (sort_val, start, span_id, trace_id);
+            if prev_full.as_ref() != Some(&cur_full) {
                 let f_i64 = raw_i64_at(file_col, phys_row).map_err(run_err_to_query)?;
                 let r_i64 = raw_i64_at(row_col, phys_row).map_err(run_err_to_query)?;
                 let file_ord = u32::try_from(f_i64)
@@ -2005,15 +2010,19 @@ fn extract_distinct_row_coords(
                 let row_idx = u64::try_from(r_i64)
                     .map_err(|_| QueryError::internal("invalid row coord row_idx"))?;
                 coords.push((file_ord, row_idx));
-                prev = Some(cur);
-                if coords.len() == distinct_needed {
-                    break 'outer;
+                prev_full = Some(cur_full);
+                if prev_span_key.as_ref() != Some(&cur_span_key) {
+                    prev_span_key = Some(cur_span_key);
+                    distinct_span_keys += 1;
+                    if distinct_span_keys >= distinct_needed {
+                        break 'outer;
+                    }
                 }
             }
         }
     }
 
-    if coords.len() < distinct_needed && raw_disk_rows >= fetch {
+    if distinct_span_keys < distinct_needed && raw_disk_rows >= fetch {
         return extract_row_coords(batches);
     }
     Ok(coords)
@@ -6832,7 +6841,66 @@ mod tests {
         .unwrap();
         assert_eq!(coords_heavy.len(), 102);
 
-        // 4. End-to-end `span_list` with heavy disk duplicates AND non-time `Duration` sort across L1 files.
+        // 4. Non-time sort (Duration) with two adjacent copies sharing `(start_time, span_id, trace_id)`
+        //    but differing in `duration_ns`:
+        //    (a) When 51 distinct span keys exist (52 rows before span-key dedup), do NOT truncate at 51
+        //        raw coords; keep all 52 so all 51 distinct spans survive `drop_adjacent_span_copies`.
+        let mut rows_diff_dur_full = Vec::with_capacity(52);
+        let (s0, t0) = mk_ids(0);
+        rows_diff_dur_full.push((0, 0, 4_000_000, Some(20_000), s0, t0));
+        rows_diff_dur_full.push((1, 1, 4_000_000, Some(19_999), s0, t0));
+        for k in 1..51u64 {
+            let (s, t) = mk_ids(k);
+            rows_diff_dur_full.push((
+                0,
+                k + 1,
+                4_000_000 - k as i64,
+                Some(10_000 - k as i64),
+                s,
+                t,
+            ));
+        }
+        let batch_diff_dur_full = build_p1_batch(&rows_diff_dur_full);
+        let coords_diff_dur_full = extract_distinct_row_coords(
+            &[batch_diff_dur_full],
+            SpanSort::Duration,
+            spans::DURATION_NS,
+            51,
+            102,
+        )
+        .unwrap();
+        assert_eq!(coords_diff_dur_full.len(), 52);
+
+        //    (b) On a full page (`raw_disk_rows == fetch == 102`), if distinct `(sort_val, span_key)`
+        //        hits 51 only because span 0 has two different `duration_ns` (50 distinct span keys
+        //        total), the `distinct_span_keys < distinct_needed` check still triggers fallback.
+        let mut rows_diff_dur_fallback = Vec::with_capacity(102);
+        rows_diff_dur_fallback.push((0, 0, 5_000_000, Some(20_000), s0, t0));
+        rows_diff_dur_fallback.push((1, 1, 5_000_000, Some(19_999), s0, t0));
+        for i in 2..102usize {
+            let k = (i / 2).min(49) as u64;
+            let (s, t) = mk_ids(k);
+            rows_diff_dur_fallback.push((
+                0,
+                i as u64,
+                5_000_000 - k as i64,
+                Some(10_000 - k as i64),
+                s,
+                t,
+            ));
+        }
+        let batch_diff_dur_fallback = build_p1_batch(&rows_diff_dur_fallback);
+        let coords_diff_dur_fallback = extract_distinct_row_coords(
+            &[batch_diff_dur_fallback],
+            SpanSort::Duration,
+            spans::DURATION_NS,
+            51,
+            102,
+        )
+        .unwrap();
+        assert_eq!(coords_diff_dur_fallback.len(), 102);
+
+        // 5. End-to-end `span_list` with heavy disk duplicates AND non-time `Duration` sort across L1 files.
         let dir = tempfile::tempdir().expect("tempdir");
         let mut cfg = test_config(dir.path());
         cfg.compaction.l0_files = 2;
