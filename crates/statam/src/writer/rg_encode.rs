@@ -281,7 +281,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut wide_buf = Vec::new();
         let mut l0_local_builder = std::mem::replace(
             &mut self.pending_l0_local,
-            LocalL0PayloadBuilder::new_with_threads(zstd_level, self.options.write_threads),
+            LocalL0PayloadBuilder::new_with_threads(
+                preferred_codec,
+                zstd_level,
+                self.options.write_threads,
+            ),
         );
 
         let core_offset = self.cur_data_offset;

@@ -2602,3 +2602,226 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
         rows_per_rg * n_rgs
     );
 }
+
+fn inspect_l0_payload_frame_codecs(file_bytes: &[u8], rg: &RowGroupEntry) -> Vec<Codec> {
+    assert!(rg.l0_payload_len > 0, "expected non-empty L0P2 region");
+    let start = rg.l0_payload_offset as usize;
+    let end = start + rg.l0_payload_len as usize;
+    let l0_buf = &file_bytes[start..end];
+    assert_eq!(&l0_buf[0..4], b"L0P2");
+    let num_frames = u32::from_le_bytes(l0_buf[4..8].try_into().unwrap()) as usize;
+    assert!(num_frames > 0, "expected at least one L0P2 frame");
+    let mut codecs = Vec::with_capacity(num_frames);
+    for i in 0..num_frames {
+        let base = 16 + i * 16;
+        let rel_off = u64::from_le_bytes(l0_buf[base..base + 8].try_into().unwrap()) as usize;
+        let stored_len =
+            u32::from_le_bytes(l0_buf[base + 8..base + 12].try_into().unwrap()) as usize;
+        let frame_slice =
+            &l0_buf[rel_off..rel_off + crate::format::PACK_FRAME_HEADER_LEN + stored_len];
+        let (codec, _flags, _raw_bytes) =
+            crate::format::read_framed_pack_frame(frame_slice, MAX_FRAME_RAW_BYTES).unwrap();
+        codecs.push(codec);
+    }
+    codecs
+}
+
+#[test]
+fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("trace_id", DataType::FixedBytes16, false),
+        Field::new("status", DataType::Utf8, false),
+        Field::new("input", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    // > 2 MiB of compressible payloads across >= 1_024 rows triggers multiple 512 KiB L0P2 frames
+    // and parallel RG + frame encoding at write_threads = 4.
+    let n = 1_200usize;
+    let tids: Vec<[u8; 16]> = (0..n)
+        .map(|i| {
+            let mut b = [0u8; 16];
+            b[0..8].copy_from_slice(&(i as u64).to_le_bytes());
+            b
+        })
+        .collect();
+    let statuses: Vec<&str> = (0..n)
+        .map(|i| if i % 4 == 0 { "ERR" } else { "OK" })
+        .collect();
+    let inputs: Vec<String> = (0..n)
+        .map(|i| {
+            let marker = if i % 100 == 42 {
+                "NeedleLz4CaseCheck"
+            } else {
+                "regular_row"
+            };
+            format!(
+                "{{\"idx\":{i:04},\"tag\":\"{marker}\",\"body\":\"{}\"}}",
+                "compressible_l0_payload_".repeat(100)
+            )
+        })
+        .collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let run = |threads: usize| -> Vec<u8> {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        opts.row_group_size = 2_048;
+        opts.mini_block_size = 128;
+        opts.write_threads = threads;
+        let mut out = Vec::new();
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut out),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+        out
+    };
+
+    let bytes_1t = run(1);
+    let bytes_4t = run(4);
+    assert_eq!(
+        bytes_1t, bytes_4t,
+        "L0Fast 1T vs 4T output must be bit-exact"
+    );
+
+    for (label, bytes) in [("1T", &bytes_1t), ("4T", &bytes_4t)] {
+        let reader = StatamReader::open(Arc::new(SliceReader::new(bytes.clone())), None).unwrap();
+        reader.verify_full().unwrap();
+        assert_eq!(reader.meta().rg_dir.len(), 1);
+        let codecs = inspect_l0_payload_frame_codecs(bytes, &reader.meta().rg_dir[0]);
+        assert!(
+            codecs.len() >= 4,
+            "{label}: expected multiple 512 KiB L0P2 frames, got {}",
+            codecs.len()
+        );
+        for (fid, &codec) in codecs.iter().enumerate() {
+            assert_eq!(
+                codec,
+                Codec::Lz4,
+                "{label}: L0Fast frame {fid} must use Codec::Lz4, got {codec:?}"
+            );
+        }
+
+        let scanned = reader.scan(&ScanRequest::default()).unwrap();
+        let mut got_inputs = Vec::with_capacity(n);
+        for b in &scanned {
+            let col = b.column(2).unwrap();
+            for r in 0..b.num_rows() {
+                got_inputs.push(col.get_scalar(r).unwrap());
+            }
+        }
+        assert_eq!(got_inputs.len(), n);
+        for (row, exp) in inputs.iter().enumerate() {
+            assert_eq!(got_inputs[row], ScalarValue::Utf8(exp.clone()));
+        }
+
+        let ilike_hits = reader
+            .scan(&ScanRequest {
+                substrings: vec![vec![SubstringQuery {
+                    column: "input".to_owned(),
+                    needle: b"needlelz4casecheck".to_vec(),
+                    case_insensitive: true,
+                }]],
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            ilike_hits.iter().map(Batch::num_rows).sum::<usize>(),
+            12,
+            "{label}: expected 12 ILIKE hits"
+        );
+    }
+}
+
+#[test]
+fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("input", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    // > 2 KiB of compressible payload (> INLINE_PAYLOAD_THRESHOLD per row and >= 1024 B frame).
+    let n = 8usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let inputs: Vec<String> = (0..n)
+        .map(|i| format!("l1_local_row_{i:02}_{}", "compressible_text_".repeat(40)))
+        .collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    opts.payload_cols = vec!["input".to_owned()];
+
+    let mut out = Vec::new();
+    let mut w = StatamWriter::new(
+        std::io::Cursor::new(&mut out),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    w.finish().unwrap();
+
+    let reader = StatamReader::open(Arc::new(SliceReader::new(out.clone())), None).unwrap();
+    reader.verify_full().unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 1);
+    let codecs = inspect_l0_payload_frame_codecs(&out, &reader.meta().rg_dir[0]);
+    assert_eq!(codecs.len(), 1);
+    assert_eq!(codecs[0], default_l1_codec());
+
+    let scanned = reader.scan(&ScanRequest::default()).unwrap();
+    assert_eq!(scanned.len(), 1);
+    assert_eq!(scanned[0].num_rows(), n);
+    for (idx, exp) in inputs.iter().enumerate() {
+        assert_eq!(
+            scanned[0].column(1).unwrap().get_scalar(idx).unwrap(),
+            ScalarValue::Utf8(exp.clone())
+        );
+    }
+}

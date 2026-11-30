@@ -8,8 +8,6 @@ use crate::format::{
 use crate::parallel::{MAX_PARALLEL_THREADS, parallel_map_in_order_static};
 use crate::simd::trigram::TrigramBloom;
 
-use super::default_l1_codec;
-
 /// Target uncompressed bytes per L0 local payload `PF` frame (512 KiB).
 const L0_PAYLOAD_FRAME_TARGET_BYTES: usize = 512 * 1024;
 /// Minimum compression savings required for binary blob frames before falling back to `Codec::None`.
@@ -44,6 +42,7 @@ fn build_l0_frame_bloom(raw: &[u8], frame_chunks: &[(u32, u32)]) -> TrigramBloom
 }
 
 pub(super) struct LocalL0PayloadBuilder {
+    codec: Codec,
     zstd_level: i32,
     write_threads: usize,
     frames: Vec<(u64, u32, u32, Vec<u8>, TrigramBloom)>, // (rel_frame_off, stored_len, raw_len, framed_bytes, bloom)
@@ -59,12 +58,13 @@ pub(super) struct LocalL0PayloadBuilder {
 }
 
 impl LocalL0PayloadBuilder {
-    pub(super) fn new(zstd_level: i32) -> Self {
-        Self::new_with_threads(zstd_level, 1)
+    pub(super) fn new(codec: Codec, zstd_level: i32) -> Self {
+        Self::new_with_threads(codec, zstd_level, 1)
     }
 
-    pub(super) fn new_with_threads(zstd_level: i32, write_threads: usize) -> Self {
+    pub(super) fn new_with_threads(codec: Codec, zstd_level: i32, write_threads: usize) -> Self {
         Self {
+            codec,
             zstd_level,
             write_threads,
             frames: Vec::new(),
@@ -222,7 +222,10 @@ impl LocalL0PayloadBuilder {
         }
         let min_savings_pct = self.cur_min_savings_pct;
         if self.write_threads > 1 {
-            let batch_cap = self.write_threads.clamp(1, MAX_PARALLEL_THREADS);
+            let batch_cap = self
+                .write_threads
+                .saturating_mul(4)
+                .clamp(1, MAX_PARALLEL_THREADS);
             if !self.pending_frames.is_empty()
                 && (self.pending_frames.len() >= batch_cap
                     || self
@@ -249,7 +252,7 @@ impl LocalL0PayloadBuilder {
         let codec = if self.cur_raw.len() < 1024 {
             Codec::Lz4
         } else {
-            default_l1_codec()
+            self.codec
         };
         let info = write_framed_pack_frame_with_min_savings(
             &self.cur_raw,
@@ -285,6 +288,7 @@ impl LocalL0PayloadBuilder {
         if batch.is_empty() {
             return Ok(());
         }
+        let frame_codec = self.codec;
         let zstd_level = self.zstd_level;
         let encoded = parallel_map_in_order_static(
             batch,
@@ -294,7 +298,7 @@ impl LocalL0PayloadBuilder {
                 let codec = if raw.len() < 1024 {
                     Codec::Lz4
                 } else {
-                    default_l1_codec()
+                    frame_codec
                 };
                 let info = write_framed_pack_frame_with_min_savings(
                     &raw,
