@@ -16,6 +16,8 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Changed
 
+- The org Plan page is shorter. Your plan, this month's usage and the main limits share one card, and the usage chart spans the whole month. The plan cards keep their feature list without the "You gain" line, with the Teams add-on and usage credits side by side below them. One collapsible table compares the plans, their features and your plan's column. On cetra Cloud the separate Features and Limits cards are gone.
+
 - Upgrade buttons lead to the Plan page in the same tab instead of opening the upgrade URL.
 
 ### Fixed

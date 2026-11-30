@@ -8,7 +8,7 @@ import { orgEntitlementsQuery, orgOffersQuery, orgUsageQuery } from "@/api/queri
 import type { Schema } from "@/api/types";
 import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
 import { FEATURE_NAMES, type Feature, featureOffer } from "@/components/plan/feature-label";
-import { currentPlanId, unlockAnchor } from "@/components/plan/offers";
+import { monthDays } from "@/components/plan/month-days";
 import { AddOnCards, Comparison, CreditsCard, PlanCards } from "@/components/plan/plan-cards";
 import { upgradeLabel } from "@/components/plan/plan-kind";
 import { usageMessage } from "@/components/plan/usage-banner";
@@ -270,22 +270,24 @@ function PlanDetails({
             This plan expired on {day(expires_at)}. It stays in effect until {day(grace_ends_at)}.
           </p>
         ) : null}
+        <KeyLimits limits={limits} />
+        <UsageSection org={org} entitlements={entitlements} plansLink={selling !== undefined} />
       </SettingsCard>
-
-      <UsageSection org={org} entitlements={entitlements} plansLink={selling !== undefined} />
 
       {offers.status === "pending" ? <Skeleton className="h-64 w-full" /> : null}
 
       {selling === undefined ? null : (
         <>
           <PlanCards offers={selling} entitlements={entitlements} />
-          <AddOnCards offers={selling} entitlements={entitlements} />
-          <CreditsCard offers={selling} entitlements={entitlements} />
-          <Comparison offers={selling} />
+          <div className="grid items-start gap-4 lg:grid-cols-2">
+            <AddOnCards offers={selling} entitlements={entitlements} />
+            <CreditsCard offers={selling} entitlements={entitlements} />
+          </div>
+          <Comparison offers={selling} entitlements={entitlements} allows={allows} />
         </>
       )}
 
-      {offers.status === "pending" ? null : (
+      {offers.status === "error" ? (
         <>
           <SettingsCard title="Features">
             <ul className="flex flex-col divide-y rounded-md border">
@@ -301,11 +303,10 @@ function PlanDetails({
                       Included
                     </span>
                   ) : (
-                    <LockedFeature
-                      feature={feature}
-                      offers={selling}
-                      current={currentPlanId(plan)}
-                    />
+                    <span className="flex items-center gap-1 text-muted-foreground">
+                      <Lock className="size-4" aria-hidden="true" />
+                      {featureOffer(feature)}
+                    </span>
                   )}
                 </li>
               ))}
@@ -331,38 +332,50 @@ function PlanDetails({
             </Table>
           </SettingsCard>
         </>
-      )}
+      ) : null}
     </>
   );
 }
 
-/**
- * A feature the plan lacks. With offers, it links to the cheapest card or add-on that unlocks
- * it (D-P-77); without, it says what unlocks it (D-P-15).
- */
-function LockedFeature({
-  feature,
-  offers,
-  current,
-}: {
-  feature: Feature;
-  offers: Offers | undefined;
-  current: string;
-}) {
-  const unlock = offers === undefined ? undefined : unlockAnchor(offers, feature, current);
+/** "Unlimited" or the number. */
+function statLimit(value: number | undefined, unit = ""): string {
+  return value === undefined ? "Unlimited" : `${numbers.format(value)}${unit}`;
+}
+
+/** "30 days", "5 years", "Unlimited". */
+function dataAccess(days: number | undefined): string {
+  if (days === undefined) {
+    return "Unlimited";
+  }
+  if (days > 0 && days % 365 === 0) {
+    const years = days / 365;
+    return `${numbers.format(years)} ${years === 1 ? "year" : "years"}`;
+  }
+  return `${numbers.format(days)} ${days === 1 ? "day" : "days"}`;
+}
+
+/** The plan's main limits, under its usage. */
+function KeyLimits({ limits }: { limits: Entitlements["limits"] }) {
+  const stats: [string, string][] = [
+    ["Data access", dataAccess(limits.data_access_days)],
+    ["Seats", statLimit(limits.max_seats)],
+    ["Projects", statLimit(limits.max_projects)],
+    ["Ingest rate", statLimit(limits.ingest_spans_per_sec, " spans/s")],
+  ];
+  return <Stats label="Plan limits" stats={stats} />;
+}
+
+/** A row of small labelled figures. */
+function Stats({ label, stats }: { label: string; stats: [string, string][] }) {
   return (
-    <span className="flex items-center gap-1 text-muted-foreground">
-      <Lock className="size-4" aria-hidden="true" />
-      {unlock === undefined ? (
-        featureOffer(feature)
-      ) : (
-        <a className="underline underline-offset-4" href={`#${unlock.anchor}`}>
-          {unlock.anchor.startsWith("plan-")
-            ? `Available on ${unlock.name}`
-            : `Available with the ${unlock.name} add-on`}
-        </a>
-      )}
-    </span>
+    <dl aria-label={label} className="grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2">
+      {stats.map(([name, value]) => (
+        <div key={name} className="flex flex-col gap-0.5 rounded-md bg-muted/60 px-3 py-2">
+          <dt className="text-caption text-muted-foreground">{name}</dt>
+          <dd className="text-body tabular-nums">{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -383,7 +396,7 @@ function UsageSection({
   }
 
   return (
-    <SettingsCard title="Usage this month">
+    <section aria-label="Usage this month" className="flex flex-col gap-3">
       <UsageMeter
         units={usage.units}
         resetsAt={usage.resets_at}
@@ -402,53 +415,21 @@ function UsageSection({
         </div>
       ) : null}
       {query.data === undefined ? (
-        <Skeleton className="h-48 w-full" />
+        <Skeleton className="h-40 w-full" />
       ) : query.data.days.length === 0 ? (
         <p className="text-body text-muted-foreground">No usage this month.</p>
       ) : (
-        <>
-          <ChartContainer
-            config={USAGE_CHART}
-            role="img"
-            aria-label="Daily units"
-            className="aspect-auto h-64 w-full"
-          >
-            <BarChart data={query.data.days} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
-              <CartesianGrid vertical={false} />
-              <XAxis dataKey="day" tickLine={false} axisLine={false} tickMargin={8} />
-              <YAxis tickLine={false} axisLine={false} width={56} />
-              <ChartTooltip content={<ChartTooltipContent />} />
-              <Legend />
-              <Bar
-                dataKey="spans"
-                stackId="units"
-                fill="var(--color-spans)"
-                shape={(props: BarShapeProps) => (
-                  <BucketBar {...props} roundTop={roundsTop(props.payload, "spans", USAGE_STACK)} />
-                )}
-              />
-              <Bar
-                dataKey="scores"
-                stackId="units"
-                fill="var(--color-scores)"
-                shape={(props: BarShapeProps) => (
-                  <BucketBar
-                    {...props}
-                    roundTop={roundsTop(props.payload, "scores", USAGE_STACK)}
-                  />
-                )}
-              />
-            </BarChart>
-          </ChartContainer>
-          <UsageTotals days={query.data.days} />
-        </>
+        <UsageChart usage={query.data} resetsAt={usage.resets_at} />
       )}
-    </SettingsCard>
+    </section>
   );
 }
 
-function UsageTotals({ days }: { days: Schema<"OrgUsage">["days"] }) {
-  const totals = days.reduce(
+type Usage = Schema<"OrgUsage">;
+
+function UsageChart({ usage, resetsAt }: { usage: Usage; resetsAt: string }) {
+  const days = monthDays(usage.days, resetsAt);
+  const totals = usage.days.reduce(
     (sum, row) => ({
       spans: sum.spans + row.spans,
       scores: sum.scores + row.scores,
@@ -458,27 +439,57 @@ function UsageTotals({ days }: { days: Schema<"OrgUsage">["days"] }) {
     }),
     { spans: 0, scores: 0, units: 0, bytes: 0, cost: 0 },
   );
-
   return (
-    <Table aria-label="Usage totals">
-      <TableHeader>
-        <TableRow>
-          <TableHead className="text-right">Spans</TableHead>
-          <TableHead className="text-right">Scores</TableHead>
-          <TableHead className="text-right">Units</TableHead>
-          <TableHead className="text-right">Bytes</TableHead>
-          <TableHead className="text-right">Judge cost</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        <TableRow>
-          <TableCell className="text-right tabular-nums">{numbers.format(totals.spans)}</TableCell>
-          <TableCell className="text-right tabular-nums">{numbers.format(totals.scores)}</TableCell>
-          <TableCell className="text-right tabular-nums">{numbers.format(totals.units)}</TableCell>
-          <TableCell className="text-right tabular-nums">{formatBytes(totals.bytes)}</TableCell>
-          <TableCell className="text-right tabular-nums">{formatCost(totals.cost)}</TableCell>
-        </TableRow>
-      </TableBody>
-    </Table>
+    <>
+      <ChartContainer
+        config={USAGE_CHART}
+        role="img"
+        aria-label="Daily units"
+        className="aspect-auto h-40 w-full"
+      >
+        <BarChart data={days} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+          <CartesianGrid vertical={false} />
+          <XAxis
+            dataKey="day"
+            tickLine={false}
+            axisLine={false}
+            tickMargin={8}
+            minTickGap={16}
+            tickFormatter={(value: string) => String(Number(value.slice(8)))}
+          />
+          <YAxis tickLine={false} axisLine={false} width={56} />
+          <ChartTooltip content={<ChartTooltipContent />} />
+          {totals.scores > 0 ? <Legend /> : null}
+          <Bar
+            dataKey="spans"
+            stackId="units"
+            maxBarSize={16}
+            fill="var(--color-spans)"
+            shape={(props: BarShapeProps) => (
+              <BucketBar {...props} roundTop={roundsTop(props.payload, "spans", USAGE_STACK)} />
+            )}
+          />
+          <Bar
+            dataKey="scores"
+            stackId="units"
+            maxBarSize={16}
+            fill="var(--color-scores)"
+            shape={(props: BarShapeProps) => (
+              <BucketBar {...props} roundTop={roundsTop(props.payload, "scores", USAGE_STACK)} />
+            )}
+          />
+        </BarChart>
+      </ChartContainer>
+      <Stats
+        label="Usage totals"
+        stats={[
+          ["Spans", numbers.format(totals.spans)],
+          ["Scores", numbers.format(totals.scores)],
+          ["Units", numbers.format(totals.units)],
+          ["Stored", formatBytes(totals.bytes)],
+          ["Judge cost", formatCost(totals.cost)],
+        ]}
+      />
+    </>
   );
 }

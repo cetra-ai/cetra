@@ -118,15 +118,33 @@ it("shows only the usage text when neither an included value nor a cap is set", 
   expect(page.queryByRole("meter")).toBeNull();
 });
 
+it("shows the plan's main limits under its usage", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const limits = within(await screen.findByLabelText("Plan limits"));
+  expect(limits.getByText("30 days")).toBeInTheDocument();
+  expect(limits.getAllByText("1")).toHaveLength(2);
+  expect(limits.getByText("200 spans/s")).toBeInTheDocument();
+});
+
+it("writes whole years of data access as years", async () => {
+  await renderApp("/acme/settings/plan");
+
+  const limits = within(await screen.findByLabelText("Plan limits"));
+  expect(limits.getByText("5 years")).toBeInTheDocument();
+  expect(limits.getAllByText("Unlimited")).toHaveLength(2);
+});
+
 it("totals the daily usage", async () => {
   await renderApp("/acme/settings/plan");
 
-  const totals = await screen.findByRole("table", { name: "Usage totals" });
-  expect(within(totals).getByRole("cell", { name: "2,000" })).toBeInTheDocument();
-  expect(within(totals).getByRole("cell", { name: "50" })).toBeInTheDocument();
-  expect(within(totals).getByRole("cell", { name: "2,050" })).toBeInTheDocument();
-  expect(within(totals).getByRole("cell", { name: "5.6 MB" })).toBeInTheDocument();
-  expect(within(totals).getByRole("cell", { name: "$0.42" })).toBeInTheDocument();
+  const totals = within(await screen.findByLabelText("Usage totals"));
+  expect(totals.getByText("2,000")).toBeInTheDocument();
+  expect(totals.getByText("50")).toBeInTheDocument();
+  expect(totals.getByText("2,050")).toBeInTheDocument();
+  expect(totals.getByText("5.6 MB")).toBeInTheDocument();
+  expect(totals.getByText("$0.42")).toBeInTheDocument();
 });
 
 it("says when there is no usage this month", async () => {
@@ -137,7 +155,7 @@ it("says when there is no usage this month", async () => {
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByText("No usage this month.")).toBeInTheDocument();
-  expect(screen.queryByRole("table", { name: "Usage totals" })).toBeNull();
+  expect(screen.queryByLabelText("Usage totals")).toBeNull();
   expect(screen.queryByRole("img", { name: "Daily units" })).toBeNull();
 });
 
@@ -270,18 +288,21 @@ it("shows the audit retention: the instance default, kept forever, or the days",
       ),
     );
 
+  withoutOffers();
   retention({ ...entitlementsFixture.limits });
   const first = await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
   expect(await limitsRow(/Audit retention/)).toHaveTextContent("Instance default");
   first.unmount();
 
+  withoutOffers();
   retention({ ...entitlementsFixture.limits, audit_retention_days: 0 });
   const forever = await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
   expect(await limitsRow(/Audit retention/)).toHaveTextContent("Kept forever");
   forever.unmount();
 
+  withoutOffers();
   retention({ ...entitlementsFixture.limits, audit_retention_days: 400 });
   await renderApp("/acme/settings/plan");
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
@@ -289,6 +310,7 @@ it("shows the audit retention: the instance default, kept forever, or the days",
 });
 
 it("lists the audit log as a feature the plan does not include", async () => {
+  withoutOffers();
   await renderApp("/acme/settings/plan");
 
   expect(await screen.findByRole("heading", { name: "Pro + Teams" })).toBeInTheDocument();
@@ -318,14 +340,13 @@ it("shows the cards with prices, points and the recommended badge", async () => 
   expect(within(free).getByText("Current plan")).toBeInTheDocument();
 });
 
-it("shows what each upgrade adds", async () => {
+it("the cards list cetra-control's points and no You gain line", async () => {
   asFree();
   await renderApp("/acme/settings/plan");
 
   const pro = await screen.findByRole("article", { name: "Pro" });
-  expect(pro).toHaveTextContent(
-    "You gain: 4× the units, 5 years of data, 100× the ingest rate, unlimited seats, unlimited projects, unlimited alert rules, unlimited online evaluation rules, unlimited issue sources, unlimited annotation queues, Retention management.",
-  );
+  expect(within(pro).getByText("5 years of data")).toBeInTheDocument();
+  expect(pro).not.toHaveTextContent("You gain");
 });
 
 it("upgrade buttons go to the checkout link in the same tab", async () => {
@@ -356,18 +377,43 @@ it("the current plan's card says so and has no button", async () => {
   expect(within(free).queryByRole("button")).toBeNull();
 });
 
-it("locked features link to the card that unlocks them", async () => {
+it("the comparison adds the features cetra-control has no row for", async () => {
   asFree();
   await renderApp("/acme/settings/plan");
 
-  expect(await screen.findByRole("link", { name: "Available on Pro" })).toHaveAttribute(
+  const table = within(await screen.findByRole("table", { name: "Compare plans" }));
+  const roles = table.getByRole("row", { name: /Project roles/ });
+  expect(
+    within(roles)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent),
+  ).toEqual(["No", "No", "Teams add-on"]);
+  expect(table.getAllByRole("row", { name: /Retention management/ })).toHaveLength(1);
+  expect(table.getByRole("row", { name: /Audit log/ })).toHaveTextContent("NoNoNo");
+  expect(table.queryByRole("row", { name: /Single sign-on/ })).toBeNull();
+  expect(
+    screen.getByText(/SCIM provisioning and Audit log come with the Enterprise plan/),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Talk to us" })).toHaveAttribute(
     "href",
-    "#plan-pro",
+    "mailto:hello@cetra.sh",
   );
-  expect(screen.getByRole("link", { name: "Available with the Teams add-on" })).toHaveAttribute(
-    "href",
-    "#add-on-teams",
-  );
+});
+
+it("the comparison marks the org's plan and what it already has", async () => {
+  await renderApp("/acme/settings/plan");
+
+  const table = within(await screen.findByRole("table", { name: "Compare plans" }));
+  expect(table.getByRole("columnheader", { name: /^Pro\s*Your plan$/ })).toBeInTheDocument();
+  const roles = table.getByRole("row", { name: /Project roles/ });
+  expect(within(roles).getAllByRole("cell").at(-1)).toHaveTextContent("Yes");
+});
+
+it("the comparison starts collapsed", async () => {
+  await renderApp("/acme/settings/plan");
+
+  const title = await screen.findByRole("heading", { name: "Compare all features" });
+  expect(title.closest("details")).not.toHaveAttribute("open");
 });
 
 it("the Teams card offers the add-on on Pro", async () => {
@@ -431,7 +477,7 @@ it("Free has no Buy credits", async () => {
   expect(within(credits).getByRole("link", { name: "See your balance" })).toBeInTheDocument();
 });
 
-it("hides Features and Limits while the offers load", async () => {
+it("shows Features and Limits only without offers", async () => {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -450,8 +496,9 @@ it("hides Features and Limits while the offers load", async () => {
   expect(screen.queryByRole("link", { name: /Manage plan|Upgrade/ })).toBeNull();
 
   release();
-  expect(await screen.findByRole("region", { name: "Features" })).toBeInTheDocument();
-  expect(await screen.findByRole("region", { name: "Limits" })).toBeInTheDocument();
+  expect(await screen.findByRole("table", { name: "Compare plans" })).toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Features" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Limits" })).toBeNull();
 });
 
 it("the Teams card points to Pro on Starter", async () => {
@@ -559,7 +606,7 @@ it("shows no outbound Upgrade button while the offers load", async () => {
   expect(screen.queryByRole("link", { name: /Manage plan|Upgrade/ })).toBeNull();
 
   release();
-  expect(await screen.findByRole("heading", { name: "Plans" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Change plan" })).toBeInTheDocument();
 });
 
 describe("without offers", () => {
@@ -570,7 +617,7 @@ describe("without offers", () => {
       await renderApp("/acme/settings/plan");
 
       expect(await screen.findByRole("region", { name: "Limits" })).toBeInTheDocument();
-      expect(screen.queryByRole("heading", { name: "Plans" })).toBeNull();
+      expect(screen.queryByRole("heading", { name: "Change plan" })).toBeNull();
       expect(screen.queryByRole("table", { name: "Compare plans" })).toBeNull();
       const manage = screen.getByRole("link", { name: "Manage plan" });
       expect(manage).toHaveAttribute("href", entitlementsFixture.upgrade_url);
@@ -629,11 +676,11 @@ describe("after Stripe Checkout", () => {
     );
     await renderApp("/acme/settings/plan?checkout=done");
 
-    expect(await screen.findByRole("heading", { name: "Plans" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Change plan" })).toBeInTheDocument();
     // The poll runs every 2 s: wait for a few failed polls.
     await new Promise((resolve) => setTimeout(resolve, 2500));
     expect(calls).toBeGreaterThan(1);
-    expect(screen.getByRole("heading", { name: "Plans" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Change plan" })).toBeInTheDocument();
     expect(
       screen.getByText("Thanks. Your new plan applies as soon as the payment is confirmed."),
     ).toBeInTheDocument();

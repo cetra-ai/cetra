@@ -62,7 +62,7 @@ const PLANS: Record<PlanScenario["plan"], Schema<"OrgEntitlements">["plan"]> = {
   capped: { id: "starter", name: "Starter", add_ons: [], source: "token", status: "active" },
 };
 
-/** The limits of cetra-control's catalog (D-P-77), so the Plan page's gains read as they do in cloud. */
+/** The limits of cetra-control's catalog (D-P-77), so the Plan page's limits read as they do in cloud. */
 const STARTER_LIMITS = {
   units_included: 200000,
   ingest_spans_per_sec: 2000,
