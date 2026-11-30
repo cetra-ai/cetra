@@ -4847,6 +4847,55 @@ pub(crate) fn f64_to_decimal(v: f64, precision: u8, scale: i8) -> Result<i128, Q
     if v.abs() < 10f64.powi(min_exp) {
         return Ok(0);
     }
+    // Exact <=15-significant-digit fast path:
+    // `parse_decimal_str` requires `scale` in `-precision..=precision`, so guard `scale <= precision as i8`
+    // (which also guarantees `scale <= 38` since `precision <= 38` was checked above).
+    // Because 10^d (for d in {9, 12, 15}) and any integer |k| < 10^15 are exact in IEEE-754 f64
+    // (< 2^50 < 2^53), IEEE-754 division `k / 10^d` produces the correctly-rounded nearest f64 of
+    // the exact rational k * 10^-d. Since 1 / |k| > 10^-15 > 4.5 * 2^-52, at most one integer
+    // |k| < 10^15 can round to `v`, so `(k / 10^d) == v` proves k * 10^-d is mathematically equal
+    // to the shortest decimal representation of `v`.
+    const MAX_EXACT_K: f64 = 1_000_000_000_000_000.0; // 10^15
+    let av = v.abs();
+    if scale >= 0 && scale <= precision as i8 {
+        if av < MAX_EXACT_K && v.trunc() == v {
+            if let Some(scaled) = (v as i128).checked_mul(10_i128.pow(scale as u32)) {
+                return check_decimal_bounds(scaled, precision);
+            }
+            return f64_to_decimal_slow(v, precision, scale);
+        }
+        if scale >= 15 && av < 1.0 {
+            let k = (v * 1e15_f64).round();
+            if k.abs() < MAX_EXACT_K && (k / 1e15_f64) == v {
+                if let Some(scaled) = (k as i128).checked_mul(10_i128.pow((scale - 15) as u32)) {
+                    return check_decimal_bounds(scaled, precision);
+                }
+                return f64_to_decimal_slow(v, precision, scale);
+            }
+        }
+        if scale >= 12 && av < 1_000.0 {
+            let k = (v * 1e12_f64).round();
+            if k.abs() < MAX_EXACT_K && (k / 1e12_f64) == v {
+                if let Some(scaled) = (k as i128).checked_mul(10_i128.pow((scale - 12) as u32)) {
+                    return check_decimal_bounds(scaled, precision);
+                }
+                return f64_to_decimal_slow(v, precision, scale);
+            }
+        }
+        if scale >= 9 && av < 1_000_000.0 {
+            let k = (v * 1e9_f64).round();
+            if k.abs() < MAX_EXACT_K && (k / 1e9_f64) == v {
+                if let Some(scaled) = (k as i128).checked_mul(10_i128.pow((scale - 9) as u32)) {
+                    return check_decimal_bounds(scaled, precision);
+                }
+                return f64_to_decimal_slow(v, precision, scale);
+            }
+        }
+    }
+    f64_to_decimal_slow(v, precision, scale)
+}
+
+fn f64_to_decimal_slow(v: f64, precision: u8, scale: i8) -> Result<i128, QueryError> {
     let mut buf = StackFmtBuf {
         buf: [0u8; 128],
         len: 0,
@@ -4858,6 +4907,30 @@ pub(crate) fn f64_to_decimal(v: f64, precision: u8, scale: i8) -> Result<i128, Q
     }
     let s = format!("{v}");
     parse_decimal_str(&s, precision, scale)
+}
+
+#[cfg(test)]
+fn f64_to_decimal_reference(v: f64, precision: u8, scale: i8) -> Result<i128, QueryError> {
+    if !v.is_finite() {
+        return Err(QueryError::failed(
+            "cannot cast non-finite float to decimal",
+        ));
+    }
+    if precision == 0 || precision > 38 {
+        return Err(QueryError::failed("decimal precision out of range"));
+    }
+    if v == 0.0 {
+        return Ok(0);
+    }
+    let max_exp = i32::from(precision) - i32::from(scale) + 1;
+    if v.abs() >= 10f64.powi(max_exp) {
+        return Err(QueryError::failed("float out of range for decimal"));
+    }
+    let min_exp = -i32::from(scale) - 2;
+    if v.abs() < 10f64.powi(min_exp) {
+        return Ok(0);
+    }
+    f64_to_decimal_slow(v, precision, scale)
 }
 
 fn decimal_to_i64(v: i128, scale: i8) -> Option<i64> {
@@ -6693,6 +6766,111 @@ mod tests {
         };
         assert!(std::fmt::Write::write_str(&mut small, &"x".repeat(128)).is_ok());
         assert!(std::fmt::Write::write_str(&mut small, "y").is_err());
+    }
+
+    fn assert_f64_decimal_matches_reference(v: f64, precision: u8, scale: i8) {
+        let actual = f64_to_decimal(v, precision, scale);
+        let expected = f64_to_decimal_reference(v, precision, scale);
+        match (actual, expected) {
+            (Ok(a), Ok(e)) => {
+                assert_eq!(a, e, "value mismatch for v={v:?}, p={precision}, s={scale}");
+            }
+            (Err(QueryError::Failed(a)), Err(QueryError::Failed(e))) => {
+                assert_eq!(
+                    a, e,
+                    "error message mismatch for v={v:?}, p={precision}, s={scale}"
+                );
+            }
+            (a, e) => {
+                panic!("result mismatch for v={v:?}, p={precision}, s={scale}: {a:?} vs {e:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn f64_to_decimal_fast_path_matches_slow_across_costs_and_edges() {
+        let values = [
+            0.0,
+            -0.0,
+            0.09,
+            0.1 + 0.2,
+            1e-18,
+            1e-15,
+            1.234567890123e-4,
+            999.999999999999,
+            123456.789,
+            -0.000012345,
+            f64::MIN_POSITIVE,
+            1e20,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        let scales = [-2i8, 0, 2, 6, 9, 12, 18, 38, 127];
+
+        for &v in &values {
+            for &s in &scales {
+                assert_f64_decimal_matches_reference(v, 38, s);
+            }
+        }
+
+        // Explicit overflow and invalid-scale edges.
+        let explicit_cases = [
+            (2.0, 38u8, 38i8),    // i128 overflow edge
+            (1.0, 38, 38),        // exact 10^38 boundary overflow
+            (1e-12, 10, 20),      // scale > precision rejection
+            (1e14, 38, 25),       // integer checked_mul overflow edge
+            (1e14 + 0.5, 38, 25), // non-integer overflow edge
+            (999_999.0, 10, 9),   // checked_mul / bounds edge
+            (-0.09, 38, 18),      // negative cost
+            (0.000_000_001, 38, 9),
+        ];
+        for &(v, p, s) in &explicit_cases {
+            assert_f64_decimal_matches_reference(v, p, s);
+        }
+    }
+
+    #[test]
+    fn f64_to_decimal_fast_path_differential_10k_random_floats() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next_u64 = || -> u64 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        let types = [(38u8, 18i8), (18, 6), (10, 2), (38, 38)];
+        for i in 0..10_000u32 {
+            let r = next_u64();
+            let v = match i % 4 {
+                0 => {
+                    // Sub-cent costs (1e-18 .. 1e-2) with up to 15 decimal digits.
+                    let mant = (r % 1_000_000_000_000_000) as f64;
+                    let denom_pow = [1e6, 1e9, 1e12, 1e15, 1e18][(r >> 50) as usize % 5];
+                    mant / denom_pow
+                }
+                1 => {
+                    // Whole dollars and exact/inexact integer-ish amounts.
+                    ((r % 1_000_000_000) as f64) + ((r >> 40) % 100) as f64 * 0.01
+                }
+                2 => {
+                    // Negative values across micro-costs and large floats.
+                    let mag = ((r % 10_000_000_000_000) as f64) / 1e9;
+                    -mag
+                }
+                _ => {
+                    // Arbitrary mantissas across normal exponent range (-20..20).
+                    let exp = ((r >> 52) as i32 % 41) - 20;
+                    let unit = ((r & ((1u64 << 53) - 1)) as f64) / ((1u64 << 53) as f64);
+                    let signed = if (r >> 63) == 0 { unit } else { -unit };
+                    signed * 10f64.powi(exp)
+                }
+            };
+            for &(p, s) in &types {
+                assert_f64_decimal_matches_reference(v, p, s);
+            }
+        }
     }
 
     #[test]
