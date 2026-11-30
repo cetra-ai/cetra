@@ -913,7 +913,7 @@ fn insert_all(
         let bytes = u64::try_from(memtable.bytes()).unwrap_or(u64::MAX);
         let active = u64::try_from(memtable.active_bytes()).unwrap_or(u64::MAX);
         shared.set_memtable_bytes(bytes);
-        pre_froze || memtable.has_frozen() || active >= flush_max_bytes
+        pre_froze || active >= flush_max_bytes
     };
     if notify {
         shared.flush_notify.notify_one();

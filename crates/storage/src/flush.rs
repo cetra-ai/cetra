@@ -281,7 +281,7 @@ async fn run(mut params: FlushParams) {
         hooks,
     };
     loop {
-        let _ = reap_finished_truncate(
+        let top_truncate_failed = reap_finished_truncate(
             params.table,
             &mut truncate_in_flight,
             &mut pending_truncate,
@@ -292,7 +292,7 @@ async fn run(mut params: FlushParams) {
         match flush_once(&params, &mut pre_prepared).await {
             Ok(None) => {
                 backoff = INITIAL_BACKOFF;
-                let mut truncate_failed = false;
+                let mut truncate_failed = top_truncate_failed;
                 if let Some((seq, handle)) = truncate_in_flight.take() {
                     match handle.join().await {
                         Ok(Ok(())) => {
@@ -359,13 +359,14 @@ async fn run(mut params: FlushParams) {
                 {
                     break;
                 }
-                let failed = reap_finished_truncate(
-                    params.table,
-                    &mut truncate_in_flight,
-                    &mut pending_truncate,
-                    &mut truncate_backoff,
-                )
-                .await;
+                let failed = top_truncate_failed
+                    || reap_finished_truncate(
+                        params.table,
+                        &mut truncate_in_flight,
+                        &mut pending_truncate,
+                        &mut truncate_backoff,
+                    )
+                    .await;
                 if !failed {
                     maybe_spawn_truncate(
                         &truncate_ctx,
@@ -1997,9 +1998,14 @@ mod tests {
         expected_traces.sort();
         assert_eq!(actual_traces, expected_traces);
 
+        let wal_dir = dir.path().join("wal").join("spans");
+        wait_until("WAL drained", || {
+            wal_names(&wal_dir) == vec![crate::wal::segment_name(4)]
+        })
+        .await;
+
         storage.shutdown().await.unwrap();
 
-        let wal_dir = dir.path().join("wal").join("spans");
         let entries: Vec<String> = wal_names(&wal_dir);
         assert_eq!(
             entries.len(),

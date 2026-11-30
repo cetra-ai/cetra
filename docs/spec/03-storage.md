@@ -97,7 +97,7 @@ A segment is fsynced before a newer one is created, at rotation and at open, so 
 
 ## 2. Memtable
 
-Per table: `active` (accepting inserts) and at most one `frozen` (being flushed). Each is a map `partition → Vec<MemBatch>` (holding `Arc<cetra_column::Batch>`, time bounds, and lazily cached trace partials) plus byte accounting. Inserts append the WAL'd `Batch` (split by partition) — no row-by-row building, so inserts are cheap.
+Per table: `active` (accepting inserts) and a bounded FIFO queue of `frozen` memtables (pre-frozen when `active` reaches `flush.max_bytes`, capped at 8 entries, so active inserts do not snowball past `flush.max_bytes` while an earlier flush writes). Each is a map `partition → Vec<MemBatch>` (holding `Arc<cetra_column::Batch>`, time bounds, and lazily cached trace partials) plus byte accounting. Inserts append the WAL'd `Batch` (split by partition) — no row-by-row building, so inserts are cheap.
 
 - **Accounting** uses `Batch::memory_bytes()` (the real memory footprint of the `cetra-column` buffers), not the encoded size: small OTLP batches carry a fixed overhead per column.
 - **Coalescing:** when a partition holds more than 64 batches smaller than 1 MiB, they are concatenated into one batch.
@@ -127,12 +127,12 @@ Per table: `active` (accepting inserts) and at most one `frozen` (being flushed)
    - remove the `staged_objects` rows;
    - set `flushed_seq = frozen_max_seq`, compare-and-set (it must be greater than the current value).
 
-   The same commit publishes a read state with the new files and without `frozen`.
-6. **Truncate.** Delete the WAL segments covered by `flushed_seq`, keeping the newest (§1, D120).
+   The same commit publishes a read state with the new files and without the flushed `frozen` entry.
+6. **Truncate.** Rotate and delete the WAL segments covered by `flushed_seq`, keeping the newest (§1, D120). This runs in a background task overlapped with the next flush (at most one in-flight per table, coalescing newer sequences, drained before going idle or shutting down).
 
-Step 5 makes the switch atomic for readers: a query snapshot sees either (frozen, without the new files) or (the new files, without frozen), never both or neither.
+Step 5 makes the switch atomic for readers: a query snapshot sees either (frozen, without the new files) or (the new files, without frozen), never both or neither. After step 4 writes each output, the encoded file bytes are dropped immediately before step 5. When a second frozen entry is queued and trace-anchor state is empty (or for `scores`), the flush also overlaps preparing that next frozen memtable in the background while writing and committing the current one.
 
-A failure in steps 2–5 keeps `frozen` and retries that same view under new file names. The wait starts at 1 s, doubles, and is capped at 60 s, and it resets after an attempt that writes nothing or commits. A shutdown signal ends the wait that is in progress. The two flush tasks then have 30 s together to finish; a task still running is cancelled, and its rows stay in the WAL for the next open. The staged names of a failed attempt stay for GC (§5). A failure of step 6 does not undo the commit: the sequence is remembered and truncation is retried with the same backoff. The task also wakes on a timer (50 ms when no age deadline is sooner), so age and data recovered at startup flush without another append.
+A failure in steps 2–5 keeps the front `frozen` entry and retries that same view under new file names. The wait starts at 1 s, doubles, and is capped at 60 s, and it resets after an attempt that writes nothing or commits. A shutdown signal ends the wait that is in progress. The two flush tasks then have 30 s together to finish; a task still running is cancelled, and its rows stay in the WAL for the next open. The staged names of a failed attempt stay for GC (§5). A failure of step 6 does not undo the commit: the sequence is remembered and truncation is retried with its own independent exponential backoff (1 s to 60 s). The task also wakes on a timer (50 ms when no age deadline is sooner), so age and data recovered at startup flush without another append.
 
 ## 3. Statam files and `.stpk` payload packs
 
@@ -140,7 +140,7 @@ Data files use Cetra's native columnar format `cetra-statam` (`.statam`, magic `
 
 | Setting | Value |
 |---|---|
-| Write profiles | **`L0Fast`** (flush, level 0): self-contained `.statam` (no `.stpk`; large payloads stored inline or in file-local `L0P2` payload frames with per-frame trigram blooms), raw-block LZ4 (`lz4_flex::block`) with incompressibility guard. **`L1Compact`** (compaction, level 1): Zstd level 3 on narrow blocks and `.stpk` frames (with adaptive 64-row Zstd-1/LZ4 `PlainSubchunked` for high-entropy varlen blocks and `SplitInline` mode-3 `PayloadRefs`), flat-map shredding, `CR01` inverted chunk-to-row index (with 1-RTT `ChunkRowHeader` inlined inside the tail read hint), and (for `spans`) an optional 1:1 sibling `.stpk` chunk pack. |
+| Write profiles | **`L0Fast`** (flush, level 0): self-contained `.statam` (no `.stpk`; large payloads stored inline or in file-local `L0P2` payload frames with per-frame trigram blooms), raw-block LZ4 (`lzzzz::lz4`) with incompressibility guard. **`L1Compact`** (compaction, level 1): Zstd level 3 on narrow blocks and `.stpk` frames (with adaptive 64-row Zstd-1/LZ4 `PlainSubchunked` for high-entropy varlen blocks and `SplitInline` mode-3 `PayloadRefs`), flat-map shredding, `CR01` inverted chunk-to-row index (with 1-RTT `ChunkRowHeader` inlined inside the tail read hint), and (for `spans`) an optional 1:1 sibling `.stpk` chunk pack. |
 | Row group (PAX) | target 131,072 rows (`ROW_GROUP_SIZE`) or 64 MiB encoded bytes (hard cap 262,144 rows), grouped into contiguous `Core` + `WideRow` locality groups (plus `ExternalPayload` reference columns) |
 | Mini-block | target 8,192 rows (`MINI_BLOCK_SIZE`), framed (`SB`, 16 B header + CRC-32C) with per-mini-block min/max zone maps (and up to 32 KiB inline payload trigram blooms) |
 | Hot Tail (`footer_size`) | schema metadata (`FileSchemaMeta`), row-group/column/block directories, shredded-map directory, inline hot bloom filters, lazy-index directory (`Bloom`, `Dict`, `NarrowTrigram`, `ChunkRowIndex`, `ChunkRowHeader`), and pack IDs; LZ4-compressed, capped at 1 MiB. `data_files.footer_size` stores `hot_tail_bytes`; remote cold opens fetch `max(footer_size, DEFAULT_TAIL_HINT)` (`DEFAULT_TAIL_HINT = 192 KiB`, clamped to 1 MiB) in 1 ranged GET (covering the `CR01` header prefix at the end of `lazy_data_buf`) |
@@ -273,7 +273,7 @@ A commit that fails with a SQLite I/O error (`SQLITE_IOERR`, `_READ`, `_WRITE`, 
 
 ## 5. Compaction
 
-A background task runs a **compaction pass** every `compaction.interval` (default 30 s). A pass looks at every `(table, project, day)` partition of `spans` and `scores` in the current catalog, picks at most one job per partition, and runs the jobs with at most `compaction.threads` (default `max(1, cores / 4)`) at a time. `traces` files are never compacted on their own: they follow their `spans` files (below).
+A background task runs a **compaction pass** every `compaction.interval` (default 30 s). In addition, L0 catalog commits immediately wake an L0-pressure-only compaction pass (checking only `l0_files` and `l0_bytes`, skipping day close and `l0_age`) whenever `compaction.interval < 1h`. A pass looks at every `(table, project, day)` partition of `spans` and `scores` in the current catalog, picks at most one job per partition, and runs the jobs with at most `compaction.threads` (default `max(1, cores / 4)`) at a time. `traces` files are never compacted on their own: they follow their `spans` files (below).
 
 Times below are wall-clock nanoseconds (`now`). A file's age is `now` minus its `max_ingest_time`.
 
