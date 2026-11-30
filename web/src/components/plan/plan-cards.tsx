@@ -34,27 +34,14 @@ export function PlanCards({
       <h2 className="text-ui font-medium">Change plan</h2>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {offers.plans.map((card) => (
-          <PlanCard
-            key={card.id}
-            card={card}
-            offers={offers}
-            current={current}
-          />
+          <PlanCard key={card.id} card={card} offers={offers} current={current} />
         ))}
       </div>
     </div>
   );
 }
 
-function PlanCard({
-  card,
-  offers,
-  current,
-}: {
-  card: PlanOffer;
-  offers: Offers;
-  current: string;
-}) {
+function PlanCard({ card, offers, current }: { card: PlanOffer; offers: Offers; current: string }) {
   const titleId = useId();
   const isCurrent = card.id === current;
   const upgrade = !isCurrent && isUpgrade(offers, card, current);
