@@ -3194,10 +3194,9 @@ pub fn write_framed_pack_frame(
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
 }
 
-/// Fast LZ4 block compression acceleration factor (liblz4 `LZ4_compress_fast`).
-/// Produces standard raw LZ4 block bytes compatible with `lz4_flex::block::decompress`.
+/// Acceleration level for `lzzzz::lz4` raw-block compression (`1` = default LZ4 ratio).
 #[cfg(not(miri))]
-pub(crate) const LZ4_FAST_ACCEL: i32 = 4;
+pub(crate) const LZ4_FAST_ACCEL: i32 = lzzzz::lz4::ACC_LEVEL_DEFAULT;
 
 /// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`] (or pure-Rust
 /// `lz4_flex` under Miri), resizing `buf` as needed and returning the compressed prefix slice.
@@ -5664,5 +5663,11 @@ mod tests {
             ),
             Err(StatamError::Corrupt { .. })
         ));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn lz4_fast_accel_is_default_level() {
+        assert_eq!(LZ4_FAST_ACCEL, 1);
     }
 }

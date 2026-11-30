@@ -109,9 +109,8 @@ fn validate_header_fields(hdr: &[u8; FRAME_HEADER_LEN]) -> Result<ParsedHeader, 
 /// Maximum capacity retained per thread-local encode scratch buffer after a call (4 MiB).
 const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 
-/// Fast LZ4 block compression acceleration factor (liblz4 `LZ4_compress_fast`).
-/// Produces standard raw LZ4 block bytes compatible with `lz4_flex::block::decompress`.
-const LZ4_FAST_ACCEL: i32 = 4;
+/// Acceleration level for `lzzzz::lz4::compress` (`1` = default LZ4 ratio).
+const LZ4_FAST_ACCEL: i32 = lzzzz::lz4::ACC_LEVEL_DEFAULT;
 
 struct EncodeScratch {
     body: Vec<u8>,

@@ -317,12 +317,32 @@ impl TrigramBloom {
     unsafe fn insert_bytes_avx2(&mut self, bytes: &[u8]) -> bool {
         use std::arch::x86_64::*;
 
+        #[inline(always)]
+        unsafe fn set_two_lanes(ptr: *mut u8, byte_mask: usize, word: u64) {
+            let idx0 = (word as usize) & byte_mask;
+            let mask0 = (word >> 16) as u8;
+            let idx1 = ((word >> 32) as usize) & byte_mask;
+            let mask1 = (word >> 48) as u8;
+            // SAFETY: caller ensures `byte_mask == bits.len() - 1` and `bits.len()` is a power of two
+            // (`<= MAX_TRIGRAM_BLOOM_BYTES == 32_768`), so `idx0 < bits.len()` and `idx1 < bits.len()`.
+            unsafe {
+                *ptr.add(idx0) |= mask0;
+                *ptr.add(idx1) |= mask1;
+            }
+        }
+
         if !self.bits.len().is_power_of_two() || self.bits.len() > MAX_TRIGRAM_BLOOM_BYTES {
             return self.insert_bytes_scalar(bytes);
         }
+        const { assert!(MAX_TRIGRAM_BLOOM_BYTES <= 65_536) };
+        let byte_mask = self.bits.len() - 1;
         let bit_mask = (self.bits.len() * 8) - 1;
         let bits = &mut self.bits;
         let ptr = bits.as_mut_ptr();
+
+        let mask_v = _mm256_set1_epi32(bit_mask as i32);
+        let ones_v = _mm256_set1_epi32(1);
+        let seven_v = _mm256_set1_epi32(7);
 
         let offset_256 = _mm256_set1_epi8(0x3Fi8);
         let upper_256 = _mm256_set1_epi8(-102i8);
@@ -386,15 +406,29 @@ impl TrigramBloom {
             x1 = _mm256_xor_si256(x1, _mm256_srli_epi32(x1, 16));
             x2 = _mm256_xor_si256(x2, _mm256_srli_epi32(x2, 16));
 
-            let mut hashes = [0u32; 24];
-            // SAFETY: `hashes` has 24 `u32` elements (96 bytes), so offsets 0, 8, and 16 each
-            // write 8 `u32` elements within bounds; `ptr` and `bit_mask` satisfy
-            // `scatter_trigram_hashes`'s contract.
-            unsafe {
-                _mm256_storeu_si256(hashes.as_mut_ptr() as *mut __m256i, x0);
-                _mm256_storeu_si256(hashes.as_mut_ptr().add(8) as *mut __m256i, x1);
-                _mm256_storeu_si256(hashes.as_mut_ptr().add(16) as *mut __m256i, x2);
-                scatter_trigram_hashes(ptr, bit_mask, &hashes);
+            for x in [x0, x1, x2] {
+                let p1_vec = _mm256_and_si256(x, mask_v);
+                let rot16 = _mm256_or_si256(_mm256_srli_epi32(x, 16), _mm256_slli_epi32(x, 16));
+                let p2_vec = _mm256_and_si256(rot16, mask_v);
+                let idx1_vec = _mm256_srli_epi32(p1_vec, 3);
+                let mask1_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p1_vec, seven_v));
+                let idx2_vec = _mm256_srli_epi32(p2_vec, 3);
+                let mask2_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p2_vec, seven_v));
+
+                let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
+                let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
+
+                // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
+                unsafe {
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v1) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v1) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v2) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v2) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v2) as u64);
+                    set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v2) as u64);
+                }
             }
             i += 24;
         }
@@ -421,12 +455,27 @@ impl TrigramBloom {
             x = _mm256_mullo_epi32(x, c2);
             x = _mm256_xor_si256(x, _mm256_srli_epi32(x, 16));
 
-            let mut hashes = [0u32; 8];
-            // SAFETY: `hashes` has 8 `u32` elements (32 bytes), matching one 256-bit store;
-            // `ptr` and `bit_mask` satisfy `scatter_trigram_hashes`'s contract.
+            let p1_vec = _mm256_and_si256(x, mask_v);
+            let rot16 = _mm256_or_si256(_mm256_srli_epi32(x, 16), _mm256_slli_epi32(x, 16));
+            let p2_vec = _mm256_and_si256(rot16, mask_v);
+            let idx1_vec = _mm256_srli_epi32(p1_vec, 3);
+            let mask1_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p1_vec, seven_v));
+            let idx2_vec = _mm256_srli_epi32(p2_vec, 3);
+            let mask2_vec = _mm256_sllv_epi32(ones_v, _mm256_and_si256(p2_vec, seven_v));
+
+            let v1 = _mm256_or_si256(idx1_vec, _mm256_slli_epi32(mask1_vec, 16));
+            let v2 = _mm256_or_si256(idx2_vec, _mm256_slli_epi32(mask2_vec, 16));
+
+            // SAFETY: `ptr` points to `bits` of length `byte_mask + 1` (power of two, `<= 32_768`).
             unsafe {
-                _mm256_storeu_si256(hashes.as_mut_ptr() as *mut __m256i, x);
-                scatter_trigram_hashes(ptr, bit_mask, &hashes);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v1) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v1) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v1) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v1) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<0>(v2) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<1>(v2) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<2>(v2) as u64);
+                set_two_lanes(ptr, byte_mask, _mm256_extract_epi64::<3>(v2) as u64);
             }
             i += 8;
         }
@@ -645,14 +694,11 @@ impl TrigramBloom {
 /// # Safety
 /// Caller must guarantee `bit_mask == bits.len() * 8 - 1` where `bits.len()` is a non-zero
 /// power of two and `ptr` is valid for writes across `bits.len()` bytes.
-#[cfg(any(
-    all(target_arch = "x86_64", not(miri)),
-    all(
-        target_arch = "aarch64",
-        target_feature = "neon",
-        target_endian = "little",
-        not(miri)
-    )
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little",
+    not(miri)
 ))]
 #[inline(always)]
 unsafe fn scatter_trigram_hashes(ptr: *mut u8, bit_mask: usize, hashes: &[u32]) {
