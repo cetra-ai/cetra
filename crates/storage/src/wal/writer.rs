@@ -24,7 +24,7 @@ use crate::fs::{self, OpenOptions};
 use crate::hooks::{HookPoint, Hooks};
 use crate::memtable::Memtable;
 use crate::read_state::{Published, ReadState};
-use crate::wal::record::encode;
+use crate::wal::record::{HEADER_LEN, append_framed, encode_payload};
 use crate::wal::segment::{SEGMENT_HEADER_LEN, SegmentWriter};
 use crate::wal::{Table, segment_name};
 
@@ -40,6 +40,8 @@ pub(crate) struct AppendRequest {
     pub project: ProjectId,
     /// Rows to write. The schema is the table's columnar schema.
     pub batch: Batch,
+    /// Pre-encoded WAL batch payload from [`encode_payload`].
+    pub payload: Vec<u8>,
     /// [`Batch::memory_bytes`], used for group limits.
     pub bytes: usize,
     /// Completed when the group is acknowledged, or when it fails.
@@ -173,13 +175,6 @@ impl WalWriterHandle {
         if self.state.failed() {
             return Err(AppendError::WalFailed);
         }
-        let (ack, rx) = oneshot::channel();
-        let request = AppendRequest {
-            project,
-            batch,
-            bytes,
-            ack,
-        };
         let tx = {
             let guard = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
             guard.as_ref().cloned()
@@ -190,6 +185,17 @@ impl WalWriterHandle {
             } else {
                 AppendError::ShuttingDown
             });
+        };
+        let payload = encode_payload(&batch).map_err(|_| AppendError::InvalidBatch {
+            reason: "unencodable batch",
+        })?;
+        let (ack, rx) = oneshot::channel();
+        let request = AppendRequest {
+            project,
+            batch,
+            payload,
+            bytes,
+            ack,
         };
         if tx.send(request).await.is_err() {
             return Err(if self.state.failed() {
@@ -720,36 +726,23 @@ async fn run(
             }
         }
 
-        let mut encoded = Vec::new();
+        let total_encoded = requests.iter().fold(0usize, |acc, r| {
+            acc.saturating_add(HEADER_LEN.saturating_add(r.payload.len()))
+        });
+        let mut encoded = Vec::with_capacity(total_encoded);
         let mut prepared = Vec::with_capacity(requests.len());
         for request in requests {
             let seq = next_seq;
-            let before = encoded.len();
-            match encode(seq, &request.batch, &mut encoded) {
-                Ok(()) => {
-                    next_seq = next_seq.saturating_add(1);
-                    prepared.push(Prepared {
-                        project: request.project,
-                        rows: request.batch.num_rows(),
-                        batch: Some(request.batch),
-                        bytes: request.bytes,
-                        seq,
-                        ack: request.ack,
-                    });
-                }
-                Err(_) => {
-                    encoded.truncate(before);
-                    let _ = request.ack.send(Err(AppendError::InvalidBatch {
-                        reason: "unencodable batch",
-                    }));
-                }
-            }
-        }
-        if prepared.is_empty() {
-            if closed {
-                break;
-            }
-            continue;
+            next_seq = next_seq.saturating_add(1);
+            append_framed(seq, &request.payload, &mut encoded);
+            prepared.push(Prepared {
+                project: request.project,
+                rows: request.batch.num_rows(),
+                batch: Some(request.batch),
+                bytes: request.bytes,
+                seq,
+                ack: request.ack,
+            });
         }
 
         let first_seq = prepared[0].seq;
@@ -1385,11 +1378,13 @@ mod tests {
             return Err(AppendError::WalFailed);
         }
         let batch = spans_at(&[start]);
+        let payload = encode_payload(&batch).expect("encode test batch");
         let bytes = batch.memory_bytes();
         let (ack, rx) = oneshot::channel();
         tx.send(AppendRequest {
             project: project(),
             batch,
+            payload,
             bytes,
             ack,
         })
@@ -1683,5 +1678,47 @@ mod tests {
             append.await.unwrap().unwrap();
         }
         Arc::try_unwrap(handle).unwrap().shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn append_rejects_unencodable_non_flat_batch_without_stopping_writer() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        let base = spans_at(&[1]);
+        let schema = Arc::clone(base.schema());
+        let raw_len = base.raw_len();
+        let name_idx = schema.index_of("name").unwrap();
+        let mut cols = base.columns().to_vec();
+        cols[name_idx] = Arc::new(Column::Const {
+            value: cetra_column::ScalarValue::Utf8("const-name".to_owned()),
+            len: raw_len,
+        });
+        let invalid =
+            Batch::try_new_shared(schema, cols, raw_len, cetra_column::Selection::All).unwrap();
+        let invalid_bytes = invalid.memory_bytes();
+
+        let err = running
+            .handle
+            .append(project(), invalid, invalid_bytes)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err,
+            AppendError::InvalidBatch {
+                reason: "unencodable batch"
+            }
+        );
+        assert!(!running.handle.shared().failed());
+
+        let receipt = append_at(&running.handle, 2).await.unwrap();
+        assert_eq!(receipt.seq, 1);
+        assert_eq!(receipt.rows, 1);
+
+        running.handle.shutdown().await.unwrap();
+        assert_eq!(replay_seqs(running.dir.path()), vec![1]);
     }
 }
