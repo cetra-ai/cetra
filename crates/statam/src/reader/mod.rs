@@ -63,7 +63,7 @@ pub use meta::StatamFileMeta;
 use payload::PayloadWavePlan;
 pub(crate) use payload::StreamingL0Payload;
 use payload::{
-    L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload,
+    L0FrameCache, L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload,
     ResolvedChunks,
 };
 use plan::{
@@ -444,6 +444,7 @@ pub(super) struct ReaderCaches {
     pub(super) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
     pub(super) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
     l0_dirs: HashMap<usize, Arc<L0PayloadDir>>,
+    l0_frames: L0FrameCache,
 }
 
 struct P2CandidateFetch {
@@ -1817,7 +1818,7 @@ impl StatamReader {
                 wave_dict_cols.extend_from_slice(&item.dict_cols);
             }
 
-            // Fetch ALL missing lazy dicts + ALL touched mini-blocks + L0 payloads across
+            // Fetch ALL missing lazy dicts + ALL touched mini-blocks across
             // all RGs in this wave in ONE `reader.read_ranges(...)` call (overlapping `.stpk`
             // open-only prefetch on remote readers when a non-ConstNull ExternalPayload is projected).
             let eligible_for_pack_prefetch = has_payload_proj
@@ -2060,6 +2061,7 @@ impl StatamReader {
                 };
                 let l0_src = l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
                     dir,
+                    rg_idx: item.rg_idx,
                     l0_offset: rg.l0_payload_offset,
                 });
                 let (l0_chunk_bytes, l0_frame_bytes) = if l0_cids.is_empty() {
@@ -2122,6 +2124,8 @@ impl StatamReader {
                     )?;
                     let l0_entries = l0.read_chunks_from_reader(
                         self.reader.as_ref(),
+                        &self.caches,
+                        prep.rg_idx,
                         rg.l0_payload_offset,
                         self.retained_tail_start,
                         &l0_vec,
@@ -2257,6 +2261,7 @@ impl StatamReader {
                         let rg = &self.meta.rg_dir[prep.rg_idx];
                         let l0_src = prep.l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
                             dir,
+                            rg_idx: prep.rg_idx,
                             l0_offset: rg.l0_payload_offset,
                         });
                         let pwaves = self.split_payload_waves_multi(

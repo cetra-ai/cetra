@@ -1,8 +1,8 @@
 //! Local L0 and external `.stpk` payload parsing, chunk resolution, substring scan, and reconstruction.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cetra_column::{
@@ -49,7 +49,7 @@ use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, RgIoPlan, TouchedMbRows,
     fetch_coalesced_blocks,
 };
-use super::{MapReadMode, StatamReader, effective_read_threads};
+use super::{MapReadMode, ReaderCaches, StatamReader, effective_read_threads};
 
 /// Computes `(unweighted_raw_bytes, lpt_work_len)` for a `.stpk` `PackFrame` task.
 #[inline]
@@ -2842,8 +2842,12 @@ impl StatamReader {
                     let l0 = l0_local.ok_or(StatamError::Corrupt {
                         reason: "missing L0 local payload region",
                     })?;
-                    let pairs =
-                        l0.read_chunks_vec(self.reader.as_ref(), self.retained_tail_start, &cids)?;
+                    let pairs = l0.read_chunks_vec(
+                        self.reader.as_ref(),
+                        &self.caches,
+                        self.retained_tail_start,
+                        &cids,
+                    )?;
                     entries_by_pack.push((L0_LOCAL_PACK_IDX, pairs));
                 }
                 PackWork::External(pidx, pack, cids) => {
@@ -4501,6 +4505,8 @@ impl L0PayloadDir {
     pub(super) fn read_chunks_from_reader(
         &self,
         reader: &dyn RangeReader,
+        caches: &Mutex<ReaderCaches>,
+        rg_idx: usize,
         l0_offset: u64,
         retained_tail_start: Option<u64>,
         cids: &[u32],
@@ -4510,48 +4516,132 @@ impl L0PayloadDir {
         }
         let (unique_cids, needed_frames) = plan_l0_chunk_reads(&self.chunks, &self.frames, cids)?;
 
-        let mut frame_ranges = Vec::with_capacity(needed_frames.len());
-        let mut raw_ranges = Vec::with_capacity(needed_frames.len());
-        for fid in needed_frames {
-            let &(rel_off, stored_len, raw_len) =
-                self.frames.get(fid as usize).ok_or(StatamError::Corrupt {
-                    reason: "L0 frame_id out of bounds",
-                })?;
-            let start = l0_offset
-                .checked_add(rel_off)
-                .ok_or(StatamError::BoundsExceeded {
-                    reason: "L0 frame offset overflow",
-                })?;
-            let total = (crate::format::PACK_FRAME_HEADER_LEN as u64)
-                .checked_add(u64::from(stored_len))
-                .ok_or(StatamError::BoundsExceeded {
-                    reason: "L0 frame length overflow",
-                })?;
-            let end = start
-                .checked_add(total)
-                .ok_or(StatamError::BoundsExceeded {
-                    reason: "L0 frame end overflow",
-                })?;
-            frame_ranges.push((fid, start, end, raw_len));
-            raw_ranges.push((start, end));
+        let mut decompressed: HashMap<u32, Bytes> = HashMap::with_capacity(needed_frames.len());
+        let mut missed_frames: Vec<u32> = Vec::new();
+        {
+            let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
+            for fid in needed_frames {
+                if let Some(bytes) = guard.l0_frames.get(rg_idx, fid) {
+                    decompressed.insert(fid, bytes);
+                } else {
+                    missed_frames.push(fid);
+                }
+            }
         }
 
-        let fetched = fetch_coalesced_blocks(reader, &raw_ranges, retained_tail_start)?;
-        let mut decompressed: HashMap<u32, Bytes> = HashMap::with_capacity(frame_ranges.len());
-        for (fid, start, end, raw_len) in frame_ranges {
-            let frame_bytes = fetched.get(&(start, end)).ok_or(StatamError::Corrupt {
-                reason: "missing L0 payload frame range",
-            })?;
-            let (_, _, decoded) = read_framed_pack_frame(frame_bytes, MAX_FRAME_RAW_BYTES)?;
-            if decoded.len() != raw_len as usize {
-                return Err(StatamError::Corrupt {
-                    reason: "L0 frame raw_len mismatch",
-                });
+        if !missed_frames.is_empty() {
+            let mut frame_ranges = Vec::with_capacity(missed_frames.len());
+            let mut raw_ranges = Vec::with_capacity(missed_frames.len());
+            for fid in missed_frames {
+                let &(rel_off, stored_len, raw_len) =
+                    self.frames.get(fid as usize).ok_or(StatamError::Corrupt {
+                        reason: "L0 frame_id out of bounds",
+                    })?;
+                let start = l0_offset
+                    .checked_add(rel_off)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame offset overflow",
+                    })?;
+                let total = (crate::format::PACK_FRAME_HEADER_LEN as u64)
+                    .checked_add(u64::from(stored_len))
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame length overflow",
+                    })?;
+                let end = start
+                    .checked_add(total)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame end overflow",
+                    })?;
+                frame_ranges.push((fid, start, end, raw_len));
+                raw_ranges.push((start, end));
             }
-            decompressed.insert(fid, Bytes::from(decoded));
+
+            let fetched = fetch_coalesced_blocks(reader, &raw_ranges, retained_tail_start)?;
+            let mut newly_decoded: Vec<(u32, Bytes)> = Vec::with_capacity(frame_ranges.len());
+            for (fid, start, end, raw_len) in frame_ranges {
+                let frame_bytes = fetched.get(&(start, end)).ok_or(StatamError::Corrupt {
+                    reason: "missing L0 payload frame range",
+                })?;
+                let (_, _, decoded) = read_framed_pack_frame(frame_bytes, MAX_FRAME_RAW_BYTES)?;
+                if decoded.len() != raw_len as usize {
+                    return Err(StatamError::Corrupt {
+                        reason: "L0 frame raw_len mismatch",
+                    });
+                }
+                let bytes = Bytes::from(decoded);
+                newly_decoded.push((fid, bytes.clone()));
+                decompressed.insert(fid, bytes);
+            }
+
+            let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
+            for (fid, bytes) in newly_decoded {
+                guard.l0_frames.insert(rg_idx, fid, bytes);
+            }
         }
 
         slice_l0_chunks_from_frames(&self.chunks, &unique_cids, &decompressed)
+    }
+}
+
+/// Maximum number of decompressed L0P2 payload frames cached per [`StatamReader`].
+/// Sized to hold the active column frontier across all 4 span payload columns plus boundary frames.
+pub(super) const MAX_CACHED_L0_FRAMES: usize = 16;
+/// Maximum total decompressed bytes cached in [`L0FrameCache`] per [`StatamReader`] (8 MiB).
+pub(super) const MAX_CACHED_L0_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Bounded per-reader LRU cache of decompressed L0P2 payload frames keyed by `(rg_idx, frame_id)`.
+#[derive(Default)]
+pub(super) struct L0FrameCache {
+    entries: HashMap<(usize, u32), Bytes>,
+    lru: VecDeque<(usize, u32)>,
+    total_bytes: usize,
+}
+
+impl L0FrameCache {
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub(super) fn get(&mut self, rg_idx: usize, fid: u32) -> Option<Bytes> {
+        let key = (rg_idx, fid);
+        let bytes = self.entries.get(&key)?.clone();
+        if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+            self.lru.remove(pos);
+            self.lru.push_back(key);
+        }
+        Some(bytes)
+    }
+
+    pub(super) fn insert(&mut self, rg_idx: usize, fid: u32, frame: Bytes) {
+        let len = frame.len();
+        if len > MAX_CACHED_L0_FRAME_BYTES {
+            return;
+        }
+        let key = (rg_idx, fid);
+        if let Some(prev) = self.entries.insert(key, frame) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+            if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+                self.lru.remove(pos);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.lru.push_back(key);
+        while self.entries.len() > MAX_CACHED_L0_FRAMES
+            || self.total_bytes > MAX_CACHED_L0_FRAME_BYTES
+        {
+            let Some(evict_key) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+            }
+        }
     }
 }
 
@@ -4560,6 +4650,7 @@ pub(super) enum L0PayloadSource<'a> {
     Full(&'a ParsedL0Payload),
     DirOnly {
         dir: &'a L0PayloadDir,
+        rg_idx: usize,
         l0_offset: u64,
     },
 }
@@ -4608,14 +4699,24 @@ impl<'a> L0PayloadSource<'a> {
     pub(super) fn read_chunks_vec(
         &self,
         reader: &dyn RangeReader,
+        caches: &Mutex<ReaderCaches>,
         retained_tail_start: Option<u64>,
         cids: &[u32],
     ) -> Result<Vec<(u32, Bytes)>, StatamError> {
         match self {
             Self::Full(p) => p.read_chunks_vec(cids),
-            Self::DirOnly { dir, l0_offset } => {
-                dir.read_chunks_from_reader(reader, *l0_offset, retained_tail_start, cids)
-            }
+            Self::DirOnly {
+                dir,
+                rg_idx,
+                l0_offset,
+            } => dir.read_chunks_from_reader(
+                reader,
+                caches,
+                *rg_idx,
+                *l0_offset,
+                retained_tail_start,
+                cids,
+            ),
         }
     }
 }
