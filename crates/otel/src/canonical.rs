@@ -23,6 +23,22 @@ fn contains_potential_data_uri(bytes: &[u8], media_min_bytes: usize) -> bool {
         && memchr::memmem::find(bytes, b"data:").is_some()
 }
 
+/// Returns `true` iff any byte in `word` is `< 0x20`, `b'"'`, or `b'\\'`.
+#[inline]
+fn word_has_json_special(word: u64) -> bool {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    const QUOTE: u64 = LO * (b'"' as u64);
+    const BSLASH: u64 = LO * (b'\\' as u64);
+    // Byte < 0x20: (word - 0x20*LO) & !word & HI != 0
+    let has_ctrl = word.wrapping_sub(LO * 0x20) & !word & HI;
+    let q = word ^ QUOTE;
+    let has_quote = q.wrapping_sub(LO) & !q & HI;
+    let b = word ^ BSLASH;
+    let has_bslash = b.wrapping_sub(LO) & !b & HI;
+    (has_ctrl | has_quote | has_bslash) != 0
+}
+
 /// Scans a canonical compact JSON string starting at the opening `"` at `pos`.
 ///
 /// Rejects (`None`) any unescaped byte `< 0x20`, and accepts only `\"`, `\\`,
@@ -34,6 +50,18 @@ fn scan_canonical_json_string(bytes: &[u8], mut pos: usize) -> Option<usize> {
     }
     pos += 1;
     while pos < bytes.len() {
+        while let Some(chunk) = bytes.get(pos..pos + 8) {
+            let word = u64::from_ne_bytes([
+                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+            ]);
+            if word_has_json_special(word) {
+                break;
+            }
+            pos += 8;
+        }
+        if pos >= bytes.len() {
+            return None;
+        }
         let byte = bytes[pos];
         if byte == b'"' {
             return Some(pos + 1);
@@ -346,7 +374,10 @@ mod tests {
     use opentelemetry_proto::tonic::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
     use serde_json::Value as Json;
 
-    use super::{try_canonical_messages, try_canonical_system_instructions};
+    use super::{
+        scan_canonical_json_string, try_canonical_messages, try_canonical_system_instructions,
+        word_has_json_special,
+    };
     use crate::agents::AgentContexts;
     use crate::bag::AttrBag;
     use crate::conventions::{READERS, REGISTRIES};
@@ -561,6 +592,108 @@ mod tests {
             assert_eq!(fast_span.output_format, slow_span.output_format);
             assert_eq!(fast_span.output_preview, slow_span.output_preview);
             assert_eq!(fast_span.system_instructions, slow_span.system_instructions);
+        }
+    }
+
+    #[test]
+    fn word_has_json_special_is_exact_for_all_256_bytes_and_lanes() {
+        let backgrounds = [b'a', 0x20, 0x7F, 0x80, 0xC3, 0xFF];
+        for bg in backgrounds {
+            for lane in 0..8 {
+                for byte in 0u8..=u8::MAX {
+                    let mut bytes = [bg; 8];
+                    bytes[lane] = byte;
+                    let expected = bytes.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\');
+                    let word = u64::from_ne_bytes(bytes);
+                    assert_eq!(
+                        word_has_json_special(word),
+                        expected,
+                        "bg={bg:#04x} lane={lane} byte={byte:#04x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scan_canonical_json_string_handles_swar_boundaries_and_utf8() {
+        let mut valid_bodies: Vec<Vec<u8>> = Vec::new();
+        for len in 0..=24 {
+            valid_bodies.push(vec![b'x'; len]);
+            let mut with_utf8 = vec![b'x'; len];
+            with_utf8.extend_from_slice("é世𝄞".as_bytes());
+            valid_bodies.push(with_utf8);
+        }
+        for esc in *b"\"\\bfnrt" {
+            for prefix_len in 0..=17 {
+                let mut body = vec![b'a'; prefix_len];
+                body.push(b'\\');
+                body.push(esc);
+                body.extend_from_slice(b"tail");
+                valid_bodies.push(body);
+            }
+        }
+
+        for body in &valid_bodies {
+            for align in 0..8 {
+                let mut buf = vec![b' '; align];
+                buf.push(b'"');
+                buf.extend_from_slice(body);
+                buf.push(b'"');
+                buf.extend_from_slice(b",trailing");
+                let expected_end = align + 1 + body.len() + 1;
+                assert_eq!(
+                    scan_canonical_json_string(&buf, align),
+                    Some(expected_end),
+                    "align={align} body={body:?}"
+                );
+            }
+        }
+
+        // Control bytes < 0x20, disallowed escapes, trailing backslash, and unclosed strings.
+        let mut invalid_bodies: Vec<Vec<u8>> = Vec::new();
+        for ctrl in 0u8..0x20 {
+            for prefix_len in [0usize, 7, 8, 9, 15, 16] {
+                let mut body = vec![b'a'; prefix_len];
+                body.push(ctrl);
+                body.push(b'z');
+                invalid_bodies.push(body);
+            }
+        }
+        for bad_esc in *b"/ux0'" {
+            for prefix_len in [0usize, 7, 8, 9] {
+                let mut body = vec![b'a'; prefix_len];
+                body.push(b'\\');
+                body.push(bad_esc);
+                invalid_bodies.push(body);
+            }
+        }
+        for body in &invalid_bodies {
+            for align in 0..8 {
+                let mut buf = vec![b' '; align];
+                buf.push(b'"');
+                buf.extend_from_slice(body);
+                buf.push(b'"');
+                assert_eq!(
+                    scan_canonical_json_string(&buf, align),
+                    None,
+                    "expected None for align={align} body={body:?}"
+                );
+            }
+        }
+
+        // Unclosed string and trailing backslash at every alignment and length 0..24.
+        for len in 0..=24 {
+            for align in 0..8 {
+                let mut unclosed = vec![b' '; align];
+                unclosed.push(b'"');
+                unclosed.extend(std::iter::repeat_n(b'k', len));
+                assert_eq!(scan_canonical_json_string(&unclosed, align), None);
+
+                let mut dangling_bslash = unclosed;
+                dangling_bslash.push(b'\\');
+                assert_eq!(scan_canonical_json_string(&dangling_bslash, align), None);
+            }
         }
     }
 }

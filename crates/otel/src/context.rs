@@ -345,9 +345,6 @@ fn provider(bag: &mut AttrBag<'_>, scope_name: &str) -> Option<String> {
         return provider;
     }
     for source in PROVIDER {
-        if names_framework(bag, source.key) {
-            continue;
-        }
         let Some(value) = bag
             .get(source.key)
             .and_then(as_str)
@@ -355,6 +352,13 @@ fn provider(bag: &mut AttrBag<'_>, scope_name: &str) -> Option<String> {
         else {
             continue;
         };
+        if matches!(source.key, "gen_ai.provider.name" | "gen_ai.system")
+            && FRAMEWORK_NAMES
+                .iter()
+                .any(|name| value.eq_ignore_ascii_case(name))
+        {
+            continue;
+        }
         let canonical = canonical_provider(value, source.key == "ai.model.provider");
         bag.take(source.key);
         return Some(canonical);
@@ -388,17 +392,6 @@ fn livekit_provider(bag: &mut AttrBag<'_>, scope_name: &str) -> Option<Option<St
     }
     bag.take("gen_ai.provider.name");
     Some(mapped.map(str::to_owned))
-}
-
-/// Whether `key` is a framework-naming provider key whose value is in
-/// [`FRAMEWORK_NAMES`], compared after lowercasing.
-fn names_framework(bag: &AttrBag<'_>, key: &str) -> bool {
-    matches!(key, "gen_ai.provider.name" | "gen_ai.system")
-        && bag.get(key).and_then(as_str).is_some_and(|value| {
-            FRAMEWORK_NAMES
-                .iter()
-                .any(|name| value.eq_ignore_ascii_case(name))
-        })
 }
 
 /// D-IN-23 item 6: on Mirascope spans, a model written `<provider>/<model>` is
