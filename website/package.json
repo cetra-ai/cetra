@@ -31,6 +31,6 @@
     "@astrojs/check": "0.9.12",
     "playwright": "1.65.1",
     "typescript": "5.9.3",
-    "wrangler": "4.165.0"
+    "wrangler": "4.166.0"
   }
 }
