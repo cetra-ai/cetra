@@ -1389,7 +1389,6 @@ async fn a_flush_syncs_the_file_before_the_catalog_commit() {
         steps,
         vec![
             // The spans file, then the traces file derived from it.
-            HookPoint::ObjectWrite,
             HookPoint::ObjectSync,
             HookPoint::ObjectRename,
             HookPoint::ObjectDirSync,

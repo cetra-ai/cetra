@@ -165,26 +165,29 @@ fn non_payload_avg_row_bytes(table: FileTable, batch: &Batch) -> usize {
     total_non_payload_bytes / num_rows
 }
 
-/// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
-///
-/// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
-pub(crate) fn write_file_batch(
-    table: FileTable,
-    level: u8,
-    batches: &[Arc<Batch>],
-) -> Result<WrittenFile, FileWriteError> {
-    write_file_batch_with_parallel(table, level, batches, WriteParallelism::default())
+/// Metadata returned after streaming a Statam file into an external writer `W`.
+#[derive(Debug)]
+pub(crate) struct StreamedFile<W> {
+    pub(crate) sink: W,
+    pub(crate) rows: u64,
+    pub(crate) footer_size: u64,
+    pub(crate) min_time: i64,
+    pub(crate) max_time: i64,
+    pub(crate) min_ingest_time: i64,
+    pub(crate) max_ingest_time: i64,
 }
 
-/// Sorts, encodes, and returns one self-contained Statam file with explicit write parallelism.
-///
-/// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
-pub(crate) fn write_file_batch_with_parallel(
+struct PreparedBatch {
+    sorted: Batch,
+    mini_block_size: Option<usize>,
+}
+
+fn prepare_sorted_batch(
     table: FileTable,
     level: u8,
     batches: &[Arc<Batch>],
-    parallel: WriteParallelism,
-) -> Result<WrittenFile, FileWriteError> {
+    parallel: &WriteParallelism,
+) -> Result<PreparedBatch, FileWriteError> {
     if level > 1 {
         return Err(FileWriteError::invalid("level must be 0 or 1"));
     }
@@ -210,33 +213,98 @@ pub(crate) fn write_file_batch_with_parallel(
             .map_err(FileWriteError::from_column)?;
         &combined_owned
     };
-    let sorted = sort_batch_with_parallel(table, combined, &parallel)?;
+    let sorted = sort_batch_with_parallel(table, combined, parallel)?;
     let avg_row_bytes = non_payload_avg_row_bytes(table, &sorted);
     let mini_block_size = if avg_row_bytes > 1024 {
         Some(((1 << 20) / avg_row_bytes).clamp(64, 8_192))
     } else {
         None
     };
-    let initial_cap = (sorted.memory_bytes() / 2).clamp(64 * 1024, 256 * 1024 * 1024);
+    Ok(PreparedBatch {
+        sorted,
+        mini_block_size,
+    })
+}
+
+fn write_prepared_to_sink<W: Write + Seek + Send>(
+    table: FileTable,
+    level: u8,
+    prepared: &PreparedBatch,
+    sink: W,
+    parallel: WriteParallelism,
+) -> Result<StreamedFile<W>, FileWriteError> {
     let mut writer = BatchFileWriter::new_with_pack_and_mb(
         table,
         level,
-        Cursor::new(Vec::with_capacity(initial_cap)),
+        sink,
         None::<ChunkPackBuilder<Cursor<Vec<u8>>>>,
-        mini_block_size,
+        prepared.mini_block_size,
         parallel,
     )?;
-    writer.write(&sorted)?;
-    let (cursor, summary, _pack) = writer.finish()?;
-    let bytes = Bytes::from(cursor.into_inner());
-    Ok(WrittenFile {
-        bytes,
+    writer.write(&prepared.sorted)?;
+    let (sink, summary, _pack) = writer.finish()?;
+    Ok(StreamedFile {
+        sink,
         rows: summary.rows,
         footer_size: summary.footer_size,
         min_time: summary.min_time,
         max_time: summary.max_time,
         min_ingest_time: summary.min_ingest_time,
         max_ingest_time: summary.max_ingest_time,
+    })
+}
+
+/// Encodes `batches` into `sink` (e.g. `BufWriter<fs::File>`) with `parallel` write threads.
+///
+/// CPU-bound and blocking: call from `spawn_blocking`.
+pub(crate) fn write_file_batch_to_sink<W: Write + Seek + Send>(
+    table: FileTable,
+    level: u8,
+    batches: &[Arc<Batch>],
+    sink: W,
+    parallel: WriteParallelism,
+) -> Result<StreamedFile<W>, FileWriteError> {
+    let prepared = prepare_sorted_batch(table, level, batches, &parallel)?;
+    write_prepared_to_sink(table, level, &prepared, sink, parallel)
+}
+
+/// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
+///
+/// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
+pub(crate) fn write_file_batch(
+    table: FileTable,
+    level: u8,
+    batches: &[Arc<Batch>],
+) -> Result<WrittenFile, FileWriteError> {
+    write_file_batch_with_parallel(table, level, batches, WriteParallelism::default())
+}
+
+/// Sorts, encodes, and returns one self-contained Statam file with explicit write parallelism.
+///
+/// CPU-bound: call from `spawn_blocking`. `level` is `0` or `1`.
+pub(crate) fn write_file_batch_with_parallel(
+    table: FileTable,
+    level: u8,
+    batches: &[Arc<Batch>],
+    parallel: WriteParallelism,
+) -> Result<WrittenFile, FileWriteError> {
+    let prepared = prepare_sorted_batch(table, level, batches, &parallel)?;
+    let initial_cap = (prepared.sorted.memory_bytes() / 2).clamp(64 * 1024, 256 * 1024 * 1024);
+    let streamed = write_prepared_to_sink(
+        table,
+        level,
+        &prepared,
+        Cursor::new(Vec::with_capacity(initial_cap)),
+        parallel,
+    )?;
+    Ok(WrittenFile {
+        bytes: Bytes::from(streamed.sink.into_inner()),
+        rows: streamed.rows,
+        footer_size: streamed.footer_size,
+        min_time: streamed.min_time,
+        max_time: streamed.max_time,
+        min_ingest_time: streamed.min_ingest_time,
+        max_ingest_time: streamed.max_ingest_time,
     })
 }
 

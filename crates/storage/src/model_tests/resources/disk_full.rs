@@ -543,8 +543,8 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
         let mut clock = clock_start();
         model_steps(&mut h, &mut model, &mut clock, &seed_ops(), 0);
 
-        // Pause a flush after it staged its output, before it writes it.
-        h.storage().hooks().hold(HookPoint::FlushAfterStage);
+        // Pause a flush after freezing, before it writes its temp file to disk.
+        h.storage().hooks().hold(HookPoint::FlushAfterFreeze);
         let mut outcomes = append_filler(
             &h,
             |batch| {
@@ -553,7 +553,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             },
             Duration::ZERO,
             |outcome| {
-                outcome.is_err() || h.storage().hooks().waiting_at(HookPoint::FlushAfterStage) >= 1
+                outcome.is_err() || h.storage().hooks().waiting_at(HookPoint::FlushAfterFreeze) >= 1
             },
             400,
         );
@@ -562,8 +562,8 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             "the appends up to the paused flush are Ok: {outcomes:?}"
         );
         assert!(
-            h.storage().hooks().waiting_at(HookPoint::FlushAfterStage) >= 1,
-            "a flush is paused after staging"
+            h.storage().hooks().waiting_at(HookPoint::FlushAfterFreeze) >= 1,
+            "a flush is paused after freezing"
         );
         let next_batch = u16::try_from(outcomes.len()).expect("fewer than 65536 batches");
         outcomes.extend(append_filler(
@@ -581,7 +581,7 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
         // The flush's output cannot fit, once it is released.
         let ballast = Ballast::leave_free(root, 256 * 1024);
         h.storage().disk().refresh().expect("measure the free disk");
-        h.storage().hooks().release(HookPoint::FlushAfterStage);
+        h.storage().hooks().release(HookPoint::FlushAfterFreeze);
         std::thread::sleep(Duration::from_secs(4));
 
         assert!(

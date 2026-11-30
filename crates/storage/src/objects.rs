@@ -533,44 +533,15 @@ impl Objects {
                 let key = key.to_owned();
                 let key_for_error = key.clone();
                 let sync_failed = Arc::clone(&self.sync_failed);
-                let opened = tokio::task::spawn_blocking(move || {
-                    let final_path = root.join(&key);
-                    let Some(directory) = final_path.parent() else {
-                        return Err(ObjectError::InvalidPath);
-                    };
-                    let Ok(relative_dir) = directory.strip_prefix(root.as_path()) else {
-                        return Err(ObjectError::InvalidPath);
-                    };
-                    create_dir_chain_from(&root, relative_dir, &sync_failed)?;
-                    let Some(file_name) = final_path.file_name() else {
-                        return Err(ObjectError::InvalidPath);
-                    };
-                    let temp_path = directory.join(temp_name(file_name));
-                    let file = OpenOptions::new()
-                        .read(true)
-                        .write(true)
-                        .create_new(true)
-                        .open(&temp_path)
-                        .map_err(|source| {
-                            ObjectError::io("creating output temp file", &temp_path, source)
-                        })?;
-                    Ok((temp_path, file))
-                })
-                .await
-                .map_err(|source| {
-                    ObjectError::io(
-                        "creating output temp file",
-                        Path::new(&key_for_error),
-                        io::Error::other(source),
-                    )
-                })??;
-                Ok((
-                    OutputTarget {
-                        key: key_for_error,
-                        temp: opened.0,
-                    },
-                    opened.1,
-                ))
+                tokio::task::spawn_blocking(move || create_local_temp(&root, &key, &sync_failed))
+                    .await
+                    .map_err(|source| {
+                        ObjectError::io(
+                            "creating output temp file",
+                            Path::new(&key_for_error),
+                            io::Error::other(source),
+                        )
+                    })?
             }
             Kind::Remote => {
                 // Scratch files: no fsync of the spill directory is needed.
@@ -604,6 +575,24 @@ impl Objects {
                     opened,
                 ))
             }
+        }
+    }
+
+    /// Synchronously creates a local temp file for `key` when backed by local disk.
+    ///
+    /// Returns `Ok(None)` in remote (S3) mode so callers keep the in-memory `Bytes` path.
+    /// Blocking: call from `spawn_blocking`.
+    pub(crate) fn create_local_output_sync(
+        &self,
+        key: &str,
+    ) -> Result<Option<(OutputTarget, fs::File)>, ObjectError> {
+        match &self.kind {
+            Kind::Local { root } => {
+                self.refuse_after_sync_failure()?;
+                validate_key(key)?;
+                create_local_temp(root, key, &self.sync_failed).map(Some)
+            }
+            Kind::Remote => Ok(None),
         }
     }
 
@@ -1099,11 +1088,44 @@ fn delete_local(root: &Path, key: &str, sync_failed: &AtomicBool) -> Result<u64,
     }
 }
 
+/// Creates a local temp file for `key` under `root`, creating missing partition directories.
+fn create_local_temp(
+    root: &Path,
+    key: &str,
+    sync_failed: &AtomicBool,
+) -> Result<(OutputTarget, fs::File), ObjectError> {
+    let final_path = root.join(key);
+    let Some(directory) = final_path.parent() else {
+        return Err(ObjectError::InvalidPath);
+    };
+    let Ok(relative_dir) = directory.strip_prefix(root) else {
+        return Err(ObjectError::InvalidPath);
+    };
+    create_dir_chain_from(root, relative_dir, sync_failed)?;
+    let Some(file_name) = final_path.file_name() else {
+        return Err(ObjectError::InvalidPath);
+    };
+    let temp_path = directory.join(temp_name(file_name));
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
+        .map_err(|source| ObjectError::io("creating output temp file", &temp_path, source))?;
+    Ok((
+        OutputTarget {
+            key: key.to_owned(),
+            temp: temp_path,
+        },
+        file,
+    ))
+}
+
 /// Removes the temp file of a write that failed, so its space comes back now
 /// and not at the next start (R5.5). The caller returns the write's error;
 /// a failed removal is only logged, with no path. Not a fsync: a removal that
 /// a crash undoes is cleaned up at the next start.
-fn discard_temp(temp: &Path) {
+pub(crate) fn discard_temp(temp: &Path) {
     if remove_temp_path(temp).is_err() {
         tracing::warn!("removing a failed object temp file failed");
     }
