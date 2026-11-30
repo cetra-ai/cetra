@@ -25,7 +25,9 @@ use crate::sql::{
     columns_from_schema, execute_plan_json, optimize, parse_and_validate_sql, parse_param_values,
     raw_scores_schema, raw_spans_schema, raw_traces_schema, sql_export_plan_stream,
 };
-use crate::text::{FILTER_LIMITS, TextKind, expect_end, parser, tokenize};
+use crate::syntax::lexer::tokenize;
+use crate::syntax::parse_expr;
+use crate::text::{FILTER_LIMITS, TextKind};
 use crate::tombstone::{TombstoneSpec, TombstoneTable, covered_predicate, filter_uncovered};
 
 const FUZZ_POOL_LIMIT: usize = 256 * 1024;
@@ -117,18 +119,14 @@ pub fn fuzz_query_expr(data: &[u8]) {
     }
 
     // 2. Arbitrary SQL expression tokenization, parsing, binding, and evaluation.
-    let _ = tokenize(text, &FILTER_LIMITS, TextKind::Filter);
-    if let Ok(tokens) = tokenize(bounded, &FILTER_LIMITS, TextKind::Filter) {
-        let mut p = parser(tokens);
-        if let Ok(ast) = p.parse_expr() {
-            let _ = expect_end(&mut p, bounded);
-            if let Ok(expr) = bind_expr(&ast, schema) {
-                let _ = expr.fmt_plan();
-                let _ = format!("{expr:?}");
-                eval_and_check(&expr, batch_all, &ctx);
-                eval_and_check(&expr, batch_masked, &ctx);
-            }
-        }
+    let _ = tokenize(text, &FILTER_LIMITS, TextKind::Sql);
+    if let Ok(ast) = parse_expr(bounded, &FILTER_LIMITS, TextKind::Sql)
+        && let Ok(expr) = bind_expr(&ast, schema)
+    {
+        let _ = expr.fmt_plan();
+        let _ = format!("{expr:?}");
+        eval_and_check(&expr, batch_all, &ctx);
+        eval_and_check(&expr, batch_masked, &ctx);
     }
 
     // 3. Direct time, interval, and date parsers.
@@ -1202,13 +1200,8 @@ pub(crate) mod tests {
                         .unwrap_or_else(|e| panic!("{name} eval_filter failed: {e}"));
                 }
                 "seed-04" | "seed-05" | "seed-06" | "seed-10" => {
-                    let tokens = tokenize(text, &FILTER_LIMITS, TextKind::Filter)
-                        .unwrap_or_else(|e| panic!("{name} tokenize failed: {e}"));
-                    let mut p = parser(tokens);
-                    let ast = p
-                        .parse_expr()
+                    let ast = parse_expr(text, &FILTER_LIMITS, TextKind::Filter)
                         .unwrap_or_else(|e| panic!("{name} parse_expr failed: {e}"));
-                    expect_end(&mut p, text).expect("expect_end");
                     let expr = bind_expr(&ast, schema)
                         .unwrap_or_else(|e| panic!("{name} bind_expr failed: {e}"));
                     // Masked batch skips row 1 (duration_ns = 0) so division succeeds.

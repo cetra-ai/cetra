@@ -1,18 +1,17 @@
 //! `{name:Type}` parameter scanning, validation, JSON parsing, and usage-site coercion.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 
 use cetra_column::{Batch, CancelToken, DataType, ScalarValue, Schema};
 use chrono::{DateTime, Timelike, Utc};
 use serde_json::{Map, Number, Value};
-use sqlparser::tokenizer::{Span, Token, TokenWithSpan, Word};
 
 use crate::bind::can_cast;
 use crate::error::{InvalidQuery, Position, QueryError};
 use crate::eval::eval_expr;
 use crate::ir::{CastMode, EvalContext, Expr};
-use crate::text::position_of;
+use crate::syntax::lexer::{Token, TokenKind};
 
 /// One distinct `{name:Type}` placeholder in a SQL query, in first-appearance order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,80 +95,60 @@ impl fmt::Debug for SqlParamValue {
     }
 }
 
-/// Replaces each `{name:Type}` with `$k` and records distinct placeholders in appearance order.
+/// Validates `{name:Type}` parameter tokens, records distinct placeholders in appearance order,
+/// and stamps each token's 1-based positional index in place.
 ///
-/// A `{` that is not the start of that exact five-token pattern is left for the SQL parser.
 /// Raw `$1` and `?` placeholders are rejected here.
-pub fn bind_placeholders(
-    tokens: Vec<TokenWithSpan>,
-) -> Result<(Vec<TokenWithSpan>, Vec<Placeholder>), InvalidQuery> {
-    let mut incoming: VecDeque<TokenWithSpan> = tokens.into_iter().collect();
-    let mut rewritten = Vec::with_capacity(incoming.len());
+pub fn bind_placeholders(tokens: &mut [Token<'_>]) -> Result<Vec<Placeholder>, InvalidQuery> {
     let mut placeholders = Vec::new();
     let mut seen: HashMap<String, Seen> = HashMap::new();
-    while let Some(open) = incoming.pop_front() {
-        if !matches!(open.token, Token::LBrace) {
-            reject_raw_placeholder(&open)?;
-            rewritten.push(open);
-            continue;
-        }
-        let Some(name_token) = incoming.pop_front() else {
-            rewritten.push(open);
-            break;
-        };
-        let Some(colon) = incoming.pop_front() else {
-            rewritten.extend([open, name_token]);
-            break;
-        };
-        let Some(type_token) = incoming.pop_front() else {
-            rewritten.extend([open, name_token, colon]);
-            break;
-        };
-        let Some(close) = incoming.pop_front() else {
-            rewritten.extend([open, name_token, colon, type_token]);
-            break;
-        };
-        let Some(found) = parameter(&open, &name_token, &colon, &type_token, &close) else {
-            incoming.push_front(close);
-            incoming.push_front(type_token);
-            incoming.push_front(colon);
-            incoming.push_front(name_token);
-            rewritten.push(open);
-            continue;
-        };
-        let kind = ParamKind::parse(&found.type_name).ok_or_else(|| {
-            InvalidQuery::new(
-                format!(
-                    "unknown parameter type `{}`; use String, Int, Float, Bool or Timestamp",
-                    found.type_name
-                ),
-                Some(found.type_position),
-            )
-        })?;
-        let k = if let Some(previous) = seen.get(&found.name) {
-            if previous.kind != kind {
+    for token in tokens.iter_mut() {
+        let token_pos = token.span.position();
+        match &mut token.kind {
+            TokenKind::RawPlaceholder => {
                 return Err(InvalidQuery::new(
-                    format!("parameter `{}` is declared with two types", found.name),
-                    Some(found.type_position),
+                    "write parameters as {name:Type}",
+                    token_pos,
                 ));
             }
-            previous.k
-        } else {
-            let k = placeholders.len() + 1;
-            seen.insert(found.name.clone(), Seen { k, kind });
-            placeholders.push(Placeholder {
-                name: found.name,
-                kind,
-                position: found.position,
-            });
-            k
-        };
-        rewritten.push(TokenWithSpan::new(
-            Token::Placeholder(format!("${k}")),
-            found.span,
-        ));
+            TokenKind::Param {
+                name,
+                ty,
+                ty_span,
+                index,
+            } => {
+                let kind = ParamKind::parse(ty).ok_or_else(|| {
+                    InvalidQuery::new(
+                        format!(
+                            "unknown parameter type `{ty}`; use String, Int, Float, Bool or Timestamp"
+                        ),
+                        ty_span.position(),
+                    )
+                })?;
+                let k = if let Some(previous) = seen.get(*name) {
+                    if previous.kind != kind {
+                        return Err(InvalidQuery::new(
+                            format!("parameter `{name}` is declared with two types"),
+                            ty_span.position(),
+                        ));
+                    }
+                    previous.k
+                } else {
+                    let k = placeholders.len() + 1;
+                    seen.insert((*name).to_owned(), Seen { k, kind });
+                    placeholders.push(Placeholder {
+                        name: (*name).to_owned(),
+                        kind,
+                        position: token_pos.unwrap_or(Position { line: 1, column: 1 }),
+                    });
+                    k
+                };
+                *index = k;
+            }
+            _ => {}
+        }
     }
-    Ok((rewritten, placeholders))
+    Ok(placeholders)
 }
 
 /// Validates and converts JSON `params` for `placeholders`, in `$k` order.
@@ -236,52 +215,6 @@ pub fn coerce_param_value(
 struct Seen {
     k: usize,
     kind: ParamKind,
-}
-
-struct Found {
-    name: String,
-    type_name: String,
-    type_position: Position,
-    position: Position,
-    span: Span,
-}
-
-fn parameter(
-    open: &TokenWithSpan,
-    name: &TokenWithSpan,
-    colon: &TokenWithSpan,
-    ty: &TokenWithSpan,
-    close: &TokenWithSpan,
-) -> Option<Found> {
-    if !matches!(colon.token, Token::Colon) || !matches!(close.token, Token::RBrace) {
-        return None;
-    }
-    let name_word = unquoted_word(&name.token)?;
-    let type_word = unquoted_word(&ty.token)?;
-    Some(Found {
-        name: name_word.value.clone(),
-        type_name: type_word.value.clone(),
-        type_position: token_position(ty),
-        position: token_position(open),
-        span: open.span.union(&close.span),
-    })
-}
-
-fn reject_raw_placeholder(token: &TokenWithSpan) -> Result<(), InvalidQuery> {
-    if matches!(token.token, Token::Placeholder(_)) {
-        return Err(InvalidQuery::new(
-            "write parameters as {name:Type}",
-            Some(token_position(token)),
-        ));
-    }
-    Ok(())
-}
-
-fn unquoted_word(token: &Token) -> Option<&Word> {
-    match token {
-        Token::Word(word) if word.quote_style.is_none() => Some(word),
-        _ => None,
-    }
 }
 
 fn convert(placeholder: &Placeholder, value: &Value) -> Result<ScalarValue, QueryError> {
@@ -398,20 +331,18 @@ fn must_be(placeholder: &Placeholder) -> QueryError {
     ))
 }
 
-fn token_position(token: &TokenWithSpan) -> Position {
-    position_of(token.span.start.line, token.span.start.column)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::text::{SQL_LIMITS, TextKind, tokenize};
+    use crate::syntax::lexer::tokenize;
+    use crate::text::{SQL_LIMITS, TextKind};
 
-    fn scan(sql: &str) -> Result<(Vec<TokenWithSpan>, Vec<Placeholder>), InvalidQuery> {
-        let tokens = tokenize(sql, &SQL_LIMITS, TextKind::Sql)?;
-        bind_placeholders(tokens)
+    fn scan(sql: &str) -> Result<(Vec<Token<'_>>, Vec<Placeholder>), InvalidQuery> {
+        let mut tokens = tokenize(sql, &SQL_LIMITS, TextKind::Sql)?;
+        let phs = bind_placeholders(&mut tokens)?;
+        Ok((tokens, phs))
     }
 
     fn pos(line: u32, column: u32) -> Position {
@@ -430,22 +361,27 @@ mod tests {
         assert_eq!(phs[1].name, "c");
         assert_eq!(phs[1].kind, ParamKind::Int);
 
-        let placeholder_tokens: Vec<String> = tokens
+        let placeholder_indices: Vec<usize> = tokens
             .iter()
-            .filter_map(|t| match &t.token {
-                Token::Placeholder(p) => Some(p.clone()),
+            .filter_map(|t| match t.kind {
+                TokenKind::Param { index, .. } => Some(index),
                 _ => None,
             })
             .collect();
-        assert_eq!(placeholder_tokens, vec!["$1", "$2", "$1"]);
+        assert_eq!(placeholder_indices, vec![1, 2, 1]);
 
-        // String literal is NOT rewritten.
+        // Appearance order is preserved for OFFSET ... LIMIT ...
+        let (_, order_phs) = scan("SELECT 1 OFFSET {a:Int} LIMIT {b:Int}").unwrap();
+        assert_eq!(order_phs[0].name, "a");
+        assert_eq!(order_phs[1].name, "b");
+
+        // String literal is NOT treated as a placeholder.
         let (lit_tokens, lit_phs) = scan("SELECT '{n:String}' AS s").unwrap();
         assert!(lit_phs.is_empty());
         assert!(
             !lit_tokens
                 .iter()
-                .any(|t| matches!(t.token, Token::Placeholder(_)))
+                .any(|t| matches!(t.kind, TokenKind::Param { .. }))
         );
 
         // Raw $1 and ? rejected with exact message & position.

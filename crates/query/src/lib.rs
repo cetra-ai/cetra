@@ -17,6 +17,7 @@ pub mod fn_time;
 pub mod fuzz_entry;
 pub mod ir;
 pub mod sql;
+pub mod syntax;
 pub mod text;
 pub mod tombstone;
 

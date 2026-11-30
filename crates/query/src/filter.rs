@@ -5,15 +5,12 @@
 //! metadata (`MAX_SCORE_NAMES = 8`).
 
 use cetra_column::{DataType, Field, Schema};
-use sqlparser::ast::{
-    AccessExpr, BinaryOperator, CastKind, DataType as SqlDataType, ExactNumberInfo, Expr, Function,
-    FunctionArg, FunctionArgExpr, FunctionArguments, Ident, InTarget, Interval, ObjectNamePart,
-    Spanned, Subscript, TimezoneInfo, UnaryOperator, Value,
-};
 
-use crate::text::{
-    FILTER_LIMITS, TextKind, expect_end, parse_failure, parser, position_of, tokenize,
+use crate::syntax::ast::{
+    AstBinaryOp, AstUnaryOp, CastKind, Expr, ExprKind, FunctionArg, FunctionCall, Ident,
+    IntervalExpr, IntervalValue, IsTestKind, Literal, SqlType,
 };
+use crate::syntax::parse_filter_expr;
 use crate::{InvalidQuery, Position};
 
 /// Maximum distinct score names referenced in one filter (D97).
@@ -37,7 +34,7 @@ pub enum FilterView {
 pub struct ParsedFilter {
     /// Target view.
     pub view: FilterView,
-    /// Validated & rewritten `sqlparser` AST (casts rewritten to `TryCast`, score calls to `__score_{i}_*` / `IS TRUE`).
+    /// Validated & rewritten expression AST (casts rewritten to `TryCast`, score calls to `__score_{i}_*` / `IS TRUE`).
     pub ast: Expr,
     /// True iff any column or map root resolved to `"environment"`.
     pub references_environment: bool,
@@ -67,12 +64,7 @@ pub fn parse_filter_ast(
     if text.chars().all(char::is_whitespace) {
         return Err(InvalidQuery::new("the filter is empty", None));
     }
-    let tokens = tokenize(text, &FILTER_LIMITS, TextKind::Filter)?;
-    let mut parsed = parser(tokens);
-    let mut ast = parsed
-        .parse_expr()
-        .map_err(|error| parse_failure(error, &parsed, text))?;
-    expect_end(&mut parsed, text)?;
+    let mut ast = parse_filter_expr(text)?;
     let mut walk = Walk {
         view,
         schema,
@@ -138,125 +130,127 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn expr(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        if matches!(expr, Expr::Cast { .. }) {
-            return self.cast(expr);
-        }
-        if matches!(expr, Expr::Function(_)) {
-            return self.function(expr);
-        }
-        let position = at(expr);
-        match expr {
-            Expr::Identifier(ident) => self.column(ident),
-            Expr::CompoundIdentifier(_) => Err(forbid(position, "a qualified name")),
-            Expr::CompoundFieldAccess { root, access_chain } => {
-                self.map_access(position, root.as_ref(), access_chain.as_slice())
-            }
-            Expr::BinaryOp { left, op, right } => {
-                if !binary_allowed(op) {
-                    return Err(forbid(position, &format!("operator {op}")));
-                }
-                self.expr(left)?;
-                self.expr(right)
-            }
-            Expr::UnaryOp { op, expr } => {
-                if !unary_allowed(op) {
-                    return Err(forbid(position, &format!("operator {op}")));
-                }
-                self.expr(expr)
-            }
-            Expr::IsNull(inner) | Expr::IsNotNull(inner) => self.expr(inner),
-            Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-                self.expr(left)?;
-                self.expr(right)
-            }
-            Expr::In {
-                expr,
-                target,
-                global,
-                ..
-            } => {
-                if *global {
-                    return Err(forbid(position, "GLOBAL IN"));
-                }
-                match target {
-                    InTarget::List(list) => {
-                        self.expr(expr)?;
-                        for item in list {
-                            self.expr(item)?;
-                        }
-                        Ok(())
+    fn expr(&mut self, root: &mut Expr) -> Result<(), InvalidQuery> {
+        let mut stack = vec![root];
+        while let Some(expr) = stack.pop() {
+            if matches!(expr.kind, ExprKind::Cast(_)) {
+                let position = expr.span.position();
+                let ExprKind::Cast(cast) = &mut expr.kind else {
+                    continue;
+                };
+                match cast.kind {
+                    CastKind::TryCast => return Err(forbid(position, "TRY_CAST")),
+                    CastKind::SafeCast => return Err(forbid(position, "SAFE_CAST")),
+                    CastKind::Cast | CastKind::DoubleColon if !cast_allowed(&cast.ty) => {
+                        return Err(InvalidQuery::new(
+                            format!("casts to `{}` are not allowed", cast.ty),
+                            position,
+                        ));
                     }
-                    InTarget::Subquery(_) => Err(forbid(position, "a subquery")),
-                    InTarget::Unnest(_) => Err(forbid(position, "IN UNNEST")),
-                    InTarget::Table { .. } => Err(forbid(position, "this expression")),
+                    CastKind::Cast | CastKind::DoubleColon => {}
                 }
+                cast.kind = CastKind::TryCast;
+                stack.push(&mut cast.expr);
+                continue;
             }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                self.expr(expr)?;
-                self.expr(low)?;
-                self.expr(high)
+            if matches!(expr.kind, ExprKind::Function(_)) {
+                let position = expr.span.position();
+                if self.rewrite_score(position, expr)? {
+                    continue;
+                }
+                let ExprKind::Function(function) = &mut expr.kind else {
+                    continue;
+                };
+                function_shape(position, function)?;
+                for arg in function.args.iter_mut().rev() {
+                    if let FunctionArg::Expr(inner) = arg {
+                        stack.push(inner);
+                    }
+                }
+                continue;
             }
-            Expr::Like {
-                any,
-                expr,
-                pattern,
-                escape_char,
-                ..
-            } => {
-                if *any {
-                    return Err(forbid(position, "LIKE ANY"));
+            let position = expr.span.position();
+            match &mut expr.kind {
+                ExprKind::Ident(ident) => self.column(ident)?,
+                ExprKind::QualifiedIdent(_) => return Err(forbid(position, "a qualified name")),
+                ExprKind::Subscript { expr: root, index } => {
+                    self.map_access(position, root, index)?;
                 }
-                self.expr(expr)?;
-                self.expr(pattern)?;
-                if let Some(esc) = escape_char {
-                    self.expr(esc)?;
+                ExprKind::Binary { left, op, right } => {
+                    if !binary_allowed(*op) {
+                        return Err(forbid(position, &format!("operator {op}")));
+                    }
+                    stack.push(right);
+                    stack.push(left);
                 }
-                Ok(())
+                ExprKind::Unary { op, expr } => {
+                    if !unary_allowed(*op) {
+                        return Err(forbid(position, &format!("operator {op}")));
+                    }
+                    stack.push(expr);
+                }
+                ExprKind::IsTest {
+                    expr,
+                    test: IsTestKind::Null,
+                    ..
+                } => stack.push(expr),
+                ExprKind::IsTest { .. } => return Err(forbid(position, "this expression")),
+                ExprKind::IsDistinctFrom { left, right, .. } => {
+                    stack.push(right);
+                    stack.push(left);
+                }
+                ExprKind::InList(in_list) => {
+                    for item in in_list.list.iter_mut().rev() {
+                        stack.push(item);
+                    }
+                    stack.push(&mut in_list.expr);
+                }
+                ExprKind::InSubquery(_) | ExprKind::Exists { .. } | ExprKind::Subquery(_) => {
+                    return Err(forbid(position, "a subquery"));
+                }
+                ExprKind::Between(between) => {
+                    stack.push(&mut between.high);
+                    stack.push(&mut between.low);
+                    stack.push(&mut between.expr);
+                }
+                ExprKind::Like(like) => {
+                    if let Some(esc) = &mut like.escape {
+                        stack.push(esc);
+                    }
+                    stack.push(&mut like.pattern);
+                    stack.push(&mut like.expr);
+                }
+                ExprKind::Paren(inner) => stack.push(inner),
+                ExprKind::Literal(lit) => literal(position, lit)?,
+                ExprKind::Interval(interval) => interval_value(position, interval)?,
+                ExprKind::Array { elements, named } => {
+                    if *named {
+                        return Err(forbid(position, "a named array"));
+                    }
+                    for element in elements.iter_mut().rev() {
+                        stack.push(element);
+                    }
+                }
+                ExprKind::Param(_) => return Err(forbid(position, "a placeholder")),
+                ExprKind::Case(_) => return Err(forbid(position, "CASE")),
+                ExprKind::Cast(_)
+                | ExprKind::Function(_)
+                | ExprKind::TypedString(_)
+                | ExprKind::Extract { .. }
+                | ExprKind::Substring(_)
+                | ExprKind::Trim(_)
+                | ExprKind::Position { .. } => return Err(forbid(position, "this expression")),
             }
-            Expr::ILike {
-                any,
-                expr,
-                pattern,
-                escape_char,
-                ..
-            } => {
-                if *any {
-                    return Err(forbid(position, "ILIKE ANY"));
-                }
-                self.expr(expr)?;
-                self.expr(pattern)?;
-                if let Some(esc) = escape_char {
-                    self.expr(esc)?;
-                }
-                Ok(())
-            }
-            Expr::Nested(inner) => self.expr(inner),
-            Expr::Value(value) => literal(position, &value.value),
-            Expr::Interval(interval) => interval_value(position, interval),
-            Expr::Array(array) => {
-                if array.named {
-                    return Err(forbid(position, "a named array"));
-                }
-                for element in &mut array.elem {
-                    self.expr(element)?;
-                }
-                Ok(())
-            }
-            Expr::Exists { .. } | Expr::Subquery(_) => Err(forbid(position, "a subquery")),
-            Expr::Case { .. } => Err(forbid(position, "CASE")),
-            _ => Err(forbid(position, "this expression")),
         }
+        Ok(())
     }
 
     fn column(&mut self, ident: &Ident) -> Result<(), InvalidQuery> {
-        let name = column_name(ident);
+        let name = ident.canonical();
         if self.schema.index_of(&name).is_none() {
             return Err(InvalidQuery::new(
                 format!("unknown column `{name}`"),
-                at_ident(ident),
+                ident.span.position(),
             ));
         }
         if name == "environment" {
@@ -269,18 +263,18 @@ impl Walk<'_> {
         &mut self,
         position: Option<Position>,
         root: &Expr,
-        access_chain: &[AccessExpr],
+        index: &Expr,
     ) -> Result<(), InvalidQuery> {
-        let Expr::Identifier(ident) = root else {
+        let ExprKind::Ident(ident) = &root.kind else {
             return Err(forbid(position, "map access"));
         };
-        let name = column_name(ident);
+        let name = ident.canonical();
         let is_map = match self.schema.index_of(&name) {
             Some(idx) => matches!(self.schema.fields()[idx].data_type, DataType::MapUtf8),
             None => {
                 return Err(InvalidQuery::new(
                     format!("unknown column `{name}`"),
-                    at_ident(ident),
+                    ident.span.position(),
                 ));
             }
         };
@@ -293,78 +287,11 @@ impl Walk<'_> {
         if name == "environment" {
             self.references_environment = true;
         }
-        let [AccessExpr::Subscript(Subscript::Index { index })] = access_chain else {
+        if !matches!(index.kind, ExprKind::Literal(Literal::String(_))) {
             return Err(InvalidQuery::new(
                 "map keys must be string literals",
-                position,
+                index.span.position(),
             ));
-        };
-        if !is_single_quoted(index) {
-            return Err(InvalidQuery::new(
-                "map keys must be string literals",
-                at(index),
-            ));
-        }
-        Ok(())
-    }
-
-    fn cast(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        let position = at(expr);
-        let error = match &*expr {
-            Expr::Cast {
-                kind,
-                data_type,
-                format,
-                ..
-            } => {
-                if format.is_some() {
-                    Some(forbid(position, "a cast format"))
-                } else {
-                    match kind {
-                        CastKind::TryCast => Some(forbid(position, "TRY_CAST")),
-                        CastKind::SafeCast => Some(forbid(position, "SAFE_CAST")),
-                        CastKind::Cast | CastKind::DoubleColon if !cast_allowed(data_type) => {
-                            Some(InvalidQuery::new(
-                                format!("casts to `{data_type}` are not allowed"),
-                                position,
-                            ))
-                        }
-                        CastKind::Cast | CastKind::DoubleColon => None,
-                    }
-                }
-            }
-            _ => None,
-        };
-        if let Some(error) = error {
-            return Err(error);
-        }
-        if let Expr::Cast {
-            kind, expr: inner, ..
-        } = expr
-        {
-            *kind = CastKind::TryCast;
-            self.expr(inner)?;
-        }
-        Ok(())
-    }
-
-    fn function(&mut self, expr: &mut Expr) -> Result<(), InvalidQuery> {
-        let position = at(expr);
-        if self.rewrite_score(position, expr)? {
-            return Ok(());
-        }
-        let Expr::Function(function) = expr else {
-            return Ok(());
-        };
-        function_shape(position, function)?;
-        let FunctionArguments::List(list) = &mut function.args else {
-            return Ok(());
-        };
-        for arg in &mut list.args {
-            let FunctionArg::Unnamed(FunctionArgExpr::Expr(inner)) = arg else {
-                continue;
-            };
-            self.expr(inner)?;
         }
         Ok(())
     }
@@ -377,8 +304,9 @@ impl Walk<'_> {
         position: Option<Position>,
         expr: &mut Expr,
     ) -> Result<bool, InvalidQuery> {
+        let span = expr.span;
         let rewritten = {
-            let Expr::Function(function) = &*expr else {
+            let ExprKind::Function(function) = &expr.kind else {
                 return Ok(false);
             };
             let Some(name) = bare_name(function) else {
@@ -406,9 +334,19 @@ impl Walk<'_> {
                 "score_label" => "str",
                 _ => "present",
             };
-            let column = Expr::Identifier(Ident::new(format!("__score_{index}_{suffix}")));
+            let column = Expr::new(
+                ExprKind::Ident(Ident::synthetic(format!("__score_{index}_{suffix}"))),
+                span,
+            );
             if name == "has_score" {
-                Expr::IsTrue(Box::new(column))
+                Expr::new(
+                    ExprKind::IsTest {
+                        expr: Box::new(column),
+                        test: IsTestKind::True,
+                        negated: false,
+                    },
+                    span,
+                )
             } else {
                 column
             }
@@ -436,10 +374,10 @@ impl Walk<'_> {
     }
 }
 
-fn ensure_plain_call(position: Option<Position>, function: &Function) -> Result<(), InvalidQuery> {
-    if function.uses_odbc_syntax {
-        return Err(forbid(position, "an ODBC function"));
-    }
+fn ensure_plain_call(
+    position: Option<Position>,
+    function: &FunctionCall,
+) -> Result<(), InvalidQuery> {
     if function.over.is_some() {
         return Err(forbid(position, "a window function"));
     }
@@ -449,89 +387,51 @@ fn ensure_plain_call(position: Option<Position>, function: &Function) -> Result<
     if !function.within_group.is_empty() {
         return Err(forbid(position, "WITHIN GROUP"));
     }
-    if function.null_treatment.is_some() {
-        return Err(forbid(position, "null treatment"));
-    }
-    if !arguments_empty(&function.parameters) {
-        return Err(forbid(position, "function parameters"));
-    }
-    let list = match &function.args {
-        FunctionArguments::Subquery(_) => return Err(forbid(position, "a subquery")),
-        FunctionArguments::None => {
-            return Err(forbid(position, "a function call without parentheses"));
-        }
-        FunctionArguments::List(list) => list,
-    };
-    if list.duplicate_treatment.is_some() {
+    if function.duplicate_treatment.is_some() {
         return Err(forbid(position, "DISTINCT"));
-    }
-    if !list.clauses.is_empty() {
-        return Err(forbid(position, "a function clause"));
     }
     Ok(())
 }
 
-fn bare_name(function: &Function) -> Option<String> {
-    match function.name.0.as_slice() {
-        [ObjectNamePart::Identifier(ident)] => Some(ident.value.to_ascii_lowercase()),
+fn bare_name(function: &FunctionCall) -> Option<String> {
+    match function.name.as_slice() {
+        [ident] => Some(ident.value.to_ascii_lowercase()),
         _ => None,
     }
 }
 
-fn one_string_literal(function: &Function) -> Option<String> {
-    let FunctionArguments::List(list) = &function.args else {
+fn one_string_literal(function: &FunctionCall) -> Option<String> {
+    let [FunctionArg::Expr(expr)] = function.args.as_slice() else {
         return None;
     };
-    let [FunctionArg::Unnamed(FunctionArgExpr::Expr(expr))] = list.args.as_slice() else {
-        return None;
-    };
-    match expr {
-        Expr::Value(value) => match &value.value {
-            Value::SingleQuotedString(text) => Some(text.clone()),
-            _ => None,
-        },
+    match &expr.kind {
+        ExprKind::Literal(Literal::String(text)) => Some(text.clone()),
         _ => None,
     }
 }
 
-fn function_shape(position: Option<Position>, function: &Function) -> Result<(), InvalidQuery> {
+fn function_shape(position: Option<Position>, function: &FunctionCall) -> Result<(), InvalidQuery> {
     ensure_plain_call(position, function)?;
-    let FunctionArguments::List(list) = &function.args else {
-        return Err(forbid(position, "a function call without parentheses"));
+    let [ident] = function.name.as_slice() else {
+        return Err(forbid(position, "a qualified name"));
     };
-    let name = match function.name.0.as_slice() {
-        [ObjectNamePart::Identifier(ident)] => ident.value.to_ascii_lowercase(),
-        _ => return Err(forbid(position, "a qualified name")),
-    };
+    let name = ident.value.to_ascii_lowercase();
     if !allowed_function(&name) {
         return Err(InvalidQuery::new(
             format!("unknown function `{name}`"),
             position,
         ));
     }
-    if name == "now" && !list.args.is_empty() {
+    if name == "now" && !function.args.is_empty() {
         return Err(InvalidQuery::new("now() takes no arguments", position));
     }
-    for arg in &list.args {
+    for arg in &function.args {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(_)) => {}
-            FunctionArg::Unnamed(_) => return Err(forbid(position, "a wildcard")),
-            FunctionArg::Named { .. } | FunctionArg::ExprNamed { .. } => {
-                return Err(forbid(position, "a named argument"));
-            }
+            FunctionArg::Expr(_) => {}
+            FunctionArg::Wildcard(_) => return Err(forbid(position, "a wildcard")),
         }
     }
     Ok(())
-}
-
-fn arguments_empty(args: &FunctionArguments) -> bool {
-    match args {
-        FunctionArguments::None => true,
-        FunctionArguments::List(list) => {
-            list.args.is_empty() && list.duplicate_treatment.is_none() && list.clauses.is_empty()
-        }
-        FunctionArguments::Subquery(_) => false,
-    }
 }
 
 fn allowed_function(name: &str) -> bool {
@@ -549,87 +449,69 @@ fn allowed_function(name: &str) -> bool {
     )
 }
 
-fn binary_allowed(op: &BinaryOperator) -> bool {
+fn binary_allowed(op: AstBinaryOp) -> bool {
     matches!(
         op,
-        BinaryOperator::And
-            | BinaryOperator::Or
-            | BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-            | BinaryOperator::Plus
-            | BinaryOperator::Minus
-            | BinaryOperator::Multiply
-            | BinaryOperator::Divide
-            | BinaryOperator::Modulo
-            | BinaryOperator::AtArrow
+        AstBinaryOp::And
+            | AstBinaryOp::Or
+            | AstBinaryOp::Eq
+            | AstBinaryOp::NotEq
+            | AstBinaryOp::Lt
+            | AstBinaryOp::LtEq
+            | AstBinaryOp::Gt
+            | AstBinaryOp::GtEq
+            | AstBinaryOp::Plus
+            | AstBinaryOp::Minus
+            | AstBinaryOp::Mul
+            | AstBinaryOp::Div
+            | AstBinaryOp::Mod
+            | AstBinaryOp::AtArrow
     )
 }
 
-fn unary_allowed(op: &UnaryOperator) -> bool {
-    matches!(
-        op,
-        UnaryOperator::Not | UnaryOperator::Minus | UnaryOperator::Plus
-    )
+fn unary_allowed(op: AstUnaryOp) -> bool {
+    matches!(op, AstUnaryOp::Not | AstUnaryOp::Minus | AstUnaryOp::Plus)
 }
 
 /// `BIGINT`, `DOUBLE` / `DOUBLE PRECISION`, `VARCHAR` / `TEXT` / `STRING`,
 /// `BOOLEAN` / `BOOL`, and `TIMESTAMP` with neither precision nor time zone.
-fn cast_allowed(data_type: &SqlDataType) -> bool {
+fn cast_allowed(ty: &SqlType) -> bool {
     matches!(
-        data_type,
-        SqlDataType::BigInt(None)
-            | SqlDataType::Double(ExactNumberInfo::None)
-            | SqlDataType::DoublePrecision
-            | SqlDataType::Varchar(None)
-            | SqlDataType::Text
-            | SqlDataType::String(None)
-            | SqlDataType::Boolean
-            | SqlDataType::Bool
-            | SqlDataType::Timestamp(None, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone)
+        ty,
+        SqlType::Bool { .. }
+            | SqlType::Int {
+                spelling: "BIGINT",
+                width: None
+            }
+            | SqlType::Float {
+                spelling: "DOUBLE" | "DOUBLE PRECISION",
+                precision: None
+            }
+            | SqlType::String {
+                spelling: "VARCHAR" | "TEXT" | "STRING",
+                len: None
+            }
+            | SqlType::Timestamp {
+                precision: None,
+                with_tz: None | Some(false)
+            }
     )
 }
 
-fn literal(position: Option<Position>, value: &Value) -> Result<(), InvalidQuery> {
-    match value {
-        Value::Number(_, _) | Value::SingleQuotedString(_) | Value::Boolean(_) | Value::Null => {
-            Ok(())
-        }
-        Value::HexStringLiteral(_) => Err(forbid(position, "a hex literal")),
-        Value::DoubleQuotedString(_) => Err(forbid(position, "a double-quoted string")),
-        Value::Placeholder(_) => Err(forbid(position, "a placeholder")),
-        Value::DollarQuotedString(_) => Err(forbid(position, "a dollar-quoted string")),
-        _ => Err(forbid(position, "this literal")),
+fn literal(position: Option<Position>, lit: &Literal) -> Result<(), InvalidQuery> {
+    match lit {
+        Literal::Number(_) | Literal::String(_) | Literal::Bool(_) | Literal::Null => Ok(()),
+        Literal::HexString(_) => Err(forbid(position, "a hex literal")),
     }
 }
 
-fn interval_value(position: Option<Position>, interval: &Interval) -> Result<(), InvalidQuery> {
-    if is_single_quoted(&interval.value) {
-        Ok(())
-    } else {
-        Err(InvalidQuery::new(
+fn interval_value(position: Option<Position>, interval: &IntervalExpr) -> Result<(), InvalidQuery> {
+    match interval.value {
+        IntervalValue::String(_) => Ok(()),
+        IntervalValue::SignedNumber { .. } => Err(InvalidQuery::new(
             "interval values must be string literals",
             position,
-        ))
-    }
-}
-
-fn is_single_quoted(expr: &Expr) -> bool {
-    matches!(
-        expr,
-        Expr::Value(value) if matches!(value.value, Value::SingleQuotedString(_))
-    )
-}
-
-/// Unquoted names compare like DataFusion: lowercased. Quoted names stay as written.
-fn column_name(ident: &Ident) -> String {
-    if ident.quote_style.is_some() {
-        ident.value.clone()
-    } else {
-        ident.value.to_ascii_lowercase()
+        )),
     }
 }
 
@@ -637,25 +519,10 @@ fn forbid(position: Option<Position>, what: &str) -> InvalidQuery {
     InvalidQuery::new(format!("{what} is not allowed in a filter"), position)
 }
 
-fn at(spanned: &impl Spanned) -> Option<Position> {
-    let start = spanned.span().start;
-    at_location(start.line, start.column)
-}
-
-/// `Ident` carries a span but does not implement [`Spanned`] in this sqlparser.
-fn at_ident(ident: &Ident) -> Option<Position> {
-    at_location(ident.span.start.line, ident.span.start.column)
-}
-
-fn at_location(line: u64, column: u64) -> Option<Position> {
-    if line == 0 {
-        return None;
-    }
-    Some(position_of(line, column))
-}
-
 #[cfg(test)]
 mod tests {
+    use crate::syntax::span::Span;
+
     use super::*;
 
     fn at_pos(line: u32, column: u32) -> Option<Position> {
@@ -718,34 +585,28 @@ mod tests {
             "CAST(duration_ns AS DOUBLE) > 0 AND metadata['k']::BIGINT > 0",
         )
         .unwrap();
-        let Expr::BinaryOp { left, right, .. } = &cast_parsed.ast else {
-            panic!("expected BinaryOp");
+        let ExprKind::Binary { left, right, .. } = &cast_parsed.ast.kind else {
+            panic!("expected Binary");
         };
-        let Expr::BinaryOp {
+        let ExprKind::Binary {
             left: cast_left, ..
-        } = left.as_ref()
+        } = &left.kind
         else {
-            panic!("expected left BinaryOp");
+            panic!("expected left Binary");
         };
         assert!(matches!(
-            cast_left.as_ref(),
-            Expr::Cast {
-                kind: CastKind::TryCast,
-                ..
-            }
+            &cast_left.kind,
+            ExprKind::Cast(cast) if cast.kind == CastKind::TryCast
         ));
-        let Expr::BinaryOp {
+        let ExprKind::Binary {
             left: cast_right, ..
-        } = right.as_ref()
+        } = &right.kind
         else {
-            panic!("expected right BinaryOp");
+            panic!("expected right Binary");
         };
         assert!(matches!(
-            cast_right.as_ref(),
-            Expr::Cast {
-                kind: CastKind::TryCast,
-                ..
-            }
+            &cast_right.kind,
+            ExprKind::Cast(cast) if cast.kind == CastKind::TryCast
         ));
 
         // Disallowed constructs with exact error messages and positions.
@@ -764,7 +625,7 @@ mod tests {
             (
                 "EXISTS (SELECT 1)",
                 "a subquery is not allowed in a filter",
-                at_pos(1, 9),
+                at_pos(1, 1),
             ),
             (
                 "CASE WHEN true THEN true END",
@@ -801,17 +662,17 @@ mod tests {
             (
                 "CAST(name AS INT) = 1",
                 "casts to `INT` are not allowed",
-                at_pos(1, 6),
+                at_pos(1, 1),
             ),
             (
                 "TRY_CAST(name AS BIGINT) = 1",
                 "TRY_CAST is not allowed in a filter",
-                at_pos(1, 10),
+                at_pos(1, 1),
             ),
             (
                 "tags @> ARRAY['beta']",
                 "a named array is not allowed in a filter",
-                at_pos(1, 15),
+                at_pos(1, 9),
             ),
             (
                 "now(1) > start_time",
@@ -866,7 +727,7 @@ mod tests {
             (
                 "INTERVAL 1 = start_time",
                 "interval values must be string literals",
-                at_pos(1, 10),
+                at_pos(1, 1),
             ),
             ("", "the filter is empty", None),
             (" \n\t", "the filter is empty", None),
@@ -929,12 +790,22 @@ mod tests {
             );
         }
 
-        // Verify `has_score('x')` rewrites to `IsTrue(Identifier("__score_0_present"))`.
+        // Verify `has_score('x')` rewrites to `IsTest { test: True, expr: Ident("__score_0_present") }`.
         let has_score_parsed =
             parse_filter_ast(FilterView::Traces, &schema, "has_score('x')").unwrap();
         assert_eq!(
             has_score_parsed.ast,
-            Expr::IsTrue(Box::new(Expr::Identifier(Ident::new("__score_0_present"))))
+            Expr::new(
+                ExprKind::IsTest {
+                    expr: Box::new(Expr::new(
+                        ExprKind::Ident(Ident::synthetic("__score_0_present")),
+                        Span::new(1, 1),
+                    )),
+                    test: IsTestKind::True,
+                    negated: false,
+                },
+                Span::new(1, 1),
+            )
         );
 
         let err_scores_view =
@@ -988,9 +859,8 @@ mod tests {
     }
 
     /// The `filter_dsl` nightly's timeout input (87 bytes, issue #189): byte 0 picks the
-    /// view, the rest is a dotted chain that never completes. sqlparser 0.62 re-parsed
-    /// such a chain after every `.`, so each `.` doubled the time (about 2 min for this
-    /// input); 0.64 parses it once (upstream PR 2344). Both inputs are rejected, quickly.
+    /// view, the rest is a dotted chain that never completes. Both inputs are rejected quickly
+    /// in linear time.
     #[test]
     fn a_dotted_chain_that_never_completes_is_rejected_quickly() {
         const REGRESSION: &[u8] = include_bytes!(
@@ -1002,7 +872,6 @@ mod tests {
         for text in [text, long_chain.as_str()] {
             let started = std::time::Instant::now();
             parse_filter_ast(FilterView::Spans, &schema, text).expect_err(text);
-            // About 1 ms in a debug build; the old parser took minutes.
             assert!(
                 started.elapsed() < std::time::Duration::from_secs(5),
                 "{text}"
