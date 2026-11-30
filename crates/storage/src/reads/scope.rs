@@ -557,15 +557,19 @@ pub(crate) fn trace_id_semi_join(
     }
 }
 
-/// Returns `Ok(true)` when `apply_trace_id_semi_join` can be skipped soundly without
-/// scanning `traces` or reading `left.trace_id`:
+/// Returns `Ok(true)` when a **spans** `apply_trace_id_semi_join` can be skipped soundly without
+/// scanning `traces` or reading `spans.trace_id`:
 /// - `params.dashboard_filter` is absent/blank, AND
 /// - either both `include_eval` and `include_experiments` are `true` (skipping lookback
 ///   validation, matching `trace_id_semi_join` line 416), OR
 /// - after validating `window.from().checked_sub(lookback_ns)` and `TimeWindow::new`:
 ///   `ctx.visible_from.is_none()`, `ctx.traces.has_no_deletions()`, and
 ///   `!ctx.traces.may_contain_excluded_traces(exclude_eval, exclude_experiments, &exec_ctx.eval.cancel)?`.
-pub(crate) fn can_skip_trace_semi_join(
+///
+/// Only sound when the left side is `spans` (every live span belongs to a live trace derived from
+/// `spans`). Never use for `scores`, because a score may reference a `trace_id` that does not
+/// exist in `traces` (or whose trace falls outside the lookback window).
+pub(crate) fn can_skip_spans_trace_semi_join(
     ctx: &EngineContext,
     exec_ctx: &ExecContext,
     params: &TraceSemiJoinParams<'_>,
@@ -607,23 +611,11 @@ pub(crate) fn can_skip_trace_semi_join(
 
 /// Applies [`trace_id_semi_join`] to `left` using `JoinType::LeftSemi` on `trace_id`,
 /// always preserving `left.schema` (harmonizing `right` to `left`'s `trace_id` type).
-pub(crate) fn apply_trace_id_semi_join(
-    ctx: &EngineContext,
-    exec_ctx: &ExecContext,
-    left: StreamSet,
-    params: &TraceSemiJoinParams<'_>,
-) -> Result<Vec<Box<dyn PartitionStream>>, RunError> {
-    if can_skip_trace_semi_join(ctx, exec_ctx, params)? {
-        return Ok(left.streams);
-    }
-    apply_trace_id_semi_join_unchecked(ctx, exec_ctx, left, params)
-}
-
-/// Applies [`trace_id_semi_join`] to `left` without checking [`can_skip_trace_semi_join`].
 ///
-/// Callers that already checked `!can_skip_trace_semi_join` use this to avoid repeating the
-/// `may_contain_excluded_traces` scan.
-pub(crate) fn apply_trace_id_semi_join_unchecked(
+/// Callers scanning `spans` that want to elide the semi-join when no excluded traces exist
+/// check [`can_skip_spans_trace_semi_join`] first. Callers scanning `scores` must always call
+/// this directly so orphan scores without a matching trace are still excluded.
+pub(crate) fn apply_trace_id_semi_join(
     ctx: &EngineContext,
     exec_ctx: &ExecContext,
     left: StreamSet,
@@ -1751,7 +1743,7 @@ mod tests {
         let ctx_c = ctx_clean.clone();
         let can_skip = ctx_clean
             .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
-                can_skip_trace_semi_join(
+                can_skip_spans_trace_semi_join(
                     &ctx_c,
                     exec_ctx,
                     &TraceSemiJoinParams {
@@ -1777,7 +1769,7 @@ mod tests {
         let ctx_c = ctx_clean.clone();
         let with_filter = ctx_clean
             .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
-                can_skip_trace_semi_join(
+                can_skip_spans_trace_semi_join(
                     &ctx_c,
                     exec_ctx,
                     &TraceSemiJoinParams {
@@ -1803,7 +1795,7 @@ mod tests {
         let ctx_c = ctx_clean.clone();
         let underflow_err = ctx_clean
             .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
-                can_skip_trace_semi_join(
+                can_skip_spans_trace_semi_join(
                     &ctx_c,
                     exec_ctx,
                     &TraceSemiJoinParams {
@@ -1834,7 +1826,7 @@ mod tests {
         let ctx_c = ctx_vf.clone();
         let with_vf = ctx_vf
             .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
-                can_skip_trace_semi_join(
+                can_skip_spans_trace_semi_join(
                     &ctx_c,
                     exec_ctx,
                     &TraceSemiJoinParams {
@@ -1876,7 +1868,7 @@ mod tests {
         let ctx_c = ctx_del.clone();
         let with_del = ctx_del
             .run_with_ctx(Duration::from_secs(5), move |exec_ctx| {
-                can_skip_trace_semi_join(
+                can_skip_spans_trace_semi_join(
                     &ctx_c,
                     exec_ctx,
                     &TraceSemiJoinParams {

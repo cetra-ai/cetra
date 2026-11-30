@@ -21,7 +21,8 @@ use crate::reads::context::{
     spans_raw_schema, traces_raw_schema, traces_view_projection, traces_view_schema,
 };
 use crate::reads::scope::{
-    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, scoped_traces_spec,
+    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, can_skip_spans_trace_semi_join,
+    scoped_traces_spec,
 };
 use crate::reads::scores_join::{apply_compiled_filter, compile_optional_filter};
 use crate::reads::{ListScope, MAX_COUNT_NAMES, present};
@@ -330,25 +331,30 @@ fn eval_llm_latency_p95(
         .open_partitions(&spec, exec_ctx)
         .map_err(query_err_to_run)?;
 
-    let joined_streams = apply_trace_id_semi_join(
-        ctx,
-        exec_ctx,
-        StreamSet {
-            streams: raw_streams,
-            schema: Arc::clone(&proj_schema),
+    let semi_params = TraceSemiJoinParams {
+        lookback_ns: DAY_NS,
+        ends_after_from: true,
+        scope: ListScope {
+            window: Some(window),
+            include_eval: false,
+            include_experiments: false,
         },
-        &TraceSemiJoinParams {
-            lookback_ns: DAY_NS,
-            ends_after_from: true,
-            scope: ListScope {
-                window: Some(window),
-                include_eval: false,
-                include_experiments: false,
+        references_environment: false,
+        dashboard_filter: filter_text,
+    };
+    let joined_streams = if can_skip_spans_trace_semi_join(ctx, exec_ctx, &semi_params)? {
+        raw_streams
+    } else {
+        apply_trace_id_semi_join(
+            ctx,
+            exec_ctx,
+            StreamSet {
+                streams: raw_streams,
+                schema: Arc::clone(&proj_schema),
             },
-            references_environment: false,
-            dashboard_filter: filter_text,
-        },
-    )?;
+            &semi_params,
+        )?
+    };
 
     let dur_col = col_expr(&proj_schema, spans::DURATION_NS)?;
     let agg_spec = HashAggSpec {
@@ -1137,6 +1143,43 @@ mod tests {
         .await
         .expect_err("underflow");
         assert!(matches!(err, RunError::InvalidRequest(ref m) if m == "from is out of range"));
+
+        let _ = storage.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn orphan_score_without_trace_is_excluded_from_score_avg_alert() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = crate::Storage::open(test_config(dir.path()))
+            .await
+            .expect("open");
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().expect("pid");
+
+        // Score targeting a trace that does not exist in `traces` (zero traces in project).
+        let orphan = mk_score(1, 99, T0 + 5 * MIN, "helpfulness", ScoreValue::Numeric(0.9));
+        storage
+            .append_scores(project, score_rows(&[orphan]))
+            .await
+            .expect("append orphan score");
+
+        let opts = QueryOptions::new(None, None);
+        let ctx = QueryContext::new(storage.query(project, opts).await.expect("query"), None)
+            .expect("ctx");
+        let actual = alert_value(
+            &ctx,
+            AlertValueRequest {
+                window: window(),
+                filter: None,
+                measure: AlertMeasure::ScoreAvg {
+                    name: "helpfulness".to_owned(),
+                },
+                timeout: Duration::from_secs(10),
+            },
+        )
+        .await
+        .expect("alert");
+        assert_eq!(actual.count, 0);
+        assert_eq!(actual.value, None);
 
         let _ = storage.shutdown().await;
     }

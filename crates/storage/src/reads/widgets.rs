@@ -30,8 +30,8 @@ use crate::reads::context::{
 };
 use crate::reads::present;
 use crate::reads::scope::{
-    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, apply_trace_id_semi_join_unchecked,
-    can_skip_trace_semi_join, scoped_traces_spec,
+    StreamSet, TraceSemiJoinParams, apply_trace_id_semi_join, can_skip_spans_trace_semi_join,
+    scoped_traces_spec,
 };
 use crate::reads::scores_join::{apply_compiled_filter, compile_filter, compile_optional_filter};
 use crate::views::{QueryContext, TimeWindow};
@@ -894,7 +894,7 @@ fn prepare_widget_streams(
                     references_environment: filters.references_environment,
                     dashboard_filter: dashboard_text,
                 };
-                let need_semi_join = !can_skip_trace_semi_join(ctx, exec_ctx, &semi_params)?;
+                let need_semi_join = !can_skip_spans_trace_semi_join(ctx, exec_ctx, &semi_params)?;
                 let needed = collect_needed_raw_cols(
                     &raw_schema,
                     plan,
@@ -917,7 +917,7 @@ fn prepare_widget_streams(
                     .open_partitions(&spec, exec_ctx)
                     .map_err(query_err_to_run)?;
                 let streams = if need_semi_join {
-                    apply_trace_id_semi_join_unchecked(
+                    apply_trace_id_semi_join(
                         ctx,
                         exec_ctx,
                         StreamSet {
