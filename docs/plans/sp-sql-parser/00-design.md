@@ -351,6 +351,8 @@ These forms are accepted today because sqlparser parses them and nothing reads t
 | `SAFE_CAST(x AS t)` | bound as `TRY_CAST` |
 | `count(ALL x)` | bound as `count(x)` |
 | `WITH x (SELECT 1) …` (a CTE without `AS`) | bound |
+| `WITH x AS (SELECT 1) FROM y SELECT …` (a `FROM name` after a CTE, read into `Cte.from` and never used) | bound |
+| A type after a column of a table alias (`AS t (x INT[])`), any type | ignored |
 | `FROM t SELECT a` (from-first) | bound |
 | `FROM t` alone, `SELECT FROM t` (an empty select list) | bound, with no output column |
 | `INTERVAL '1' SECOND(3)` | bound; its column name is `… SECOND (3)`, with a space |
@@ -450,7 +452,7 @@ Rows that M1 found to be syntax errors today were deleted (they stay syntax erro
 | Construct | Today's message | Tier |
 |---|---|---|
 | A statement that starts with a word on which sqlparser starts a statement other than a query or an `EXPLAIN` (`INSERT`, `UPDATE`, `DELETE`, `CREATE`, `SET`, `SHOW`, …; the M2 plan carries the list) | `only SELECT queries are allowed` | 2, as `Statement::NotAQuery` at its first word. The rest of the text is not parsed (C7) |
-| The same wherever sqlparser parses a query: a CTE body, a derived table, a parenthesised query, the main body after `WITH`, `x IN (…)`, `EXISTS (…)`, `= ANY (…)` (`WITH x AS (DELETE …)`, `SELECT 1 WHERE 1 IN (DELETE FROM spans)`; T: `validate.rs`) | `only SELECT queries are allowed` | 2, as `SetExpr::NotAQuery`; the parser skips to the matching `)`, or to the end of the text for the main body (C7). Only for `INSERT`, `UPDATE`, `DELETE` and `MERGE`, the four words sqlparser's query parser reads there |
+| The same wherever sqlparser parses a query: a CTE body, a derived table, a parenthesised query, the main body after `WITH`, `x IN (…)`, `EXISTS (…)` (not as a set operand, and not after `= ANY (`, where sqlparser only looks for `SELECT` or `WITH`) (`WITH x AS (DELETE …)`, `SELECT 1 WHERE 1 IN (DELETE FROM spans)`; T: `validate.rs`) | `only SELECT queries are allowed` | 2, as `SetExpr::NotAQuery`; the parser skips to the matching `)`, or to the end of the text for the main body (C7). Only for `INSERT`, `UPDATE`, `DELETE` and `MERGE`, the four words sqlparser's query parser reads there, and inside parentheses only when the next token can continue that statement (the M2 plan gives the rule), since `x IN (update)` is a list with the column `update` today |
 | `EXPLAIN` with options, of a non-query statement, or spelled `DESCRIBE` or `DESC`; a table name after any of them | see § `EXPLAIN` | 2 |
 | A second statement; `\|>` | their own | 2 (stages) |
 | `WITH RECURSIVE` | `recursive queries are not allowed` | 2 |
