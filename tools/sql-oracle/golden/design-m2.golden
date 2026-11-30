@@ -1,0 +1,213 @@
+== m2-1
+OK
+columns [(Field name="DOUBLE PRECISION '1.5'" type=F64 nullable=true)]
+(Project exprs=[(Literal 0=(F64 0=1.5#3ff8000000000000))] schema=[(Field name="DOUBLE PRECISION '1.5'" type=F64 nullable=true)])
+  (EmptyRow schema=[])
+== m2-2
+OK
+columns [(Field name="TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00'" type=TimestampNs { utc: true } nullable=false)]
+(Project exprs=[(Literal 0=(TimestampNs value=1767225600000000000 utc=true))] schema=[(Field name="TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00'" type=TimestampNs { utc: true } nullable=false)])
+  (EmptyRow schema=[])
+== m2-3
+OK
+columns [(Field name="TIMESTAMP(9) '2026-01-01 00:00:00'" type=TimestampNs { utc: false } nullable=false)]
+(Project exprs=[(Literal 0=(TimestampNs value=1767225600000000000 utc=false))] schema=[(Field name="TIMESTAMP(9) '2026-01-01 00:00:00'" type=TimestampNs { utc: false } nullable=false)])
+  (EmptyRow schema=[])
+== m2-4
+OK
+columns [(Field name="DECIMAL(10,2) '1'" type=Decimal128 { precision: 10, scale: 2 } nullable=true)]
+(Project exprs=[(Literal 0=(Decimal128 value=100 precision=10 scale=2))] schema=[(Field name="DECIMAL(10,2) '1'" type=Decimal128 { precision: 10, scale: 2 } nullable=true)])
+  (EmptyRow schema=[])
+== m2-5
+ERR invalid 1:8 "unknown column `enum`"
+== m2-6
+ERR invalid 1:13 "typed literal value must be a single-quoted string"
+== m2-7
+OK
+columns [(Field name="CAST(name AS BIGINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS BIGINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-8
+OK
+columns [(Field name="CAST(name AS SMALLINT)" type=I64 nullable=true)]
+(Project exprs=[(Cast expr=(Column index=0 name="name" data_type=Utf8) target=I64 mode=Strict)] schema=[(Field name="CAST(name AS SMALLINT)" type=I64 nullable=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-9
+ERR invalid 1:26 "Expected: ), found: SIGNED"
+== m2-10
+ERR invalid 1:26 "Expected: ), found: SIGNED"
+== m2-11
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Join kind=Semi left_keys=[(Literal 0=(I64 0=1))] right_keys=[(Column index=0 name="1" data_type=I64)] null_equals_null=false residual=none schema=[])
+    (EmptyRow schema=[])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== m2-12
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Join kind=Semi left_keys=[(Literal 0=(I64 0=1))] right_keys=[(Column index=0 name="column1" data_type=I64)] null_equals_null=false residual=none schema=[])
+    (EmptyRow schema=[])
+    (Values schema=[(Field name="column1" type=I64 nullable=false)] rows=[[(Literal 0=(I64 0=1))]])
+== m2-13
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Join kind=Semi left_keys=[(Column index=0 name="name" data_type=Utf8)] right_keys=[(Column index=0 name="name" data_type=Utf8)] null_equals_null=false residual=none schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-14
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Filter predicate=(InList expr=(Literal 0=(I64 0=1)) list=[(Literal 0=(I64 0=1))] negated=false redacted=false))
+      (EmptyRow schema=[])
+== m2-15
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (EmptyRow schema=[])
+== m2-16
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[(Binary left=(Column index=8 name="duration_ns" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool), (Binary left=(Column index=4 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-17
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Sort keys=[(SortKey expr=(Column index=0 name="name" data_type=Utf8) descending=true nulls_first=true)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-18
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Limit skip=5 fetch=some(10))
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-19
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[(Between expr=(Column index=8 name="duration_ns" data_type=I64) low=(Literal 0=(I64 0=1)) high=(Literal 0=(I64 0=2)) negated=false)] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-20
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Limit skip=5 fetch=none)
+  (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+== m2-21
+ERR invalid 1:42 "unknown column `a`"
+== m2-22
+OK
+columns [(Field name="1" type=I64 nullable=false)]
+(Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+  (Project exprs=[] schema=[])
+    (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[])
+== m2-23
+ERR invalid 1:29 "Expected: SELECT, VALUES, or a subquery in the query body, found: EOF"
+== m2-24
+OK
+columns [(Field name="a" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="a" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="1" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== m2-25
+OK
+columns [(Field name="a" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="a" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="1" data_type=I64)] schema=[(Field name="a" type=I64 nullable=false)])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="1" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== m2-26
+ERR invalid 1:16 "Expected: SELECT, VALUES, or a subquery in the query body, found: DELETE"
+== m2-27
+ERR invalid 1:32 "Expected: ), found: FROM"
+== m2-28
+ERR invalid 1:24 "only SELECT queries are allowed"
+== m2-29
+OK
+columns [(Field name="x" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="x" data_type=I64)] schema=[(Field name="x" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="a" data_type=I64)] schema=[(Field name="x" type=I64 nullable=false)])
+    (Project exprs=[(Literal 0=(I64 0=1))] schema=[(Field name="a" type=I64 nullable=false)])
+      (EmptyRow schema=[])
+== m2-30
+ERR invalid - "unsupported SQL expression"
+== m2-31
+ERR invalid 1:13 "No infix parser for token Word(Word { value: \"DIV\", quote_style: None, keyword: DIV })"
+== m2-32
+ERR invalid 1:12 "Expected: literal int, found: FROM"
+== m2-33
+ERR invalid 1:13 "CEIL with unit or scale is not supported"
+== m2-34
+ERR invalid - "unsupported SQL expression"
+== m2-35
+OK
+columns [(Field name="name" type=Utf8 nullable=false)]
+(Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+  (Join kind=Anti left_keys=[(Literal 0=(Bool 0=true))] right_keys=[(Literal 0=(Bool 0=true))] null_equals_null=false residual=none schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Join kind=Semi left_keys=[(Column index=0 name="name" data_type=Utf8)] right_keys=[(Column index=0 name="name" data_type=Utf8)] null_equals_null=false residual=none schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+        (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+      (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+        (Project exprs=[(Column index=0 name="name" data_type=Utf8)] schema=[(Field name="name" type=Utf8 nullable=false)])
+          (Scan table="spans" kind=Spans full_schema=#66cb9c2eca115f99/56 projection=some([4]) filters=[] time_range=(TimeRangeHint min_ns=none max_ns=none around_ns=none) id_lookups=[] substrings=[] map_projections=[] limit=none schema=[(Field name="name" type=Utf8 nullable=false)])
+    (Limit skip=0 fetch=some(1))
+      (Project exprs=[] schema=[])
+        (EmptyRow schema=[])
+== m2-36
+ERR invalid 1:8 "FILTER clause is not supported on window functions"
+== m2-37
+OK
+columns [(Field name="x" type=I64 nullable=false)]
+(Project exprs=[(Column index=0 name="x" data_type=I64)] schema=[(Field name="x" type=I64 nullable=false)])
+  (Project exprs=[(Column index=0 name="column1" data_type=I64)] schema=[(Field name="x" type=I64 nullable=false)])
+    (Values schema=[(Field name="column1" type=I64 nullable=false)] rows=[[(Literal 0=(I64 0=1))]])
+== m2-38
+view traces
+OK
+expr (Binary left=(Binary left=(InList expr=(Column index=5 name="name" data_type=Utf8) list=[(Literal 0=(Utf8 0="a"))] negated=false redacted=false) op=And right=(Binary left=(Column index=3 name="duration_ns" data_type=I64) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool) op=And right=(Column index=7 name="has_root" data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+ERR invalid 1:38 "unknown column `has_root`"
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+ERR invalid 1:19 "unknown column `duration_ns`"
+== m2-39
+view traces
+OK
+expr (Binary left=(Binary left=(Column index=5 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #f12554c5300f5c05/29
+references_environment false
+scores []
+view spans
+OK
+expr (Binary left=(Binary left=(Column index=3 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #2dd558132570786b/56
+references_environment false
+scores []
+view sessions
+ERR invalid 1:1 "unknown column `name`"
+view scores
+OK
+expr (Binary left=(Binary left=(Column index=6 name="name" data_type=Utf8) op=Eq right=(Literal 0=(Utf8 0="a")) data_type=Bool) op=Or right=(Binary left=(Literal 0=(I64 0=1)) op=Eq right=(Literal 0=(I64 0=1)) data_type=Bool) data_type=Bool)
+schema #6df14a9652bd0576/23
+references_environment false
+scores []

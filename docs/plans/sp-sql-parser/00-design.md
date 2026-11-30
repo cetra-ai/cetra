@@ -351,7 +351,6 @@ These forms are accepted today because sqlparser parses them and nothing reads t
 | `SAFE_CAST(x AS t)` | bound as `TRY_CAST` |
 | `count(ALL x)` | bound as `count(x)` |
 | `WITH x (SELECT 1) …` (a CTE without `AS`) | bound |
-| `WITH x AS (SELECT 1) FROM y SELECT …` (a `FROM name` after a CTE, read into `Cte.from` and never used) | bound |
 | A type after a column of a table alias (`AS t (x INT[])`), any type | ignored |
 | `FROM t SELECT a` (from-first) | bound |
 | `FROM t` alone, `SELECT FROM t` (an empty select list) | bound, with no output column |

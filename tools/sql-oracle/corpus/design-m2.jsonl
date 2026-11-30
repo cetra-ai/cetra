@@ -1,0 +1,39 @@
+{"id":"m2-1","kind":"sql","text":"SELECT DOUBLE PRECISION '1.5'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-2","kind":"sql","text":"SELECT TIMESTAMP WITH TIME ZONE '2026-01-01 00:00:00'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-3","kind":"sql","text":"SELECT TIMESTAMP(9) '2026-01-01 00:00:00'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-4","kind":"sql","text":"SELECT DECIMAL(10,2) '1'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-5","kind":"sql","text":"SELECT ENUM 'x'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-6","kind":"sql","text":"SELECT DATE \"x\" FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-7","kind":"sql","text":"SELECT CAST(name AS BIGINT SIGNED) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-8","kind":"sql","text":"SELECT CAST(name AS SMALLINT SIGNED) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-9","kind":"sql","text":"SELECT CAST(name AS INT8 SIGNED) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-10","kind":"sql","text":"SELECT CAST(name AS INT2 SIGNED) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-11","kind":"sql","text":"SELECT 1 WHERE 1 IN ((SELECT 1))","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-12","kind":"sql","text":"SELECT 1 WHERE 1 IN (VALUES (1))","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-13","kind":"sql","text":"SELECT name FROM spans WHERE name IN (FROM spans SELECT name)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-14","kind":"sql","text":"WITH t AS (SELECT 1 AS \"update\") SELECT 1 FROM t WHERE 1 IN (update)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-15","kind":"sql","text":"SELECT 1 WHERE 1 IN ((1), 2)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-16","kind":"sql","text":"SELECT name FROM spans WHERE duration_ns = 1AND name = 'a'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-17","kind":"sql","text":"SELECT name FROM spans ORDER BY 1DESC","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-18","kind":"sql","text":"SELECT name FROM spans LIMIT 10OFFSET 5","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-19","kind":"sql","text":"SELECT name FROM spans WHERE duration_ns BETWEEN 1AND 2","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-20","kind":"sql","text":"SELECT name FROM spans OFFSET 5ROWS","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-21","kind":"sql","text":"WITH x (SELECT 1 AS a) FROM spans SELECT a","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-22","kind":"sql","text":"WITH x AS (SELECT 1 AS a) FROM spans SELECT 1","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-23","kind":"sql","text":"WITH x (SELECT 1) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-24","kind":"sql","text":"WITH x (a, b) AS (SELECT 1, 2) SELECT a FROM x","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-25","kind":"sql","text":"WITH x (a, b) (SELECT 1, 2) SELECT a FROM x","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-26","kind":"sql","text":"SELECT 1 UNION DELETE FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-27","kind":"sql","text":"SELECT 1 WHERE 1 = ANY (DELETE FROM spans)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-28","kind":"sql","text":"SELECT 1 WHERE EXISTS (DELETE FROM spans)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-29","kind":"sql","text":"SELECT x FROM (SELECT 1 AS a) AS t (x INT[])","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-30","kind":"sql","text":"SELECT name FROM spans WHERE name NOT RLIKE 'a'","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-31","kind":"sql","text":"SELECT name DIV 2 FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-32","kind":"sql","text":"SELECT top FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-33","kind":"sql","text":"SELECT CEIL(duration_ms, 2) FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-34","kind":"sql","text":"SELECT STRUCT(1)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-35","kind":"sql","text":"SELECT name FROM spans WHERE name IN (SELECT name FROM spans) AND NOT EXISTS (SELECT 1)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-36","kind":"sql","text":"SELECT count(*) FILTER (WHERE name = 'a') OVER () FROM spans","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-37","kind":"sql","text":"SELECT x FROM (VALUES (1)) AS v (x)","params":{},"note":"added for the M2 plan (K1)"}
+{"id":"m2-38","kind":"filter","text":"name IN ('a') AND duration_ns = 1AND has_root","note":"added for the M2 plan (K1)"}
+{"id":"m2-39","kind":"filter","text":"name = 'a' /*! OR 1 = 1 */","note":"added for the M2 plan (K1)"}
