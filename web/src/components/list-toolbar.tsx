@@ -1,4 +1,4 @@
-import { RefreshCw } from "lucide-react";
+import { MoreHorizontal, RefreshCw } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { useShortcut } from "@/components/command/use-shortcut";
 import { TopBarCrumb } from "@/components/shell/top-bar-slot";
@@ -32,7 +32,7 @@ export function ListToolbar({
   columns,
   views,
   actions,
-  loaded,
+  moreActions,
   live,
   notice,
   updatedAt,
@@ -57,7 +57,8 @@ export function ListToolbar({
   views?: ReactNode;
   /** Toolbar actions shown where the views menu used to be, e.g. bulk actions on checked rows. */
   actions?: ReactNode;
-  loaded?: number;
+  /** Secondary matching-set actions tucked into the `More actions` overflow menu. */
+  moreActions?: ReactNode;
   live?: ReactNode;
   /** Below row 2: a notice about the list's filters, e.g. the filters carried in (D8). */
   notice?: ReactNode;
@@ -112,8 +113,15 @@ export function ListToolbar({
         {columns}
         {views ? <TopBarCrumb>{views}</TopBarCrumb> : null}
         {actions}
-        {loaded !== undefined ? (
-          <span className="shrink-0 text-caption text-muted-foreground">{loaded} loaded</span>
+        {moreActions ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="outline" size="icon-xs" aria-label="More actions">
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">{moreActions}</DropdownMenuContent>
+          </DropdownMenu>
         ) : null}
       </div>
       {filter ? (

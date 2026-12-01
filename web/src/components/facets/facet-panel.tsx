@@ -144,7 +144,7 @@ export function FacetPanel({
   return (
     <aside
       aria-label="Filter facets"
-      className="flex min-h-0 w-60 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2"
+      className="flex min-h-0 w-52 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2"
     >
       {note ? <p className="text-caption text-muted-foreground">{note}</p> : null}
       <Input
@@ -153,7 +153,7 @@ export function FacetPanel({
         placeholder="Search filters"
         value={search}
         onChange={(event) => setSearch(event.target.value)}
-        className="h-7 shrink-0 text-caption"
+        className="h-7 shrink-0 border-transparent bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background"
       />
       {defs.length === 0 ? (
         <p className="px-1 py-2 text-caption text-muted-foreground">No matching filters</p>

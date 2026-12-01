@@ -10,10 +10,8 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   fieldText,
-  readText,
   readValues,
   type Selection,
   type SelectKind,
@@ -34,30 +32,17 @@ function selectKindOf(kind: FacetBodyProps["def"]["kind"]): SelectKind {
   return kind === "bool" ? "bool" : "values";
 }
 
-/** A values facet (D3): a Select tab (checkboxes) and, for scalar fields, a Text tab. */
-export function ValuesFacet(props: FacetBodyProps) {
-  const { def, filter } = props;
+/** A values facet (D3): checkboxes by default, or `TextFacet` when `mode === "text"` for scalar fields. */
+export function ValuesFacet({
+  mode = "select",
+  ...props
+}: FacetBodyProps & { mode?: "select" | "text" }) {
+  const { def } = props;
   const canText = def.kind === "values";
-  const [tab, setTab] = useState<"select" | "text">(() =>
-    canText && readText(filter, def.field, "values") !== undefined ? "text" : "select",
-  );
-  return (
-    <div className="flex flex-col gap-1.5">
-      {canText ? (
-        <Tabs value={tab} onValueChange={(value) => setTab(value === "text" ? "text" : "select")}>
-          <TabsList className="h-7 w-full">
-            <TabsTrigger value="select">Select</TabsTrigger>
-            <TabsTrigger value="text">Text</TabsTrigger>
-          </TabsList>
-        </Tabs>
-      ) : null}
-      {canText && tab === "text" ? (
-        <TextFacet {...props} />
-      ) : (
-        <SelectValues {...props} selectKind={selectKindOf(def.kind)} />
-      )}
-    </div>
-  );
+  if (canText && mode === "text") {
+    return <TextFacet {...props} />;
+  }
+  return <SelectValues {...props} selectKind={selectKindOf(def.kind)} />;
 }
 
 type Row = { value: string; count?: number };
@@ -150,19 +135,28 @@ function SelectValues({
       </div>
     );
   } else {
+    const maxCount = Math.max(1, ...rows.map((r) => r.count ?? 0));
     body = (
       <>
         {rows.map((row, index) => {
           const id = `${idBase}-${index}`;
           const isSelected = selection.values.includes(row.value);
           const excluded = isSelected && selection.mode === "exclude";
+          const count = row.count ?? 0;
           return (
             <label
               key={row.value}
               htmlFor={id}
-              className="group flex shrink-0 items-center gap-2"
+              className="group relative isolate flex shrink-0 items-center gap-2 overflow-hidden rounded-sm px-1"
               style={{ height: rowHeight }}
             >
+              {count > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0.5 left-0 -z-10 rounded-sm bg-muted/50"
+                  style={{ width: `${Math.max(8, Math.round((count / maxCount) * 70))}%` }}
+                />
+              ) : null}
               <Checkbox
                 id={id}
                 aria-label={excluded ? `Excluded ${row.value}` : row.value}
@@ -239,17 +233,21 @@ function SelectValues({
     );
   }
 
+  const showSearch = draft.length > 0 || all.length > 6 || data?.more === true;
+
   return (
     <div className="flex flex-col gap-1.5">
-      <Input
-        type="search"
-        aria-label={`Search ${def.label} values`}
-        placeholder="Search values"
-        value={draft}
-        maxLength={200}
-        onChange={(event) => setDraft(event.target.value)}
-        className="h-7 shrink-0 text-caption"
-      />
+      {showSearch ? (
+        <Input
+          type="search"
+          aria-label={`Search ${def.label} values`}
+          placeholder="Search values"
+          value={draft}
+          maxLength={200}
+          onChange={(event) => setDraft(event.target.value)}
+          className="h-7 shrink-0 border-transparent bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background"
+        />
+      ) : null}
       {mixed ? <p className="text-caption text-muted-foreground">Edited as text</p> : null}
       {body}
     </div>
