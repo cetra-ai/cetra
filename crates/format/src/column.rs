@@ -393,13 +393,13 @@ impl RawUtf8Buffer {
     }
 
     pub(crate) fn check_utf8(&self) -> Result<(), FormatError> {
-        let is_ascii = self.bytes.is_ascii();
+        if self.bytes.is_ascii() {
+            return Ok(());
+        }
         let s = std::str::from_utf8(&self.bytes).map_err(|_| FormatError::InvalidUtf8)?;
-        if !is_ascii {
-            for &o in &self.offsets {
-                if !s.is_char_boundary(o as usize) {
-                    return Err(FormatError::InvalidUtf8);
-                }
+        for &o in &self.offsets {
+            if !s.is_char_boundary(o as usize) {
+                return Err(FormatError::InvalidUtf8);
             }
         }
         Ok(())
@@ -475,7 +475,7 @@ impl Utf8Buffer {
     ) -> Result<Self, FormatError> {
         let mut offsets = vec![0u32];
         let mut bytes = String::new();
-        for s in iter_values(values) {
+        for s in values {
             let next_len = bytes
                 .len()
                 .checked_add(s.len())
@@ -683,10 +683,6 @@ impl Utf8Buffer {
         }
         Ok(Self { offsets, bytes })
     }
-}
-
-fn iter_values<'a>(values: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
-    values.into_iter()
 }
 
 /// Contiguous binary buffer (`offsets.len() == len + 1`, `offsets[0] == 0`, monotonic,
@@ -1011,12 +1007,35 @@ impl FixedBinaryBuffer {
                 });
             }
         }
-        Ok(self.take_checked(indices, null_mask))
+        let total_bytes = checked_mul_bytes(
+            indices.len(),
+            self.width as usize,
+            "fixed binary take byte length overflow",
+        )?;
+        Ok(self.take_checked_with_capacity(indices, null_mask, total_bytes))
     }
 
-    fn take_checked(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Self {
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+    ) -> Result<Self, FormatError> {
+        let total_bytes = checked_mul_bytes(
+            indices.len(),
+            self.width as usize,
+            "fixed binary take byte length overflow",
+        )?;
+        Ok(self.take_checked_with_capacity(indices, null_mask, total_bytes))
+    }
+
+    fn take_checked_with_capacity(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Self {
         let w = self.width as usize;
-        let mut bytes = Vec::with_capacity(indices.len().saturating_mul(w));
+        let mut bytes = Vec::with_capacity(total_bytes);
         match null_mask {
             None => {
                 for &idx in indices {
@@ -1857,11 +1876,13 @@ impl LinksBuffer {
         }
         let _ = checked_u32(total_links, "links take count exceeds u32::MAX")?;
 
+        let trace_bytes_len = checked_mul_bytes(total_links, 16, "links take trace_ids overflow")?;
+        let span_bytes_len = checked_mul_bytes(total_links, 8, "links take span_ids overflow")?;
         let mut offsets = Vec::with_capacity(indices.len() + 1);
         offsets.push(0);
         let mut item_indices = Vec::with_capacity(total_links);
-        let mut trace_bytes = Vec::with_capacity(total_links * 16);
-        let mut span_bytes = Vec::with_capacity(total_links * 8);
+        let mut trace_bytes = Vec::with_capacity(trace_bytes_len);
+        let mut span_bytes = Vec::with_capacity(span_bytes_len);
         let mut attr_nulls = self
             .attribute_nulls
             .as_ref()
@@ -2028,10 +2049,13 @@ impl LinksBuffer {
         })?;
         let _ = checked_u32(total_links, "links concat count exceeds u32::MAX")?;
 
+        let trace_bytes_len =
+            checked_mul_bytes(total_links, 16, "links concat trace_ids overflow")?;
+        let span_bytes_len = checked_mul_bytes(total_links, 8, "links concat span_ids overflow")?;
         let mut offsets = Vec::with_capacity(total_rows + 1);
         offsets.push(0);
-        let mut trace_bytes = Vec::with_capacity(total_links * 16);
-        let mut span_bytes = Vec::with_capacity(total_links * 8);
+        let mut trace_bytes = Vec::with_capacity(trace_bytes_len);
+        let mut span_bytes = Vec::with_capacity(span_bytes_len);
         let mut running = 0u32;
         for part in parts {
             for &o in &part.offsets[1..] {
@@ -2770,12 +2794,12 @@ impl DecodedFlatColumn {
             DecodedFlat::FixedBytes8(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
-                DecodedFlat::FixedBytes8(src.take_checked(indices, out_nulls.as_ref()))
+                DecodedFlat::FixedBytes8(src.take_checked(indices, out_nulls.as_ref())?)
             }
             DecodedFlat::FixedBytes16(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
-                DecodedFlat::FixedBytes16(src.take_checked(indices, out_nulls.as_ref()))
+                DecodedFlat::FixedBytes16(src.take_checked(indices, out_nulls.as_ref())?)
             }
             DecodedFlat::Utf8Raw(u) => {
                 let (out_bytes, total_bytes) = varlen_take_bytes(
@@ -3232,6 +3256,9 @@ impl DecodedFlatColumn {
 
     /// NaN-aware, null-slot-ignoring semantic equality (treats `Utf8` and `Utf8Raw` as equal
     /// whenever their offsets and raw byte slices match).
+    ///
+    /// Cross-encoding and nested `List` comparison assumes valid UTF-8 on active rows
+    /// (invalid UTF-8 returns `false`).
     pub fn semantic_eq(&self, other: &Self) -> bool {
         if self.data_type() != other.data_type() || self.len() != other.len() {
             return false;
@@ -3553,7 +3580,9 @@ impl DecodedFlatColumn {
                 DecodedFlat::Binary(BinaryBuffer::concat(&b_parts)?)
             }
             PhysicalType::FixedBytes8 => {
-                let mut bytes = Vec::with_capacity(total_rows * 8);
+                let byte_len =
+                    checked_mul_bytes(total_rows, 8, "fixed binary concat byte length overflow")?;
+                let mut bytes = Vec::with_capacity(byte_len);
                 for p in parts {
                     let DecodedFlat::FixedBytes8(v) = p.data() else {
                         return Err(FormatError::InvalidBatch {
@@ -3565,7 +3594,9 @@ impl DecodedFlatColumn {
                 DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
             }
             PhysicalType::FixedBytes16 => {
-                let mut bytes = Vec::with_capacity(total_rows * 16);
+                let byte_len =
+                    checked_mul_bytes(total_rows, 16, "fixed binary concat byte length overflow")?;
+                let mut bytes = Vec::with_capacity(byte_len);
                 for p in parts {
                     let DecodedFlat::FixedBytes16(v) = p.data() else {
                         return Err(FormatError::InvalidBatch {
@@ -4123,16 +4154,8 @@ impl DecodedColumn {
             }
             Self::Dict(d) => {
                 if let Some(code_nulls) = d.nulls() {
-                    let mut indices = Vec::with_capacity(d.len());
-                    for (i, &code) in d.codes().iter().enumerate() {
-                        if code_nulls.get(i) {
-                            indices.push(code);
-                        } else {
-                            indices.push(0);
-                        }
-                    }
                     d.values()
-                        .take_with_mask::<dyn MemoryBudget>(&indices, Some(code_nulls), None)
+                        .take_with_mask::<dyn MemoryBudget>(d.codes(), Some(code_nulls), None)
                 } else {
                     d.values().take(d.codes(), None)
                 }
@@ -4315,6 +4338,9 @@ impl DecodedColumn {
 
     /// NaN-aware, encoding-independent semantic equality across `0..len`
     /// (treating `Utf8` and `Utf8Raw` as equal whenever their byte slices match).
+    ///
+    /// Cross-encoding and nested `List` comparison assumes valid UTF-8 on active rows
+    /// (invalid UTF-8 returns `false`).
     pub fn semantic_eq(&self, other: &Self) -> bool {
         if self.data_type() != other.data_type() || self.len() != other.len() {
             return false;
@@ -4486,7 +4512,8 @@ fn flat_from_scalar_slice(
             }),
         )?),
         PhysicalType::FixedBytes8 => {
-            let mut bytes = Vec::with_capacity(len * 8);
+            let byte_len = checked_mul_bytes(len, 8, "fixed binary scalar byte length overflow")?;
+            let mut bytes = Vec::with_capacity(byte_len);
             for v in values {
                 match v {
                     ScalarValue::FixedBytes8(b) => bytes.extend_from_slice(b),
@@ -4496,7 +4523,8 @@ fn flat_from_scalar_slice(
             DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
         }
         PhysicalType::FixedBytes16 => {
-            let mut bytes = Vec::with_capacity(len * 16);
+            let byte_len = checked_mul_bytes(len, 16, "fixed binary scalar byte length overflow")?;
+            let mut bytes = Vec::with_capacity(byte_len);
             for v in values {
                 match v {
                     ScalarValue::FixedBytes16(b) => bytes.extend_from_slice(b),
@@ -5419,5 +5447,204 @@ mod tests {
             DecodedFlatColumn::all_nulls(&PhysicalType::Null, 3).nulls(),
             None
         );
+    }
+
+    #[test]
+    fn decoded_batch_memory_bytes_deduplicates_shared_columns_and_dict_rle_values() {
+        let shared_dict_vals = Arc::new(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["alpha", "beta"]).unwrap()),
+                None,
+            )
+            .unwrap(),
+        );
+        let shared_col = Arc::new(DecodedColumn::Dict(
+            DecodedDictColumn::try_new(Arc::clone(&shared_dict_vals), vec![0, 1, 0], None).unwrap(),
+        ));
+        let rle_sharing_vals = Arc::new(DecodedColumn::Rle(
+            DecodedRleColumn::try_new(Arc::clone(&shared_dict_vals), vec![2, 3]).unwrap(),
+        ));
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("c0", PhysicalType::Utf8, false),
+            FormatField::new("c1", PhysicalType::Utf8, false),
+            FormatField::new("c2", PhysicalType::Utf8, false),
+        ])
+        .unwrap();
+        let batch = DecodedBatch::try_new_shared(
+            schema,
+            vec![Arc::clone(&shared_col), shared_col, rle_sharing_vals],
+            3,
+            Selection::All,
+        )
+        .unwrap();
+
+        // c0 + c1 share the same Arc<DecodedColumn> (counted once: values + 3*4 codes).
+        // c2 shares Arc<DecodedFlatColumn> values with c0 (only 2*4 run_ends counted).
+        let expected = shared_dict_vals.memory_bytes() + 3 * 4 + 2 * 4;
+        assert_eq!(batch.memory_bytes(), expected);
+    }
+
+    #[test]
+    fn decoded_column_take_budget_rollback_on_dict_rle_and_list() {
+        let dict_vals = Arc::new(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["aaaa", "bbbb"]).unwrap()),
+                None,
+            )
+            .unwrap(),
+        );
+        let dict_col = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(dict_vals, vec![0, 1, 0, 1], None).unwrap(),
+        );
+        let rle_vals =
+            Arc::new(DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20]), None).unwrap());
+        let rle_col = DecodedColumn::Rle(DecodedRleColumn::try_new(rle_vals, vec![2, 4]).unwrap());
+        let list_child =
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2, 3, 4]), None).unwrap();
+        let list_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Int64,
+                    offsets: vec![0, 2, 4],
+                    values: Box::new(DecodedColumn::Flat(list_child)),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+
+        for col in [&dict_col, &rle_col, &list_col] {
+            let mut budget = FixedMemoryBudget::new(64);
+            budget.try_grow(48).unwrap();
+            let err = col.take(&[0, 1, 0, 1], Some(&mut budget)).unwrap_err();
+            assert!(matches!(err, FormatError::MemoryExceeded));
+            assert_eq!(budget.size(), 48);
+        }
+    }
+
+    #[test]
+    fn decoded_flat_column_try_new_rejects_invalid_invariants() {
+        assert!(matches!(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal128 {
+                    values: vec![1],
+                    precision: 0,
+                    scale: 0,
+                },
+                None,
+            ),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+        assert!(matches!(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal128 {
+                    values: vec![1],
+                    precision: 10,
+                    scale: 11,
+                },
+                None,
+            ),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+
+        let wrong_width_8 = FixedBinaryBuffer::try_new(16, vec![0u8; 16]).unwrap();
+        assert!(matches!(
+            DecodedFlatColumn::try_new(DecodedFlat::FixedBytes8(wrong_width_8), None),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+        let wrong_width_16 = FixedBinaryBuffer::try_new(8, vec![0u8; 8]).unwrap();
+        assert!(matches!(
+            DecodedFlatColumn::try_new(DecodedFlat::FixedBytes16(wrong_width_16), None),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+
+        let child = DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2]), None).unwrap();
+        assert!(matches!(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Int64,
+                    offsets: vec![0, 2, 1],
+                    values: Box::new(DecodedColumn::Flat(child)),
+                },
+                None,
+            ),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+
+        let mut col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1]), None).unwrap(),
+        );
+        let mut dt = PhysicalType::Int64;
+        for _ in 0..MAX_NESTING_DEPTH {
+            col = DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: dt.clone(),
+                        offsets: vec![0, 1],
+                        values: Box::new(col),
+                    },
+                    None,
+                )
+                .unwrap(),
+            );
+            dt = PhysicalType::List(Box::new(dt));
+        }
+        // Depth MAX_NESTING_DEPTH + 1 must fail.
+        assert!(matches!(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: dt,
+                    offsets: vec![0, 1],
+                    values: Box::new(col),
+                },
+                None,
+            ),
+            Err(FormatError::InvalidBatch { .. })
+        ));
+    }
+
+    #[test]
+    fn decoded_column_semantic_eq_across_encodings_with_nan_and_signed_zero() {
+        let flat_vals = vec![f64::NAN, f64::NAN, -0.0, -0.0];
+        let flat = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(flat_vals), None).unwrap(),
+        );
+        let rle = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![f64::NAN, 0.0]), None)
+                        .unwrap(),
+                ),
+                vec![2, 4],
+            )
+            .unwrap(),
+        );
+        let dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![0.0, f64::NAN]), None)
+                        .unwrap(),
+                ),
+                vec![1, 1, 0, 0],
+                None,
+            )
+            .unwrap(),
+        );
+
+        assert!(flat.semantic_eq(&rle));
+        assert!(rle.semantic_eq(&dict));
+        assert!(dict.semantic_eq(&flat));
+
+        let const_nan = DecodedColumn::try_new_const(ScalarValue::Float64(f64::NAN), 2).unwrap();
+        let flat_nan = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![f64::NAN, f64::NAN]), None)
+                .unwrap(),
+        );
+        assert!(const_nan.semantic_eq(&flat_nan));
+
+        let const_neg_zero = DecodedColumn::try_new_const(ScalarValue::Float64(-0.0), 2).unwrap();
+        let const_pos_zero = DecodedColumn::try_new_const(ScalarValue::Float64(0.0), 2).unwrap();
+        assert!(const_neg_zero.semantic_eq(&const_pos_zero));
     }
 }
