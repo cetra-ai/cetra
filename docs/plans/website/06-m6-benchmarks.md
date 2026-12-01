@@ -97,19 +97,20 @@ Node is not on the default PATH: run `export PATH=$HOME/.local/share/nvm/v26.13.
     { "id": "phoenix", "name": "Phoenix", "version": "22.0.1", "setup": "2 containers: Phoenix, Postgres 17" }
   ],
   "groups": [
-    { "id": "ingest", "title": "Ingest", "lede": "For each product, the highest send rate it held for 120 seconds with no rejected span, at least 95% of the rate achieved, and new spans in the trace list within 60 seconds; the rate shown is the one it achieved." },
-    { "id": "browse", "title": "Browsing 1 million spans", "lede": "The API calls the UI makes, on 1 million stored spans, median latency." },
+    { "id": "ingest", "title": "Ingest", "lede": "For each product, the highest send rate it held for 120 seconds with no rejected span, while achieving at least 95% of that rate and showing new spans in the trace list within 60 seconds. The rate shown is the one it achieved." },
+    { "id": "browse", "title": "Browsing 1 million spans", "lede": "Calls the UI makes, on 1 million stored spans: median latency, or total time where the test says so." },
+    { "id": "concurrency", "title": "Four users at once", "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans." },
     { "id": "search", "title": "Full-text search over 1 million spans", "lede": "Each product's own full-text search on 1 million stored spans, up to 500 results, median latency. Under each time, the number of results it returned." },
-    { "id": "load", "title": "Under load", "lede": "Reads while 1,000 spans per second arrive, on 1 million stored spans, median latency." },
+    { "id": "load", "title": "Under load", "lede": "Reads and memory while 1,000 spans per second arrive, on 1 million stored spans. Latencies are medians." },
     { "id": "resources", "title": "What it takes to run", "lede": "Memory, disk, start-up and services, each product in its own documented self-hosted setup." }
   ],
   "results": [
     { "id": "ingest-rate", "group": "ingest", "label": "Sustained ingest", "method": "Spans per second achieved over a 120 s hold at the highest rate that passed, 50 spans per request.", "unit": "spans/s", "better": "higher",
       "values": { "cetra": { "value": 41133.5 }, "langfuse": { "value": 1500.2 }, "laminar": { "value": 850 }, "phoenix": { "value": 200.8 } } },
-    { "id": "visibility-lag", "group": "ingest", "label": "Time until a new span shows", "method": "Time from sending a span to finding it through the trace-list API, measured during that hold.", "unit": "ms", "better": "lower",
+    { "id": "visibility-lag", "group": "ingest", "label": "Time until a new span shows, at its top rate", "method": "Time from sending a span to finding it through the trace-list API, during the hold above.", "unit": "ms", "better": "lower",
       "values": { "cetra": { "value": 60.5 }, "langfuse": { "value": 41672 }, "laminar": { "value": 14087 }, "phoenix": { "value": 30084 } } },
 
-    { "id": "trace-list", "group": "browse", "label": "Trace list, first page", "method": "The trace-list API, first page, last 24 hours, default sort.", "unit": "ms", "better": "lower",
+    { "id": "trace-list", "group": "browse", "label": "Trace list, first page", "method": "The trace-list API, first page.", "unit": "ms", "better": "lower",
       "values": { "cetra": { "value": 6.1 }, "langfuse": { "value": 55.0 }, "laminar": { "value": 302.3 }, "phoenix": { "value": 24.4, "note": "on 100k spans" } } },
     { "id": "trace-list-filtered", "group": "browse", "label": "Trace list filtered by name", "method": "The same call filtered by span name.", "unit": "ms", "better": "lower",
       "values": { "cetra": { "value": 6.6 }, "langfuse": { "value": 55.4 }, "laminar": { "value": 275.9 }, "phoenix": { "value": 32.9, "note": "on 100k spans" } } },
@@ -129,9 +130,9 @@ Node is not on the default PATH: run `export PATH=$HOME/.local/share/nvm/v26.13.
       "values": { "cetra": { "value": 25.9 }, "langfuse": { "value": 53.91 }, "laminar": { "value": 89.41 } } },
     { "id": "dashboard-by-model", "group": "browse", "label": "Dashboard breakdown by model", "method": "The dashboard's group-by-model query.", "unit": "ms", "better": "lower",
       "values": { "cetra": { "value": 15.36 }, "langfuse": { "value": 54.01 }, "laminar": { "value": 100.14 } } },
-    { "id": "concurrent-throughput", "group": "browse", "label": "Requests per second, 4 users at once", "method": "Four clients mixing list, detail, search and dashboard calls for 15 s.", "unit": "req/s", "better": "higher",
+    { "id": "concurrent-throughput", "group": "concurrency", "label": "Requests per second, 4 users at once", "method": "Requests answered per second, all calls together.", "unit": "req/s", "better": "higher",
       "values": { "cetra": { "value": 158.76 }, "langfuse": { "value": 11.57 }, "laminar": { "value": 10.89 } } },
-    { "id": "concurrent-memory", "group": "browse", "label": "Peak memory, 4 users at once", "method": "Peak memory of the whole stack during those 15 s.", "unit": "MiB", "better": "lower",
+    { "id": "concurrent-memory", "group": "concurrency", "label": "Peak memory, 4 users at once", "method": "Peak memory of the whole stack during those 15 s.", "unit": "MiB", "better": "lower",
       "values": { "cetra": { "value": 1237.4 }, "langfuse": { "value": 4694.8 }, "laminar": { "value": 2411.9 } } },
 
     { "id": "search-rare", "group": "search", "label": "“photosynthesis”, a rare word", "method": "In 0.04% of spans.", "unit": "ms", "better": "lower",
@@ -174,7 +175,7 @@ Node is not on the default PATH: run `export PATH=$HOME/.local/share/nvm/v26.13.
       "values": { "cetra": { "value": 287.5 }, "langfuse": { "value": 3332.6 }, "laminar": { "value": 6217.8 }, "phoenix": { "value": 688.8, "note": "on 100k spans" } } },
     { "id": "disk", "group": "resources", "label": "Disk per million spans", "method": "Bytes on disk once compaction and merges have settled.", "unit": "MiB", "better": "lower",
       "values": { "cetra": { "value": 995.9 }, "langfuse": { "value": 10970.5 }, "laminar": { "value": 24541.9 }, "phoenix": { "value": 12619.1, "note": "on 100k spans, scaled to 1M" } } },
-    { "id": "cold-start", "group": "resources", "label": "Start-up", "method": "From the start command to the first successful call, images already pulled.", "unit": "s", "better": "lower",
+    { "id": "cold-start", "group": "resources", "label": "Start-up", "method": "From the start command to the first successful call.", "unit": "s", "better": "lower",
       "values": { "cetra": { "value": 2.89 }, "langfuse": { "value": 44.24 }, "laminar": { "value": 33.68 }, "phoenix": { "value": 27.34 } } },
     { "id": "restore", "group": "resources", "label": "Restart with 1 million spans stored", "method": "From the start command to ready, on a restored snapshot.", "unit": "s", "better": "lower",
       "values": { "cetra": { "value": 0.90 }, "langfuse": { "value": 72.93 }, "laminar": { "value": 63.76 } } },
@@ -225,8 +226,8 @@ const fmt = (n, digits) =>
     maximumFractionDigits: digits,
   }).format(n);
 
-/** One decimal under 100, none from 100 up or for whole numbers. */
-const num = (n) => fmt(n, Number.isInteger(n) || n >= 100 ? 0 : 1);
+/** One decimal under 100, none from 100 up. */
+const num = (n) => fmt(n, n >= 100 ? 0 : 1);
 
 /** "41672", "ms" -> "41.7 s"; "10970.5", "MiB" -> "10.7 GiB". @param {number} value @param {Unit} unit */
 export function formatValue(value, unit) {
@@ -328,7 +329,7 @@ export function loadBenchmarks() {
    2. `date`: matches `^\d{4}-\d{2}-\d{2}$` and is a real date (same test as `compare.mjs`'s `checkedOn`), else `date must be YYYY-MM-DD`; more than one day after `now` → `date is in the future`. There is no age limit.
    3. `machine`, `dataset`: non-empty strings, else `machine and dataset are required` (once).
    4. `reproduce`: a string starting with `REPRODUCE_PREFIX`, else `reproduce must be a link into ${REPRODUCE_PREFIX}`.
-   5. `products`: an array of at least two, else `products must list cetra and at least one competitor`; when it is not an array, the product id set is empty for the rules below. The first product's id is `cetra`, else `the first product must be cetra`. Each product: `id` matches `^[a-z0-9-]+$`, else `product ${index}: bad id`; `name`, `version`, `setup` non-empty strings, else `product ${id}: name, version and setup are required`; ids unique, else `duplicate product ${id}`.
+   5. `products`: an array of at least two, else `products must list cetra and at least one competitor`; when it is not an array, the product id set is empty for the rules below. The first product's id is `cetra`, else `the first product must be cetra`. Each product: a non-null object, else `product ${index}: bad id` (and its other checks are skipped); `id` matches `^[a-z0-9-]+$`, else `product ${index}: bad id`; `name`, `version`, `setup` non-empty strings, else `product ${id}: name, version and setup are required`; ids unique, else `duplicate product ${id}`.
    6. `groups`: a non-empty array, else `groups must be a non-empty array` (the group id set is then empty); each has `id` (`^[a-z0-9-]+$`), non-empty `title` and `lede`, else `group ${index}: id, title and lede are required`; ids unique, else `duplicate group ${id}`; `textProblems(\`${id}.lede\`, lede)` and `textProblems(\`${id}.title\`, title)` are pushed.
    7. `results`: a non-empty array, else `results must be a non-empty array` and rules 7–9 that read results are skipped. Each group has at least one result, else `group ${id} has no result`. For each result `r` (call its id `id`, or `result ${index}` when it has none):
       - `id` matches `^[a-z0-9-]+$` and is unique, else `${id}: bad or duplicate id`;
@@ -336,8 +337,8 @@ export function loadBenchmarks() {
       - `label` non-empty and at most `LABEL_MAX` characters (count with `[...s].length`), else `${id}: label must be 1 to ${LABEL_MAX} characters`; `method` likewise with `METHOD_MAX`, message `${id}: method must be 1 to ${METHOD_MAX} characters`; `textProblems(\`${id}.label\`, …)` and `textProblems(\`${id}.method\`, …)` are pushed;
       - `unit` is in `UNITS`, else `${id}: unit must be one of ${UNITS.join(", ")}`;
       - `better` is `higher` or `lower`, else `${id}: better must be higher or lower`;
-      - `values` is an object whose keys are all product ids, else `${id}: unknown product ${key}`, and it has `cetra`, else `${id}: no value for cetra`;
-      - each value `v` under key `p`: `v.value` is a finite number > 0, else `${id}.${p}: value must be a number above 0` (a zero would make a ratio infinite); `hits`, when present, an integer ≥ 0, else `${id}.${p}: hits must be a whole number`; `note`, when present, a string of 1 to `NOTE_MAX` characters, else `${id}.${p}: note must be 1 to ${NOTE_MAX} characters`, and `textProblems(\`${id}.${p}.note\`, note)`;
+      - `values` is a non-null object, else `${id}: values must be an object` (and the value checks below are skipped); its keys are all product ids, else `${id}: unknown product ${key}`, and it has `cetra`, else `${id}: no value for cetra`;
+      - each value `v` under key `p`: `v` is a non-null object, else `${id}.${p}: value must be a number above 0`; `v.value` is a finite number > 0, else `${id}.${p}: value must be a number above 0` (a zero would make a ratio infinite); `hits`, when present, an integer ≥ 0, else `${id}.${p}: hits must be a whole number`; `note`, when present, a string of 1 to `NOTE_MAX` characters, else `${id}.${p}: note must be 1 to ${NOTE_MAX} characters`, and `textProblems(\`${id}.${p}.note\`, note)`;
       - if cetra's value has `hits`, every value without a note has `hits` too, else `${id}.${p}: hits missing`;
       - `textProblems` findings don't count as failed checks here. When every other check above passed for this result (so `values.cetra` exists and every value is a positive number), and `lead(r)` is not null with `ratio < 1`: `${id}: cetra does not lead (${lead.id} is better)` (design §14 answer 8).
    8. `headline`: an array of exactly `HEADLINE_COUNT` distinct result ids, else `headline must list ${HEADLINE_COUNT} different results`; for each id that names a result that passed every check of rule 7, `lead` is not null and its `ratio > 1`, else `headline ${id}: no comparable value cetra beats`.
@@ -348,7 +349,7 @@ export function loadBenchmarks() {
 **Tests**
 - `the file is valid`: `validate(loadBenchmarks(), new Date())` is `[]`.
 - `every product id in the file is used in some result, and cetra has a value in every result`.
-- `formatValue formats each unit`: `(60.5,"ms")→"60.5 ms"`, `(41672,"ms")→"41.7 s"`, `(446.88,"ms")→"447 ms"`, `(2596,"ms")→"2.6 s"`, `(43000,"spans/s")→"43,000 spans/s"`, `(41133.5,"spans/s")→"41,134 spans/s"`, `(850,"spans/s")→"850 spans/s"`, `(158.76,"req/s")→"159 req/s"`, `(10.89,"req/s")→"10.9 req/s"`, `(995.9,"MiB")→"996 MiB"`, `(10970.5,"MiB")→"10.7 GiB"`, `(100.3,"MiB")→"100 MiB"`, `(2.89,"s")→"2.9 s"`, `(0.9,"s")→"0.9 s"`, `(1,"services")→"1 service"`, `(7,"services")→"7 services"`.
+- `formatValue formats each unit`: `(60.5,"ms")→"60.5 ms"`, `(41672,"ms")→"41.7 s"`, `(446.88,"ms")→"447 ms"`, `(2596,"ms")→"2.6 s"`, `(43000,"spans/s")→"43,000 spans/s"`, `(41133.5,"spans/s")→"41,134 spans/s"`, `(850,"spans/s")→"850 spans/s"`, `(158.76,"req/s")→"159 req/s"`, `(10.89,"req/s")→"10.9 req/s"`, `(995.9,"MiB")→"996 MiB"`, `(10970.5,"MiB")→"10.7 GiB"`, `(100.3,"MiB")→"100 MiB"`, `(2.89,"s")→"2.9 s"`, `(0.9,"s")→"0.9 s"`, `(55,"ms")→"55.0 ms"`, `(1,"services")→"1 service"`, `(7,"services")→"7 services"`.
 - `formatRatio`: `28.666→"28.7×"`, `11.016→"11×"`, `8.234→"8.2×"`, `232.8→"233×"`, `1→"1×"`.
 - `barPercent`: `(0,10)→0`, `(10,0)→0`, `(60.5,41672)→1` (floor of 1), `(10,40)→25`, `(40,40)→100`.
 - `leadWords`: `ms`, `s` → `faster than`; `MiB` → `less than`; `services` → `fewer than`; `spans/s`, `req/s` → `more than`.
@@ -376,7 +377,7 @@ export function loadBenchmarks() {
 
 **Done when**
 - `pnpm --dir website exec node --test src/marketing/data/benchmarks.test.mjs src/marketing/data/compare.test.mjs` passes.
-- `pnpm --dir website exec biome check src/marketing/data/benchmarks.mjs src/marketing/data/benchmarks.test.mjs src/marketing/data/benchmarks.json src/marketing/data/compare.mjs` has no error.
+- `pnpm --dir website exec biome check --write src/marketing/data/benchmarks.mjs src/marketing/data/benchmarks.test.mjs src/marketing/data/benchmarks.json src/marketing/data/compare.mjs` has no error.
 
 **Commit:** `Add the benchmark results file and its loader`
 
@@ -415,7 +416,7 @@ interface Props {
    4. `<ul class="bars" role="list">`: one `<li>` per product in `products` order that has a value in `result.values`. Each `li` has class `bar-row` plus `bar-row--ours` for cetra, and holds `<span class="name">{product.name}</span>`, `<span class="track" aria-hidden="true"><span class="fill" style={`width: ${barPercent(v.value, max)}%`}></span></span>`, and `<span class="value">{formatValue(v.value, result.unit)}</span>`; when `v.note` is defined, a fourth child `<span class="note">{v.note}</span>`, which sits on its own line under the bar (`grid-column: 2 / -1`), so a long note never squeezes the bar. `max` is the largest value of the result.
    5. `<p class="muted direction">{result.better === "higher" ? "Higher is better" : "Lower is better"}</p>`.
 
-   Styles (scoped): card padding `var(--space-6)`, `border: 1px solid var(--line)`, `border-radius: var(--radius-lg)`, `background: var(--surface)`; `.label` `font-family: var(--font-mono); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-label); color: var(--fg-muted); font-weight: 400`; `.figure` `font-family: var(--font-display)`, `font-size: var(--text-2xl)`, `margin-top: var(--space-2)`; `.lead` `color: var(--accent)`, `margin-top: var(--space-2)`; `.bars` `list-style: none; margin: var(--space-5) 0 0; padding: 0; display: grid; gap: var(--space-2)`; `.bar-row` a grid `grid-template-columns: 6.5rem 1fr auto; align-items: center; gap: var(--space-3); font-size: var(--text-sm)`; `.track` `height: 0.5rem; background: var(--line); border-radius: 999px; overflow: hidden`; `.fill` `display: block; height: 100%; background: var(--fg-muted)`; `.bar-row--ours .fill` `background: var(--accent)`; `.bar-row--ours .name, .bar-row--ours .value` `color: var(--accent); font-weight: 600`; `.value` `font-family: var(--font-mono); font-size: var(--text-xs); text-align: right`; `.note` `grid-column: 2 / -1; color: var(--fg-muted); font-size: var(--text-xs); margin-top: calc(-1 * var(--space-1))`; `.direction` `font-size: var(--text-xs); margin-top: var(--space-3)`. At `max-width: 480px` the grid becomes `5rem 1fr` and `.value` and `.note` span both columns (`grid-column: 1 / -1; text-align: left`).
+   Styles (scoped): card padding `var(--space-6)`, `border: 1px solid var(--line)`, `border-radius: var(--radius-lg)`, `background: var(--surface)`; `.label` `font-family: var(--font-mono); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: var(--tracking-label); color: var(--fg-muted); font-weight: 400`; `.figure` `font-family: var(--font-display)`, `font-size: var(--text-2xl)`, `margin-top: var(--space-2)`; `.lead` `color: var(--accent)`, `margin-top: var(--space-2)`; `.bars` `list-style: none; margin: var(--space-5) 0 0; padding: 0; display: grid; grid-template-columns: 6.5rem minmax(0, 1fr) auto; column-gap: var(--space-3); row-gap: var(--space-2)`; `.bar-row` `display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: var(--text-sm)` (the columns live on `.bars`, so every row's track has the same length whatever its value text); `.track` `height: 0.5rem; background: var(--line); border-radius: 999px; overflow: hidden`; `.fill` `display: block; height: 100%; background: var(--fg-muted)`; `.bar-row--ours .fill` `background: var(--accent)`; `.bar-row--ours .name, .bar-row--ours .value` `color: var(--accent); font-weight: 600`; `.value` `font-family: var(--font-mono); font-size: var(--text-xs); text-align: right`; `.note` `grid-column: 2 / -1; color: var(--fg-muted); font-size: var(--text-xs); margin-top: calc(-1 * var(--space-1))`; `.direction` `font-size: var(--text-xs); margin-top: var(--space-3)`. At `max-width: 480px` `.bars` becomes `grid-template-columns: 5rem minmax(0, 1fr)` and `.value` and `.note` span both columns (`grid-column: 1 / -1; text-align: left`).
 
 2. `BenchmarkTable.astro`. Types as in step 1 (`type Benchmarks = ReturnType<typeof loadBenchmarks>`); props `group: Benchmarks["groups"][number]`, `results: Benchmarks["results"]` (that group's, in file order), `products: Benchmarks["products"]`. Markup:
    - `<div class="table-wrap" tabindex="0" role="region" aria-label={group.title}>` holding `<table class="fact-table">`.
@@ -437,7 +438,7 @@ interface Props {
    2. `<Section tone="raised" divider labelledby="bench-headline-title">`: `<SectionHeading title="The headline numbers" id="bench-headline-title" />`, then `<div class="cards">` with one `<BenchmarkCard result={r} products={b.products} />` per `headline` result.
    3. For each group in `b.groups`, alternating `tone="ink"` and `tone="raised"` starting with `ink`, each `divider`: `<SectionHeading title={group.title} lede={group.lede} id={\`bench-${group.id}-title\`} />` and `<BenchmarkTable group={group} results={b.results.filter((r) => r.group === group.id)} products={b.products} />`; `labelledby` is that id.
    4. `<Section tone={the next tone in the alternation} divider labelledby="bench-setup-title">`: `<SectionHeading title="How it was run" id="bench-setup-title" lede="Each product ran alone on the same machine, from its own documented self-hosted setup, with the same seeded traces." />`, then a `<dl class="setup">` with `Date` → `formatDate(b.date)`, `Machine` → `b.machine`, `Traces` → `b.dataset`; then a `<table class="fact-table">` with columns `Product`, `Version`, `What runs` and one row per product (`th scope="row"` for the name); then `<p>The load generator, the setups and the exact commands are in the repository.</p>` and `<div class="actions"><Button href={b.reproduce} variant="secondary" external>The scripts on GitHub</Button></div>`. (`Button.astro`'s `external` prop adds `rel="noopener"`.)
-   Page styles: `.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-7); }`, two columns at `max-width: 1000px`, one at `max-width: 640px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.setup` a two-column grid (`8rem 1fr`, gap `var(--space-2) var(--space-5)`, `margin-top: var(--space-6)`), one column at `max-width: 640px`; `.setup dt` `color: var(--fg-muted)`; `.setup dd` `margin: 0`; the products table gets class `fact-table products` and `.products { margin-top: var(--space-6); }`, and its `td`s use the default `.fact-table` styles; `.actions { margin-top: var(--space-5); }`.
+   Page styles: `.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-7); }`, two columns at `max-width: 1100px`, one at `max-width: 640px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.setup` a two-column grid (`8rem 1fr`, gap `var(--space-2) var(--space-5)`, `margin-top: var(--space-6)`), one column at `max-width: 640px`; `.setup dt` `color: var(--fg-muted)`; `.setup dd` `margin: 0`; the products table gets class `fact-table products` and `.products { margin-top: var(--space-6); }`, and its `td`s use the default `.fact-table` styles; `.actions { margin-top: var(--space-5); }`.
 
 4. `routes.mjs`: add `"/benchmarks/"` to `MARKETING_ROUTES` after `"/integrations/"`.
 
@@ -488,14 +489,14 @@ interface Props {
   </div>
 </Section>
 ```
-   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 900px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The paper band (`.tone-paper` in `tokens.css`) redefines `--surface` (white), `--line`, `--fg`, `--fg-muted` and `--accent` (teal), so the card needs no change there. No new colour token.
+   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1100px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The paper band (`.tone-paper` in `tokens.css`) redefines `--surface` (white), `--line`, `--fg`, `--fg-muted` and `--accent` (teal), so the card needs no change there. No new colour token.
 
 2. `index.astro`: import `Speed` and render `<Speed />` between `<CloudOrSelfHost />` and `<Faq />`.
 
 3. `Faq.astro`: import `loadBenchmarks`, `findResult`, `formatValue` from `../data/benchmarks.mjs`; in the frontmatter, `const b = loadBenchmarks(); const ingest = findResult(b, "ingest-rate"); const lag = findResult(b, "visibility-lag");`. Replace the first answer's last sentence, `We will publish benchmarks with their method.`, with:
 
 ```astro
-On one 6-core machine it took in {formatValue(ingest.values.cetra.value, ingest.unit)} for two minutes with no rejected span, and new spans showed in the trace list after about {formatValue(lag.values.cetra.value, lag.unit)}. <a href="/benchmarks/">See the benchmarks</a>
+On the benchmark machine it took in {formatValue(ingest.values.cetra.value, ingest.unit)} with no rejected span, and new spans showed in the trace list after about {formatValue(lag.values.cetra.value, lag.unit)}. <a href="/benchmarks/">See the benchmarks</a>
 ```
    The rest of the FAQ is unchanged.
 
@@ -517,7 +518,7 @@ On one 6-core machine it took in {formatValue(ingest.values.cetra.value, ingest.
 ## After the last phase (coordinator)
 
 1. `pnpm --dir website exec astro build`, then `just check-docs`.
-2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the paper band's cards readable, long notes on their own line.
+2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 1000, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the paper band's cards readable, long notes on their own line.
 3. Re-check every number of `benchmarks.json` against the report (a Sonnet agent, cell by cell).
 4. A Sonnet code review of B1–B3.
 5. Before merge: the harness is on main at `tools/bench/` (design §14 answer 3), so the scripts link works.
