@@ -45,6 +45,7 @@ import {
 } from "@/components/session-columns";
 import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { appendFilter } from "@/lib/dsl/dsl";
 import {
@@ -350,41 +351,35 @@ function SessionsPage() {
           columns={<ColumnChooser columns={specs} visible={visible} onVisible={onColumns} />}
           views={<SavedViewsMenu kind="sessions" search={search} onApply={applyView} />}
           actions={
-            <>
-              {checkedIds.size > 0 ? (
-                <DisabledReason reason={queueReason}>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={queueReason !== undefined}
-                    onClick={() => {
-                      setQueueItems(
-                        [...checkedIds].map((sessionId) => ({ session_id: sessionId })),
-                      );
-                      setQueueOpen(true);
-                    }}
-                  >
-                    {`Add ${checkedIds.size} to queue`}
-                  </Button>
-                </DisabledReason>
-              ) : null}
-              <DisabledReason reason={matchingQueueReason}>
+            checkedIds.size > 0 ? (
+              <DisabledReason reason={queueReason}>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
-                  disabled={matchingQueueReason !== undefined}
+                  disabled={queueReason !== undefined}
                   onClick={() => {
-                    setMatchOpen(true);
+                    setQueueItems([...checkedIds].map((sessionId) => ({ session_id: sessionId })));
+                    setQueueOpen(true);
                   }}
                 >
-                  Add matching to queue…
+                  {`Add ${checkedIds.size} to queue`}
                 </Button>
               </DisabledReason>
-            </>
+            ) : undefined
           }
-          loaded={list.data ? rows.length : undefined}
+          moreActions={
+            <DisabledReason reason={matchingQueueReason} className="block w-full">
+              <DropdownMenuItem
+                disabled={matchingQueueReason !== undefined}
+                onSelect={() => {
+                  setMatchOpen(true);
+                }}
+              >
+                Add matching to queue…
+              </DropdownMenuItem>
+            </DisabledReason>
+          }
         />
         <AddToQueueDialog
           open={queueOpen}
@@ -494,6 +489,9 @@ function SessionsPage() {
                   }}
                   emptyState={<EmptyState icon={MessagesSquare} title="No sessions" />}
                 />
+                <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">
+                  {rows.length} loaded
+                </div>
               </>
             ) : null}
           </div>

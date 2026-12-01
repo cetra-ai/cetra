@@ -10,12 +10,14 @@ function renderLine(props: {
   selected?: Totals;
   list?: Totals;
   listStatus?: "pending" | "error" | "success";
+  loaded?: number;
 }): HTMLElement {
   render(
     <TraceTotalsLine
       selected={props.selected}
       list={props.list}
       listStatus={props.listStatus ?? "success"}
+      loaded={props.loaded}
     />,
   );
   return screen.getByRole("region", { name: "Totals" });
@@ -80,4 +82,15 @@ it("selectionTotals counts every checked id and sums the loaded ones", () => {
     errorTraceCount: 0,
     costTotal: 0,
   });
+});
+
+it("renders loaded outside the Totals region in the outer bar", () => {
+  const totals = renderLine({
+    list: { traceCount: 203, errorTraceCount: 3, costTotal: 4.12 },
+    loaded: 25,
+  });
+  expect(totals.textContent).toBe("203 traces · 3 errors · $4.12");
+  const loaded = screen.getByText("25 loaded");
+  expect(loaded).toBeInTheDocument();
+  expect(totals).not.toContainElement(loaded);
 });

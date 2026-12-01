@@ -416,7 +416,6 @@ function UsersPage() {
                     <ColumnChooser columns={specs} visible={visible} onVisible={onColumns} />
                   }
                   views={<SavedViewsMenu kind="users" search={search} onApply={applyView} />}
-                  loaded={list.data ? rows.length : undefined}
                 />
                 <div className="flex min-h-0 flex-1">
                   {facetsOpen && !hold ? (
@@ -515,6 +514,9 @@ function UsersPage() {
                             ) : null
                           }
                         />
+                        <div className="flex h-7 shrink-0 items-center justify-end border-t border-border bg-surface px-3 text-caption text-muted-foreground tabular-nums">
+                          {rows.length} loaded
+                        </div>
                       </>
                     ) : null}
                   </div>

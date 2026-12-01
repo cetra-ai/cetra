@@ -1511,7 +1511,8 @@ it("previews the delete of the traces the list shows", async () => {
   const { user } = await renderApp(
     "/acme/support-bot/traces?filter=status%20%3D%20'error'&search=refund&range=24h&eval=1",
   );
-  await user.click(await screen.findByRole("button", { name: "Delete matching…" }));
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Delete matching…" }));
 
   expect(await screen.findByText(/^2 traces match/)).toBeInTheDocument();
   const body = previewBody as { from: string; to: string };
@@ -1526,11 +1527,12 @@ it("previews the delete of the traces the list shows", async () => {
 
 it("disables delete matching for members, with the reason", async () => {
   server.use(projectAs("member"));
-  await renderApp("/acme/support-bot/traces");
+  const { user } = await renderApp("/acme/support-bot/traces");
 
-  const button = await screen.findByRole("button", { name: "Delete matching…" });
-  expect(button).toBeDisabled();
-  expect(button.parentElement).toHaveAccessibleDescription("Only project admins can delete traces");
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  const item = await screen.findByRole("menuitem", { name: "Delete matching…" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(item.parentElement).toHaveAccessibleDescription("Only project admins can delete traces");
 });
 
 it("shows the layout switcher in the open trace's header, not in the list toolbar", async () => {
@@ -1732,13 +1734,16 @@ it("keeps the facet panel and its typed value search when the filter changes", a
         total: values.reduce((sum, item) => sum + item.count, 0),
         missing: 0,
         values,
-        more: false,
+        more: ask.field === "status",
       };
     }),
   );
   const { router, user } = await renderApp("/acme/support-bot/traces?range=15m");
   const panel = await screen.findByRole("complementary", { name: "Filter facets" });
-  await user.type(within(panel).getByRole("searchbox", { name: "Search Status values" }), "er");
+  await user.type(
+    await within(panel).findByRole("searchbox", { name: "Search Status values" }),
+    "er",
+  );
   await user.click(await within(panel).findByRole("checkbox", { name: "error" }));
   await waitFor(() => {
     expect(router.state.location.search.filter).toBe("status = 'error'");
@@ -1809,7 +1814,8 @@ it("adds the traces the list matches to a queue with the list's filter and searc
   const { user } = await renderApp(
     "/acme/support-bot/traces?filter=status%20%3D%20'error'&search=refund&range=24h&exp=1",
   );
-  await user.click(await screen.findByRole("button", { name: "Add matching to queue…" }));
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Add matching to queue…" }));
 
   const dialog = await screen.findByRole("dialog");
   await user.click(within(dialog).getByRole("combobox", { name: "Queue" }));
@@ -1826,11 +1832,12 @@ it("adds the traces the list matches to a queue with the list's filter and searc
 
 it("disables the queue actions for viewers and says why", async () => {
   server.use(projectAs("viewer"));
-  await renderApp("/acme/support-bot/traces");
+  const { user } = await renderApp("/acme/support-bot/traces");
 
-  const button = await screen.findByRole("button", { name: "Add matching to queue…" });
-  expect(button).toBeDisabled();
-  expect(button.parentElement).toHaveAccessibleDescription("Only members can add to queues");
+  await user.click(await screen.findByRole("button", { name: "More actions" }));
+  const item = await screen.findByRole("menuitem", { name: "Add matching to queue…" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(item.parentElement).toHaveAccessibleDescription("Only members can add to queues");
 });
 
 const TRACES_ENDPOINT = "*/api/v1/projects/:project/traces";

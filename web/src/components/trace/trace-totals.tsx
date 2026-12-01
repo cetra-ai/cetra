@@ -47,6 +47,8 @@ type Props = {
   list: Totals | undefined;
   /** The list totals query's status. */
   listStatus: "pending" | "error" | "success";
+  /** Number of rows currently loaded in the table. */
+  loaded?: number;
 };
 
 function Sep() {
@@ -69,28 +71,30 @@ function Parts({ first, totals }: { first: string; totals: Totals }) {
   );
 }
 
-export function TraceTotalsLine({ selected, list, listStatus }: Props) {
+export function TraceTotalsLine({ selected, list, listStatus, loaded }: Props) {
   return (
-    <section
-      aria-label="Totals"
-      className="flex h-7 shrink-0 items-center border-t border-border px-3 text-caption text-muted-foreground"
-    >
-      {selected !== undefined ? (
-        <Parts
-          first={
-            list
-              ? `${number(selected.traceCount)} of ${number(list.traceCount)} selected`
-              : `${number(selected.traceCount)} selected`
-          }
-          totals={selected}
-        />
-      ) : listStatus === "success" && list ? (
-        <Parts first={countText(list.traceCount, "trace", "traces")} totals={list} />
-      ) : listStatus === "error" ? (
-        "Totals unavailable"
-      ) : (
-        "Counting…"
-      )}
-    </section>
+    <div className="flex h-7 shrink-0 items-center border-t border-border bg-surface px-3 text-caption text-muted-foreground">
+      <section aria-label="Totals" className="flex min-w-0 items-center">
+        {selected !== undefined ? (
+          <Parts
+            first={
+              list
+                ? `${number(selected.traceCount)} of ${number(list.traceCount)} selected`
+                : `${number(selected.traceCount)} selected`
+            }
+            totals={selected}
+          />
+        ) : listStatus === "success" && list ? (
+          <Parts first={countText(list.traceCount, "trace", "traces")} totals={list} />
+        ) : listStatus === "error" ? (
+          "Totals unavailable"
+        ) : (
+          "Counting…"
+        )}
+      </section>
+      {loaded !== undefined ? (
+        <span className="ml-auto shrink-0 tabular-nums">{loaded} loaded</span>
+      ) : null}
+    </div>
   );
 }
