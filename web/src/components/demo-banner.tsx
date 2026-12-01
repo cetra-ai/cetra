@@ -51,7 +51,7 @@ export function DemoBanner({ org }: { org: string }) {
         role="status"
         aria-label="Demo"
         title="You're exploring the cetra demo, read-only."
-        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border [border-color:color-mix(in_oklab,var(--primary)_var(--tone-border),transparent)] bg-primary/10 px-2.5 text-caption text-foreground"
+        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border [border-color:color-mix(in_oklab,var(--primary)_var(--tone-border),transparent)] bg-primary/10 px-2.5 text-caption text-foreground dark:text-primary"
       >
         <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
         <span className="font-medium">Demo</span>

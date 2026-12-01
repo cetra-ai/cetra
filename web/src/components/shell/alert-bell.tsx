@@ -32,11 +32,11 @@ export function AlertBell({ org, project }: { org: string; project: string }) {
         <Button
           variant="ghost"
           size="sm"
-          className="h-7 gap-1 px-1.5 text-destructive"
+          className="h-6 gap-1 rounded-full bg-status-error/15 px-2 font-mono font-semibold text-status-error hover:bg-status-error/25 hover:text-status-error"
           aria-label={label}
         >
-          <BellRing className="size-3.5" />
-          {count}
+          <BellRing className="size-3" />
+          <span className="text-caption">{count}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 p-0">

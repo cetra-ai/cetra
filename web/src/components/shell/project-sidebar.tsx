@@ -290,7 +290,7 @@ export function ProjectSidebar({ children }: { children: ReactNode }) {
         </TopBarStart>
         <Sidebar collapsible="icon">
           <NavSections org={org} project={project} />
-          <SidebarFooter>
+          <SidebarFooter className="border-t border-sidebar-border pt-2">
             <SidebarMenu>
               <SidebarTheme />
               <SidebarMenuItem>

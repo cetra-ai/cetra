@@ -95,7 +95,7 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
       value={draft}
       maxLength={200}
       onChange={(event) => setDraft(event.target.value)}
-      className="h-7 shrink-0 border-border/60 bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-muted/40 dark:focus-visible:bg-background"
+      className="h-7 shrink-0 border-border/40 bg-foreground/[0.04] text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-foreground/[0.04] dark:focus-visible:bg-background"
     />
   );
 

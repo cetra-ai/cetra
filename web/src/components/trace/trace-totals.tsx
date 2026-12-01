@@ -52,19 +52,23 @@ type Props = {
 };
 
 function Sep() {
-  return <span aria-hidden="true">{" · "}</span>;
+  return (
+    <span aria-hidden="true" className="mx-1.5 opacity-45">
+      {" · "}
+    </span>
+  );
 }
 
 function Parts({ first, totals }: { first: string; totals: Totals }) {
   return (
     <>
-      <span>{first}</span>
+      <span className="text-foreground/80">{first}</span>
       <Sep />
       <span className={totals.errorTraceCount > 0 ? "text-destructive" : undefined}>
         {countText(totals.errorTraceCount, "error", "errors")}
       </span>
       <Sep />
-      <span className="num" title="Total cost">
+      <span className="num text-foreground/80" title="Total cost">
         {formatCost(totals.costTotal)}
       </span>
     </>
@@ -73,7 +77,7 @@ function Parts({ first, totals }: { first: string; totals: Totals }) {
 
 export function TraceTotalsLine({ selected, list, listStatus, loaded }: Props) {
   return (
-    <div className="flex h-7 shrink-0 items-center border-t border-border bg-surface px-3 text-caption text-muted-foreground">
+    <div className="flex h-7 shrink-0 items-center border-t border-border bg-surface px-3 font-mono text-caption tabular-nums text-muted-foreground">
       <section aria-label="Totals" className="flex min-w-0 items-center">
         {selected !== undefined ? (
           <Parts
