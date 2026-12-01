@@ -1507,7 +1507,9 @@ mod tests {
                 DataType::FixedBytes8,
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+                        FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                            [1; 8], [0; 8], [2; 8], [3; 8],
+                        ])),
                         Some(nulls_4.clone()),
                     )
                     .unwrap(),
@@ -1517,7 +1519,9 @@ mod tests {
                 DataType::FixedBytes16,
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[10; 16], [0; 16], [20; 16], [30; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [10; 16], [0; 16], [20; 16], [30; 16],
+                        ])),
                         Some(nulls_4.clone()),
                     )
                     .unwrap(),
@@ -1598,8 +1602,8 @@ mod tests {
                         FlatData::Links(Box::new(
                             LinksData::try_new(
                                 vec![0, 2, 2, 3, 3],
-                                vec![[1; 16], [2; 16], [3; 16]],
-                                vec![[4; 8], [5; 8], [6; 8]],
+                                cetra_column::FixedBytes::from(vec![[1; 16], [2; 16], [3; 16]]),
+                                cetra_column::FixedBytes::from(vec![[4; 8], [5; 8], [6; 8]]),
                                 Utf8Data::try_from_slices(["{\"l\":1}", "", "{\"l\":2}"]).unwrap(),
                                 Some(Bitmap::from_bools(&[true, false, true])),
                             )
@@ -2471,8 +2475,11 @@ mod tests {
         ));
 
         let f8_val = [1u8, 2, 3, 4, 5, 6, 7, 8];
-        let f8_dict_vals =
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[0u8; 8], f8_val]), None).unwrap();
+        let f8_dict_vals = FlatColumn::try_new(
+            FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[0u8; 8], f8_val])),
+            None,
+        )
+        .unwrap();
         let f8_dict_col =
             Column::Dict(DictColumn::try_new(f8_dict_vals, vec![1; 10], None).unwrap());
         let (f8_enc, _, f8_dec) = roundtrip_via_frame(
@@ -2485,8 +2492,11 @@ mod tests {
         assert!(f8_dec.semantic_eq(&f8_dict_col));
 
         let f16_val = [0xAAu8; 16];
-        let f16_dict_vals =
-            FlatColumn::try_new(FlatData::FixedBytes16(vec![[0u8; 16], f16_val]), None).unwrap();
+        let f16_dict_vals = FlatColumn::try_new(
+            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![[0u8; 16], f16_val])),
+            None,
+        )
+        .unwrap();
         let f16_dict_col =
             Column::Dict(DictColumn::try_new(f16_dict_vals, vec![1; 10], None).unwrap());
         let (f16_enc, _, f16_dec) = roundtrip_via_frame(
@@ -2878,8 +2888,11 @@ mod tests {
         };
         let encoded_sub = encode_shredded_subcol(&sub, WriteProfile::L0Fast).unwrap();
         // Rebuild payload with FixedBytes8 inline dict instead of Utf8.
-        let bad_dict_vals =
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[1u8; 8], [2u8; 8]]), None).unwrap();
+        let bad_dict_vals = FlatColumn::try_new(
+            FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[1u8; 8], [2u8; 8]])),
+            None,
+        )
+        .unwrap();
         let bad_dict = FileDict::from_flat(bad_dict_vals, false).unwrap();
         let bad_dict_bytes = bad_dict.encode(Codec::None, 0).unwrap();
         let codes_bytes = encode_dict_codes_body(&[0, 1, 0, 1], None).unwrap();
@@ -3219,8 +3232,8 @@ mod tests {
         // 6. LinksStruct in L0Fast and L1Compact (including 0-active-links mask).
         let mut lk_offs = Vec::with_capacity(n + 1);
         lk_offs.push(0u32);
-        let mut lk_tids = Vec::new();
-        let mut lk_sids = Vec::new();
+        let mut lk_tids = cetra_column::FixedBytes::<16>::new();
+        let mut lk_sids = cetra_column::FixedBytes::<8>::new();
         let mut lk_attrs = Vec::new();
         let mut lk_anulls = Vec::new();
         for i in 0..n {
@@ -3869,7 +3882,8 @@ mod tests {
                 &dense,
             );
 
-            let f8_vals: Vec<[u8; 8]> = (0..n).map(|i| (i as u64).to_le_bytes()).collect();
+            let f8_vals: cetra_column::FixedBytes<8> =
+                (0..n).map(|i| (i as u64).to_le_bytes()).collect();
             let f8_col = Column::Flat(
                 FlatColumn::try_new(FlatData::FixedBytes8(f8_vals), opt_nulls.clone()).unwrap(),
             );
@@ -3883,7 +3897,8 @@ mod tests {
                 &dense,
             );
 
-            let f16_vals: Vec<[u8; 16]> = (0..n).map(|i| (i as u128).to_le_bytes()).collect();
+            let f16_vals: cetra_column::FixedBytes<16> =
+                (0..n).map(|i| (i as u128).to_le_bytes()).collect();
             let f16_col = Column::Flat(
                 FlatColumn::try_new(FlatData::FixedBytes16(f16_vals), opt_nulls.clone()).unwrap(),
             );

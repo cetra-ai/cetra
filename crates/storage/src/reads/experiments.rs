@@ -873,7 +873,7 @@ mod tests {
             vec![
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[0; 16]; 3]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![[0; 16]; 3])),
                         Some(all_null_bm.clone()),
                     )
                     .unwrap(),
@@ -941,7 +941,11 @@ mod tests {
             trace_schema,
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![[1; 16]; 8]), None).unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![[1; 16]; 8])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(FlatColumn::try_new(FlatData::F64(vec![0.1; 8]), None).unwrap()),
                 Column::Flat(

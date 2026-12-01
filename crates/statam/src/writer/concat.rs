@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use cetra_column::{BinaryData, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data};
+use cetra_column::{
+    BinaryData, Column, DataType, FixedBytes, FlatColumn, FlatData, ScalarValue, Utf8Data,
+};
 
 use crate::StatamError;
 
@@ -1223,19 +1225,19 @@ pub(crate) fn concat_flat_columns(
             FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
         }
         DataType::FixedBytes8 => {
-            let mut out = Vec::with_capacity(total_rows);
+            let mut out = FixedBytes::<8>::with_capacity(total_rows);
             for p in parts {
                 if let FlatData::FixedBytes8(v) = p.data() {
-                    out.extend_from_slice(v);
+                    out.extend_from_chunks(v);
                 }
             }
             FlatData::FixedBytes8(out)
         }
         DataType::FixedBytes16 => {
-            let mut out = Vec::with_capacity(total_rows);
+            let mut out = FixedBytes::<16>::with_capacity(total_rows);
             for p in parts {
                 if let FlatData::FixedBytes16(v) = p.data() {
-                    out.extend_from_slice(v);
+                    out.extend_from_chunks(v);
                 }
             }
             FlatData::FixedBytes16(out)
@@ -1361,8 +1363,8 @@ pub(crate) fn concat_flat_columns(
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_links = 0usize;
-            let mut trace_ids = Vec::new();
-            let mut span_ids = Vec::new();
+            let mut trace_ids = FixedBytes::<16>::new();
+            let mut span_ids = FixedBytes::<8>::new();
             let mut attr_parts = Vec::with_capacity(parts.len());
             for p in parts {
                 if let FlatData::Links(l) = p.data() {
@@ -1380,8 +1382,8 @@ pub(crate) fn concat_flat_columns(
                             reason: "links concat count overflow",
                         },
                     )?;
-                    trace_ids.extend_from_slice(l.trace_ids());
-                    span_ids.extend_from_slice(l.span_ids());
+                    trace_ids.extend_from_chunks(l.trace_ids());
+                    span_ids.extend_from_chunks(l.span_ids());
                     attr_parts.push(l.attributes());
                 }
             }

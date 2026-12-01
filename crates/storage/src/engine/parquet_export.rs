@@ -1857,14 +1857,18 @@ mod tests {
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+                        FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                            [1; 8], [0; 8], [2; 8], [3; 8],
+                        ])),
                         nulls.clone(),
                     )
                     .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[0xaa; 16], [0; 16], [0xbb; 16], [0xcc; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [0xaa; 16], [0; 16], [0xbb; 16], [0xcc; 16],
+                        ])),
                         nulls,
                     )
                     .unwrap(),
@@ -2095,8 +2099,8 @@ mod tests {
         // 5. links: [NULL, [], [lk1(attrs), lk2(no attrs)], [], [lk3]]
         let links_data = LinksData::try_new(
             vec![0, 0, 0, 2, 2, 3],
-            vec![[1; 16], [2; 16], [3; 16]],
-            vec![[0x11; 8], [0x22; 8], [0x33; 8]],
+            cetra_column::FixedBytes::from(vec![[1; 16], [2; 16], [3; 16]]),
+            cetra_column::FixedBytes::from(vec![[0x11; 8], [0x22; 8], [0x33; 8]]),
             Utf8Data::try_from_slices([r#"{"r":"1"}"#, "", r#"{"r":"3"}"#]).unwrap(),
             Some(Bitmap::from_bools(&[true, false, true])),
         )
@@ -2544,8 +2548,8 @@ mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 1, 1],
-                        vec![[7; 16]],
-                        vec![[8; 8]],
+                        cetra_column::FixedBytes::from(vec![[7; 16]]),
+                        cetra_column::FixedBytes::from(vec![[8; 8]]),
                         Utf8Data::try_from_slices(["ok"]).unwrap(),
                         None,
                     )

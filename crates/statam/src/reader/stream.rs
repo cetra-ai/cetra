@@ -1567,7 +1567,13 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),

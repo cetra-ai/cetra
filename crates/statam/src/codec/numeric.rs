@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, FlatColumn, FlatData, Interval, MapData, RleColumn,
-    ScalarValue, Utf8Data,
+    BinaryData, Bitmap, Column, DataType, FixedBytes, FlatColumn, FlatData, Interval, MapData,
+    RleColumn, ScalarValue, Utf8Data,
 };
 
 use crate::codec::alp::{
@@ -1418,16 +1418,10 @@ pub(crate) fn encode_plain_body(flat: &FlatColumn) -> Result<Vec<u8>, StatamErro
             }
         }
         FlatData::FixedBytes8(v) => {
-            out.reserve(v.len() * 8);
-            for x in v {
-                out.extend_from_slice(x);
-            }
+            out.extend_from_slice(v.as_bytes());
         }
         FlatData::FixedBytes16(v) => {
-            out.reserve(v.len() * 16);
-            for x in v {
-                out.extend_from_slice(x);
-            }
+            out.extend_from_slice(v.as_bytes());
         }
         FlatData::Utf8(u) => return Ok(encode_plain_utf8(u)),
         FlatData::Binary(b) => {
@@ -1706,17 +1700,20 @@ pub(crate) fn decode_inner_flat_selected(
                     reason: "plain FixedBytes8 byte length mismatch",
                 });
             }
-            let mut vals = vec![[0u8; 8]; row_count];
+            let mut vals = vec![0u8; expected];
             for row in mask.iter_ones() {
                 if row >= row_count {
                     break;
                 }
                 if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                     let off = row * 8;
-                    vals[row].copy_from_slice(&body[off..off + 8]);
+                    vals[off..off + 8].copy_from_slice(&body[off..off + 8]);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::FixedBytes8(vals), nulls)?)
+            Ok(FlatColumn::try_new(
+                FlatData::FixedBytes8(FixedBytes::try_from_bytes(vals)?),
+                nulls,
+            )?)
         }
         (Encoding::Plain, DataType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
@@ -1725,17 +1722,20 @@ pub(crate) fn decode_inner_flat_selected(
                     reason: "plain FixedBytes16 byte length mismatch",
                 });
             }
-            let mut vals = vec![[0u8; 16]; row_count];
+            let mut vals = vec![0u8; expected];
             for row in mask.iter_ones() {
                 if row >= row_count {
                     break;
                 }
                 if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                     let off = row * 16;
-                    vals[row].copy_from_slice(&body[off..off + 16]);
+                    vals[off..off + 16].copy_from_slice(&body[off..off + 16]);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::FixedBytes16(vals), nulls)?)
+            Ok(FlatColumn::try_new(
+                FlatData::FixedBytes16(FixedBytes::try_from_bytes(vals)?),
+                nulls,
+            )?)
         }
         (Encoding::Plain, DataType::Utf8) => {
             let (offsets, data_bytes) =
@@ -2471,7 +2471,7 @@ fn decode_inner_body_take(
                     reason: "plain FixedBytes8 byte length mismatch",
                 });
             }
-            let mut vals = Vec::with_capacity(indices.len());
+            let mut vals = FixedBytes::<8>::with_capacity(indices.len());
             for &row in indices {
                 if has_mixed_nulls && !nulls.is_valid(row) {
                     vals.push([0u8; 8]);
@@ -2495,7 +2495,7 @@ fn decode_inner_body_take(
                     reason: "plain FixedBytes16 byte length mismatch",
                 });
             }
-            let mut vals = Vec::with_capacity(indices.len());
+            let mut vals = FixedBytes::<16>::with_capacity(indices.len());
             for &row in indices {
                 if has_mixed_nulls && !nulls.is_valid(row) {
                     vals.push([0u8; 16]);
@@ -3209,7 +3209,7 @@ pub(crate) fn decode_inner_data(
                     reason: "plain FixedBytes8 byte length mismatch",
                 });
             }
-            FlatData::FixedBytes8(body.as_chunks::<8>().0.to_vec())
+            FlatData::FixedBytes8(FixedBytes::try_from_bytes(body.to_vec())?)
         }
         (Encoding::Plain, DataType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
@@ -3218,7 +3218,7 @@ pub(crate) fn decode_inner_data(
                     reason: "plain FixedBytes16 byte length mismatch",
                 });
             }
-            FlatData::FixedBytes16(body.as_chunks::<16>().0.to_vec())
+            FlatData::FixedBytes16(FixedBytes::try_from_bytes(body.to_vec())?)
         }
         (Encoding::Plain, DataType::Utf8) => {
             let (offsets, data_bytes) = decode_plain_varlen(body, row_count)?;

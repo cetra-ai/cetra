@@ -1015,8 +1015,8 @@ mod tests {
 
         let links_data = LinksData::try_new(
             vec![0, 1, 1, 1],
-            vec![trace_a],
-            vec![span_a],
+            cetra_column::FixedBytes::from(vec![trace_a]),
+            cetra_column::FixedBytes::from(vec![span_a]),
             Utf8Data::try_from_slices(["{\"k\":1}"]).unwrap(),
             None,
         )
@@ -1185,14 +1185,18 @@ mod tests {
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![trace_a, trace_b, [0; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            trace_a, trace_b, [0; 16],
+                        ])),
                         nulls_row3.clone(),
                     )
                     .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes8(vec![span_a, span_b, [0; 8]]),
+                        FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                            span_a, span_b, [0; 8],
+                        ])),
                         nulls_row3.clone(),
                     )
                     .unwrap(),
@@ -1276,7 +1280,7 @@ mod tests {
             .unwrap(),
         );
         let rle_vals = FlatColumn::try_new(
-            FlatData::FixedBytes8(vec![[0x01; 8], [0x02; 8]]),
+            FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[0x01; 8], [0x02; 8]])),
             Some(Bitmap::from_bools(&[true, false])),
         )
         .unwrap();

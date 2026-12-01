@@ -248,8 +248,20 @@ fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(sids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(sids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
@@ -626,10 +638,22 @@ fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
                 .unwrap(),
             ),
             build_map("m"),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(trace_ids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(FlatColumn::try_new(FlatData::F64(costs), None).unwrap()),
             Column::Flat(FlatColumn::try_new(FlatData::I64(tokens), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(span_ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(span_ids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(
@@ -807,7 +831,13 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
@@ -1945,7 +1975,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
         vec![Column::Flat(
             FlatColumn::try_new(
                 FlatData::Links(Box::new(
-                    LinksData::try_new(l_offs, l_tids, l_sids, l_attrs, None).unwrap(),
+                    LinksData::try_new(
+                        l_offs,
+                        cetra_column::FixedBytes::from(l_tids),
+                        cetra_column::FixedBytes::from(l_sids),
+                        l_attrs,
+                        None,
+                    )
+                    .unwrap(),
                 )),
                 None,
             )
@@ -2665,7 +2702,13 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),

@@ -45,7 +45,8 @@ impl std::hash::Hasher for FastSliceHasher {
 }
 
 use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, DictColumn, FlatColumn, FlatData, ScalarValue, Utf8Data,
+    BinaryData, Bitmap, Column, DataType, DictColumn, FixedBytes, FlatColumn, FlatData,
+    ScalarValue, Utf8Data,
 };
 
 use crate::format::{Codec, DICT_MAGIC, compress_guarded, decompress_checked};
@@ -305,16 +306,10 @@ impl FileDict {
                 raw_body.extend_from_slice(b.bytes());
             }
             FlatData::FixedBytes8(v) => {
-                raw_body.reserve(v.len() * 8);
-                for item in v {
-                    raw_body.extend_from_slice(item);
-                }
+                raw_body.extend_from_slice(v.as_bytes());
             }
             FlatData::FixedBytes16(v) => {
-                raw_body.reserve(v.len() * 16);
-                for item in v {
-                    raw_body.extend_from_slice(item);
-                }
+                raw_body.extend_from_slice(v.as_bytes());
             }
             _ => unreachable!("validated on construction"),
         }
@@ -418,8 +413,7 @@ impl FileDict {
                         reason: "dictionary Fixed8 length mismatch",
                     });
                 }
-                let items = raw_body.as_chunks::<8>().0.to_vec();
-                FlatData::FixedBytes8(items)
+                FlatData::FixedBytes8(FixedBytes::try_from_bytes(raw_body)?)
             }
             DictValueKind::Fixed16 => {
                 let expected_bytes =
@@ -433,8 +427,7 @@ impl FileDict {
                         reason: "dictionary Fixed16 length mismatch",
                     });
                 }
-                let items = raw_body.as_chunks::<16>().0.to_vec();
-                FlatData::FixedBytes16(items)
+                FlatData::FixedBytes16(FixedBytes::try_from_bytes(raw_body)?)
             }
         };
 
@@ -705,7 +698,7 @@ fn build_flat_from_slices(
             FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
         }
         DictValueKind::Fixed8 => {
-            let mut items = Vec::with_capacity(slices.len());
+            let mut items = FixedBytes::<8>::with_capacity(slices.len());
             for &s in slices {
                 if s.len() != 8 {
                     return Err(StatamError::Corrupt {
@@ -719,7 +712,7 @@ fn build_flat_from_slices(
             FlatData::FixedBytes8(items)
         }
         DictValueKind::Fixed16 => {
-            let mut items = Vec::with_capacity(slices.len());
+            let mut items = FixedBytes::<16>::with_capacity(slices.len());
             for &s in slices {
                 if s.len() != 16 {
                     return Err(StatamError::Corrupt {
@@ -1750,42 +1743,46 @@ fn materialize_selected_from_dict(
             FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
         }
         FlatData::FixedBytes8(v) => {
-            if row_count
-                .checked_mul(8)
-                .is_none_or(|bytes| bytes > MAX_BLOCK_RAW_BYTES)
-            {
+            let Some(bytes) = row_count.checked_mul(8) else {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "materialized Fixed8 dict exceeds MAX_BLOCK_RAW_BYTES",
+                });
+            };
+            if bytes > MAX_BLOCK_RAW_BYTES {
                 return Err(StatamError::BoundsExceeded {
                     reason: "materialized Fixed8 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = vec![[0u8; 8]; row_count];
+            let mut out = vec![0u8; bytes];
             for &(row, code) in selected_pairs {
                 let entry = v.get(code as usize).ok_or(StatamError::Corrupt {
                     reason: "dict code out of bounds",
                 })?;
-                out[row] = *entry;
+                out[row * 8..(row + 1) * 8].copy_from_slice(entry);
                 let _ = out_nulls.set(row, true);
             }
-            FlatData::FixedBytes8(out)
+            FlatData::FixedBytes8(FixedBytes::try_from_bytes(out)?)
         }
         FlatData::FixedBytes16(v) => {
-            if row_count
-                .checked_mul(16)
-                .is_none_or(|bytes| bytes > MAX_BLOCK_RAW_BYTES)
-            {
+            let Some(bytes) = row_count.checked_mul(16) else {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "materialized Fixed16 dict exceeds MAX_BLOCK_RAW_BYTES",
+                });
+            };
+            if bytes > MAX_BLOCK_RAW_BYTES {
                 return Err(StatamError::BoundsExceeded {
                     reason: "materialized Fixed16 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = vec![[0u8; 16]; row_count];
+            let mut out = vec![0u8; bytes];
             for &(row, code) in selected_pairs {
                 let entry = v.get(code as usize).ok_or(StatamError::Corrupt {
                     reason: "dict code out of bounds",
                 })?;
-                out[row] = *entry;
+                out[row * 16..(row + 1) * 16].copy_from_slice(entry);
                 let _ = out_nulls.set(row, true);
             }
-            FlatData::FixedBytes16(out)
+            FlatData::FixedBytes16(FixedBytes::try_from_bytes(out)?)
         }
         _ => {
             return Err(StatamError::SchemaMismatch {
@@ -1915,7 +1912,7 @@ pub(crate) fn materialize_from_dict(
                     reason: "materialized Fixed8 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = Vec::with_capacity(codes.len());
+            let mut out = FixedBytes::<8>::with_capacity(codes.len());
             for (i, &c) in codes.iter().enumerate() {
                 if nulls.as_ref().is_some_and(|bm| !bm.get(i)) {
                     out.push([0u8; 8]);
@@ -1938,7 +1935,7 @@ pub(crate) fn materialize_from_dict(
                     reason: "materialized Fixed16 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = Vec::with_capacity(codes.len());
+            let mut out = FixedBytes::<16>::with_capacity(codes.len());
             for (i, &c) in codes.iter().enumerate() {
                 if nulls.as_ref().is_some_and(|bm| !bm.get(i)) {
                     out.push([0u8; 16]);
@@ -2090,7 +2087,7 @@ mod tests {
 
         let f16_vals: Vec<[u8; 16]> = (0..8).map(|k| [k as u8; 16]).collect();
         let f16_dict = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(f16_vals), None).unwrap(),
+            FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::from(f16_vals)), None).unwrap(),
             false,
         )
         .unwrap();
@@ -2354,14 +2351,14 @@ mod tests {
         assert_eq!(empty_bin.max_entry_len(), 0);
 
         let empty_f8 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(Vec::new()), None).unwrap(),
+            FlatColumn::try_new(FlatData::FixedBytes8(FixedBytes::new()), None).unwrap(),
             true,
         )
         .unwrap();
         assert_eq!(empty_f8.max_entry_len(), 0);
 
         let empty_f16 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(Vec::new()), None).unwrap(),
+            FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::new()), None).unwrap(),
             false,
         )
         .unwrap();
@@ -2427,14 +2424,22 @@ mod tests {
         assert_eq!(multi_bin.max_entry_len(), 10);
 
         let f8 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[1u8; 8], [2u8; 8]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes8(FixedBytes::from(vec![[1u8; 8], [2u8; 8]])),
+                None,
+            )
+            .unwrap(),
             true,
         )
         .unwrap();
         assert_eq!(f8.max_entry_len(), 8);
 
         let f16 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(vec![[3u8; 16]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(FixedBytes::from(vec![[3u8; 16]])),
+                None,
+            )
+            .unwrap(),
             true,
         )
         .unwrap();

@@ -1051,7 +1051,7 @@ fn col_fb16(iter: impl Iterator<Item = [u8; 16]>) -> BenchResult<Column> {
 
 fn col_opt_fb16(iter: impl Iterator<Item = Option<[u8; 16]>>) -> BenchResult<Column> {
     let items: Vec<Option<[u8; 16]>> = iter.collect();
-    let mut vals = Vec::with_capacity(items.len());
+    let mut vals = cetra_column::FixedBytes::<16>::with_capacity(items.len());
     let mut valid = Vec::with_capacity(items.len());
     let mut any_null = false;
     for opt in items {
@@ -1077,7 +1077,7 @@ fn col_fb8(iter: impl Iterator<Item = [u8; 8]>) -> BenchResult<Column> {
 
 fn col_opt_fb8(iter: impl Iterator<Item = Option<[u8; 8]>>) -> BenchResult<Column> {
     let items: Vec<Option<[u8; 8]>> = iter.collect();
-    let mut vals = Vec::with_capacity(items.len());
+    let mut vals = cetra_column::FixedBytes::<8>::with_capacity(items.len());
     let mut valid = Vec::with_capacity(items.len());
     let mut any_null = false;
     for opt in items {
@@ -1255,8 +1255,8 @@ fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult
 
 fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<Column> {
     let mut offsets = vec![0u32];
-    let mut tids = Vec::new();
-    let mut sids = Vec::new();
+    let mut tids = cetra_column::FixedBytes::<16>::new();
+    let mut sids = cetra_column::FixedBytes::<8>::new();
     let mut attrs: Vec<&'a str> = Vec::new();
     let mut valid = Vec::new();
     let mut any_null = false;

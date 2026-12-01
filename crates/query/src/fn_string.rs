@@ -2963,7 +2963,7 @@ mod tests {
     }
 
     fn fixed16_col(vals: &[Option<[u8; 16]>]) -> Column {
-        let mut raw = Vec::with_capacity(vals.len());
+        let mut raw = cetra_column::FixedBytes::<16>::with_capacity(vals.len());
         let mut has_null = false;
         let mut nulls = Bitmap::new_zeroed(vals.len());
         for (i, v) in vals.iter().enumerate() {
@@ -2984,7 +2984,7 @@ mod tests {
     }
 
     fn fixed8_col(vals: &[Option<[u8; 8]>]) -> Column {
-        let mut raw = Vec::with_capacity(vals.len());
+        let mut raw = cetra_column::FixedBytes::<8>::with_capacity(vals.len());
         let mut has_null = false;
         let mut nulls = Bitmap::new_zeroed(vals.len());
         for (i, v) in vals.iter().enumerate() {

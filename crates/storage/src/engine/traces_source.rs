@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cetra_column::{
-    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FlatColumn, FlatData, MapData,
-    Reservation, ScalarValue, Schema, Selection, Utf8Data,
+    Batch, Bitmap, CancelToken, Column, ColumnError, DataType, FixedBytes, FlatColumn, FlatData,
+    MapData, Reservation, ScalarValue, Schema, Selection, Utf8Data,
 };
 use cetra_core::enums::SpanStatus;
 use cetra_core::ids::ProjectId;
@@ -3622,7 +3622,7 @@ impl ColBuilder {
             Self::Fixed16(vals) => {
                 let vals = std::mem::take(vals);
                 Ok(Column::Flat(FlatColumn::try_new(
-                    FlatData::FixedBytes16(vals),
+                    FlatData::FixedBytes16(FixedBytes::from(vals)),
                     None,
                 )?))
             }
@@ -3630,7 +3630,7 @@ impl ColBuilder {
                 let vals = std::mem::take(vals);
                 let nulls = nulls.take();
                 Ok(Column::Flat(FlatColumn::try_new(
-                    FlatData::FixedBytes8(vals),
+                    FlatData::FixedBytes8(FixedBytes::from(vals)),
                     nulls,
                 )?))
             }
@@ -5240,7 +5240,7 @@ mod tests {
             }
             TraceColumn::RootSpanId => {
                 let mut nulls = Bitmap::new_ones(n);
-                let mut vals = Vec::with_capacity(n);
+                let mut vals = FixedBytes::<8>::with_capacity(n);
                 for (i, acc) in rows.iter().enumerate() {
                     match &acc.slots[slot_idx] {
                         Some(Acc::RankedFixed8(r)) => vals.push(r.value),
@@ -5426,7 +5426,10 @@ mod tests {
         Batch::try_new_all(
             Arc::clone(schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::from(trace_ids)), None)
+                        .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::TimestampNs {
@@ -5440,7 +5443,7 @@ mod tests {
                 Column::Flat(FlatColumn::try_new(FlatData::Bool(has_roots), None).unwrap()),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes8(root_span_ids),
+                        FlatData::FixedBytes8(FixedBytes::from(root_span_ids)),
                         Some(Bitmap::new_zeroed(rows.len())),
                     )
                     .unwrap(),
@@ -5598,7 +5601,7 @@ mod tests {
                 TraceColumn::Name => str_col(|r| Some(r.name.as_str())),
                 TraceColumn::RootSpanId => {
                     let mut nulls = Bitmap::new_ones(n);
-                    let mut vals = Vec::with_capacity(n);
+                    let mut vals = FixedBytes::<8>::with_capacity(n);
                     for (i, r) in rows.iter().enumerate() {
                         match r.root_span_id {
                             Some(b) => vals.push(b),
@@ -6142,8 +6145,11 @@ mod tests {
             Arc::clone(&null_typed_schema),
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![tid(1), tid(2)]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(FixedBytes::from(vec![tid(1), tid(2)])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(FlatColumn::try_new(FlatData::I64(vec![100, 200]), None).unwrap()),
                 Column::Flat(

@@ -1063,7 +1063,10 @@ impl<'a> TraceSearchWaveCtx<'a> {
             false,
         )])?;
         let row_len = new_ids.len();
-        let col = FlatColumn::try_new(FlatData::FixedBytes16(new_ids), None)?;
+        let col = FlatColumn::try_new(
+            FlatData::FixedBytes16(cetra_column::FixedBytes::from(new_ids)),
+            None,
+        )?;
         let id_batch =
             Batch::try_new_all(Arc::clone(&right_schema), vec![Column::Flat(col)], row_len)?;
         let mut id_res = self.exec_ctx.pool.register("trace_search_wave_ids", false);
@@ -6822,8 +6825,20 @@ mod tests {
                         .unwrap(),
                     ),
                     Column::Flat(FlatColumn::try_new(FlatData::I64(durs), Some(dur_bm)).unwrap()),
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(sids), None).unwrap()),
-                    Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes8(cetra_column::FixedBytes::from(sids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    Column::Flat(
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
                 ],
                 rows.len(),
             )

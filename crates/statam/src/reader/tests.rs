@@ -186,8 +186,20 @@ fn make_spans_batch(schema: &Arc<Schema>, start_row: usize, count: usize) -> Bat
     let out_refs: Vec<&str> = outputs.iter().map(String::as_str).collect();
 
     let cols = vec![
-        Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap()),
-        Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(span_ids), None).unwrap()),
+        Column::Flat(
+            FlatColumn::try_new(
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(trace_ids)),
+                None,
+            )
+            .unwrap(),
+        ),
+        Column::Flat(
+            FlatColumn::try_new(
+                FlatData::FixedBytes8(cetra_column::FixedBytes::from(span_ids)),
+                None,
+            )
+            .unwrap(),
+        ),
         Column::Flat(
             FlatColumn::try_new(
                 FlatData::TimestampNs {
@@ -301,8 +313,8 @@ fn make_spans_batch(schema: &Arc<Schema>, start_row: usize, count: usize) -> Bat
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         lk_offsets,
-                        lk_tids,
-                        lk_sids,
+                        cetra_column::FixedBytes::from(lk_tids),
+                        cetra_column::FixedBytes::from(lk_sids),
                         Utf8Data::try_from_slices(lk_attrs).unwrap(),
                         None,
                     )
@@ -436,7 +448,13 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
     let trace_batch = Batch::try_new_all(
         Arc::clone(&traces_schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(sess).unwrap()),
@@ -533,8 +551,20 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
     let scores_batch = Batch::try_new_all(
         Arc::clone(&scores_schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(sc_tids), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(sc_ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(sc_tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(sc_ids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::TimestampNs {
@@ -749,7 +779,13 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::TimestampNs {
@@ -1849,7 +1885,13 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(FlatColumn::try_new(FlatData::I64(vals), None).unwrap()),
         ],
         n,
@@ -2061,8 +2103,20 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(sids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(sids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(
@@ -2128,8 +2182,8 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
                     FlatData::Links(Box::new(
                         LinksData::try_new(
                             lk_offs,
-                            lk_tids,
-                            lk_sids,
+                            cetra_column::FixedBytes::from(lk_tids),
+                            cetra_column::FixedBytes::from(lk_sids),
                             Utf8Data::try_from_slices(lk_attrs.iter().map(String::as_str)).unwrap(),
                             None,
                         )
@@ -9686,7 +9740,13 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
         Arc::clone(&schema),
         vec![
             Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids.clone()), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids.clone())),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(models).unwrap()),

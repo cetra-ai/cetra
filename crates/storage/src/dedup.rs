@@ -465,7 +465,7 @@ mod tests {
         let index = schema.index_of(spans::SPAN_ID).unwrap();
         columns[index] = Arc::new(Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes8(vec![[0; 8]]),
+                FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![[0; 8]])),
                 Some(Bitmap::from_bools(&[false])),
             )
             .unwrap(),
@@ -492,7 +492,10 @@ mod tests {
         cols[trace_idx] =
             Arc::new(Column::try_new_const(ScalarValue::FixedBytes16(tid), 3).unwrap());
         let span_dict_vals = FlatColumn::try_new(
-            FlatData::FixedBytes8(vec![[0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 2]]),
+            FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                [0, 0, 0, 0, 0, 0, 0, 1],
+                [0, 0, 0, 0, 0, 0, 0, 2],
+            ])),
             None,
         )
         .unwrap();

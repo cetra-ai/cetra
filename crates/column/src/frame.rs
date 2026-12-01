@@ -7,8 +7,8 @@ use std::ops::Range;
 use crate::column::{reconcile_reservation, rollback_reservation};
 use crate::{
     Batch, BinaryData, Bitmap, Column, ColumnError, DataType, DictColumn, EventItem, EventsData,
-    Field, FlatColumn, FlatData, Interval, LinkItem, LinksData, MAX_NESTING_DEPTH, MapData,
-    Reservation, RleColumn, ScalarValue, Schema, Utf8Data,
+    Field, FixedBytes, FlatColumn, FlatData, Interval, LinkItem, LinksData, MAX_NESTING_DEPTH,
+    MapData, Reservation, RleColumn, ScalarValue, Schema, Utf8Data,
 };
 
 /// 4-byte magic prefix of a v1 batch frame.
@@ -1245,16 +1245,10 @@ fn write_flat_data(out: &mut Vec<u8>, data: &FlatData) -> Result<(), ColumnError
         FlatData::Utf8(u) => write_utf8_data(out, u)?,
         FlatData::Binary(b) => write_binary_data(out, b)?,
         FlatData::FixedBytes8(vals) => {
-            out.reserve(vals.len() * 8);
-            for item in vals {
-                out.extend_from_slice(item);
-            }
+            out.extend_from_slice(vals.as_bytes());
         }
         FlatData::FixedBytes16(vals) => {
-            out.reserve(vals.len() * 16);
-            for item in vals {
-                out.extend_from_slice(item);
-            }
+            out.extend_from_slice(vals.as_bytes());
         }
         FlatData::List {
             offsets, values, ..
@@ -1288,13 +1282,8 @@ fn write_flat_data(out: &mut Vec<u8>, data: &FlatData) -> Result<(), ColumnError
             write_u32_slice(out, l.offsets());
             let lk_count = checked_u32(l.link_count(), "links count exceeds u32::MAX")?;
             out.extend_from_slice(&lk_count.to_le_bytes());
-            out.reserve(l.trace_ids().len() * 16 + l.span_ids().len() * 8);
-            for tid in l.trace_ids() {
-                out.extend_from_slice(tid);
-            }
-            for sid in l.span_ids() {
-                out.extend_from_slice(sid);
-            }
+            out.extend_from_slice(l.trace_ids().as_flattened());
+            out.extend_from_slice(l.span_ids().as_flattened());
             write_utf8_data(out, l.attributes())?;
             write_optional_bitmap(out, l.attribute_nulls());
         }
@@ -1989,20 +1978,31 @@ impl<'a> BodyReader<'a> {
         })
     }
 
+    fn read_fixed_bytes<const N: usize>(
+        &mut self,
+        count: usize,
+        pool: Option<&mut Reservation>,
+    ) -> Result<FixedBytes<N>, ColumnError> {
+        let byte_len = Self::checked_byte_len(count, N)?;
+        self.reserve_checked(byte_len, pool)?;
+        let bytes = self.read_bytes(byte_len)?;
+        FixedBytes::try_from_bytes(bytes.to_vec())
+    }
+
     fn read_fixed8_vec(
         &mut self,
         count: usize,
         pool: Option<&mut Reservation>,
-    ) -> Result<Vec<[u8; 8]>, ColumnError> {
-        self.read_chunks::<8, [u8; 8]>(count, pool, |b| b)
+    ) -> Result<FixedBytes<8>, ColumnError> {
+        self.read_fixed_bytes::<8>(count, pool)
     }
 
     fn read_fixed16_vec(
         &mut self,
         count: usize,
         pool: Option<&mut Reservation>,
-    ) -> Result<Vec<[u8; 16]>, ColumnError> {
-        self.read_chunks::<16, [u8; 16]>(count, pool, |b| b)
+    ) -> Result<FixedBytes<16>, ColumnError> {
+        self.read_fixed_bytes::<16>(count, pool)
     }
 
     fn read_offsets(
@@ -3461,14 +3461,14 @@ mod tests {
         );
         let c_fb8 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+                FlatData::FixedBytes8(FixedBytes::from(vec![[1; 8], [0; 8], [2; 8], [3; 8]])),
                 nulls.clone(),
             )
             .unwrap(),
         );
         let c_fb16 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![[4; 16], [0; 16], [5; 16], [6; 16]]),
+                FlatData::FixedBytes16(FixedBytes::from(vec![[4; 16], [0; 16], [5; 16], [6; 16]])),
                 nulls.clone(),
             )
             .unwrap(),
@@ -3539,8 +3539,8 @@ mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 1, 1, 2, 2],
-                        vec![[9; 16], [8; 16]],
-                        vec![[7; 8], [6; 8]],
+                        FixedBytes::from(vec![[9; 16], [8; 16]]),
+                        FixedBytes::from(vec![[7; 8], [6; 8]]),
                         Utf8Data::try_from_slices(["", "{\"a\":1}"]).unwrap(),
                         Some(Bitmap::from_bools(&[false, true])),
                     )
@@ -5762,5 +5762,57 @@ mod tests {
     #[test]
     fn wal_frame_lz4_accel_is_three() {
         assert_eq!(LZ4_FAST_ACCEL, 3);
+    }
+
+    #[test]
+    fn fixed_bytes_and_links_frame_roundtrip() {
+        let schema = Schema::try_new_arc(vec![
+            Field::new("span_id", DataType::FixedBytes8, false),
+            Field::new("trace_id", DataType::FixedBytes16, true),
+            Field::new("links", DataType::Links, false),
+        ])
+        .unwrap();
+        let fb8 = FlatColumn::try_new(
+            FlatData::FixedBytes8(FixedBytes::from(vec![[1, 2, 3, 4, 5, 6, 7, 8], [9; 8]])),
+            None,
+        )
+        .unwrap();
+        let fb16 = FlatColumn::try_new(
+            FlatData::FixedBytes16(FixedBytes::from(vec![[0xAA; 16], [0; 16]])),
+            Some(Bitmap::from_bools(&[true, false])),
+        )
+        .unwrap();
+        let links = FlatColumn::try_new(
+            FlatData::Links(Box::new(
+                LinksData::try_new(
+                    vec![0, 1, 1],
+                    FixedBytes::from(vec![[0x11; 16]]),
+                    FixedBytes::from(vec![[0x22; 8]]),
+                    Utf8Data::try_from_slices(["{\"k\":1}"]).unwrap(),
+                    None,
+                )
+                .unwrap(),
+            )),
+            None,
+        )
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![Column::Flat(fb8), Column::Flat(fb16), Column::Flat(links)],
+            2,
+        )
+        .unwrap();
+
+        let mut encoded = Vec::new();
+        encode_batch(&batch, &mut encoded, None).unwrap();
+        assert_eq!(&encoded[..4], &FRAME_MAGIC);
+        assert_eq!(encoded[4], FRAME_VERSION);
+
+        let decoded = decode_batch(&encoded, Some(&schema), None).unwrap();
+        assert!(batch.semantic_eq(&decoded));
+
+        let mut reencoded = Vec::new();
+        encode_batch(&decoded, &mut reencoded, None).unwrap();
+        assert_eq!(encoded, reencoded);
     }
 }

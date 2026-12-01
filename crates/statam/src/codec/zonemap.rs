@@ -1855,11 +1855,12 @@ mod tests {
         check_all_modes("date", FlatData::Date(date_vals));
 
         // FixedBytes8 & FixedBytes16
-        let fb8: Vec<[u8; 8]> = (0..n)
+        let fb8: cetra_column::FixedBytes<8> = (0..n)
             .map(|i| [((i * 19) & 0xFF) as u8, (i & 0xFF) as u8, 1, 2, 3, 4, 5, 6])
             .collect();
         check_all_modes("fixed_bytes8", FlatData::FixedBytes8(fb8));
-        let fb16: Vec<[u8; 16]> = (0..n).map(|i| [((i * 23) & 0xFF) as u8; 16]).collect();
+        let fb16: cetra_column::FixedBytes<16> =
+            (0..n).map(|i| [((i * 23) & 0xFF) as u8; 16]).collect();
         check_all_modes("fixed_bytes16", FlatData::FixedBytes16(fb16));
 
         // Utf8 (short <= 16B and long > 16B)

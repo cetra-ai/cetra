@@ -3170,8 +3170,13 @@ mod tests {
             Arc::clone(&schema),
             vec![
                 Column::Flat(
-                    FlatColumn::try_new(FlatData::FixedBytes16(vec![[1u8; 16], [2u8; 16]]), None)
-                        .unwrap(),
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [1u8; 16], [2u8; 16],
+                        ])),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
@@ -3268,7 +3273,13 @@ mod tests {
         let dict_batch = Batch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::TimestampNs {

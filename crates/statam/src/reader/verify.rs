@@ -207,7 +207,13 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::Utf8(
@@ -409,8 +415,14 @@ mod tests {
                         .unwrap(),
                     ),
                     Column::Flat(
-                        FlatColumn::try_new(FlatData::FixedBytes16(vec![[1u8; 16]; 2]), None)
-                            .unwrap(),
+                        FlatColumn::try_new(
+                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                                [1u8; 16];
+                                2
+                            ])),
+                            None,
+                        )
+                        .unwrap(),
                     ),
                     Column::Flat(
                         FlatColumn::try_new(

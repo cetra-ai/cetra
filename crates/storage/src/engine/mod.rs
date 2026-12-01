@@ -1449,14 +1449,28 @@ mod tests {
 
         let flat_no_null = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![k(1), k(2), k(3), k(4), k(5), k(6)]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    k(1),
+                    k(2),
+                    k(3),
+                    k(4),
+                    k(5),
+                    k(6),
+                ])),
                 None,
             )
             .unwrap(),
         );
         let flat_with_nulls = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![k(1), k(2), k(3), k(4), k(5), k(6)]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    k(1),
+                    k(2),
+                    k(3),
+                    k(4),
+                    k(5),
+                    k(6),
+                ])),
                 Some(Bitmap::from_bools(&[true, false, true, true, false, true])),
             )
             .unwrap(),
@@ -1464,7 +1478,11 @@ mod tests {
         let dict_with_nulls = Column::Dict(
             DictColumn::try_new(
                 FlatColumn::try_new(
-                    FlatData::FixedBytes16(vec![k(10), k(20), k(30)]),
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                        k(10),
+                        k(20),
+                        k(30),
+                    ])),
                     Some(Bitmap::from_bools(&[true, false, true])),
                 )
                 .unwrap(),
@@ -1479,7 +1497,7 @@ mod tests {
         let rle_col = Column::Rle(
             RleColumn::try_new(
                 FlatColumn::try_new(
-                    FlatData::FixedBytes16(vec![k(7), k(8)]),
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![k(7), k(8)])),
                     Some(Bitmap::from_bools(&[true, false])),
                 )
                 .unwrap(),

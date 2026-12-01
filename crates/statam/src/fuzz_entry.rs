@@ -627,8 +627,20 @@ pub(crate) mod tests {
         let out_refs: Vec<&str> = outputs.iter().map(String::as_str).collect();
 
         let cols = vec![
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::FixedBytes8(span_ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(trace_ids)),
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(span_ids)),
+                    None,
+                )
+                .unwrap(),
+            ),
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::TimestampNs {
@@ -843,14 +855,18 @@ pub(crate) mod tests {
         );
         let c_fb8 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes8(vec![[1; 8], [0; 8], [2; 8], [3; 8]]),
+                FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
+                    [1; 8], [0; 8], [2; 8], [3; 8],
+                ])),
                 nulls.clone(),
             )
             .unwrap(),
         );
         let c_fb16 = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![[4; 16], [0; 16], [5; 16], [6; 16]]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    [4; 16], [0; 16], [5; 16], [6; 16],
+                ])),
                 nulls.clone(),
             )
             .unwrap(),
@@ -907,8 +923,8 @@ pub(crate) mod tests {
                 FlatData::Links(Box::new(
                     LinksData::try_new(
                         vec![0, 1, 1, 2, 2],
-                        vec![[9; 16], [8; 16]],
-                        vec![[7; 8], [6; 8]],
+                        cetra_column::FixedBytes::from(vec![[9; 16], [8; 16]]),
+                        cetra_column::FixedBytes::from(vec![[7; 8], [6; 8]]),
                         Utf8Data::try_from_slices(["", "{\"a\":1}"]).unwrap(),
                         Some(Bitmap::from_bools(&[false, true])),
                     )
@@ -1063,14 +1079,18 @@ pub(crate) mod tests {
             vec![
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[1; 16], [2; 16], [3; 16], [4; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [1; 16], [2; 16], [3; 16], [4; 16],
+                        ])),
                         None,
                     )
                     .unwrap(),
                 ),
                 Column::Flat(
                     FlatColumn::try_new(
-                        FlatData::FixedBytes16(vec![[10; 16], [20; 16], [30; 16], [40; 16]]),
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                            [10; 16], [20; 16], [30; 16], [40; 16],
+                        ])),
                         None,
                     )
                     .unwrap(),
@@ -1504,7 +1524,13 @@ pub(crate) mod tests {
                 Column::Flat(FlatColumn::try_new(FlatData::I64(simd_dur), None).unwrap()),
                 Column::Flat(FlatColumn::try_new(FlatData::F64(simd_cost), None).unwrap()),
                 Column::Flat(FlatColumn::try_new(FlatData::Bool(simd_ok), None).unwrap()),
-                Column::Flat(FlatColumn::try_new(FlatData::FixedBytes16(simd_tids), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(simd_tids)),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 Column::Flat(
                     FlatColumn::try_new(
                         FlatData::Utf8(Utf8Data::try_from_slices(simd_models).unwrap()),

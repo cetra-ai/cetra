@@ -975,7 +975,9 @@ mod tests {
         };
         let fb16_c = Column::Flat(
             FlatColumn::try_new(
-                FlatData::FixedBytes16(vec![[0u8; 16], [1u8; 16], [0xab; 16]]),
+                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
+                    [0u8; 16], [1u8; 16], [0xab; 16],
+                ])),
                 None,
             )
             .unwrap(),
@@ -1020,8 +1022,8 @@ mod tests {
 
         let lk_data = LinksData::try_new(
             vec![0, 1, 1, 2],
-            vec![[0xaa; 16], [0xbb; 16]],
-            vec![[0x11; 8], [0x22; 8]],
+            cetra_column::FixedBytes::from(vec![[0xaa; 16], [0xbb; 16]]),
+            cetra_column::FixedBytes::from(vec![[0x11; 8], [0x22; 8]]),
             Utf8Data::try_from_slices(["", "{\"a\":1}"]).unwrap(),
             Some(Bitmap::from_bools(&[false, true])),
         )

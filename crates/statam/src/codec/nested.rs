@@ -7,8 +7,8 @@ use std::fmt;
 use std::hash::BuildHasherDefault;
 
 use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, FlatColumn, FlatData, LinksData,
-    MapData, RleColumn, ScalarValue, Utf8Data,
+    BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, FixedBytes, FlatColumn, FlatData,
+    LinksData, MapData, RleColumn, ScalarValue, Utf8Data,
 };
 
 use crate::codec::dict::{
@@ -4306,7 +4306,13 @@ fn decode_links_body_selected(
                 reason: "trailing bytes in empty LinksStruct",
             });
         }
-        let lk = LinksData::try_new(offsets, Vec::new(), Vec::new(), Utf8Data::empty(), None)?;
+        let lk = LinksData::try_new(
+            offsets,
+            FixedBytes::new(),
+            FixedBytes::new(),
+            Utf8Data::empty(),
+            None,
+        )?;
         return Ok(Column::Flat(FlatColumn::try_new(
             FlatData::Links(Box::new(lk)),
             row_nulls,
@@ -4361,23 +4367,29 @@ fn decode_links_body_selected(
                 reason: "unsupported LinksStruct attrs encoding",
             });
         }
-        let lk = LinksData::try_new(out_offsets, Vec::new(), Vec::new(), Utf8Data::empty(), None)?;
+        let lk = LinksData::try_new(
+            out_offsets,
+            FixedBytes::new(),
+            FixedBytes::new(),
+            Utf8Data::empty(),
+            None,
+        )?;
         return Ok(Column::Flat(FlatColumn::try_new(
             FlatData::Links(Box::new(lk)),
             row_nulls,
         )?));
     }
 
-    let mut active_tids = Vec::with_capacity(active_link_count);
-    let mut active_sids = Vec::with_capacity(active_link_count);
+    let mut active_tids = FixedBytes::<16>::with_capacity(active_link_count);
+    let mut active_sids = FixedBytes::<8>::with_capacity(active_link_count);
     for row in mask.iter_ones() {
         if row >= row_count {
             break;
         }
         let rs = offsets[row] as usize;
         let re = offsets[row + 1] as usize;
-        active_tids.extend_from_slice(&tids_slice[rs..re]);
-        active_sids.extend_from_slice(&sids_slice[rs..re]);
+        active_tids.extend_from_chunks(&tids_slice[rs..re]);
+        active_sids.extend_from_chunks(&sids_slice[rs..re]);
     }
 
     let mut attr_budget = MAX_BLOCK_RAW_BYTES;
@@ -5064,7 +5076,13 @@ fn decode_links_body(
                 reason: "trailing bytes in empty LinksStruct",
             });
         }
-        let lk = LinksData::try_new(offsets, Vec::new(), Vec::new(), Utf8Data::empty(), None)?;
+        let lk = LinksData::try_new(
+            offsets,
+            FixedBytes::new(),
+            FixedBytes::new(),
+            Utf8Data::empty(),
+            None,
+        )?;
         return Ok(Column::Flat(FlatColumn::try_new(
             FlatData::Links(Box::new(lk)),
             row_nulls,
@@ -5092,10 +5110,10 @@ fn decode_links_body(
         });
     }
 
-    let trace_ids = rest[..tid_bytes].as_chunks::<16>().0.to_vec();
+    let trace_ids = FixedBytes::<16>::try_from_bytes(rest[..tid_bytes].to_vec())?;
     rest = &rest[tid_bytes..];
 
-    let span_ids = rest[..sid_bytes].as_chunks::<8>().0.to_vec();
+    let span_ids = FixedBytes::<8>::try_from_bytes(rest[..sid_bytes].to_vec())?;
     rest = &rest[sid_bytes..];
 
     let (attr_nulls, rest) = read_flag_bitmap(rest, link_count)?;
@@ -5313,7 +5331,11 @@ mod tests {
 
         // Non-Utf8 NamesSection::Dict with 0 active events:
         let fixed8_dict = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(vec![[42u8; 8]]), None).unwrap(),
+            FlatColumn::try_new(
+                FlatData::FixedBytes8(FixedBytes::from(vec![[42u8; 8]])),
+                None,
+            )
+            .unwrap(),
             false,
         )
         .unwrap()
