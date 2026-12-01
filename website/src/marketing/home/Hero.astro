@@ -1,16 +1,7 @@
 ---
 import Button from "../components/Button.astro";
-import CopyCommand from "../components/CopyCommand.astro";
 import StoryPicture from "../components/StoryPicture.astro";
-import { CLOUD, DEMO_URL, INSTALL_COMMANDS } from "../site";
-
-const HERO_COMMANDS = [
-  ...INSTALL_COMMANDS,
-  {
-    label: "Onboard with AI",
-    command: "npx @cetra-ai/cli init",
-  },
-] as const;
+import { CLOUD, DEMO_URL } from "../site";
 ---
 
 <section id="top" class="hero-band tone-ink" aria-labelledby="hero-title">
@@ -31,18 +22,11 @@ const HERO_COMMANDS = [
       <div class="actions">
         <Button href={CLOUD.signup} size="lg" external>Start free</Button>
         <Button href={DEMO_URL} size="lg" variant="secondary" external>Try live demo</Button>
+        <Button href="/docs/self-hosting/install/" size="lg" variant="ghost">Self-host →</Button>
       </div>
       <p class="micro muted">
         100,000 free spans a month · No credit card · Live demo with no sign-up
       </p>
-      <div class="install">
-        <CopyCommand
-          id="hero-install"
-          commands={HERO_COMMANDS}
-          note="What does this run?"
-          noteHref="/docs/self-hosting/install/"
-        />
-      </div>
     </div>
 
     <div class="visual">
@@ -61,7 +45,7 @@ const HERO_COMMANDS = [
     background: var(--band-bg);
     color: var(--fg);
     overflow: hidden;
-    padding-top: clamp(2rem, 3.5vw, 3.25rem);
+    padding-top: clamp(2.25rem, 4vw, 3.75rem);
     padding-bottom: clamp(3rem, 5vw, 4.5rem);
   }
   .glow {
@@ -129,34 +113,17 @@ const HERO_COMMANDS = [
   }
   .actions {
     justify-content: center;
-    margin-top: var(--space-5);
+    align-items: center;
+    margin-top: var(--space-6);
   }
   .micro {
     font-size: var(--text-xs);
     margin-top: var(--space-3);
   }
-  .install {
-    width: min(100%, 660px);
-    margin-top: var(--space-4);
-    text-align: left;
-  }
-  .install :global(.copy) {
-    border-color: var(--line-strong);
-    box-shadow: 0 8px 24px -16px rgb(0 0 0 / 0.8);
-  }
-  .install :global(.tablist) {
-    padding: 0.35rem 0.5rem;
-  }
-  .install :global(.panel) {
-    padding: 0.55rem var(--space-4);
-  }
-  .install :global(.note) {
-    padding: 0 var(--space-4) 0.5rem;
-  }
   .visual {
     position: relative;
     width: 100%;
-    margin-top: var(--space-6);
+    margin-top: var(--space-7);
   }
   .visual-glow {
     position: absolute;
