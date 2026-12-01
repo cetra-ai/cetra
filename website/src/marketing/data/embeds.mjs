@@ -47,19 +47,19 @@ const PLAYGROUND_VARS = encodeURIComponent(
 export const SHOWCASE_EMBED_ROUTES = {
   trace: {
     support: {
-      path: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
-      demoPath: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
+      path: "/acme/support-bot/sessions/sess-0142?focus=conversation",
+      demoPath: "/acme/support-bot/sessions/sess-0142",
     },
     coding: {
-      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",
+      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript&focus=transcript",
       demoPath: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",
     },
     voice: {
-      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008",
+      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008&focus=chat",
       demoPath: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008",
     },
     extraction: {
-      path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output",
+      path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output&focus=table",
       demoPath:
         "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output",
     },

@@ -14,6 +14,9 @@ export type EmbedChildMessage = {
   href: string;
 };
 
+/** Single-pane embed focus modes accepted on specific routes in embed mode. */
+export type EmbedFocus = "conversation" | "transcript" | "chat" | "table";
+
 /**
  * Compile-time guard: true only in `demo` builds and local dev/test runs (`MODE !== "server"`).
  * Statically `false` in `vite build` (`MODE === "production"`), so Vite dead-code-eliminates
