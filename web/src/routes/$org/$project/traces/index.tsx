@@ -93,6 +93,7 @@ import {
 } from "@/lib/search/traces";
 import { traceStreamUrl } from "@/lib/sse";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
+import { useDelayedFlag } from "@/lib/use-delayed-flag";
 
 const TABLE_ID = "traces";
 const NO_TRACES: ReadonlySet<string> = new Set();
@@ -390,13 +391,20 @@ function TracesPage() {
   const filterError = problem?.code === "invalid_filter" ? problem : undefined;
   const listEmpty =
     !hold && list.data !== undefined && !list.isPlaceholderData && rows.length === 0;
-  const projectProbe = useQuery({ ...probe, enabled: listEmpty && needsOnboarding });
+  // The probe runs alongside the list, not after it answers empty, so onboarding costs no
+  // extra round trip. Once the list has rows the probe is not needed.
+  const projectProbe = useQuery({
+    ...probe,
+    enabled: !hold && needsOnboarding && rows.length === 0,
+  });
   const probeRows = projectProbe.data?.data.length;
   // A cached empty answer is not trusted while it refetches: a trace may have arrived since.
   const probing =
     listEmpty &&
     needsOnboarding &&
     (projectProbe.isPending || (projectProbe.isFetching && probeRows === 0));
+  // A probe that answers quickly shows no placeholder rows, so the page never flashes them.
+  const slowProbe = useDelayedFlag(probing, 300);
   const onboarding =
     listEmpty && !probing && onboardingShown(needsOnboarding, probeRows, projectProbe.isError);
   const totals = useQuery({
@@ -753,11 +761,17 @@ function TracesPage() {
                         <p className="text-body text-destructive">{filterMessage(filterError)}</p>
                       </div>
                     ) : probing ? (
-                      <div className="flex flex-col gap-2 p-4">
-                        <Skeleton className="h-8 w-full" />
-                        <Skeleton className="h-8 w-full" />
-                        <Skeleton className="h-8 w-full" />
-                      </div>
+                      slowProbe ? (
+                        <div
+                          className="flex flex-col gap-2 p-4"
+                          role="status"
+                          aria-label="Loading traces"
+                        >
+                          <Skeleton className="h-8 w-full" />
+                          <Skeleton className="h-8 w-full" />
+                          <Skeleton className="h-8 w-full" />
+                        </div>
+                      ) : null
                     ) : onboarding ? (
                       <div className="min-h-0 flex-1 overflow-auto">
                         <OnboardingPanel origin={window.location.origin} />

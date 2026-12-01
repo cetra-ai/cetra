@@ -19,6 +19,10 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 - The per-organization ingest rate limit. OTLP ingest no longer answers `429`, the `ingest_spans_per_sec` and `ingest_burst` limits and configuration keys are gone, and the Plan page no longer shows an ingest rate.
 
+### Fixed
+
+- The Traces page of a project without traces no longer flashes grey placeholder rows before it shows "Send your first trace".
+
 ## [0.1.0-rc.4] - 2026-11-29
 
 ### Added
