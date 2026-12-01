@@ -194,7 +194,7 @@
   --input: oklch(1 0 0 / 13%);
   --ring: oklch(0.76 0.135 178);
   --surface: oklch(0.205 0.007 250);
-  --row-line: oklch(1 0 0 / 5.5%);
+  --row-line: oklch(1 0 0 / 5%);
   --row-hover: oklch(1 0 0 / 3.5%);
   --sidebar: oklch(0.148 0.006 250);
   --sidebar-foreground: oklch(0.945 0.005 240);

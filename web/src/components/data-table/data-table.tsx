@@ -851,7 +851,7 @@ function BodyRowView<TData extends RowData>({
       aria-selected={selected}
       data-focused={focused ? "" : undefined}
       className={cn(
-        "absolute top-0 grid w-full items-center border-b border-row-line",
+        "absolute top-0 grid w-full items-center",
         selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
         focused && !selected && "bg-row-hover",
         tone === "error" && "shadow-[inset_2px_0_0_var(--status-error)]",

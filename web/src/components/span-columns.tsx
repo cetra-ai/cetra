@@ -157,7 +157,7 @@ function spanColumnDefs(
     },
     {
       id: "model",
-      size: 140,
+      size: 164,
       header: "Model",
       cell: ({ row }) => {
         const model = row.original.model;

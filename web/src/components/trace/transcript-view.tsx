@@ -245,7 +245,7 @@ function TurnRow({
       aria-current={selected ? "true" : undefined}
       className={cn(
         "flex cursor-pointer flex-col gap-1 border-b px-2 py-1",
-        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-muted",
+        selected ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]" : "hover:bg-row-hover",
       )}
       onClick={(event) => {
         const target = event.target as HTMLElement;

@@ -65,7 +65,7 @@ function Toned({
             TONE_CLASSES[tone],
           ]
         : [
-            "inline-block max-w-full truncate align-middle rounded-full border px-2 py-0.5 text-caption font-medium",
+            "inline-block max-w-full truncate align-middle rounded-full border px-2 py-[3px] text-caption leading-none font-medium",
             TONE_CLASSES[tone],
           ];
   return (

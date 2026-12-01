@@ -222,7 +222,7 @@ function traceColumnDefs(
     },
     {
       id: "models",
-      size: 140,
+      size: 164,
       header: "Models",
       cell: ({ row }) => {
         const first = row.original.models[0];

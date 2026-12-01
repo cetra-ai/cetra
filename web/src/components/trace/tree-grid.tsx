@@ -730,7 +730,7 @@ export function TreeGrid({
                           ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
                           : "bg-selection shadow-[inset_2px_0_0_var(--primary),inset_0_-1px_0_var(--row-line)]"
                         : cn(
-                            "hover:bg-muted",
+                            "hover:bg-row-hover",
                             !timeline && "shadow-[inset_0_-1px_0_var(--row-line)]",
                           ),
                       dim && "opacity-40",
