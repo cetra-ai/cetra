@@ -223,7 +223,7 @@ export function SqlTabBody({
 
   return (
     <div hidden={!active} className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-9 shrink-0 items-center gap-2 overflow-x-auto border-b px-3">
+      <div className="flex min-h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-surface/40 px-3">
         <SavedQueriesMenu
           viewId={draft.view}
           current={savedStateOf(draft, search)}
@@ -374,33 +374,31 @@ export function SqlTabBody({
                     Query cancelled.
                   </p>
                 ) : lastRun && !run.isError ? (
-                  <>
-                    <p role="status" className="text-body text-muted-foreground">
-                      {resultStatus(
-                        lastRun.result.rows.length,
-                        lastRun.result.truncated,
-                        lastRun.durationMs,
-                      )}
-                    </p>
-                    <Tabs
-                      value={resultView}
-                      onValueChange={(value) =>
-                        setResultView(value === "chart" ? "chart" : "table")
-                      }
-                      className="flex min-h-0 flex-1 flex-col"
-                    >
+                  <Tabs
+                    value={resultView}
+                    onValueChange={(value) => setResultView(value === "chart" ? "chart" : "table")}
+                    className="flex min-h-0 flex-1 flex-col"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-1">
                       <TabsList>
                         <TabsTrigger value="table">Table</TabsTrigger>
                         <TabsTrigger value="chart">Chart</TabsTrigger>
                       </TabsList>
-                      <TabsContent value="table" className="flex min-h-0 flex-1 flex-col">
-                        <SqlResultGrid result={lastRun.result} />
-                      </TabsContent>
-                      <TabsContent value="chart" className="flex min-h-0 flex-1 flex-col">
-                        <SqlResultChart result={lastRun.result} />
-                      </TabsContent>
-                    </Tabs>
-                  </>
+                      <p role="status" className="text-body text-muted-foreground">
+                        {resultStatus(
+                          lastRun.result.rows.length,
+                          lastRun.result.truncated,
+                          lastRun.durationMs,
+                        )}
+                      </p>
+                    </div>
+                    <TabsContent value="table" className="flex min-h-0 flex-1 flex-col">
+                      <SqlResultGrid result={lastRun.result} />
+                    </TabsContent>
+                    <TabsContent value="chart" className="flex min-h-0 flex-1 flex-col">
+                      <SqlResultChart result={lastRun.result} />
+                    </TabsContent>
+                  </Tabs>
                 ) : run.isIdle ? (
                   <ResultsEmpty onPick={pickExample} />
                 ) : null}

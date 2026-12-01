@@ -5,7 +5,7 @@ import { FormSuccess } from "@/components/form/form-success";
 import { SubmitButton } from "@/components/form/submit-button";
 import { UnsavedChangesGuard } from "@/components/settings/unsaved-changes";
 
-const CARD_CLASSES = "rounded-lg border bg-card text-card-foreground";
+const CARD_CLASSES = "overflow-hidden rounded-lg border bg-card text-card-foreground card-elevated";
 
 /** A bordered group of settings with an optional title, actions and footer. */
 export function SettingsCard({

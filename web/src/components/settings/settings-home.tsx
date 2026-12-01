@@ -38,7 +38,7 @@ export function visibleProjectNav(role: OrgRole | undefined) {
 }
 
 const CARD =
-  "flex flex-col gap-2 rounded-lg border bg-card p-4 text-card-foreground transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+  "flex flex-col gap-2 rounded-lg border bg-card card-elevated p-4 text-card-foreground transition-colors hover:border-primary/35 hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const INFINITE = {
   pageParamName: "cursor",

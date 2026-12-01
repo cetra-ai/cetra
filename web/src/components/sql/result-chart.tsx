@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from "react";
 import type { BarShapeProps } from "recharts";
 import { Bar, CartesianGrid, ComposedChart, Legend, Line, XAxis, YAxis } from "recharts";
 import type { Schema } from "@/api/types";
-import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
+import { AXIS_TICK, BucketBar, roundsTop } from "@/components/charts/plot-helpers";
 import { ChartSettings } from "@/components/sql/chart-settings";
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { formatTimestamp } from "@/lib/format";
@@ -94,9 +94,14 @@ export const SqlResultChart = memo(function SqlResultChart({
           {spec.clipped ? <p className="text-muted-foreground text-caption">{CLIPPED}</p> : null}
           <ChartContainer config={{}} className="aspect-auto min-h-64 w-full flex-1">
             <ComposedChart data={spec.data} margin={{ left: 8, right: 8, top: 8, bottom: 8 }}>
-              <CartesianGrid vertical={false} />
-              <XAxis dataKey={X_KEY} tickFormatter={tick} minTickGap={24} />
-              <YAxis width={56} />
+              <CartesianGrid
+                vertical={false}
+                stroke="var(--border)"
+                strokeDasharray="2 3"
+                strokeOpacity={0.65}
+              />
+              <XAxis dataKey={X_KEY} tickFormatter={tick} minTickGap={24} tick={AXIS_TICK} />
+              <YAxis width={56} tick={AXIS_TICK} />
               <ChartTooltip
                 content={<ChartTooltipContent labelFormatter={(value) => tick(value)} />}
               />
