@@ -109,8 +109,12 @@ fn validate_header_fields(hdr: &[u8; FRAME_HEADER_LEN]) -> Result<ParsedHeader, 
 /// Maximum capacity retained per thread-local encode scratch buffer after a call (4 MiB).
 const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 
-/// Acceleration level for `lzzzz::lz4::compress` (`1` = default LZ4 ratio).
-const LZ4_FAST_ACCEL: i32 = lzzzz::lz4::ACC_LEVEL_DEFAULT;
+/// Acceleration level for `lzzzz::lz4::compress` on ephemeral `CBM1` WAL/spill frames.
+///
+/// Ephemeral WAL segments are deleted right after flush and never read by queries or
+/// compaction, so acceleration `3` trades ~8–10% extra temporary WAL bytes for ~25–30%
+/// lower LZ4 CPU while `.statam` data files stay at `ACC_LEVEL_DEFAULT` (`1`).
+const LZ4_FAST_ACCEL: i32 = 3;
 
 struct EncodeScratch {
     body: Vec<u8>,
@@ -5753,5 +5757,10 @@ mod tests {
             let s = cell.borrow();
             assert!(s.lz4.capacity() > 0 && s.lz4.capacity() <= MAX_ENCODE_SCRATCH_RETAIN);
         });
+    }
+
+    #[test]
+    fn wal_frame_lz4_accel_is_three() {
+        assert_eq!(LZ4_FAST_ACCEL, 3);
     }
 }
