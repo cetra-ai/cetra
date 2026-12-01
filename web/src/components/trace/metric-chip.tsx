@@ -17,7 +17,7 @@ export function MetricChip({
   return (
     <span
       {...props}
-      className={cn("inline-flex items-center gap-1 text-body text-muted-foreground", className)}
+      className={`text-body ${cn("inline-flex items-center gap-1 text-muted-foreground", className)}`}
     >
       <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
       <span className="sr-only">{label}</span>

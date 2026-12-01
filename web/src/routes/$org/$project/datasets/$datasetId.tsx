@@ -269,7 +269,12 @@ function DatasetPage() {
           <RelativeTime value={dataset.updated_at} />
         </MetricChip>
         {dataset.description ? (
-          <p className="min-w-0 truncate text-body text-muted-foreground">{dataset.description}</p>
+          <p
+            title={dataset.description}
+            className="min-w-0 truncate text-body text-muted-foreground"
+          >
+            {dataset.description}
+          </p>
         ) : null}
       </div>
 

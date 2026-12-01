@@ -186,7 +186,7 @@ export const RunColumn = memo(function RunColumn({
       className="flex min-h-0 min-w-72 flex-1 flex-col overflow-hidden rounded-lg border bg-card card-elevated"
     >
       <div className="flex flex-col gap-1.5 border-b bg-surface/40 p-2.5">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <Select
             value={column.connectionId ?? ""}
             disabled={connections.length === 0}

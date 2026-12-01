@@ -153,7 +153,7 @@ export function FacetPanel({
         placeholder="Search filters"
         value={search}
         onChange={(event) => setSearch(event.target.value)}
-        className="h-7 shrink-0 border-transparent bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background"
+        className="h-7 shrink-0 border-border/60 bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-muted/40 dark:focus-visible:bg-background"
       />
       {defs.length === 0 ? (
         <p className="px-1 py-2 text-caption text-muted-foreground">No matching filters</p>

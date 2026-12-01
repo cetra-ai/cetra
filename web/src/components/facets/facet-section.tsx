@@ -18,6 +18,13 @@ export function FacetSection({
   const [textMode, setTextMode] = useState(
     () => def.kind === "values" && readText(filter, def.field, "values") !== undefined,
   );
+  const [prevExpanded, setPrevExpanded] = useState(expanded);
+  if (expanded !== prevExpanded) {
+    setPrevExpanded(expanded);
+    if (expanded && def.kind === "values" && readText(filter, def.field, "values") !== undefined) {
+      setTextMode(true);
+    }
+  }
   // A keys section owns the conjuncts of every key of its map column (D3).
   const isKeys = def.kind === "keys";
   const owned = isKeys
@@ -62,9 +69,11 @@ export function FacetSection({
             aria-pressed={textMode}
             title={textMode ? "Switch to value picker" : "Switch to text pattern filter"}
             onClick={() => setTextMode((prev) => !prev)}
-            className="font-mono text-caption"
+            className={
+              textMode ? "font-mono text-secondary-foreground" : "font-mono text-muted-foreground"
+            }
           >
-            Aa
+            <span className="text-caption">Aa</span>
           </Button>
         ) : null}
       </div>

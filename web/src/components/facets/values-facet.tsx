@@ -191,7 +191,7 @@ function SelectValues({
         {data.missing > 0 && !isList ? (
           <label
             htmlFor={`${idBase}-none`}
-            className="flex shrink-0 items-center gap-2"
+            className="flex shrink-0 items-center gap-2 px-1"
             style={{ height: rowHeight }}
           >
             <Checkbox
@@ -245,7 +245,7 @@ function SelectValues({
           value={draft}
           maxLength={200}
           onChange={(event) => setDraft(event.target.value)}
-          className="h-7 shrink-0 border-transparent bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background"
+          className="h-7 shrink-0 border-border/60 bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-muted/40 dark:focus-visible:bg-background"
         />
       ) : null}
       {mixed ? <p className="text-caption text-muted-foreground">Edited as text</p> : null}

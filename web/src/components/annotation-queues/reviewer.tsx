@@ -338,7 +338,9 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
         {q.instructions ? (
           <details open className="rounded-md border bg-card px-2.5 py-2">
             <summary className="cursor-pointer text-ui">Instructions</summary>
-            <Markdown text={q.instructions} />
+            <div className="mt-1.5 max-h-40 overflow-y-auto">
+              <Markdown text={q.instructions} />
+            </div>
           </details>
         ) : null}
       </div>

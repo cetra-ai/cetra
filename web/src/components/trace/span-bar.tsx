@@ -104,11 +104,7 @@ export function SpanBar({
       <span
         aria-hidden="true"
         data-placement={placement}
-        className={cn(
-          "pointer-events-none absolute top-1/2 -translate-y-1/2 font-mono text-caption whitespace-pre tabular-nums",
-          placement === "inside" ? "font-medium text-foreground" : "text-muted-foreground",
-          enterDelayMs !== undefined && "timeline-label-enter",
-        )}
+        className={`text-caption ${cn("pointer-events-none absolute top-1/2 -translate-y-1/2 font-mono whitespace-pre tabular-nums", placement === "inside" ? "font-medium text-foreground" : "text-muted-foreground", enterDelayMs !== undefined && "timeline-label-enter")}`}
         style={
           enterDelayMs !== undefined
             ? { ...labelStyle, animationDelay: `${enterDelayMs + 90}ms` }

@@ -83,7 +83,7 @@
  * so a stray class still renders readably at the 13px root.
  *
  * Not inline: utilities reference var(--text-*), so a later density setting
- * can override these under :root[data-density="comfortable"].
+ * can override these under :root[data-density="compact"] and :root[data-density="comfortable"].
  */
 @theme {
   --text-caption: 11.5px;
@@ -353,6 +353,7 @@
   --tone-border: 100%;
   --card-elevation: none;
   --row-line: var(--border);
+  --row-hover: oklch(0.92 0.01 250);
 }
 .dark[data-palette="contrast"] {
   --background: oklch(0.104 0.019 248.3);
@@ -407,6 +408,7 @@
   --tone-border: 100%;
   --card-elevation: none;
   --row-line: var(--border);
+  --row-hover: oklch(0.24 0.015 255);
 }
 
 /* Linear Mono */

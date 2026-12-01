@@ -56,7 +56,7 @@ const features = tableFeatures({
 
 export type DataTableColumn<Row extends RowData> = ColumnDef<typeof features, Row>;
 
-/** The compact row height, which tests use. Components use `useRowHeight()`, which follows the density. */
+/** The default row height, which tests use. Components use `useRowHeight()`, which follows the density. */
 export const ROW_HEIGHT = ROW_HEIGHTS.default;
 const OVERSCAN = 14;
 const FETCH_AHEAD = 20;

@@ -8,7 +8,7 @@ export function DemoBar() {
     <div
       role="status"
       title="You're exploring a demo with sample data."
-      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 text-caption text-primary"
+      className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border [border-color:color-mix(in_oklab,var(--primary)_var(--tone-border),transparent)] bg-primary/10 px-2.5 text-caption text-foreground"
     >
       <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
       <span className="font-medium">Demo</span>

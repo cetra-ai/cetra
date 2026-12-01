@@ -118,7 +118,7 @@ function BarTooltip({
     return null;
   }
   return (
-    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover/95 px-2.5 py-1.5 text-caption shadow-lg backdrop-blur-xs">
+    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover px-2.5 py-1.5 text-caption card-elevated">
       <div className="font-mono text-muted-foreground">{row.name}</div>
       {columns.map((column, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: measures are positional; labels can repeat

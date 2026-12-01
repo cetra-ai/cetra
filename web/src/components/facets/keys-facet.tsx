@@ -95,7 +95,7 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
       value={draft}
       maxLength={200}
       onChange={(event) => setDraft(event.target.value)}
-      className="h-7 shrink-0 text-caption"
+      className="h-7 shrink-0 border-border/60 bg-muted/40 text-caption focus-visible:border-ring focus-visible:bg-background md:text-caption dark:bg-muted/40 dark:focus-visible:bg-background"
     />
   );
 
@@ -184,9 +184,13 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
                     aria-pressed={isText}
                     title={isText ? "Switch to value picker" : "Switch to text pattern filter"}
                     onClick={() => toggleTextKey(row.value)}
-                    className="font-mono text-caption"
+                    className={
+                      isText
+                        ? "font-mono text-secondary-foreground"
+                        : "font-mono text-muted-foreground"
+                    }
                   >
-                    Aa
+                    <span className="text-caption">Aa</span>
                   </Button>
                 </div>
                 <ValuesFacet

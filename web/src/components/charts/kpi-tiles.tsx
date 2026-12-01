@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { ArrowDown, ArrowUp, Minus } from "lucide-react";
 import { Fragment, useId } from "react";
 import type { KpiDelta, KpiDirection } from "@/lib/metrics";
@@ -16,10 +15,7 @@ export function Delta({ tone, delta }: { tone: KpiTone; delta: KpiDelta }) {
   const Icon = delta.direction === "up" ? ArrowUp : delta.direction === "down" ? ArrowDown : Minus;
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-0.5",
-        deltaClass(tone, delta.isNew ? "up" : delta.direction),
-      )}
+      className={`inline-flex items-center gap-0.5 text-caption ${deltaClass(tone, delta.isNew ? "up" : delta.direction)}`}
     >
       {delta.isNew ? null : <Icon aria-hidden className="size-3" />}
       {deltaText(delta)}
@@ -43,12 +39,12 @@ function deltaText(delta: KpiDelta): string | null {
 
 function deltaClass(tone: KpiTone, direction: KpiDirection): string {
   if (tone === "neutral" || direction === "flat") {
-    return "rounded-full bg-muted px-1.5 py-0.5 font-mono text-caption text-muted-foreground";
+    return "rounded-full bg-muted px-1.5 py-0.5 font-mono text-muted-foreground";
   }
   const good = tone === "up-good" ? direction === "up" : direction === "down";
   return good
-    ? "rounded-full border px-1.5 py-0.5 font-mono text-caption font-medium tone-good"
-    : "rounded-full border px-1.5 py-0.5 font-mono text-caption font-medium tone-bad";
+    ? "rounded-full border px-1.5 py-0.5 font-mono font-medium tone-good"
+    : "rounded-full border px-1.5 py-0.5 font-mono font-medium tone-bad";
 }
 
 function formatChange(changePct: number): string {

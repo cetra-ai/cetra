@@ -831,7 +831,7 @@ export function TreeGrid({
                             timelineWidth={timelineWidth}
                             traceStartNs={timeWindow.startNs}
                             selfNs={self[spanIndex]}
-                            enterDelayMs={Math.min(item.index * 20, 240)}
+                            enterDelayMs={item.index < 16 ? item.index * 20 : undefined}
                             onDoubleClick={() => {
                               setView(zoomToSpan(timeWindow, span));
                             }}

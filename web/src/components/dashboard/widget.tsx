@@ -207,10 +207,7 @@ function ChartWidget({
     >
       <TitleBar actions={actions}>
         <h3
-          className={cn(
-            "min-w-0 flex-1 text-body font-medium",
-            isNumber && "text-muted-foreground",
-          )}
+          className={`min-w-0 flex-1 text-body font-medium${isNumber ? " text-muted-foreground" : ""}`}
         >
           {title}
         </h3>
