@@ -58,7 +58,7 @@ website/                          (one Astro project, one Cloudflare Pages proje
 │   ├── integrations.astro        /integrations/
 │   ├── compare/index.astro       /compare/
 │   ├── compare/[slug].astro      /compare/<competitor>/
-│   └── benchmarks.astro          /benchmarks/   (M6, after the benchmark exists)
+│   └── benchmarks.astro          /benchmarks/   (M6, §14)
 ├── src/marketing/                marketing-only components, layout, styles, content data
 └── src/content/docs/docs/        the Starlight docs, unchanged (/docs/)
 ```
@@ -119,7 +119,7 @@ website/                          (one Astro project, one Cloudflare Pages proje
 | Security | `/security/` | For buyers: data flow, where data lives (self-host / cloud region), no telemetry, GDPR deletion and retention (D181 wording), auth (OIDC, SSO), audit log, compliance status. Only true, current statements | Tailscale, Langfuse |
 | Integrations | `/integrations/` | Since 2026-11-27 (the user): a hero with the setup code (Python, TypeScript, any OTLP exporter), then one searchable directory: search, group chips, language chips (Python, TypeScript, JVM, .NET) and small tiles with a lettered square, the name and language chips, each linking to its docs page; under a language filter, the integrations used from any language (coding agents, gateways) show in a "Works with any language" strip; what each is tested against is in the tile's tooltip | docs integration matrix |
 | Compare | `/compare/` + `/compare/<x>/` | **Off since 2026-11-26 (the user):** the pages are not built (`src/pages/_compare/`), the nav and footer links drop out with the route, and the homepage section 10 and the stack caption link are removed. One page per competitor: Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar, MLflow. Since 2026-11-26 (the user) a page leads with three areas where cetra is ahead (the first often the services they run against one binary), then a check-mark table of short labels, "when to choose them", and the full sourced table folded under "Full comparison, with sources"; migration notes and the "checked on" date stay | Langfuse vs LangSmith, PostHog, Supabase |
-| Benchmarks | `/benchmarks/` | Named competitors on the same machine, method, tradeoffs, reproduction script (M6) | PlanetScale, Relax, Bun |
+| Benchmarks | `/benchmarks/` | Named competitors on the same machine, versions, machine, dataset, method and a link to the scripts; no tradeoffs section (the user, 2026-12-01; §14, M6) | PlanetScale, Relax, Bun |
 | Docs | `/docs/` | Existing (track W) | — |
 | Demo | `https://demo.cetra.sh` | The web demo on sample data (D-C-22, §9.6) | — |
 
@@ -138,7 +138,7 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
    - under them, a copyable **install command** with OS tabs and a "what does this run?" link;
    - on screens 1,100 px and wider, the eyebrow and headline sit on the left, the sub and buttons on the right, and the install command under both, centred like the story tabs and picture below it; the headline shrinks so "LLM observability" stays on one line (the user, 2026-11-26). Narrower screens stack them in that order;
    - a dark **screenshot of the trace view** (an agent trace's span tree, LLM messages, cost) under the text, full width: a crop of the trace panel with the timeline on, shown at its own size (D-W-23). Tabs above it switch between four example traces, Support agent, Coding agent, Voice agent and Document extraction, each with a one-line caption under the picture (D-W-24, M12).
-3. **Proof strip.** Until we have logos: open-source facts that are true at launch, such as the licence (MIT core), GitHub stars, OpenTelemetry-native, the number of integrations backed by fixtures. Engine numbers join only once measured (M6).
+3. **Proof strip.** Until we have logos: open-source facts that are true at launch, such as the licence (MIT core), GitHub stars, OpenTelemetry-native, the number of integrations backed by fixtures. Engine numbers do not join the strip: since M6 they have their own section (§14).
 4. **"Nothing else to run."** The stack contrast as a diagram: a typical self-hosted stack (Web, Worker, Postgres, Redis, ClickHouse, S3) against one cetra box. The "replaces X" framing comes from Bun. Each competitor is named only on its compare page, not here. Since 2026-11-23 (user) it is a 1:1 replacement: each service, labelled "What most alternatives make you run", points to the part of the one cetra box that replaces it (web UI and API, evaluations and alerts, embedded SQLite, built-in job queue, storage engine, local disk with S3 optional), and the caption links to `/compare/`.
 5. **Product chapters** (Linear's repeated layout, Braintrust's bands):
    1. Trace every LLM call (OTel from any framework; sessions, users, cost);
@@ -152,6 +152,7 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
 7. **Integrations.** A logo grid of frameworks and SDKs, each linking to its docs page; "and anything that speaks OpenTelemetry".
 8. **Your data, your rules.** Self-host by default, no telemetry (to confirm in the code before stating it), retention and GDPR deletion, open Parquet files. Links to Security.
 9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30, the demo. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
+9b. **Speed** *(M6, §14)*. Three results from the benchmark file (sustained ingest, time until a new span shows, disk per million spans) with small bars per product, cetra highlighted and the competitors named, and a link to `/benchmarks/`. It sits where the comparison section was.
 10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
 11. **FAQ.** The objections from `positioning.md` §7, as plain questions: "Will one machine handle my traffic?", "Is this a toy?", "What if the project disappears?", "Cloud or self-host?".
 12. **Closing call to action.** "Try the demo" and the install command, repeated.
@@ -179,13 +180,13 @@ Run in CI with the docs checks (`just check-docs` or a sibling recipe):
 | GitHub star count | M2 | Build-time fetch | This track |
 | Integration list with fixtures | M4 | Yes (docs matrix) | Track W |
 | Facts per competitor, sourced and dated | M5 | Partly (`docs/research/competitors.md`, `evidence/`) | This track |
-| Benchmark results with method | M6 | **No**: D23 targets, the benchmark is not built | Storage / benchmark owner |
+| Benchmark results with method | M6 | Yes: `docs/research/benchmarks/` (run of 2026-12-01); the harness is not on main yet (§14) | Storage / benchmark owner |
 | Customer logos and quotes | Later | No: from design partners (`positioning.md` §5a) | User |
 
 ## 9. Answers to the open questions (user, 2026-11-19)
 
 1. *(Replaced by §9.6 on 2026-11-22.)* **The demo needs sign-in** (D187). Keep **"Try the demo"** as the main button, labelled honestly as needing a free account. The homepage's screenshots show the product with no sign-up.
-2. **Benchmarks:** launch **without** `/benchmarks/` and without engine numbers. M6 adds them when the benchmark is measured.
+2. **Benchmarks:** launch **without** `/benchmarks/` and without engine numbers. M6 adds them when the benchmark is measured (done: §14, 2026-12-01).
 3. **Compare pages: all nine at launch**: Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar, MLflow.
 4. **Cloud region: named** (`eu1`; `us1` since 2026-11-22, on OVH in Virginia, llmobs-control D-Q-121) on Security, Pricing and the "Cloud or self-hosted" cards, with more added as regions open. The exact cloud URLs (demo, sign-up, log in) come from the cloud track before M2. This is a lookup, not a decision.
 5. **Fact checking:** a Sonnet agent verifies every comparison fact against its source before a page is published, with no separate user approval per page. The **"checked on" date is shown** on each page.
@@ -223,7 +224,7 @@ Built in order, each milestone merged to `main` when done (no feature flag). Unt
 | **M3 Pricing, self-hosting, security** | `/pricing/` from the plans data file with the units calculator and spend cap; `/self-hosting/`; `/security/` | M1; D172–D178 text confirmed | Enterprise contract terms |
 | **M4 Integrations** | `/integrations/` generated from the docs matrix, logos, links to the docs pages | M1; the docs matrix | — |
 | **M5 Compare** | `/compare/` and nine competitor pages (§9.3), facts in data files with sources and visible "checked on" dates, each fact verified by a Sonnet agent against its source, the staleness check | M1 | Benchmark numbers |
-| **M6 Benchmarks** *(after launch, §9.2)* | `/benchmarks/` from a results file: machines, versions, dates, named competitors, tradeoffs, reproduction script; engine numbers added to the homepage proof strip | The benchmark itself (D23) | — |
+| **M6 Benchmarks** *(after launch, §9.2, §14)* | `/benchmarks/` from one results file: machine, versions, date, dataset, the measured competitors named, five headline results with bars, a table per group, a link to the scripts; a Speed section on the homepage; the FAQ's "one machine" answer quotes the file | The run of 2026-12-01; the harness on main before the PR merges (§14) | Tradeoffs, competitors not measured, the file-format results |
 | **M8 Main sync** | The site matches main as of 2026-11-22: rebased onto it, the integrations parser takes the coding-agent rows, the web demo link (§9.6), six chapters and the coding-agents section, new compare rows (annotation queues, issue detection, coding-agent tracing, in-app assistant) with sourced facts, pricing and self-hosting updated | M1–M5, M7; main's D191–D195 | Benchmarks (M6) |
 | **M9 Pricing feature table** | A feature table on both tabs of `/pricing/` (§9.9): limits first, then grouped features. Every row links to its docs page or cites a decision, and a test checks both. On phones, one Cloud plan column shows at a time. It replaces the "Every plan" list | M3, M8; PR #227 (the Cloud / Self-hosted switcher) | Docs for the Enterprise-only rows |
 | **M10 Focused screenshots** | Each homepage screenshot is a crop of one panel, captured in its own window size (`viewport`, `clip` in `screenshots.json`). The product chapters show text beside the picture on wide screens, the hero keeps its picture under the text, and no picture is shown larger than its CSS size (§9.10.2) | M2, M8 | The docs' own screenshots |
@@ -361,3 +362,36 @@ Answers of 2026-11-26 (the user, after the shared pictures; D-W-27, D-W-28):
 - **M17 Story data.** The generator learns what the pictures need: a hook that sees each trace's start time, more than one error class per profile, planned spans (a tool's count, name and duration), trace markers (tags, release), hand-written sessions and audio parts. Each profile then carries its patterns (support: the old pricing document, the thumbs-down rise since Tuesday 14:00, the SSO topic, a dipping correctness; coding: `run_tests` retries in `packages/api`, the context window errors since Monday, the cost step; voice: slow `check_availability` turns before hang-ups, the interruption score, the p95 rise; extraction: Nordic Freight's comma amounts, empty OCR on scanned PDFs, one batch of about 200 invoices with three double failures), each number backed by a test. Depends on M16.
 - **M18 Pictures that need no UI change.** The story objects and screenshots of the pictures today's UI can show (Trace: support, coding, voice; Explore: all four; Issues: all four; Evaluate: all four, including the invoice dataset and experiment; Prompts: coding, voice, extraction; Alert: support, coding, voice), the switcher's names for chapters whose page differs per story, and the alts and captions. Depends on M17.
 - **M19 Pictures that wait for the UI.** Prompts · Support (versions side by side), Alert · Extraction (the occurrences chart), Trace · Extraction (the selection total), each once its UI feature is on main. Depends on M18 and on those three features.
+
+## 14. Benchmarks (M6)
+
+Answers of 2026-12-01 (the user), on the competitor run of 2026-12-01 (`docs/research/benchmarks/full-competitor-benchmark-report.md`), D-W-29:
+
+1. **Publish today's numbers now.** The page states no gaps or caveats about the run; the numbers are replaced when the harness reruns. Every value stays true as shown: a value measured under other conditions than the row's (Phoenix on 100k spans, or at 50 spans/s) carries a short note in its cell, since showing it under the row's conditions would be false. That is a label, not a caveat section.
+2. **The harness writes the results file, and the site reads it unchanged.** Until the harness does, the file is copied by hand from the report, in the same format (below).
+3. **The harness lives in this repository**, in `tools/bench/` (the brief's deliverable 1, `docs/plans/benchmarks/00-brief.md` on `bench/statam`). It is not on main yet; it must be before the M6 PR merges, since the page links to it.
+4. **Only the measured competitors**: Langfuse, Laminar and Phoenix. Others are not mentioned.
+5. **One page**: five headline results with bars, then a table per group, then the setup (machine, dataset, each product's version and services) and a link to the scripts. Bars are HTML and CSS, built at build time, with no JavaScript.
+6. **Homepage**: the proof strip stays as it is; a Speed section (§6, 9b) shows three results with bars and links to the page. The FAQ answer "Will one machine handle my traffic?" quotes the ingest result from the file and links to the page.
+7. **The storage file-format results** (against Parquet, Vortex, Lance, and on R2) are not on the site.
+8. **No tradeoffs section** (the user, 2026-12-01). The page shows the results it chooses; a result where cetra does not lead is left out rather than conceded. The tables still show every measured product's value for each result they include.
+
+### What the page chooses
+
+Of the report's results, the page uses: the 120-second sustained ingest holds (not the M1 ladder, whose cetra run was shorter), the time until a new span shows at that rate, the 1M-span trace list, filtered list and trace detail, the 12-query search matrix, the UI endpoints and four-user concurrency at 1M spans, the mixed load at 1,000 spans/s, idle and settled memory, disk per million spans after settling, cold start, snapshot restore, and the number of services. The trace list, filtered list and trace detail come from the standard suite that all four products ran (report §1B), not from the UI-endpoint run that Phoenix skipped (§2B); the ingest rate is the rate each product achieved during its highest passing hold, not the target rate. It leaves out memory during the ingest holds (cetra runs 29× to 215× the rate there, and uses more memory than Laminar and Phoenix).
+
+### The results file
+
+`website/src/marketing/data/benchmarks.json`, one file, the only source of any benchmark number on the site (§7). The M6 plan's phase B1 has its exact format and validation; in short:
+
+- `date` (YYYY-MM-DD), `machine`, `dataset` (one line each), `reproduce` (the URL of `tools/bench/` on GitHub);
+- `products`: `id`, `name`, `version`, `setup` (what runs), cetra first;
+- `groups`: `id`, `title`, `lede`, in page order;
+- `results`: `id`, `group`, `label`, `method`, `unit` (`spans/s`, `req/s`, `ms`, `s`, `MiB`, `services`), `better` (`higher` or `lower`), and `values` keyed by product id, each `{ "value": number, "hits"?: integer, "note"?: string }`; a product with no value for a result shows a dash;
+- `headline`: five result ids for the page's cards; `home`: three of those for the homepage.
+
+A headline card compares cetra with the best competitor value that has no note and, for a search, the same hit count as cetra's; the file is rejected if cetra does not lead on a headline result.
+
+### Milestone
+
+M6, one plan: `docs/plans/website/06-m6-benchmarks.md`.
