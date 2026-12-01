@@ -1,7 +1,7 @@
 ---
 import Button from "../components/Button.astro";
+import StoryPicture from "../components/StoryPicture.astro";
 import { CLOUD, DEMO_URL } from "../site";
-import HeroTrace from "./HeroTrace.astro";
 ---
 
 <section id="top" class="hero-band tone-ink" aria-labelledby="hero-title">
@@ -31,7 +31,10 @@ import HeroTrace from "./HeroTrace.astro";
 
     <div class="visual">
       <div class="visual-glow" aria-hidden="true"></div>
-      <HeroTrace />
+      <StoryPicture picture="hero" fade={false} eager />
+      <p class="demo-nudge">
+        <a href={DEMO_URL} rel="noopener">Open this trace in the live demo →</a>
+      </p>
     </div>
   </div>
 </section>
@@ -136,6 +139,25 @@ import HeroTrace from "./HeroTrace.astro";
   }
   .visual :global(.story) {
     position: relative;
+  }
+  .visual :global(.frame) {
+    border-color: color-mix(in srgb, var(--accent) 26%, var(--line-strong));
+    box-shadow:
+      0 1px 0 rgb(45 212 191 / 0.14) inset,
+      0 30px 70px -28px rgb(0 0 0 / 0.85),
+      0 0 0 1px rgb(45 212 191 / 0.08);
+  }
+  .demo-nudge {
+    margin-top: var(--space-3);
+    text-align: center;
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .demo-nudge a {
+    text-decoration: none;
+  }
+  .demo-nudge a:hover {
+    text-decoration: underline;
   }
   @media (max-width: 640px) {
     .badge {
