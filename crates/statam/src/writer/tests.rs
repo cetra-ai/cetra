@@ -2993,3 +2993,239 @@ fn l0_payload_reuses_lz4_compress_table_across_frames() {
         }
     }
 }
+
+#[test]
+fn trace_id_bloom_uses_tight_fpp_and_other_columns_keep_default() {
+    use crate::format::LazyIndexKind;
+    use crate::simd::bloom::{BloomIndex, statam_bloom_hash};
+
+    let schema = Schema::try_new_arc(vec![
+        Field::new("trace_id", DataType::FixedBytes16, false),
+        Field::new("session_id", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    let n = 5_000usize;
+    let trace_ids: Vec<[u8; 16]> = (0..n)
+        .map(|i| {
+            let mut b = [0u8; 16];
+            b[0] = 0x01;
+            b[8..16].copy_from_slice(&(i as u64).to_le_bytes());
+            b
+        })
+        .collect();
+    let session_ids: Vec<String> = (0..n).map(|i| format!("session-{i:05}")).collect();
+    let session_refs: Vec<&str> = session_ids.iter().map(String::as_str).collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(
+                FlatColumn::try_new(FlatData::FixedBytes16(trace_ids.clone()), None).unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(Utf8Data::try_from_slices(session_refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let opts = WriteOptions::for_table(TableKind::Traces, WriteProfile::L0Fast);
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes.clone())), None).unwrap();
+    reader.verify_full().unwrap();
+
+    let decode_col_bloom = |pidx: usize| -> BloomIndex {
+        if let Some(bloom) = reader.meta().hot_bloom(pidx).unwrap() {
+            return bloom;
+        }
+        let entry = reader
+            .meta()
+            .lazy_dir
+            .iter()
+            .find(|e| e.kind == LazyIndexKind::Bloom && e.phys_col_id as usize == pidx)
+            .expect("column bloom should be in hot tail or lazy_dir");
+        let start = entry.offset as usize;
+        let end = start + entry.len as usize;
+        BloomIndex::from_bytes(&file_bytes[start..end]).unwrap()
+    };
+
+    let trace_bloom = decode_col_bloom(0);
+    let session_bloom = decode_col_bloom(1);
+
+    let (BloomIndex::PerRowGroup(trace_rgs), BloomIndex::PerRowGroup(session_rgs)) =
+        (&trace_bloom, &session_bloom)
+    else {
+        panic!("expected PerRowGroup bloom indexes");
+    };
+    assert_eq!(trace_rgs.len(), session_rgs.len());
+    assert!(!trace_rgs.is_empty());
+
+    let trace_blocks: usize = trace_rgs.iter().map(|b| b.num_blocks()).sum();
+    let session_blocks: usize = session_rgs.iter().map(|b| b.num_blocks()).sum();
+    assert!(
+        trace_blocks > session_blocks,
+        "trace_id bloom ({trace_blocks} blocks at 0.01% FPP) must have strictly more blocks than session_id ({session_blocks} blocks at 1% FPP)"
+    );
+
+    for tid in &trace_ids {
+        let h = statam_bloom_hash(tid);
+        assert!(
+            trace_bloom.contains_any_hash(&[h]),
+            "bloom must never false-negative on present trace_id"
+        );
+    }
+
+    let absent_probes = 10_000usize;
+    let mut false_positives = 0usize;
+    for j in 0..absent_probes {
+        let mut absent = [0u8; 16];
+        absent[0] = 0xAA;
+        absent[8..16].copy_from_slice(&(j as u64).to_le_bytes());
+        let h = statam_bloom_hash(&absent);
+        if trace_bloom.contains_any_hash(&[h]) {
+            false_positives += 1;
+        }
+    }
+    assert!(
+        false_positives < 10,
+        "expected < 0.1% (< 10 / 10,000) empirical FPP on trace_id bloom, got {false_positives}"
+    );
+}
+
+#[test]
+fn trace_id_in_list_filter_with_foldhash_exact_matches() {
+    use crate::codec::{ZonePred, ZoneValue};
+    use crate::reader::Predicate;
+
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("trace_id", DataType::FixedBytes16, false),
+        Field::new("day", DataType::Date, false),
+    ])
+    .unwrap();
+
+    let n = 256usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let trace_ids: Vec<[u8; 16]> = (0..n)
+        .map(|i| {
+            let mut b = [0u8; 16];
+            b[0] = 0x11;
+            b[8..16].copy_from_slice(&(i as u64).to_le_bytes());
+            b
+        })
+        .collect();
+    let days: Vec<i32> = (0..n).map(|i| 19_000 + i as i32).collect();
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+            Column::Flat(
+                FlatColumn::try_new(FlatData::FixedBytes16(trace_ids.clone()), None).unwrap(),
+            ),
+            Column::Flat(FlatColumn::try_new(FlatData::Date(days), None).unwrap()),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Traces, WriteProfile::L0Fast);
+    opts.row_group_size = 128;
+    opts.mini_block_size = 64;
+
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let reader = StatamReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+
+    let present_indices = [3usize, 17, 42, 77, 101, 133, 160, 199, 222, 250];
+    let mut trace_in_vals: Vec<ZoneValue> = present_indices
+        .iter()
+        .map(|&idx| ZoneValue::Bytes(trace_ids[idx].to_vec()))
+        .collect();
+    for j in 0..190usize {
+        let mut absent = [0u8; 16];
+        absent[0] = 0xFE;
+        absent[8..16].copy_from_slice(&(j as u64).to_le_bytes());
+        trace_in_vals.push(ZoneValue::Bytes(absent.to_vec()));
+    }
+    assert_eq!(trace_in_vals.len(), 200);
+
+    let collect_ids = |batches: &[Batch]| -> Vec<i64> {
+        let mut out = Vec::new();
+        for b in batches {
+            let col = b.columns()[0].materialize(None).unwrap();
+            let FlatData::I64(vals) = col.data() else {
+                panic!("expected I64 id column");
+            };
+            match b.selection() {
+                cetra_column::Selection::All => out.extend_from_slice(vals),
+                cetra_column::Selection::Mask(bm) => {
+                    for r in bm.iter_ones() {
+                        out.push(vals[r]);
+                    }
+                }
+                cetra_column::Selection::Indices(idxs) => {
+                    for &r in idxs {
+                        out.push(vals[r as usize]);
+                    }
+                }
+            }
+        }
+        out
+    };
+
+    let trace_batches = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0]),
+            predicates: vec![Predicate::new("trace_id", ZonePred::In(trace_in_vals))],
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let expected_trace_ids: Vec<i64> = present_indices.iter().map(|&i| i as i64).collect();
+    assert_eq!(collect_ids(&trace_batches), expected_trace_ids);
+
+    // Date IN predicate with 20 values (> 8 threshold, exercising eval_ord_slice with foldhash::HashSet).
+    let expected_date_ids: Vec<i64> = (0..12).map(|k| k * 20).collect();
+    let mut date_in_vals: Vec<ZoneValue> = expected_date_ids
+        .iter()
+        .map(|&id| ZoneValue::Date(19_000 + id as i32))
+        .collect();
+    for k in 0..8 {
+        date_in_vals.push(ZoneValue::Date(30_000 + k));
+    }
+    assert_eq!(date_in_vals.len(), 20);
+
+    let date_batches = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0]),
+            predicates: vec![Predicate::new("day", ZonePred::In(date_in_vals))],
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(collect_ids(&date_batches), expected_date_ids);
+}

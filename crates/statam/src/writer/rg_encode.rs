@@ -43,6 +43,8 @@ use super::{
 const MIN_NARROW_TRIGRAM_STORED_BYTES: usize = 2560;
 /// Target SBBF false-positive probability.
 const BLOOM_FPP: f64 = 0.01;
+/// Tighter target SBBF false-positive probability for `trace_id` multi-ID lookups.
+const TRACE_ID_BLOOM_FPP: f64 = 0.0001;
 /// Minimum Row Group rows required before spawning parallel RG worker threads.
 pub(super) const MIN_PARALLEL_RG_ROWS: usize = 1_024;
 /// Maximum bit density for narrow-column trigram blooms.
@@ -1948,8 +1950,14 @@ pub(super) fn as_flat_cow(col: &Column) -> Result<Cow<'_, FlatColumn>, StatamErr
 }
 
 #[inline]
-fn bloom_fpp_for_ndv(ndv: usize) -> f64 {
-    if ndv > 80_000 { 0.04 } else { BLOOM_FPP }
+fn bloom_fpp_for_col(col_name: &str, ndv: usize) -> f64 {
+    if ndv > 80_000 {
+        0.04
+    } else if col_name == "trace_id" {
+        TRACE_ID_BLOOM_FPP
+    } else {
+        BLOOM_FPP
+    }
 }
 
 fn build_rg_sbbf(
@@ -1970,7 +1978,7 @@ fn build_rg_sbbf(
         if dict_len == 0 {
             return Ok((Sbbf::new_for_ndv(1, BLOOM_FPP), false));
         }
-        let mut sbbf = Sbbf::new_for_ndv(dict_len, bloom_fpp_for_ndv(dict_len));
+        let mut sbbf = Sbbf::new_for_ndv(dict_len, bloom_fpp_for_col(col_name, dict_len));
         let mut had_any = false;
         let dict_vals = dict.values();
         for idx in 0..dict_len {
@@ -1998,7 +2006,7 @@ fn build_rg_sbbf(
         if non_nulls == 0 {
             return Ok((Sbbf::new_for_ndv(1, BLOOM_FPP), false));
         }
-        let mut sbbf = Sbbf::new_for_ndv(non_nulls, bloom_fpp_for_ndv(non_nulls));
+        let mut sbbf = Sbbf::new_for_ndv(non_nulls, bloom_fpp_for_col(col_name, non_nulls));
         let had_any = insert_flat_bloom_range(f, base_row_off, end, &mut sbbf);
         return Ok((sbbf, had_any));
     }
@@ -2017,7 +2025,7 @@ fn build_rg_sbbf(
         hashes.sort_unstable();
         hashes.dedup();
     }
-    let mut sbbf = Sbbf::new_for_ndv(hashes.len(), bloom_fpp_for_ndv(hashes.len()));
+    let mut sbbf = Sbbf::new_for_ndv(hashes.len(), bloom_fpp_for_col(col_name, hashes.len()));
     for h in hashes {
         sbbf.insert_hash(h);
     }
