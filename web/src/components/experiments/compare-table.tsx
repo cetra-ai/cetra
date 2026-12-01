@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { cn } from "cn";
 import { memo } from "react";
 import type { Schema } from "@/api/types";
 import { useProject } from "@/components/shell/project-context";
@@ -94,69 +95,74 @@ export function CompareTable({
   const baselineId = experiments[0]?.experiment.id;
   const dataTypes = scoreDataTypes(experiments);
   return (
-    <Table aria-label="Items">
-      <TableHeader>
-        <TableRow>
-          <TableHead>Item</TableHead>
-          <TableHead>Input</TableHead>
-          <TableHead>Expected</TableHead>
-          {experiments.map((summary, index) => (
-            <TableHead key={summary.experiment.id}>
-              <ExperimentColumnHeader experiment={summary.experiment} baseline={index === 0} />
-            </TableHead>
-          ))}
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((row) => {
-          const baselineCell = row.cells.find((cell) => cell.experiment_id === baselineId);
-          return (
-            <TableRow
-              key={row.dataset_item_id}
-              className="cursor-pointer"
-              onClick={(event) => {
-                if (!isControl(event.target)) {
-                  onOpenItem(row.dataset_item_id);
-                }
-              }}
-            >
-              <TableCell>
-                <span className="font-mono text-body">{itemShortId(row.dataset_item_id)}</span>
-              </TableCell>
-              <TableCell>
-                <span className="block max-w-[200px] truncate font-mono text-body">
-                  {previewJson(row.input)}
-                </span>
-              </TableCell>
-              <TableCell>
-                <span className="block max-w-[200px] truncate font-mono text-body">
-                  {previewJson(row.expected_output)}
-                </span>
-              </TableCell>
-              {experiments.map((summary, index) => {
-                const cell = row.cells.find(
-                  (candidate) => candidate.experiment_id === summary.experiment.id,
-                );
-                return (
-                  <TableCell key={summary.experiment.id} className={cellTint(cell)}>
-                    {cell === undefined ? (
-                      <span className="text-body text-muted-foreground">Not run</span>
-                    ) : (
-                      <CellView
-                        cell={cell}
-                        baseline={index === 0}
-                        baselineScores={index === 0 ? undefined : baselineCell?.scores}
-                        dataTypes={dataTypes}
-                      />
-                    )}
-                  </TableCell>
-                );
-              })}
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+    <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+      <Table aria-label="Items">
+        <TableHeader>
+          <TableRow>
+            <TableHead>Item</TableHead>
+            <TableHead>Input</TableHead>
+            <TableHead>Expected</TableHead>
+            {experiments.map((summary, index) => (
+              <TableHead key={summary.experiment.id} className="border-l border-row-line">
+                <ExperimentColumnHeader experiment={summary.experiment} baseline={index === 0} />
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((row) => {
+            const baselineCell = row.cells.find((cell) => cell.experiment_id === baselineId);
+            return (
+              <TableRow
+                key={row.dataset_item_id}
+                className="cursor-pointer"
+                onClick={(event) => {
+                  if (!isControl(event.target)) {
+                    onOpenItem(row.dataset_item_id);
+                  }
+                }}
+              >
+                <TableCell>
+                  <span className="font-mono text-body">{itemShortId(row.dataset_item_id)}</span>
+                </TableCell>
+                <TableCell>
+                  <span className="block max-w-[200px] truncate font-mono text-body">
+                    {previewJson(row.input)}
+                  </span>
+                </TableCell>
+                <TableCell>
+                  <span className="block max-w-[200px] truncate font-mono text-body">
+                    {previewJson(row.expected_output)}
+                  </span>
+                </TableCell>
+                {experiments.map((summary, index) => {
+                  const cell = row.cells.find(
+                    (candidate) => candidate.experiment_id === summary.experiment.id,
+                  );
+                  return (
+                    <TableCell
+                      key={summary.experiment.id}
+                      className={cn("border-l border-row-line", cellTint(cell))}
+                    >
+                      {cell === undefined ? (
+                        <span className="text-body text-muted-foreground">Not run</span>
+                      ) : (
+                        <CellView
+                          cell={cell}
+                          baseline={index === 0}
+                          baselineScores={index === 0 ? undefined : baselineCell?.scores}
+                          dataTypes={dataTypes}
+                        />
+                      )}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </div>
   );
 }
 

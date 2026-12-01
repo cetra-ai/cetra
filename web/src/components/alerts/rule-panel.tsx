@@ -36,7 +36,7 @@ export function RulePanel({
 
   return (
     <section aria-label="Alert rule" className="flex h-full min-h-0 flex-col">
-      <header className="flex shrink-0 items-center gap-2 border-b px-3 py-1.5 text-caption">
+      <header className="flex shrink-0 items-center gap-2 border-b bg-surface/40 px-3 py-1.5 text-caption">
         {rule ? (
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate text-ui font-semibold">{rule.name}</span>

@@ -332,21 +332,25 @@ export function Reviewer({ queueId, itemId }: { queueId: string; itemId: string 
   }
 
   const panel = (
-    <section aria-label="Review" className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
-      <QueueProgress counts={q.counts} />
-      {q.instructions ? (
-        <details open>
-          <summary className="cursor-pointer text-ui">Instructions</summary>
-          <Markdown text={q.instructions} />
-        </details>
-      ) : null}
-      {status}
-      {member ? null : (
-        <p className="text-caption text-muted-foreground">Only members can review.</p>
-      )}
-      {form}
-      <FormError message={actionError} />
-      <div className="flex flex-wrap gap-2">
+    <section aria-label="Review" className="flex h-full min-h-0 flex-col overflow-hidden">
+      <div className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-3.5 py-2.5">
+        <QueueProgress counts={q.counts} />
+        {q.instructions ? (
+          <details open className="rounded-md border bg-card px-2.5 py-2">
+            <summary className="cursor-pointer text-ui">Instructions</summary>
+            <Markdown text={q.instructions} />
+          </details>
+        ) : null}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
+        {status}
+        {member ? null : (
+          <p className="text-caption text-muted-foreground">Only members can review.</p>
+        )}
+        {form}
+        <FormError message={actionError} />
+      </div>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t bg-surface/60 px-3.5 py-2.5">
         {member && pending ? (
           <Button
             disabled={busy || blocked || !formReady}

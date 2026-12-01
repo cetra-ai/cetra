@@ -1,3 +1,4 @@
+import { cn } from "cn";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { memo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -23,6 +24,14 @@ const TEXT_PLACEHOLDER: Record<Role, string> = {
   user: "User message…",
   assistant: "Assistant reply…",
   tool: "",
+};
+
+/** Subtle left border accent by message role. */
+const ROLE_BORDER: Record<Role, string> = {
+  system: "border-l-2 border-l-cat-4",
+  user: "border-l-2 border-l-primary",
+  assistant: "border-l-2 border-l-cat-2",
+  tool: "border-l-2 border-l-cat-3",
 };
 
 type MessageEditorProps = {
@@ -163,7 +172,15 @@ export const MessageEditor = memo(function MessageEditor({
           const noun = isPlaceholder(entry) ? "placeholder" : "message";
           const error = errors[index];
           return (
-            <li key={rowIds.current[index]} className="flex flex-col gap-1.5 rounded-md border p-3">
+            <li
+              key={rowIds.current[index]}
+              className={cn(
+                "flex flex-col gap-1.5 rounded-lg border bg-card p-3 card-elevated",
+                isPlaceholder(entry)
+                  ? "border-l-2 border-l-muted-foreground/40"
+                  : ROLE_BORDER[entry.role],
+              )}
+            >
               <div className="flex items-center gap-2">
                 {isPlaceholder(entry) ? (
                   <>

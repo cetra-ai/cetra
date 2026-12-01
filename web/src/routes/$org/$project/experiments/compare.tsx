@@ -167,7 +167,7 @@ function CompareView() {
 
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b bg-surface/40 px-3 py-1">
         {backLink}
         <h2 className="text-ui font-medium">Compare experiments</h2>
         {failed ? null : (
@@ -211,7 +211,7 @@ function CompareView() {
           <p
             key={warning}
             role="status"
-            className="rounded-md border border-amber-500 px-3 py-2 text-ui text-amber-700 dark:text-amber-400"
+            className="rounded-lg border border-status-warn/40 bg-status-warn/10 px-3 py-2 text-ui text-status-warn"
           >
             {warning}
           </p>
@@ -472,121 +472,123 @@ function CompareSummary({
           );
         })}
       </div>
-      <Table aria-label="Scores">
-        <TableHeader>
-          <TableRow>
-            <TableHead>Score</TableHead>
-            {experiments.map((summary, index) => (
-              <TableHead key={summary.experiment.id}>
-                <ExperimentHeader summary={summary} baseline={index === 0} />
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {names.map((name) => {
-            const dataType = experiments
-              .flatMap((experiment) => experiment.scores)
-              .find((score) => score.name === name)?.data_type;
-            return (
-              <TableRow key={name}>
-                <TableCell>{name}</TableCell>
-                {experiments.map((summary, index) => {
-                  const score = summary.scores.find((candidate) => candidate.name === name);
-                  if (score === undefined) {
-                    return <TableCell key={summary.experiment.id}>—</TableCell>;
-                  }
-                  const entry =
-                    index === 0
-                      ? undefined
-                      : deltas.find(
-                          (candidate) => candidate.experiment_id === summary.experiment.id,
-                        );
-                  const delta = entry?.scores[name];
-                  const avg = headlineValue(score);
-                  return (
-                    <TableCell key={summary.experiment.id}>
-                      <span className="flex flex-col items-start gap-1">
-                        <span className="flex flex-wrap items-center gap-2">
-                          {avg === undefined ? (
-                            <span className="tabular-nums">{headlineText(score)}</span>
-                          ) : (
-                            <ScoreAverageBadge
-                              name={name}
-                              avg={avg}
-                              dataType={score.data_type}
-                              text={headlineText(score)}
-                            />
-                          )}
-                          {delta === undefined || dataType === undefined ? null : (
-                            <>
-                              <Badge
-                                variant="outline"
-                                className={DIRECTION_CLASS[deltaDirection(delta.delta, dataType)]}
-                              >
-                                {deltaText(delta.delta, dataType)}
-                                <span className="sr-only"> versus baseline</span>
-                              </Badge>
-                              <span className="text-caption text-status-ok">
-                                {`▲ ${delta.improved} improved`}
-                              </span>
-                              <span className="text-caption text-status-error">
-                                {`▼ ${delta.regressed} regressed`}
-                              </span>
-                              <span className="text-caption text-muted-foreground">
-                                {`n = ${delta.n_compared}`}
-                              </span>
-                            </>
-                          )}
+      <div className="overflow-hidden rounded-lg border bg-card card-elevated">
+        <Table aria-label="Scores">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Score</TableHead>
+              {experiments.map((summary, index) => (
+                <TableHead key={summary.experiment.id}>
+                  <ExperimentHeader summary={summary} baseline={index === 0} />
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {names.map((name) => {
+              const dataType = experiments
+                .flatMap((experiment) => experiment.scores)
+                .find((score) => score.name === name)?.data_type;
+              return (
+                <TableRow key={name}>
+                  <TableCell>{name}</TableCell>
+                  {experiments.map((summary, index) => {
+                    const score = summary.scores.find((candidate) => candidate.name === name);
+                    if (score === undefined) {
+                      return <TableCell key={summary.experiment.id}>—</TableCell>;
+                    }
+                    const entry =
+                      index === 0
+                        ? undefined
+                        : deltas.find(
+                            (candidate) => candidate.experiment_id === summary.experiment.id,
+                          );
+                    const delta = entry?.scores[name];
+                    const avg = headlineValue(score);
+                    return (
+                      <TableCell key={summary.experiment.id}>
+                        <span className="flex flex-col items-start gap-1">
+                          <span className="flex flex-wrap items-center gap-2">
+                            {avg === undefined ? (
+                              <span className="tabular-nums">{headlineText(score)}</span>
+                            ) : (
+                              <ScoreAverageBadge
+                                name={name}
+                                avg={avg}
+                                dataType={score.data_type}
+                                text={headlineText(score)}
+                              />
+                            )}
+                            {delta === undefined || dataType === undefined ? null : (
+                              <>
+                                <Badge
+                                  variant="outline"
+                                  className={DIRECTION_CLASS[deltaDirection(delta.delta, dataType)]}
+                                >
+                                  {deltaText(delta.delta, dataType)}
+                                  <span className="sr-only"> versus baseline</span>
+                                </Badge>
+                                <span className="text-caption text-status-ok">
+                                  {`▲ ${delta.improved} improved`}
+                                </span>
+                                <span className="text-caption text-status-error">
+                                  {`▼ ${delta.regressed} regressed`}
+                                </span>
+                                <span className="text-caption text-muted-foreground">
+                                  {`n = ${delta.n_compared}`}
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          <span className="text-caption text-muted-foreground">
+                            {scoreSummaryText(score)}
+                          </span>
                         </span>
-                        <span className="text-caption text-muted-foreground">
-                          {scoreSummaryText(score)}
-                        </span>
-                      </span>
-                    </TableCell>
-                  );
-                })}
-              </TableRow>
-            );
-          })}
-          <TableRow>
-            <TableCell>Errors</TableCell>
-            {experiments.map((summary, index) => (
-              <TableCell key={summary.experiment.id}>
-                <LowerIsBetter
-                  value={summary.error_count}
-                  base={index === 0 ? undefined : baseline?.error_count}
-                  format={String}
-                />
-              </TableCell>
-            ))}
-          </TableRow>
-          <TableRow>
-            <TableCell>Latency p50</TableCell>
-            {experiments.map((summary, index) => (
-              <TableCell key={summary.experiment.id}>
-                <LowerIsBetter
-                  value={summary.latency_p50_ns}
-                  base={index === 0 ? undefined : baseline?.latency_p50_ns}
-                  format={formatDuration}
-                />
-              </TableCell>
-            ))}
-          </TableRow>
-          <TableRow>
-            <TableCell>Cost</TableCell>
-            {experiments.map((summary, index) => (
-              <TableCell key={summary.experiment.id}>
-                <LowerIsBetter
-                  value={summary.cost_total}
-                  base={index === 0 ? undefined : baseline?.cost_total}
-                  format={(value) => formatCost(value)}
-                />
-              </TableCell>
-            ))}
-          </TableRow>
-        </TableBody>
-      </Table>
+                      </TableCell>
+                    );
+                  })}
+                </TableRow>
+              );
+            })}
+            <TableRow>
+              <TableCell>Errors</TableCell>
+              {experiments.map((summary, index) => (
+                <TableCell key={summary.experiment.id}>
+                  <LowerIsBetter
+                    value={summary.error_count}
+                    base={index === 0 ? undefined : baseline?.error_count}
+                    format={String}
+                  />
+                </TableCell>
+              ))}
+            </TableRow>
+            <TableRow>
+              <TableCell>Latency p50</TableCell>
+              {experiments.map((summary, index) => (
+                <TableCell key={summary.experiment.id}>
+                  <LowerIsBetter
+                    value={summary.latency_p50_ns}
+                    base={index === 0 ? undefined : baseline?.latency_p50_ns}
+                    format={formatDuration}
+                  />
+                </TableCell>
+              ))}
+            </TableRow>
+            <TableRow>
+              <TableCell>Cost</TableCell>
+              {experiments.map((summary, index) => (
+                <TableCell key={summary.experiment.id}>
+                  <LowerIsBetter
+                    value={summary.cost_total}
+                    base={index === 0 ? undefined : baseline?.cost_total}
+                    format={(value) => formatCost(value)}
+                  />
+                </TableCell>
+              ))}
+            </TableRow>
+          </TableBody>
+        </Table>
+      </div>
     </div>
   );
 }

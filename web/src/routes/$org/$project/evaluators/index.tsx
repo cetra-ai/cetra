@@ -229,7 +229,13 @@ function EvaluatorsPage() {
       </PageToolbar>
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="flex flex-col gap-4 px-3 py-3">
-          {canManage ? <TemplateGallery org={org} project={project} /> : null}
+          {canManage ? (
+            <TemplateGallery
+              org={org}
+              project={project}
+              defaultCollapsed={query.isPending || rows.length > 0}
+            />
+          ) : null}
           {query.isPending ? (
             <>
               <Skeleton className="h-8 w-full" />

@@ -11,9 +11,9 @@ export const KIND_LABELS: Record<Kind, string> = {
 };
 
 const KIND_ICONS: Record<Kind, { icon: LucideIcon; className: string }> = {
-  llm_judge: { icon: Sparkles, className: "text-violet-500" },
-  check: { icon: ListChecks, className: "text-emerald-500" },
-  webhook: { icon: Webhook, className: "text-sky-500" },
+  llm_judge: { icon: Sparkles, className: "text-cat-4" },
+  check: { icon: ListChecks, className: "text-status-ok" },
+  webhook: { icon: Webhook, className: "text-cat-2" },
 };
 
 /** The one config field that identifies the evaluator: the model, the check or the webhook host. */

@@ -165,7 +165,7 @@ function IssuePage() {
             ) : examples.length === 0 ? (
               <p className="text-body text-muted-foreground">No examples yet.</p>
             ) : (
-              <ul className="flex flex-col divide-y rounded-md border">
+              <ul className="flex flex-col divide-y divide-row-line rounded-lg border bg-card card-elevated">
                 {examples.map((example) => (
                   <li
                     key={`${example.issue_id}-${example.trace_id}-${example.created_at}`}
@@ -200,9 +200,9 @@ function IssuePage() {
 
 function Stat({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="flex flex-col gap-0.5">
+    <div className="flex flex-col gap-1 rounded-lg border bg-card px-3.5 py-2.5 card-elevated">
       <dt className="text-caption text-muted-foreground">{label}</dt>
-      <dd className="text-body font-medium tabular-nums">{children}</dd>
+      <dd className="font-mono text-title font-semibold tabular-nums">{children}</dd>
     </div>
   );
 }
@@ -413,7 +413,7 @@ function MergedBanner({
 }) {
   const target = useQuery(issueQuery(org, project, targetId));
   return (
-    <p role="status" className="rounded-md border bg-muted px-3 py-2 text-body">
+    <p role="status" className="rounded-lg border bg-surface/60 px-3 py-2 text-body">
       Merged into{" "}
       <Link
         to="/$org/$project/issues/$issueId"

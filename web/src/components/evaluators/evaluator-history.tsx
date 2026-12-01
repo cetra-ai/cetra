@@ -193,9 +193,9 @@ function Prompt({ lines }: { lines: DiffLine[] }) {
           data-op={line.op}
           className={
             line.op === "added"
-              ? "bg-emerald-500/10"
+              ? "bg-status-ok/12"
               : line.op === "removed"
-                ? "bg-red-500/10"
+                ? "bg-status-error/12"
                 : "text-muted-foreground"
           }
         >

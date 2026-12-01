@@ -63,7 +63,7 @@ export function VersionsTab({
           <li
             key={version.version}
             data-selected={version.version === selected ? "true" : undefined}
-            className="flex flex-col gap-2 rounded-md border p-3"
+            className="flex flex-col gap-2 rounded-lg border bg-card card-elevated p-3 data-[selected=true]:border-primary/40 data-[selected=true]:bg-selection"
           >
             <div className="flex flex-wrap items-center gap-2">
               <span className="num font-medium">{`v${version.version}`}</span>
