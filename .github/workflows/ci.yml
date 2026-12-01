@@ -103,7 +103,26 @@ jobs:
       # The checkout's ref is the PR merge commit: fetch main explicitly so origin/main exists.
       - run: just fetch-main
       # cargo deny's bans, licences and sources; advisories run nightly (D196).
-      - run: just check-ee check-golden deny-policy
+      - run: just check-ee check-format-boundary check-golden deny-policy
+      - run: just assert-clean
+
+  rust-format-msrv:
+    name: Rust MSRV 1.88 (cetra-format)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # Override workflow RUSTFLAGS (-Clinker-features=-lld requires Rust 1.90+).
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install just
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: just@1.59.0
+      - run: just format-msrv-toolchain
+      - run: just check-format-msrv
       - run: just assert-clean
 
   # `just check-web` in parallel jobs (.github/CI.md § Web tests): the checks and the build here,
@@ -324,6 +343,7 @@ jobs:
         rust-lint,
         rust-test,
         rust-policy,
+        rust-format-msrv,
         web,
         web-test,
         docs,
