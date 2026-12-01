@@ -34,7 +34,7 @@ use crate::codec::{ZonePred, decode_mini_block};
 use crate::format::{
     BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
     COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX, Encoding, FILE_HEADER_LEN, FileHeader,
-    LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, RowGroupEntry,
+    LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS,
     read_framed_block_checked_cow,
 };
 use crate::hooks::{CancelFlag, MemoryBudget};
@@ -950,7 +950,8 @@ impl CetraReader {
             });
         }
         let hdr = FileHeader::decode(&hdr_bytes)?;
-        if hdr.flags != self.meta.postscript.flags
+        if hdr.format_version != self.meta.postscript.format_version
+            || hdr.flags != (self.meta.postscript.flags & STATIC_FILE_FLAGS)
             || hdr.table_kind != self.meta.schema_meta.table_kind
             || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
         {

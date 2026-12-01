@@ -9,7 +9,7 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 use crate::FormatError;
@@ -348,12 +348,12 @@ pub struct WriteStats {
     pub pack_ids: Vec<[u8; 16]>,
 }
 
-enum PackBuilderTarget<'a, PW: Write + Seek> {
+enum PackBuilderTarget<'a, PW: Write> {
     Borrowed(&'a mut ChunkPackBuilder<PW>),
     Owned(Box<ChunkPackBuilder<PW>>),
 }
 
-impl<PW: Write + Seek> PackBuilderTarget<'_, PW> {
+impl<PW: Write> PackBuilderTarget<'_, PW> {
     #[inline]
     pub(super) fn as_mut(&mut self) -> &mut ChunkPackBuilder<PW> {
         match self {
@@ -372,9 +372,8 @@ pub(super) struct PendingPayloadMb {
 }
 
 /// Streaming bounded-memory PAX writer producing `.cetra` files.
-pub struct CetraWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<Vec<u8>>> {
+pub struct CetraWriter<'a, W: Write, PW: Write = std::io::Cursor<Vec<u8>>> {
     out: W,
-    start_offset: u64,
     schema: Arc<FormatSchema>,
     options: WriteOptions,
     pack_builder: Option<PackBuilderTarget<'a, PW>>,
@@ -440,7 +439,7 @@ struct PhysColWriteState {
     null_count_total: u32,
 }
 
-impl<W: Write + Seek, PW: Write + Seek> fmt::Debug for CetraWriter<'_, W, PW> {
+impl<W: Write, PW: Write> fmt::Debug for CetraWriter<'_, W, PW> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CetraWriter")
             .field("profile", &self.options.profile)
@@ -454,11 +453,10 @@ impl<W: Write + Seek, PW: Write + Seek> fmt::Debug for CetraWriter<'_, W, PW> {
     }
 }
 
-impl<'a, W: Write + Seek> CetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
+impl<'a, W: Write> CetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
     /// Creates a new streaming [`CetraWriter`] writing into `out` for `schema` and `options`.
     ///
-    /// Records the initial stream offset and writes a 32-byte header placeholder that
-    /// [`Self::finish`] patches in place once all Row Groups and tail sections are written.
+    /// Writes the static 32-byte `FileHeader` immediately without requiring `Seek`.
     pub fn new(
         out: W,
         schema: Arc<FormatSchema>,
@@ -474,7 +472,7 @@ impl<'a, W: Write + Seek> CetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
     }
 }
 
-impl<W: Write + Seek, PW: Write + Seek> CetraWriter<'static, W, PW> {
+impl<W: Write, PW: Write> CetraWriter<'static, W, PW> {
     /// Creates a `'static` [`CetraWriter`] that owns its optional streaming [`ChunkPackBuilder`].
     ///
     /// When `options.pack_id` is `None` and `pack` is `Some(ref p)`, automatically sets
@@ -505,7 +503,7 @@ impl<W: Write + Seek, PW: Write + Seek> CetraWriter<'static, W, PW> {
     }
 }
 
-impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
+impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     fn new_inner(
         mut out: W,
         schema: Arc<FormatSchema>,
@@ -643,8 +641,21 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
             _ => Vec::new(),
         };
 
-        let start_offset = out.stream_position()?;
-        out.write_all(&[0u8; FILE_HEADER_LEN])?;
+        let mut header_flags = 0u16;
+        if options.profile == WriteProfile::L1Compact {
+            header_flags |= FLAG_L1_COMPACT;
+        }
+        let header = FileHeader {
+            format_version: FORMAT_VERSION,
+            flags: header_flags,
+            table_kind: options.table_kind,
+            checksum_alg: CHECKSUM_ALG_CRC32C,
+            reserved0: 0,
+            required_features: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+        };
+        out.write_all(&header.encode())?;
 
         let num_logical = fields.len();
         let pending_l0_local = LocalL0PayloadBuilder::new_with_threads(
@@ -654,7 +665,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         );
         Ok(Self {
             out,
-            start_offset,
             schema,
             options,
             pack_builder,
@@ -1744,8 +1754,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     }
 
     /// Finishes the `.cetra` file (flushing any partial Row Group, writing Lazy Indexes,
-    /// Hot Tail, and 112-byte Postscript, then patching the 32-byte header at `start_offset`
-    /// and seeking to EOF).
+    /// Hot Tail, and 112-byte Postscript).
     pub fn finish(self) -> Result<WriteStats, FormatError> {
         self.finish_into_inner().map(|(_, stats, _)| stats)
     }
@@ -2070,16 +2079,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
             flags |= FLAG_HOT_TAIL_LZ4;
         }
 
-        let header = FileHeader {
-            format_version: FORMAT_VERSION,
-            flags,
-            table_kind: self.options.table_kind,
-            checksum_alg: CHECKSUM_ALG_CRC32C,
-            reserved0: 0,
-            required_features: 0,
-            enc_envelope_offset: 0,
-            enc_envelope_len: 0,
-        };
         let hot_tail_crc32c = crc32c::crc32c(&hot_tail_stored);
         let postscript = Postscript {
             hot_tail_len,
@@ -2116,15 +2115,6 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         self.out.write_all(&postscript.encode())?;
 
         let total_bytes = cur_file_off.saturating_add(u64::from(hot_tail_len));
-        let eof_pos =
-            self.start_offset
-                .checked_add(total_bytes)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "output stream EOF offset overflow",
-                })?;
-        self.out.seek(SeekFrom::Start(self.start_offset))?;
-        self.out.write_all(&header.encode())?;
-        self.out.seek(SeekFrom::Start(eof_pos))?;
         self.out.flush()?;
 
         let shredded_subcols = (self.phys_col_meta.len() - self.schema.len()) as u16;

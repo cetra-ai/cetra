@@ -15578,3 +15578,112 @@ fn memory_budget_exceeded_returns_memory_exceeded_error() {
     assert!(matches!(topk_err, FormatError::MemoryExceeded));
     assert_eq!(tiny.size(), 32);
 }
+
+#[test]
+fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
+    use crate::format::{
+        CHECKSUM_ALG_CRC32C, DYNAMIC_FILE_FLAGS, FILE_HEADER_LEN, FLAG_HAS_PACK_REFS,
+        FLAG_HAS_SHREDDED_MAPS, FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT,
+        FORMAT_VERSION, FileHeader, POSTSCRIPT_LEN, Postscript,
+    };
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("name", PhysicalType::Utf8, false),
+    ])
+    .unwrap();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2, 3, 4]), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["a", "b", "c", "d"]).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        4,
+    )
+    .unwrap();
+
+    // Build an L0Fast file (static header flags == 0, postscript may have dynamic flags).
+    let mut l0_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    l0_opts.compress_hot_tail_lz4 = true;
+    let mut l0_bytes = Vec::new();
+    let mut w = CetraWriter::new(
+        std::io::Cursor::new(&mut l0_bytes),
+        Arc::clone(&schema),
+        l0_opts,
+        None,
+    )
+    .unwrap();
+    w.write_batch(&batch).unwrap();
+    w.finish().unwrap();
+
+    // 1. FileHeader::decode & CetraReader::open reject any dynamic flag bit in FileHeader.
+    for bit in [
+        FLAG_HAS_PACK_REFS,
+        FLAG_HAS_SHREDDED_MAPS,
+        FLAG_HAS_TRIGRAM_INDEX,
+        FLAG_HOT_TAIL_LZ4,
+        DYNAMIC_FILE_FLAGS,
+    ] {
+        let bad_hdr = FileHeader {
+            format_version: FORMAT_VERSION,
+            flags: bit,
+            table_kind: TableKind::Generic,
+            checksum_alg: CHECKSUM_ALG_CRC32C,
+            reserved0: 0,
+            required_features: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+        }
+        .encode();
+        assert!(matches!(
+            FileHeader::decode(&bad_hdr),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let mut mutated = l0_bytes.clone();
+        mutated[..FILE_HEADER_LEN].copy_from_slice(&bad_hdr);
+        assert!(matches!(
+            CetraReader::open(Arc::new(SliceReader::new(mutated)), None),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    // 2. Static flag mismatch between FileHeader (FLAG_L1_COMPACT) and Postscript (0) is rejected
+    // both on full-tail open and via verify_full when tail hint excludes offset 0.
+    let mismatch_hdr = FileHeader {
+        format_version: FORMAT_VERSION,
+        flags: FLAG_L1_COMPACT,
+        table_kind: TableKind::Generic,
+        checksum_alg: CHECKSUM_ALG_CRC32C,
+        reserved0: 0,
+        required_features: 0,
+        enc_envelope_offset: 0,
+        enc_envelope_len: 0,
+    }
+    .encode();
+    let mut mismatched = l0_bytes.clone();
+    mismatched[..FILE_HEADER_LEN].copy_from_slice(&mismatch_hdr);
+    assert!(matches!(
+        CetraReader::open(Arc::new(SliceReader::new(mismatched.clone())), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    let ps = Postscript::decode(&mismatched[mismatched.len() - POSTSCRIPT_LEN..]).unwrap();
+    let meta =
+        CetraFileMeta::read_from(&SliceReader::new(mismatched.clone()), Some(ps.hot_tail_len))
+            .unwrap();
+    let cetra_reader =
+        CetraReader::open_with_meta(Arc::new(SliceReader::new(mismatched)), meta, None).unwrap();
+    assert!(matches!(
+        cetra_reader.verify_full(),
+        Err(FormatError::Corrupt { .. })
+    ));
+}

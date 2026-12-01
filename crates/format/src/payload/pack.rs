@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::hash::BuildHasherDefault;
-use std::io::{Cursor, Seek, SeekFrom, Write};
+use std::io::{Cursor, Write};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -20,8 +20,8 @@ use crate::format::{
     PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
     PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN,
     PACK_TRIGRAM_V3_MAGIC, PackDecoderDict, PackDictCompressor, PackEncoderDict,
-    PackFrameDecompressor, PackHeader, PackPostscript, compress_guarded, decompress_checked,
-    decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
+    PackFrameDecompressor, PackHeader, PackPostscript, STATIC_PACK_FLAGS, compress_guarded,
+    decompress_checked, decompress_verified_pack_frame_with_decompressor, max_edge_table_frames,
     max_edge_table_stored_bytes, pack_frame_crc, read_framed_pack_frame,
     verify_pack_frame_matches_entry, write_framed_pack_frame,
     write_framed_pack_frame_with_compressor_min_savings, write_framed_pack_frame_with_limit,
@@ -324,14 +324,25 @@ fn fast_head_hash_128(bytes: &[u8]) -> u64 {
     h
 }
 
-pub struct ChunkPackBuilder<W: Write + Seek = Cursor<Vec<u8>>> {
+fn static_pack_header(pack_id: [u8; 16]) -> [u8; PACK_HEADER_LEN] {
+    PackHeader {
+        format_version: FORMAT_VERSION,
+        flags: 0,
+        required_features: 0,
+        pack_id,
+        enc_envelope_offset: 0,
+        enc_envelope_len: 0,
+        reserved: 0,
+    }
+    .encode()
+}
+
+pub struct ChunkPackBuilder<W: Write = Cursor<Vec<u8>>> {
     pack_id: [u8; 16],
     options: PackWriteOptions,
-    /// Streaming sink receiving the 48-byte header placeholder, framed data, padding, and tail.
+    /// Streaming sink receiving the 48-byte static header, framed data, padding, and tail.
     out: W,
-    /// Initial stream position in `out` where the 48-byte `PackHeader` placeholder was written.
-    start_offset: u64,
-    /// Bytes written to `out` relative to `start_offset` (starts at `PACK_HEADER_LEN`).
+    /// Bytes written to `out` (starts at `PACK_HEADER_LEN`).
     written_len: u64,
     dedup: HashMap<[u8; 16], u32, BuildHasherDefault<Hash16IdentityHasher>>,
     frames: Vec<FrameEntry>,
@@ -372,7 +383,7 @@ pub struct ChunkPackBuilder<W: Write + Seek = Cursor<Vec<u8>>> {
     boundary_edges: Vec<u8>,
 }
 
-impl<W: Write + Seek> fmt::Debug for ChunkPackBuilder<W> {
+impl<W: Write> fmt::Debug for ChunkPackBuilder<W> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ChunkPackBuilder")
             .field("options", &self.options)
@@ -404,18 +415,18 @@ impl<W: Write + Seek> fmt::Debug for ChunkPackBuilder<W> {
 impl ChunkPackBuilder<Cursor<Vec<u8>>> {
     /// Creates a new in-memory `.ctpk` pack builder for `pack_id` (Zstd dictionary training disabled by default).
     pub fn new(pack_id: [u8; 16], options: PackWriteOptions) -> Self {
-        let mut out = Cursor::new(vec![0u8; PACK_HEADER_LEN]);
+        let mut out = Cursor::new(static_pack_header(pack_id).to_vec());
         out.set_position(PACK_HEADER_LEN as u64);
-        Self::new_inner(pack_id, options, false, out, 0)
+        Self::new_inner(pack_id, options, false, out)
     }
 
     /// Creates a new in-memory `.ctpk` pack builder for `pack_id` with opt-in Zstd dictionary training
     /// enabled whenever `options.codec == Codec::Zstd` under non-Miri builds.
     pub fn new_with_dict(pack_id: [u8; 16], options: PackWriteOptions) -> Self {
         let enable_dict = default_dict_enabled(options.codec);
-        let mut out = Cursor::new(vec![0u8; PACK_HEADER_LEN]);
+        let mut out = Cursor::new(static_pack_header(pack_id).to_vec());
         out.set_position(PACK_HEADER_LEN as u64);
-        Self::new_inner(pack_id, options, enable_dict, out, 0)
+        Self::new_inner(pack_id, options, enable_dict, out)
     }
 
     /// Finalizes and writes the complete `.ctpk` file into `out`.
@@ -426,19 +437,16 @@ impl ChunkPackBuilder<Cursor<Vec<u8>>> {
     }
 }
 
-impl<W: Write + Seek> ChunkPackBuilder<W> {
-    /// Creates a new streaming `.ctpk` pack builder writing each finished frame directly to `out`.
-    ///
-    /// Writes a 48-byte `PackHeader` placeholder at `out.stream_position()?` that
-    /// [`Self::finish_into_inner`] patches in place once all frames and trailer sections are written.
+impl<W: Write> ChunkPackBuilder<W> {
+    /// Creates a new streaming `.ctpk` pack builder writing the static 48-byte `PackHeader`
+    /// and each finished frame directly to `out` without seeking.
     pub fn new_streaming(
         pack_id: [u8; 16],
         options: PackWriteOptions,
         mut out: W,
     ) -> Result<Self, FormatError> {
-        let start_offset = out.stream_position()?;
-        out.write_all(&[0u8; PACK_HEADER_LEN])?;
-        Ok(Self::new_inner(pack_id, options, false, out, start_offset))
+        out.write_all(&static_pack_header(pack_id))?;
+        Ok(Self::new_inner(pack_id, options, false, out))
     }
 
     fn new_inner(
@@ -446,7 +454,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         mut options: PackWriteOptions,
         enable_dict: bool,
         out: W,
-        start_offset: u64,
     ) -> Self {
         options.target_frame_raw_bytes =
             options.target_frame_raw_bytes.clamp(1, MAX_FRAME_RAW_BYTES);
@@ -466,7 +473,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             pack_id,
             options,
             out,
-            start_offset,
             written_len: PACK_HEADER_LEN as u64,
             dedup: HashMap::default(),
             frames: Vec::new(),
@@ -1192,8 +1198,7 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         Ok(remapped)
     }
 
-    /// Finalizes the `.ctpk` stream, patches the 48-byte `PackHeader` at `start_offset`,
-    /// seeks to EOF, flushes `out`, and returns `(out, PackWriteStats)`.
+    /// Finalizes the `.ctpk` stream, flushes `out`, and returns `(out, PackWriteStats)`.
     pub fn finish_into_inner(mut self) -> Result<(W, PackWriteStats), FormatError> {
         if !self.cur_chunks.is_empty() {
             self.flush_current_frame()?;
@@ -1659,16 +1664,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
             flags |= PACK_FLAG_HAS_DICT;
         }
 
-        let header = PackHeader {
-            format_version: FORMAT_VERSION,
-            flags,
-            required_features: 0,
-            pack_id: self.pack_id,
-            enc_envelope_offset: 0,
-            enc_envelope_len: 0,
-            reserved: 0,
-        };
-
         let postscript = PackPostscript {
             toc_stored_len,
             toc_raw_len,
@@ -1711,15 +1706,6 @@ impl<W: Write + Seek> ChunkPackBuilder<W> {
         self.out.write_all(&ps_bytes)?;
 
         let total_bytes = cur_off.saturating_add(u64::from(toc_stored_len));
-        let eof_pos =
-            self.start_offset
-                .checked_add(total_bytes)
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "pack output stream EOF offset overflow",
-                })?;
-        self.out.seek(SeekFrom::Start(self.start_offset))?;
-        self.out.write_all(&header.encode())?;
-        self.out.seek(SeekFrom::Start(eof_pos))?;
         self.out.flush()?;
 
         Ok((
@@ -2541,7 +2527,10 @@ fn read_toc_and_tail(
 
     if tail_start == 0 && tail.len() >= PACK_HEADER_LEN {
         let header = PackHeader::decode(&tail[0..PACK_HEADER_LEN])?;
-        if header.pack_id != ps.pack_id || header.flags != ps.flags {
+        if header.format_version != ps.format_version
+            || header.pack_id != ps.pack_id
+            || header.flags != (ps.flags & STATIC_PACK_FLAGS)
+        {
             return Err(FormatError::Corrupt {
                 reason: "pack header and postscript metadata mismatch",
             });
@@ -5227,9 +5216,8 @@ impl ChunkPackReader {
         }
         let hdr = PackHeader::decode(&hdr_bytes)?;
         if hdr.pack_id != expected_pack_id
-            || hdr.flags != ps.flags
+            || hdr.flags != (ps.flags & STATIC_PACK_FLAGS)
             || hdr.format_version != ps.format_version
-            || hdr.required_features != ps.required_features
         {
             return Err(FormatError::Corrupt {
                 reason: "pack header metadata mismatch during verify_full",
@@ -6110,9 +6098,10 @@ pub(crate) mod tests {
         let post_off = frame_off + frame_total;
         let ts_off = post_off + posting_slice.len();
         let mut crafted = vec![0u8; ts_off + ts_8k.len()];
-        let mut hdr = PackHeader {
+        ps.flags &= !(PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD);
+        let hdr = PackHeader {
             format_version: FORMAT_VERSION,
-            flags: ps.flags & !(PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD),
+            flags: ps.flags & STATIC_PACK_FLAGS,
             required_features: 0,
             pack_id: ps.pack_id,
             enc_envelope_offset: 0,
@@ -6124,7 +6113,6 @@ pub(crate) mod tests {
         crafted[post_off..ts_off].copy_from_slice(posting_slice);
         crafted[ts_off..ts_off + ts_8k.len()].copy_from_slice(&ts_8k);
 
-        ps.flags = hdr.flags;
         ps.hash_table_off = 0;
         ps.posting_len = main_post_len as u32;
         ps.trigram_off = ts_off as u64;
@@ -6134,7 +6122,6 @@ pub(crate) mod tests {
         ps.toc_raw_len = toc_body.len() as u32;
         ps.toc_stored_len = (toc_body.len() + PACK_POSTSCRIPT_LEN) as u32;
         ps.toc_crc32c = crc32c::crc32c(&toc_body);
-        hdr.flags = ps.flags;
         crafted[..PACK_HEADER_LEN].copy_from_slice(&hdr.encode());
         crafted.extend_from_slice(&toc_body);
         crafted.extend_from_slice(&ps.encode());
@@ -6335,7 +6322,7 @@ pub(crate) mod tests {
                 ps.dict_len = 0;
             }
             let mut hdr = PackHeader::decode(&out[..PACK_HEADER_LEN]).unwrap();
-            hdr.flags = ps.flags;
+            hdr.flags = ps.flags & STATIC_PACK_FLAGS;
             out[..PACK_HEADER_LEN].copy_from_slice(&hdr.encode());
             out.extend_from_slice(&toc_body);
             out.extend_from_slice(&ps.encode());
@@ -6398,7 +6385,7 @@ pub(crate) mod tests {
                 ..base_ps
             };
             let mut hdr = PackHeader::decode(&out[..PACK_HEADER_LEN]).unwrap();
-            hdr.flags = ps.flags;
+            hdr.flags = ps.flags & STATIC_PACK_FLAGS;
             out[..PACK_HEADER_LEN].copy_from_slice(&hdr.encode());
             out.extend_from_slice(&toc_body);
             out.extend_from_slice(&ps.encode());
@@ -6511,7 +6498,7 @@ pub(crate) mod tests {
             ..base_ps
         };
         let mut hdr_bad_dict = PackHeader::decode(&bad_dict_flags[..PACK_HEADER_LEN]).unwrap();
-        hdr_bad_dict.flags = ps_bad_dict.flags;
+        hdr_bad_dict.flags = ps_bad_dict.flags & STATIC_PACK_FLAGS;
         bad_dict_flags[..PACK_HEADER_LEN].copy_from_slice(&hdr_bad_dict.encode());
         bad_dict_flags.extend_from_slice(&toc_body);
         bad_dict_flags.extend_from_slice(&ps_bad_dict.encode());
@@ -10874,5 +10861,143 @@ pub(crate) mod tests {
                 Err(FormatError::Corrupt { .. })
             ));
         }
+    }
+
+    #[test]
+    fn chunk_pack_builder_streams_to_non_seekable_writer() {
+        use crate::format::DYNAMIC_PACK_FLAGS;
+
+        struct WriteOnlySink(Vec<u8>);
+        impl Write for WriteOnlySink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let pack_id = [0xABu8; 16];
+        let opts = PackWriteOptions {
+            codec: Codec::Zstd,
+            enable_trigram_skip: true,
+            ..Default::default()
+        };
+        let mut pb =
+            ChunkPackBuilder::new_streaming(pack_id, opts, WriteOnlySink(Vec::new())).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..32u32 {
+            let chunk =
+                format!("stream-pack-chunk-{i:04}-payload-{}", "z".repeat(120)).into_bytes();
+            let cid = pb.intern_chunk(&chunk).unwrap();
+            expected.push((cid, chunk));
+        }
+        let (sink, stats) = pb.finish_into_inner().unwrap();
+        assert_eq!(sink.0.len() as u64, stats.total_bytes);
+
+        let hdr = PackHeader::decode(&sink.0[..PACK_HEADER_LEN]).unwrap();
+        assert_eq!(hdr.flags, 0);
+        assert_eq!(hdr.flags & DYNAMIC_PACK_FLAGS, 0);
+        assert_eq!(hdr.pack_id, pack_id);
+
+        let reader = ChunkPackReader::open(Arc::new(SliceReader::new(sink.0))).unwrap();
+        reader.verify_full(pack_id).unwrap();
+        let ps = reader.postscript();
+        assert_eq!(ps.flags & STATIC_PACK_FLAGS, hdr.flags);
+        assert_ne!(ps.flags & DYNAMIC_PACK_FLAGS, 0);
+
+        let cids: Vec<u32> = expected.iter().map(|(cid, _)| *cid).collect();
+        let got = reader.read_chunks(&cids).unwrap();
+        for (cid, exp) in &expected {
+            assert_eq!(got[cid].as_slice(), exp.as_slice());
+        }
+    }
+
+    #[test]
+    fn pack_header_rejects_dynamic_flag_bits_and_encrypted_mismatch() {
+        use crate::format::{DYNAMIC_PACK_FLAGS, PACK_FLAG_ENCRYPTED};
+
+        let pack_id = [0xCDu8; 16];
+        let mut pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
+        pb.intern_chunk(b"pack-header-test-chunk-payload").unwrap();
+        let mut valid = Vec::new();
+        pb.finish(&mut valid).unwrap();
+
+        // 1. Dynamic flag bit in PackHeader is rejected by PackHeader::decode, open, and verify_full.
+        for bit in [
+            PACK_FLAG_TOC_LZ4,
+            PACK_FLAG_HAS_TRIGRAM,
+            PACK_FLAG_HAS_DICT,
+            PACK_FLAG_TOC_ZSTD,
+            PACK_FLAG_HAS_POSTING,
+            DYNAMIC_PACK_FLAGS,
+        ] {
+            let bad_hdr = PackHeader {
+                format_version: FORMAT_VERSION,
+                flags: bit,
+                required_features: 0,
+                pack_id,
+                enc_envelope_offset: 0,
+                enc_envelope_len: 0,
+                reserved: 0,
+            }
+            .encode();
+            assert!(matches!(
+                PackHeader::decode(&bad_hdr),
+                Err(FormatError::Corrupt { .. })
+            ));
+
+            let mut mutated = valid.clone();
+            mutated[..PACK_HEADER_LEN].copy_from_slice(&bad_hdr);
+            assert!(matches!(
+                ChunkPackReader::open(Arc::new(SliceReader::new(mutated))),
+                Err(FormatError::Corrupt { .. })
+            ));
+        }
+
+        // 2. PackHeader with PACK_FLAG_ENCRYPTED is rejected with EncryptionRequired,
+        // and open_with_tail_hint rejects PACK_FLAG_ENCRYPTED mismatch via tail hint <= PACK_HEADER_LEN.
+        let enc_hdr = PackHeader {
+            format_version: FORMAT_VERSION,
+            flags: PACK_FLAG_ENCRYPTED,
+            required_features: 0,
+            pack_id,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+            reserved: 0,
+        }
+        .encode();
+        assert!(matches!(
+            PackHeader::decode(&enc_hdr),
+            Err(FormatError::EncryptionRequired)
+        ));
+
+        let mut mutated_enc = valid.clone();
+        mutated_enc[..PACK_HEADER_LEN].copy_from_slice(&enc_hdr);
+        assert!(matches!(
+            ChunkPackReader::open(Arc::new(SliceReader::new(mutated_enc.clone()))),
+            Err(FormatError::EncryptionRequired)
+        ));
+
+        // With small tail_hint (only PackPostscript read on open), verify_full still catches header mismatch.
+        let reader = ChunkPackReader::open_with_tail_hint(
+            Arc::new(SliceReader::new(mutated_enc)),
+            Some(PACK_POSTSCRIPT_LEN as u32),
+        )
+        .unwrap();
+        assert!(matches!(
+            reader.verify_full(pack_id),
+            Err(FormatError::EncryptionRequired)
+        ));
+
+        // 3. Static flag mismatch when header has 0 but postscript has PACK_FLAG_ENCRYPTED.
+        let ps_start = valid.len() - PACK_POSTSCRIPT_LEN;
+        let mut ps = PackPostscript::decode(&valid[ps_start..]).unwrap();
+        ps.flags |= PACK_FLAG_ENCRYPTED;
+        assert!(matches!(
+            PackPostscript::decode(&ps.encode()),
+            Err(FormatError::EncryptionRequired)
+        ));
     }
 }

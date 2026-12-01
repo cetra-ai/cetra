@@ -4,7 +4,7 @@
 pub(crate) mod convert;
 pub(crate) mod io;
 
-use std::io::{Cursor, Seek, Write};
+use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
@@ -227,7 +227,7 @@ fn prepare_sorted_batch(
     })
 }
 
-fn write_prepared_to_sink<W: Write + Seek + Send>(
+fn write_prepared_to_sink<W: Write + Send>(
     table: FileTable,
     level: u8,
     prepared: PreparedBatch,
@@ -258,7 +258,7 @@ fn write_prepared_to_sink<W: Write + Seek + Send>(
 /// Encodes `batches` into `sink` (e.g. `BufWriter<fs::File>`) with `parallel` write threads.
 ///
 /// CPU-bound and blocking: call from `spawn_blocking`.
-pub(crate) fn write_file_batch_to_sink<W: Write + Seek + Send>(
+pub(crate) fn write_file_batch_to_sink<W: Write + Send>(
     table: FileTable,
     level: u8,
     batches: &[Arc<Batch>],
@@ -313,10 +313,7 @@ pub(crate) fn write_file_batch_with_parallel(
 /// optionally streaming external payload chunks into an owned [`ChunkPackBuilder`].
 ///
 /// CPU-bound and blocking: call from `spawn_blocking`.
-pub(crate) struct BatchFileWriter<
-    W: Write + Seek + Send,
-    PW: Write + Seek + Send + 'static = Cursor<Vec<u8>>,
-> {
+pub(crate) struct BatchFileWriter<W: Write + Send, PW: Write + Send + 'static = Cursor<Vec<u8>>> {
     table: FileTable,
     level: u8,
     col_schema: Arc<Schema>,
@@ -325,9 +322,7 @@ pub(crate) struct BatchFileWriter<
     rows: u64,
 }
 
-impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> std::fmt::Debug
-    for BatchFileWriter<W, PW>
-{
+impl<W: Write + Send, PW: Write + Send + 'static> std::fmt::Debug for BatchFileWriter<W, PW> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BatchFileWriter")
             .field("table", &self.table.as_str())
@@ -337,7 +332,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> std::fmt::Debug
     }
 }
 
-impl<W: Write + Seek + Send> BatchFileWriter<W, Cursor<Vec<u8>>> {
+impl<W: Write + Send> BatchFileWriter<W, Cursor<Vec<u8>>> {
     /// Creates a self-contained [`BatchFileWriter`] without an external `.ctpk` pack.
     #[cfg(test)]
     pub(crate) fn new(
@@ -360,7 +355,7 @@ impl<W: Write + Seek + Send> BatchFileWriter<W, Cursor<Vec<u8>>> {
     }
 }
 
-impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<W, PW> {
+impl<W: Write + Send, PW: Write + Send + 'static> BatchFileWriter<W, PW> {
     /// Creates a [`BatchFileWriter`] with an optional streaming [`ChunkPackBuilder`].
     #[cfg(test)]
     pub(crate) fn new_with_pack(

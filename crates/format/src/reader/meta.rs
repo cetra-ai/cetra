@@ -10,13 +10,13 @@ use bytes::Bytes;
 use crate::FormatError;
 use crate::codec::dict::FileDict;
 use crate::format::{
-    BLOCK_ENTRY_LEN, BLOCK_FRAME_HEADER_LEN, BlockEntry, COL_FLAG_BLOOM_IN_HOT_TAIL,
-    COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED, COL_FLAG_HAS_FILE_DICT,
-    COL_FLAG_IS_SHREDDED_SUBCOL, COLUMN_DIR_ENTRY_LEN, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT,
-    Encoding, FILE_HEADER_LEN, FLAG_HOT_TAIL_LZ4, FileHeader, FileSchemaMeta, LAZY_INDEX_ENTRY_LEN,
-    LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES, MAX_CHUNK_ROW_INDEX_BYTES,
-    MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN, RowGroupEntry,
-    decode_schema, decompress_checked,
+    BLOCK_ENTRY_LEN, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
+    COL_FLAG_BLOOM_IN_HOT_TAIL, COL_FLAG_DICT_IN_HOT_TAIL, COL_FLAG_DICT_SORTED,
+    COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_SHREDDED_SUBCOL, COLUMN_DIR_ENTRY_LEN, Codec,
+    ColumnDirEntry, DEFAULT_TAIL_HINT, Encoding, FILE_HEADER_LEN, FLAG_HOT_TAIL_LZ4, FileHeader,
+    FileSchemaMeta, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, MAX_BATCH_DECODED_BYTES,
+    MAX_CHUNK_ROW_INDEX_BYTES, MAX_HOT_TAIL_BYTES, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN,
+    RowGroupEntry, STATIC_FILE_FLAGS, decode_schema, decompress_checked,
 };
 use crate::io::RangeReader;
 use crate::payload::chunk_row_index::{
@@ -424,9 +424,12 @@ impl CetraFileMeta {
 
         let header_opt = if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
             let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
-            if hdr.flags != ps.flags || hdr.required_features != ps.required_features {
+            if hdr.format_version != ps.format_version
+                || hdr.flags != (ps.flags & STATIC_FILE_FLAGS)
+                || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
+            {
                 return Err(FormatError::Corrupt {
-                    reason: "file header and postscript flags mismatch",
+                    reason: "file header and postscript metadata mismatch",
                 });
             }
             Some(hdr)

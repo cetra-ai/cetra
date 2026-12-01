@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::io::{Seek, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 use crate::FormatError;
@@ -181,8 +181,8 @@ pub fn gdpr_rewrite_single_file_streaming<WS, WP, FErase, FSurv>(
     on_surviving_batch: &mut FSurv,
 ) -> Result<(WS, Option<WP>, SingleFileGdprStats), FormatError>
 where
-    WS: Write + Seek,
-    WP: Write + Seek,
+    WS: Write,
+    WP: Write,
     FErase: FnMut(&DecodedBatch) -> Result<Bitmap, FormatError>,
     FSurv: FnMut(&DecodedBatch) -> Result<(), FormatError>,
 {
@@ -696,7 +696,7 @@ pub fn extract_rg_non_payload_and_refs(
 /// Repacks an `L1Compact` `.cetra` file in-place-compatible format while preserving its
 /// external `.ctpk` `pack_ids` and chunk references verbatim (generating `CR01` indexes).
 #[doc(hidden)]
-pub fn repack_l1_cetra_preserving_packs<W: Write + Seek>(
+pub fn repack_l1_cetra_preserving_packs<W: Write>(
     reader: Arc<dyn RangeReader>,
     out: W,
     threads: usize,

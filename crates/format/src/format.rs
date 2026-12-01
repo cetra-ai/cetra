@@ -95,6 +95,11 @@ pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_HAS_SHREDDED_MAPS
     | FLAG_HAS_TRIGRAM_INDEX
     | FLAG_HOT_TAIL_LZ4;
+/// Static `.cetra` file flags known before streaming starts (mirrored in [`FileHeader::flags`]).
+pub const STATIC_FILE_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_L1_COMPACT;
+/// Dynamic `.cetra` file flags finalized at EOF (present only in [`Postscript::flags`]).
+pub const DYNAMIC_FILE_FLAGS: u16 =
+    FLAG_HAS_PACK_REFS | FLAG_HAS_SHREDDED_MAPS | FLAG_HAS_TRIGRAM_INDEX | FLAG_HOT_TAIL_LZ4;
 
 // --- Pack flags ---
 
@@ -113,6 +118,14 @@ pub const PACK_FLAG_HAS_POSTING: u16 = 0x0020;
 /// Mask of all recognized `.ctpk` pack flags in v1.
 pub const KNOWN_PACK_FLAGS: u16 = PACK_FLAG_ENCRYPTED
     | PACK_FLAG_TOC_LZ4
+    | PACK_FLAG_HAS_TRIGRAM
+    | PACK_FLAG_HAS_DICT
+    | PACK_FLAG_TOC_ZSTD
+    | PACK_FLAG_HAS_POSTING;
+/// Static `.ctpk` pack flags known before streaming starts (mirrored in [`PackHeader::flags`]).
+pub const STATIC_PACK_FLAGS: u16 = PACK_FLAG_ENCRYPTED;
+/// Dynamic `.ctpk` pack flags finalized at EOF (present only in [`PackPostscript::flags`]).
+pub const DYNAMIC_PACK_FLAGS: u16 = PACK_FLAG_TOC_LZ4
     | PACK_FLAG_HAS_TRIGRAM
     | PACK_FLAG_HAS_DICT
     | PACK_FLAG_TOC_ZSTD
@@ -458,7 +471,7 @@ impl LazyIndexKind {
 pub struct FileHeader {
     /// Format version (`1`).
     pub format_version: u16,
-    /// File flags (identical to [`Postscript::flags`]).
+    /// Static file flags (`Postscript::flags & STATIC_FILE_FLAGS`).
     pub flags: u16,
     /// Table kind.
     pub table_kind: TableKind,
@@ -525,9 +538,9 @@ impl FileHeader {
                 mask: required_features,
             });
         }
-        if flags & !KNOWN_FILE_FLAGS != 0 {
+        if flags & !STATIC_FILE_FLAGS != 0 {
             return Err(FormatError::Corrupt {
-                reason: "unknown file header flags",
+                reason: "non-static or unknown file header flags",
             });
         }
         if flags & FLAG_ENCRYPTED != 0 {
@@ -877,7 +890,7 @@ impl Postscript {
 pub struct PackHeader {
     /// Format version (`1`).
     pub format_version: u16,
-    /// Pack flags.
+    /// Static pack flags (`PackPostscript::flags & STATIC_PACK_FLAGS`).
     pub flags: u16,
     /// Required reader feature bitmask (`0` in v1).
     pub required_features: u32,
@@ -941,18 +954,13 @@ impl PackHeader {
                 mask: required_features,
             });
         }
-        if flags & !KNOWN_PACK_FLAGS != 0 {
+        if flags & !STATIC_PACK_FLAGS != 0 {
             return Err(FormatError::Corrupt {
-                reason: "unknown pack header flags",
+                reason: "non-static or unknown pack header flags",
             });
         }
         if flags & PACK_FLAG_ENCRYPTED != 0 {
             return Err(FormatError::EncryptionRequired);
-        }
-        if (flags & PACK_FLAG_TOC_LZ4 != 0) && (flags & PACK_FLAG_TOC_ZSTD != 0) {
-            return Err(FormatError::Corrupt {
-                reason: "conflicting pack TOC compression flags",
-            });
         }
         let mut pack_id = [0u8; 16];
         pack_id.copy_from_slice(&buf[12..28]);
@@ -3761,7 +3769,7 @@ mod tests {
     fn header_postscript_exact_sizes_and_roundtrip() {
         let fh = FileHeader {
             format_version: FORMAT_VERSION,
-            flags: FLAG_L1_COMPACT | FLAG_HOT_TAIL_LZ4,
+            flags: FLAG_L1_COMPACT,
             table_kind: TableKind::Spans,
             checksum_alg: CHECKSUM_ALG_CRC32C,
             reserved0: 0,
@@ -3806,7 +3814,7 @@ mod tests {
 
         let ph = PackHeader {
             format_version: FORMAT_VERSION,
-            flags: PACK_FLAG_TOC_LZ4 | PACK_FLAG_HAS_TRIGRAM,
+            flags: 0,
             required_features: 0,
             pack_id: [7u8; 16],
             enc_envelope_offset: 0,

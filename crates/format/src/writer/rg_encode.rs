@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{Seek, Write};
+use std::io::Write;
 use std::sync::Arc;
 
 use crate::FormatError;
@@ -158,7 +158,7 @@ pub(super) fn core_column_plan(
     steps
 }
 
-impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
+impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     pub(super) fn flush_rg_columns(
         &mut self,
         rg_cols: &[Arc<DecodedColumn>],

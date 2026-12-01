@@ -8,7 +8,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::io::{Cursor, Seek, Write};
+use std::io::{Cursor, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -80,10 +80,7 @@ impl MergeContext {
 }
 
 /// What `merge_slice` produced.
-pub(crate) struct MergedSlice<
-    W: Write + Seek + Send,
-    PW: Write + Seek + Send + 'static = Cursor<Vec<u8>>,
-> {
+pub(crate) struct MergedSlice<W: Write + Send, PW: Write + Send + 'static = Cursor<Vec<u8>>> {
     /// The writer the rows went into.
     pub(crate) writer: BatchFileWriter<W, PW>,
     /// `spans` only: one partial batch per emitted chunk (`traces` schema).
@@ -154,10 +151,7 @@ impl Ord for HeapEntry {
 /// job started (spec 03 §7): covered rows are dropped before the dedup. For
 /// `spans`, the returned partials are the trace partials of the emitted rows,
 /// one batch per chunk. `drop_deleted` is ignored for spans.
-pub(crate) async fn merge_slice<
-    W: Write + Seek + Send + 'static,
-    PW: Write + Seek + Send + 'static,
->(
+pub(crate) async fn merge_slice<W: Write + Send + 'static, PW: Write + Send + 'static>(
     ctx: &MergeContext,
     table: FileTable,
     inputs: &[Arc<FileMeta>],
@@ -1067,7 +1061,7 @@ fn read_ts(col: &Column, row: usize) -> Option<i64> {
 /// spans. Covered rows are dropped first (spec 03 §7): a chunk left with no
 /// row writes nothing and pushes no partial.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'static>(
+fn emit_chunk<W: Write + Send + 'static, PW: Write + Send + 'static>(
     table: FileTable,
     drop_deleted: bool,
     covered: Option<&Expr>,

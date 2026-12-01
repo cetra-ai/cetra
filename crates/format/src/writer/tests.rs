@@ -1,3 +1,5 @@
+use std::io::{Seek, SeekFrom};
+
 use crate::column::{
     DecodedDictColumn, DecodedRleColumn, FixedBinaryBuffer, RawUtf8Buffer, Utf8Buffer,
 };
@@ -3156,5 +3158,189 @@ fn l0_payload_reuses_lz4_compress_table_across_frames() {
                 "chunk {idx} mismatch for write_threads={write_threads}"
             );
         }
+    }
+}
+
+#[test]
+fn cetra_writer_streams_to_non_seekable_writer() {
+    use crate::format::{
+        DYNAMIC_FILE_FLAGS, FILE_HEADER_LEN, FLAG_HAS_PACK_REFS, FLAG_HAS_SHREDDED_MAPS,
+        FLAG_HAS_TRIGRAM_INDEX, FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FileHeader, STATIC_FILE_FLAGS,
+    };
+
+    struct WriteOnlySink(Vec<u8>);
+    impl Write for WriteOnlySink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+        FormatField::new("name", PhysicalType::Utf8, false),
+        FormatField::new("metadata", PhysicalType::MapUtf8, true),
+        FormatField::new("input", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+
+    let base4 = |mut v: usize| -> String {
+        let mut s = String::with_capacity(8);
+        for _ in 0..8 {
+            s.push((b'0' + (v & 3) as u8) as char);
+            v >>= 2;
+        }
+        s
+    };
+    let n = 2048usize;
+    let times: Vec<i64> = (0..n as i64)
+        .map(|i| 1_700_000_000_000 + i * 1000)
+        .collect();
+    let names: Vec<String> = (0..n)
+        .map(|i| {
+            let a = base4(i.wrapping_mul(2654435761) >> 16);
+            let b = base4(i.wrapping_mul(1597334677) >> 16);
+            let c = base4(i);
+            format!("worker.op_{c}_svc_{a}_reg_{b}_xyz")
+        })
+        .collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let map_offsets: Vec<u32> = (0..=n as u32).collect();
+    let map_keys = RawUtf8Buffer::try_from_slices(vec!["env"; n]).unwrap();
+    let map_val_strs: Vec<&str> = (0..n)
+        .map(|i| if i % 2 == 0 { "prod" } else { "staging" })
+        .collect();
+    let map_vals = RawUtf8Buffer::try_from_slices(map_val_strs).unwrap();
+    let inputs: Vec<String> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                "short_inline_payload_needle_xyz".to_owned()
+            } else {
+                format!("payload_{i:04}_{}", "x".repeat(300))
+            }
+        })
+        .collect();
+    let input_refs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::TimestampNs {
+                        values: times,
+                        utc: true,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(name_refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::MapUtf8(Box::new(
+                        crate::column::MapUtf8Buffer::try_new(
+                            map_offsets,
+                            map_keys,
+                            map_vals,
+                            None,
+                        )
+                        .unwrap(),
+                    )),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(input_refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    // 1. L0Fast to Write-only sink (no Seek).
+    {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        opts.compress_hot_tail_lz4 = true;
+        let mut writer =
+            CetraWriter::new(WriteOnlySink(Vec::new()), Arc::clone(&schema), opts, None).unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (sink, stats, _) = writer.finish_into_inner().unwrap();
+        assert_eq!(sink.0.len() as u64, stats.total_bytes);
+
+        let hdr = FileHeader::decode(&sink.0[..FILE_HEADER_LEN]).unwrap();
+        assert_eq!(hdr.flags, 0);
+        assert_eq!(hdr.flags & DYNAMIC_FILE_FLAGS, 0);
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(sink.0)), None).unwrap();
+        reader.verify_full().unwrap();
+        let ps = reader.meta().postscript;
+        assert_eq!(ps.flags & STATIC_FILE_FLAGS, hdr.flags);
+        assert_ne!(ps.flags & FLAG_HOT_TAIL_LZ4, 0);
+        let out = reader.scan(&ScanRequest::default()).unwrap();
+        assert_eq!(out.iter().map(DecodedBatch::num_rows).sum::<usize>(), n);
+    }
+
+    // 2. L1Compact with non-seekable WriteOnlySink for both `.cetra` and `.ctpk`.
+    {
+        let pack_id = [0x91u8; 16];
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts.compress_hot_tail_lz4 = true;
+        opts.narrow_trigram_cols = vec!["name".to_owned()];
+        opts.payload_cols = vec!["input".to_owned()];
+        opts.pack_id = Some(pack_id);
+        let pack_builder = ChunkPackBuilder::new_streaming(
+            pack_id,
+            PackWriteOptions::default(),
+            WriteOnlySink(Vec::new()),
+        )
+        .unwrap();
+        let mut writer = CetraWriter::new_with_owned_pack(
+            WriteOnlySink(Vec::new()),
+            Arc::clone(&schema),
+            opts,
+            Some(pack_builder),
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cetra_sink, cetra_stats, pack_opt) = writer.finish_into_inner().unwrap();
+        assert_eq!(cetra_sink.0.len() as u64, cetra_stats.total_bytes);
+        let (pack_sink, pack_stats) = pack_opt.unwrap().finish_into_inner().unwrap();
+        assert_eq!(pack_sink.0.len() as u64, pack_stats.total_bytes);
+
+        let hdr = FileHeader::decode(&cetra_sink.0[..FILE_HEADER_LEN]).unwrap();
+        assert_eq!(hdr.flags, FLAG_L1_COMPACT);
+        assert_eq!(hdr.flags & DYNAMIC_FILE_FLAGS, 0);
+
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert_bytes(pack_id, pack_sink.0).unwrap();
+        let reader = CetraReader::open(
+            Arc::new(SliceReader::new(cetra_sink.0)),
+            Some(Arc::new(resolver)),
+        )
+        .unwrap();
+        reader.verify_full().unwrap();
+        let ps = reader.meta().postscript;
+        assert_eq!(ps.flags & STATIC_FILE_FLAGS, hdr.flags);
+        assert_ne!(ps.flags & FLAG_HAS_PACK_REFS, 0);
+        assert_ne!(ps.flags & FLAG_HAS_SHREDDED_MAPS, 0);
+        assert_ne!(ps.flags & FLAG_HAS_TRIGRAM_INDEX, 0);
+        assert_ne!(ps.flags & FLAG_HOT_TAIL_LZ4, 0);
+        let out = reader.scan(&ScanRequest::default()).unwrap();
+        assert_eq!(out.iter().map(DecodedBatch::num_rows).sum::<usize>(), n);
     }
 }
