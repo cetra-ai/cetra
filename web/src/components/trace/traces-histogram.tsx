@@ -1,10 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { BarShapeProps } from "recharts";
-import { Bar, BarChart, ReferenceArea, Tooltip, XAxis, YAxis } from "recharts";
+import { Bar, BarChart, CartesianGrid, ReferenceArea, Tooltip, XAxis, YAxis } from "recharts";
 import { widgetQuery } from "@/api/dashboards";
 import type { Schema } from "@/api/types";
-import { axisStyle, BucketBar, formatTick, roundsTop } from "@/components/charts/plot-helpers";
+import {
+  AXIS_TICK,
+  axisStyle,
+  BucketBar,
+  formatTick,
+  roundsTop,
+} from "@/components/charts/plot-helpers";
 import { type ChartConfig, ChartContainer } from "@/components/ui/chart";
 import { chooseBucket } from "@/lib/chart-scale";
 import { formatTimestamp } from "@/lib/format";
@@ -149,7 +155,11 @@ export function TracesHistogram({
   }
 
   return (
-    <div role="img" aria-label="Traces over time" className="h-20 w-full select-none">
+    <div
+      role="img"
+      aria-label="Traces over time"
+      className="w-full select-none border-b border-border px-3 pt-2 pb-1"
+    >
       <ChartContainer
         config={CONFIG}
         initialDimension={{ width: 640, height: 80 }}
@@ -176,9 +186,16 @@ export function TracesHistogram({
           onMouseUp={finishDrag}
           onMouseLeave={() => setDrag(null)}
         >
+          <CartesianGrid
+            horizontal
+            vertical={false}
+            stroke="var(--border)"
+            strokeDasharray="2 3"
+            strokeOpacity={0.5}
+          />
           <XAxis
             dataKey="time"
-            tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
+            tick={{ ...AXIS_TICK, fontSize: 10 }}
             tickFormatter={(value) => formatTick(value, zone, tickStyle)}
             minTickGap={40}
             height={20}
@@ -238,7 +255,7 @@ function HistogramTooltip({
     return null;
   }
   return (
-    <div className="grid min-w-32 gap-1 rounded-md border bg-popover px-2.5 py-1.5 text-caption shadow-md">
+    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover/95 px-2.5 py-1.5 text-caption shadow-lg backdrop-blur-xs">
       <div className="font-mono text-caption text-muted-foreground">
         {formatTimestamp(new Date(row.time).toISOString(), zone, "datetime")}
       </div>

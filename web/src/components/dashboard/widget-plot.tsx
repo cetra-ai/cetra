@@ -203,7 +203,12 @@ export function WidgetPlot({
               : undefined
           }
         >
-          <CartesianGrid stroke="var(--border)" strokeOpacity={0.7} vertical={false} />
+          <CartesianGrid
+            stroke="var(--border)"
+            strokeDasharray="2 3"
+            strokeOpacity={0.65}
+            vertical={false}
+          />
           <XAxis
             dataKey="time"
             tick={AXIS_TICK}
@@ -391,7 +396,7 @@ function SeriesTooltip({
     return null;
   }
   return (
-    <div className="grid min-w-32 gap-1 rounded-md border bg-popover px-2.5 py-1.5 text-caption shadow-md">
+    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover/95 px-2.5 py-1.5 text-caption shadow-lg backdrop-blur-xs">
       <div className="font-mono text-caption text-muted-foreground">
         {formatTimestamp(new Date(row.time).toISOString(), zone, style)}
       </div>

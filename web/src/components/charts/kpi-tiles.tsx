@@ -1,5 +1,6 @@
 import { cn } from "cn";
 import { ArrowDown, ArrowUp, Minus } from "lucide-react";
+import { Fragment, useId } from "react";
 import type { KpiDelta, KpiDirection } from "@/lib/metrics";
 
 /**
@@ -16,7 +17,7 @@ export function Delta({ tone, delta }: { tone: KpiTone; delta: KpiDelta }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-0.5 text-caption",
+        "inline-flex items-center gap-0.5",
         deltaClass(tone, delta.isNew ? "up" : delta.direction),
       )}
     >
@@ -42,10 +43,12 @@ function deltaText(delta: KpiDelta): string | null {
 
 function deltaClass(tone: KpiTone, direction: KpiDirection): string {
   if (tone === "neutral" || direction === "flat") {
-    return "text-muted-foreground";
+    return "rounded-full bg-muted px-1.5 py-0.5 font-mono text-caption text-muted-foreground";
   }
   const good = tone === "up-good" ? direction === "up" : direction === "down";
-  return good ? "text-chart-2" : "text-destructive";
+  return good
+    ? "rounded-full border px-1.5 py-0.5 font-mono text-caption font-medium tone-good"
+    : "rounded-full border px-1.5 py-0.5 font-mono text-caption font-medium tone-bad";
 }
 
 function formatChange(changePct: number): string {
@@ -58,7 +61,14 @@ function formatChange(changePct: number): string {
  * A small line under the value. Gaps break the line. Nothing is drawn with
  * fewer than two present values.
  */
-export function Sparkline({ values }: { values?: readonly (number | null)[] }) {
+export function Sparkline({
+  values,
+  color = "var(--chart-1)",
+}: {
+  values?: readonly (number | null)[];
+  color?: string;
+}) {
+  const gradId = useId();
   if (!values) {
     return null;
   }
@@ -69,8 +79,8 @@ export function Sparkline({ values }: { values?: readonly (number | null)[] }) {
   const min = Math.min(...present);
   const span = Math.max(...present) - min;
   const last = values.length - 1;
-  const runs: string[][] = [];
-  let run: string[] = [];
+  const runs: { x: string; point: string }[][] = [];
+  let run: { x: string; point: string }[] = [];
   values.forEach((value, index) => {
     if (!isNumber(value)) {
       runs.push(run);
@@ -82,28 +92,47 @@ export function Sparkline({ values }: { values?: readonly (number | null)[] }) {
       span === 0
         ? SPARK_HEIGHT / 2
         : SPARK_HEIGHT - 2 - ((value - min) / span) * (SPARK_HEIGHT - 4);
-    run.push(`${x.toFixed(2)},${y.toFixed(2)}`);
+    const xText = x.toFixed(2);
+    run.push({ x: xText, point: `${xText},${y.toFixed(2)}` });
   });
   runs.push(run);
   return (
     <svg
       aria-hidden="true"
-      className="text-muted-foreground mt-1 block h-5 w-full"
+      className="mt-1 block h-5 w-full"
       viewBox={`0 0 100 ${SPARK_HEIGHT}`}
       preserveAspectRatio="none"
     >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity={0.26} />
+          <stop offset="100%" stopColor={color} stopOpacity={0} />
+        </linearGradient>
+      </defs>
       {runs
-        .filter((points) => points.length >= 2)
-        .map((points) => (
-          <polyline
-            key={points[0]}
-            points={points.join(" ")}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            vectorEffect="non-scaling-stroke"
-          />
-        ))}
+        .filter((entries) => entries.length >= 2)
+        .map((entries) => {
+          const points = entries.map((entry) => entry.point);
+          const firstX = entries[0]?.x ?? "0";
+          const lastX = entries.at(-1)?.x ?? "0";
+          return (
+            <Fragment key={entries[0]?.point}>
+              <polygon
+                fill={`url(#${gradId})`}
+                points={`${firstX},${SPARK_HEIGHT} ${points.join(" ")} ${lastX},${SPARK_HEIGHT}`}
+              />
+              <polyline
+                points={points.join(" ")}
+                fill="none"
+                stroke={color}
+                strokeWidth={1.75}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </Fragment>
+          );
+        })}
     </svg>
   );
 }

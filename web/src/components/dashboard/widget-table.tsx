@@ -48,7 +48,7 @@ export function WidgetTable({
           {plot.rows.map((row, index) => {
             const label = row.other ? "Other" : (row.group ?? "Total");
             return (
-              <tr key={row.group ?? `total-${index}`} className="border-t border-border/60">
+              <tr key={row.group ?? `total-${index}`} className="border-t border-row-line">
                 <td className="max-w-0 truncate py-1 pr-2 font-mono" title={label}>
                   {modelGroups && onModel && row.group && !row.other ? (
                     <button
@@ -71,11 +71,13 @@ export function WidgetTable({
                   >
                     {formatValue(column.kind, row.values[position] ?? null)}
                     {position === 0 && row.share !== undefined ? (
-                      <div
-                        aria-hidden="true"
-                        className="ml-auto mt-0.5 h-0.5 rounded-full bg-chart-1"
-                        style={{ width: `${row.share * 100}%` }}
-                      />
+                      <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          aria-hidden="true"
+                          className="h-full rounded-full bg-chart-1/85"
+                          style={{ width: `${row.share * 100}%` }}
+                        />
+                      </div>
                     ) : null}
                   </td>
                 ))}
