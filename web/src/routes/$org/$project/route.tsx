@@ -28,6 +28,7 @@ import { type RecentKind, rememberItem } from "@/components/shell/recent-items";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useNarrowViewport } from "@/hooks/use-narrow-viewport";
 import { setPanelOpen, togglePanel, usePanelOpen } from "@/lib/assistant/panel";
+import { isEmbedMode } from "@/lib/embed";
 import { rememberLastProject } from "@/lib/last-project";
 import { canUseAssistant } from "@/lib/roles";
 import type { DashboardSearch } from "@/lib/search/dashboard";
@@ -146,6 +147,7 @@ function KeptDashboard() {
 }
 
 function ProjectLayout() {
+  const embed = isEmbedMode();
   const { org, project } = Route.useParams();
   const { data } = $api.useSuspenseQuery(
     "get",
@@ -164,14 +166,30 @@ function ProjectLayout() {
   const sheet = shown && narrow;
 
   useEffect(() => {
-    rememberLastProject(org, { slug: project, name: data.name });
-  }, [org, project, data.name]);
+    if (!embed) {
+      rememberLastProject(org, { slug: project, name: data.name });
+    }
+  }, [embed, org, project, data.name]);
 
   useShortcut("assistant", () => {
-    if (canAssistant) {
+    if (!embed && canAssistant) {
       togglePanel();
     }
   });
+
+  if (embed) {
+    return (
+      <ProjectProvider value={{ org, project, ref, data }}>
+        <ScoreDefinitionsProvider>
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
+            <main className="relative flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-background">
+              <Outlet />
+            </main>
+          </div>
+        </ScoreDefinitionsProvider>
+      </ProjectProvider>
+    );
+  }
 
   return (
     <ProjectProvider value={{ org, project, ref, data }}>
