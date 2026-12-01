@@ -1253,7 +1253,7 @@ mod tests {
         tokens: i64,
     ) -> Priced {
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         apply(
             &mut bag,
             &Charge {
@@ -1450,7 +1450,7 @@ mod tests {
             1.0,
         )]);
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         let priced = apply(
             &mut bag,
             &Charge {
@@ -1490,7 +1490,7 @@ mod tests {
         let usage = usage_input(1_000_000);
         let cost = |provider: Option<&str>, model: Option<&str>, request_model: Option<&str>| {
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&[], &mut warnings);
+            let mut bag = AttrBag::new(&mut [], &mut warnings);
             apply(
                 &mut bag,
                 &Charge {
@@ -1791,12 +1791,12 @@ mod tests {
             usage: &usage,
         };
 
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.cost_details",
             r#"{"input":0.25,"output":0.5}"#,
         )];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, Some(0.25));
@@ -1807,9 +1807,9 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let attrs = [string_attr("langfuse.observation.cost_details", "not-json")];
+        let mut attrs = [string_attr("langfuse.observation.cost_details", "not-json")];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, None);
@@ -1819,7 +1819,7 @@ mod tests {
             Some(Use::Unread)
         );
 
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.cost.total", "1.5"),
             string_attr(
                 "langfuse.observation.cost_details",
@@ -1827,7 +1827,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.total, Some(1.5));
         assert_eq!(priced.source, Some(CostSource::Reported));
@@ -1872,12 +1872,12 @@ mod tests {
             ("bifrost.cost.input", Some(4.65e-6), None, None),
             ("bifrost.cost.output", None, Some(7.2e-6), None),
         ] {
-            let attrs = [double_attr(
+            let mut attrs = [double_attr(
                 key,
                 total.or(input).or(output).expect("a value"),
             )];
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let priced = apply(&mut bag, &charge, &prices, &mut warnings);
             assert_eq!(priced.source, Some(CostSource::Reported), "{key}");
             assert_eq!(priced.input, input, "{key}");
@@ -1912,8 +1912,9 @@ mod tests {
             attrs: &[KeyValue],
             keys: &[&str],
         ) -> (Priced, Vec<Option<Use>>) {
+            let mut owned = attrs.to_vec();
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut owned, &mut warnings);
             let priced = apply(
                 &mut bag,
                 &Charge {
@@ -2052,7 +2053,7 @@ mod tests {
             usage: &usage,
         };
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         let computed = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(computed.source, Some(CostSource::Computed));
         assert_eq!(computed.total, Some(9.0));
@@ -2060,13 +2061,13 @@ mod tests {
         // The reported total differs from the table's figure and wins; the
         // parts are LiteLLM's raw token costs, before its discount and margin,
         // so they need not add up to the total (D-IN-16).
-        let attrs = [
+        let mut attrs = [
             double_attr("gen_ai.cost.total_cost", 2.35125e-5),
             double_attr("gen_ai.cost.input_cost", 1.23e-5),
             double_attr("gen_ai.cost.output_cost", 1.02e-5),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, Some(1.23e-5));

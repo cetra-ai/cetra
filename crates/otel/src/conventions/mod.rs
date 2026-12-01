@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn cetra_input_wins_and_genai_messages_are_not_merged() {
-        let attrs = vec![
+        let mut attrs = vec![
             string_attr(
                 "cetra.input",
                 r#"[{"role":"user","parts":[{"type":"text","content":"ours"}]}]"#,
@@ -273,7 +273,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let assembled = assemble(
             &mut bag,
             &[],

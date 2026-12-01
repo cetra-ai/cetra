@@ -11,7 +11,7 @@ use foldhash::{HashMap, HashMapExt};
 use opentelemetry_proto::tonic::common::v1::any_value::Value as OtlpValue;
 use opentelemetry_proto::tonic::common::v1::{AnyValue, KeyValue};
 
-use crate::value::to_map_string;
+use crate::value::{to_map_string, to_map_string_owned};
 use crate::warn::{Warning, Warnings};
 
 /// Encoded map values at most this many bytes stay in `attributes` when consumed.
@@ -126,7 +126,7 @@ pub(crate) enum Use {
 
 struct Entry<'a> {
     key: &'a str,
-    value: &'a AnyValue,
+    value: Option<&'a mut AnyValue>,
     state: Use,
 }
 
@@ -139,13 +139,13 @@ pub(crate) struct AttrBag<'a> {
 
 impl<'a> AttrBag<'a> {
     /// Last duplicate wins, and `duplicate_key` is recorded.
-    pub(crate) fn new(attrs: &'a [KeyValue], warnings: &mut Warnings) -> Self {
+    pub(crate) fn new(attrs: &'a mut [KeyValue], warnings: &mut Warnings) -> Self {
         let mut entries: Vec<Entry<'a>> = Vec::with_capacity(attrs.len());
         let mut index: HashMap<&'a str, usize> = HashMap::with_capacity(attrs.len());
         let mut prefixes = 0u32;
-        for attr in attrs {
-            let key = attr.key.as_str();
-            let value: &'a AnyValue = attr.value.as_ref().unwrap_or(&EMPTY);
+        for attr in attrs.iter_mut() {
+            let key: &'a str = attr.key.as_str();
+            let value: Option<&'a mut AnyValue> = attr.value.as_mut();
             match index.entry(key) {
                 MapEntry::Occupied(occ) => {
                     warnings.add(Warning::DuplicateKey);
@@ -183,24 +183,38 @@ impl<'a> AttrBag<'a> {
     }
 
     /// Peek. Does not change [`Use`].
-    pub(crate) fn get(&self, key: &str) -> Option<&'a AnyValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&AnyValue> {
         let &slot = self.index.get(key)?;
-        self.entries.get(slot).map(|entry| entry.value)
+        self.entries
+            .get(slot)
+            .map(|entry| entry.value.as_deref().unwrap_or(&EMPTY))
     }
 
     /// Mark `Consumed` unless the key is already `Payload`.
-    pub(crate) fn take(&mut self, key: &str) -> Option<&'a AnyValue> {
+    pub(crate) fn take(&mut self, key: &str) -> Option<&AnyValue> {
         let &slot = self.index.get(key)?;
         let entry = self.entries.get_mut(slot)?;
         if entry.state != Use::Payload {
             entry.state = Use::Consumed;
         }
-        Some(entry.value)
+        Some(entry.value.as_deref().unwrap_or(&EMPTY))
     }
 
     /// Mark `Payload`.
-    pub(crate) fn take_payload(&mut self, key: &str) -> Option<&'a AnyValue> {
+    pub(crate) fn take_payload(&mut self, key: &str) -> Option<&AnyValue> {
         self.mark_payload(key)
+    }
+
+    /// Marks `key` as a payload attribute and moves its `StringValue` out in place (zero copy).
+    /// Returns `None` if `key` is absent or not a `StringValue`.
+    pub(crate) fn take_payload_string(&mut self, key: &str) -> Option<String> {
+        let &slot = self.index.get(key)?;
+        let entry = self.entries.get_mut(slot)?;
+        entry.state = Use::Payload;
+        match entry.value.as_deref_mut().and_then(|v| v.value.as_mut()) {
+            Some(OtlpValue::StringValue(s)) => Some(std::mem::take(s)),
+            _ => None,
+        }
     }
 
     /// Mark `Payload` without reading. Missing keys are ignored.
@@ -238,7 +252,7 @@ impl<'a> AttrBag<'a> {
     /// `0` is an index. `01` and `name` are not. The rest keeps later dots,
     /// so `tool_calls.0.function.name` stays intact. Keys inside one index
     /// keep request order.
-    pub(crate) fn indexed(&self, prefix: &str) -> BTreeMap<usize, Vec<(&'a str, &'a AnyValue)>> {
+    pub(crate) fn indexed(&self, prefix: &str) -> BTreeMap<usize, Vec<(&'a str, &AnyValue)>> {
         if prefix_bit_for_query(prefix).is_some_and(|bit| !self.has_any_prefix(bit)) {
             return BTreeMap::new();
         }
@@ -259,7 +273,7 @@ impl<'a> AttrBag<'a> {
             grouped
                 .entry(index)
                 .or_insert_with(Vec::new)
-                .push((after, entry.value));
+                .push((after, entry.value.as_deref().unwrap_or(&EMPTY)));
         }
         grouped
     }
@@ -275,11 +289,16 @@ impl<'a> AttrBag<'a> {
     ) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         for entry in self.entries {
-            if entry.state == Use::Payload && is_warning_free_payload_value(entry.value) {
+            if entry.state == Use::Payload
+                && is_warning_free_payload_value(entry.value.as_deref().unwrap_or(&EMPTY))
+            {
                 continue;
             }
             let mut local = Warnings::default();
-            let text = to_map_string(entry.value, &mut local);
+            let text = match entry.value {
+                Some(value) => to_map_string_owned(value, &mut local),
+                None => "null".to_owned(),
+            };
             if local.contains(Warning::MaxDepth) {
                 truncated.push(entry.key.to_owned());
             }
@@ -296,12 +315,62 @@ impl<'a> AttrBag<'a> {
         out
     }
 
-    fn mark_payload(&mut self, key: &str) -> Option<&'a AnyValue> {
+    fn mark_payload(&mut self, key: &str) -> Option<&AnyValue> {
         let &slot = self.index.get(key)?;
         let entry = self.entries.get_mut(slot)?;
         entry.state = Use::Payload;
-        Some(entry.value)
+        Some(entry.value.as_deref().unwrap_or(&EMPTY))
     }
+}
+
+/// Deduplicates and encodes immutable resource attributes without mutating `attrs`,
+/// preserving them for `ResourceView` across all spans in the resource.
+///
+/// Any entry matching `drop_key` (e.g. `Some("service.name")`) is treated identically
+/// to `Use::Payload` in [`AttrBag::into_attributes`]: excluded from the output map while
+/// still recording `DuplicateKey`, `InvalidNumber`, and `MaxDepth`/`truncated` warnings
+/// when its value is warning-capable.
+pub(crate) fn encode_resource_attributes(
+    attrs: &[KeyValue],
+    drop_key: Option<&str>,
+    warnings: &mut Warnings,
+    truncated: &mut Vec<String>,
+) -> BTreeMap<String, String> {
+    let mut entries: Vec<(&str, &AnyValue)> = Vec::with_capacity(attrs.len());
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(attrs.len());
+    for attr in attrs {
+        let key = attr.key.as_str();
+        let value = attr.value.as_ref().unwrap_or(&EMPTY);
+        match index.entry(key) {
+            MapEntry::Occupied(occ) => {
+                warnings.add(Warning::DuplicateKey);
+                if let Some(slot) = entries.get_mut(*occ.get()) {
+                    slot.1 = value;
+                }
+            }
+            MapEntry::Vacant(vac) => {
+                vac.insert(entries.len());
+                entries.push((key, value));
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (key, value) in entries {
+        let dropped = drop_key == Some(key);
+        if dropped && is_warning_free_payload_value(value) {
+            continue;
+        }
+        let mut local = Warnings::default();
+        let text = to_map_string(value, &mut local);
+        if local.contains(Warning::MaxDepth) {
+            truncated.push(key.to_owned());
+        }
+        if !dropped {
+            out.insert(key.to_owned(), text);
+        }
+        warnings.append(local);
+    }
+    out
 }
 
 fn is_warning_free_payload_value(value: &AnyValue) -> bool {
@@ -352,14 +421,14 @@ mod tests {
 
     #[test]
     fn duplicate_keys_keep_the_last_value_and_warn_once() {
-        let attrs = [
+        let mut attrs = [
             string_attr("model", "first"),
             string_attr("model", "second"),
             string_attr("model", "last"),
             string_attr("other", "kept"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(bag.get("model"), Some(&string_value("last")));
         assert_eq!(bag.get("missing"), None);
         assert_eq!(
@@ -375,14 +444,14 @@ mod tests {
     fn rule_2_keeps_small_consumed_and_unread_values_only() {
         let small = "x".repeat(SMALL_ATTRIBUTE_BYTES);
         let big = "y".repeat(SMALL_ATTRIBUTE_BYTES + 1);
-        let attrs = [
+        let mut attrs = [
             string_attr("small", &small),
             string_attr("big", &big),
             string_attr("payload", "x"),
             string_attr("unread", &big),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         bag.take("small");
         bag.take("big");
         bag.take_payload("payload");
@@ -396,9 +465,9 @@ mod tests {
 
     #[test]
     fn payload_is_not_downgraded_and_drop_marks_unread_keys() {
-        let attrs = [string_attr("body", "x"), string_attr("other", "y")];
+        let mut attrs = [string_attr("body", "x"), string_attr("other", "y")];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert!(bag.take_payload("body").is_some());
         assert!(bag.take("body").is_some());
         bag.drop_payload("other");
@@ -411,9 +480,9 @@ mod tests {
     #[test]
     fn get_does_not_consume() {
         let big = "z".repeat(SMALL_ATTRIBUTE_BYTES + 1);
-        let attrs = [string_attr("big", &big)];
+        let mut attrs = [string_attr("big", &big)];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(bag.get("big"), Some(&string_value(&big)));
         let map = bag.into_attributes(&mut warnings, &mut Vec::new());
         assert_eq!(map.get("big").map(String::as_str), Some(big.as_str()));
@@ -421,20 +490,20 @@ mod tests {
 
     #[test]
     fn prefix_sweep_does_not_parse_indexes() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.settings.maxRetries", "2"),
             string_attr("ai.settings", "no"),
             string_attr("ai.settingsExtra", "no"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let keys: Vec<&str> = bag.keys_with_prefix("ai.settings.").collect();
         assert_eq!(keys, ["ai.settings.maxRetries"]);
     }
 
     #[test]
     fn indexed_keys_require_a_decimal_index() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.prompt.0.role", "user"),
             string_attr("gen_ai.prompt.2.content", "later"),
             string_attr("gen_ai.prompt.name", "ignored"),
@@ -443,7 +512,7 @@ mod tests {
             string_attr("gen_ai.prompt.0.tool_calls.0.function.name", "lookup"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let grouped = bag.indexed("gen_ai.prompt.");
         assert_eq!(grouped.keys().copied().collect::<Vec<_>>(), [0, 2]);
         let zero = &grouped[&0];
@@ -459,7 +528,7 @@ mod tests {
     #[test]
     fn into_attributes_reports_depth_and_invalid_numbers() {
         let deep = nest(33);
-        let attrs = [
+        let mut attrs = [
             KeyValue {
                 key: "nan".to_owned(),
                 value: Some(AnyValue {
@@ -474,7 +543,7 @@ mod tests {
             },
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         // A removed payload is still encoded, so its name is still truncated.
         bag.drop_payload("deep");
         let mut truncated = Vec::new();
@@ -491,7 +560,7 @@ mod tests {
     #[test]
     fn payload_warning_free_skip_preserves_warnings_for_nested_and_non_finite() {
         let deep_kv = nest_kv(33);
-        let attrs = [
+        let mut attrs = [
             string_attr("skipped_str", "hello world"),
             KeyValue {
                 key: "payload_nan".to_owned(),
@@ -507,7 +576,7 @@ mod tests {
             },
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         bag.take_payload("skipped_str");
         bag.take_payload("payload_nan");
         bag.drop_payload("payload_deep_kv");
@@ -519,6 +588,43 @@ mod tests {
             warnings.to_attribute().as_deref(),
             Some("[\"invalid_number\",\"max_depth\"]")
         );
+    }
+
+    #[test]
+    fn take_payload_string_moves_without_copy_and_marks_payload() {
+        let payload = "large payload string";
+        let mut attrs = [
+            string_attr("payload", payload),
+            KeyValue {
+                key: "num".to_owned(),
+                value: Some(AnyValue {
+                    value: Some(Value::IntValue(42)),
+                }),
+                key_strindex: 0,
+            },
+            string_attr("kept", "value"),
+        ];
+        let original_ptr = match attrs[0].value.as_ref().and_then(|v| v.value.as_ref()) {
+            Some(Value::StringValue(s)) => s.as_ptr(),
+            other => panic!("expected string, got {other:?}"),
+        };
+        let mut warnings = Warnings::default();
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
+
+        let moved = bag.take_payload_string("payload").expect("string payload");
+        assert_eq!(moved, payload);
+        assert_eq!(moved.as_ptr(), original_ptr);
+        assert_eq!(bag.state("payload"), Some(Use::Payload));
+
+        assert_eq!(bag.take_payload_string("num"), None);
+        assert_eq!(bag.state("num"), Some(Use::Payload));
+        assert_eq!(bag.take_payload_string("missing"), None);
+
+        let map = bag.into_attributes(&mut warnings, &mut Vec::new());
+        assert!(!map.contains_key("payload"));
+        assert!(!map.contains_key("num"));
+        assert_eq!(map.get("kept").map(String::as_str), Some("value"));
+        assert!(warnings.to_attribute().is_none());
     }
 
     fn nest_kv(levels: usize) -> AnyValue {

@@ -283,8 +283,7 @@ impl Ingest {
                 // two-step path on large payloads.
                 drop(body);
                 let (normalized, rewritten) =
-                    normalize_request(&request, &ctx, &prices, contexts.as_deref(), max_spans)?;
-                drop(request);
+                    normalize_request(request, &ctx, &prices, contexts.as_deref(), max_spans)?;
                 let prepared_batch = build_prepared_batch(ctx.project_id, &normalized.spans)?;
                 Ok((normalized, prepared_batch, rewritten))
             })
@@ -383,8 +382,7 @@ impl Ingest {
         let contexts = self.contexts.project(project.id);
         let work = tokio::task::spawn_blocking(move || -> Result<_, IngestError> {
             let (normalized, rewritten) =
-                normalize_request(&request, &ctx, &prices, contexts.as_deref(), max_spans)?;
-            drop(request);
+                normalize_request(request, &ctx, &prices, contexts.as_deref(), max_spans)?;
             let prepared_batch = build_prepared_batch(ctx.project_id, &normalized.spans)?;
             Ok((normalized, prepared_batch, rewritten))
         });
@@ -504,7 +502,7 @@ fn build_prepared_batch(
 /// Validates the span count limit, normalizes an OTLP trace request, and rewrites reserved
 /// environments, returning `(normalized, rewritten)`.
 fn normalize_request(
-    request: &ExportTraceServiceRequest,
+    request: ExportTraceServiceRequest,
     ctx: &IngestContext,
     prices: &PriceTable,
     contexts: Option<&std::sync::RwLock<cetra_otel::AgentContexts>>,
@@ -751,7 +749,12 @@ mod tests {
             retention_days: project.retention_days,
             limits: app.state.config.ingest.limits(&app.state.config.media),
         };
-        normalize(request, &ctx, prices, &cetra_otel::AgentContexts::default())
+        normalize(
+            request.clone(),
+            &ctx,
+            prices,
+            &cetra_otel::AgentContexts::default(),
+        )
     }
 
     /// The commit target of `project` at the app's clock, with no request bytes.

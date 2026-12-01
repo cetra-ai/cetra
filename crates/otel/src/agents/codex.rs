@@ -60,12 +60,16 @@ pub(crate) fn turn_id(bag: &AttrBag<'_>) -> Option<String> {
 /// `thread.id` is the OS thread and is ignored. `model` becomes the request model when no
 /// other source set it.
 pub(crate) fn context(
-    attributes: &[KeyValue],
+    codex_thread_id: Option<String>,
     bag: &mut AttrBag<'_>,
     fields: &mut ContextFields,
     agents: &AgentContexts,
 ) {
-    let session = take_text(bag, "conversation.id").or_else(|| thread_id(bag, attributes));
+    let session = take_text(bag, "conversation.id").or_else(|| {
+        let id = codex_thread_id?;
+        bag.take("thread.id");
+        Some(id)
+    });
     if session.is_some() {
         fields.session_id = session;
     }
@@ -75,17 +79,15 @@ pub(crate) fn context(
     apply_session_context(agents, WIRE_NAME, fields);
 }
 
-/// The first non-empty string `thread.id` of the span, taken from the bag when found.
-fn thread_id(bag: &mut AttrBag<'_>, attributes: &[KeyValue]) -> Option<String> {
-    let id = attributes
+/// The first non-empty string `thread.id` of the span.
+pub(crate) fn raw_thread_id(attributes: &[KeyValue]) -> Option<String> {
+    attributes
         .iter()
         .filter(|attr| attr.key == "thread.id")
         .filter_map(|attr| attr.value.as_ref())
         .filter_map(as_str)
-        .find(|text| !text.is_empty())?
-        .to_owned();
-    bag.take("thread.id");
-    Some(id)
+        .find(|text| !text.is_empty())
+        .map(str::to_owned)
 }
 
 /// Tokens under `codex.turn.token_usage.` on the turn. `input_tokens` already includes the

@@ -634,7 +634,7 @@ mod tests {
         let prices = PriceTable::new(builtin_price_rows()).expect("built-in prices");
         let request = decode_json(&body).expect("fixture decodes");
         let expected = normalize(
-            &request,
+            request,
             &ctx,
             &prices,
             &cetra_otel::AgentContexts::default(),

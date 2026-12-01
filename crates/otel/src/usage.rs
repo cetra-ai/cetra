@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     fn counted<'a>(
-        attrs: &'a [KeyValue],
+        attrs: &'a mut [KeyValue],
         kind: SpanKind,
         provider: Option<&str>,
     ) -> (Usage, Warnings, AttrBag<'a>) {
@@ -1146,7 +1146,7 @@ mod tests {
 
     #[test]
     fn inclusive_sources_keep_the_reported_counts() {
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.token_count.prompt", 9),
             int_attr("gen_ai.usage.input_tokens", 50),
             int_attr("gen_ai.usage.output_tokens", 10),
@@ -1154,7 +1154,7 @@ mod tests {
             int_attr("gen_ai.usage.cache_write.input_tokens", 5),
             int_attr("gen_ai.usage.audio.input_tokens", 4),
         ];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(50));
         assert_eq!(usage.output_tokens, Some(10));
         assert_eq!(usage.cache_read_tokens, Some(20));
@@ -1171,11 +1171,11 @@ mod tests {
 
     #[test]
     fn langfuse_usage_details_excludes_cache_and_loses_to_an_attribute() {
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.usage_details",
             r#"{"input":100,"output":20,"input_cached_tokens":40,"cache_creation_input_tokens":10,"output_reasoning_tokens":5,"total":160}"#,
         )];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(150));
         assert_eq!(usage.cache_read_tokens, Some(40));
         assert_eq!(usage.cache_write_tokens, Some(10));
@@ -1188,24 +1188,24 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.usage_details",
             r#"{"cache_read_input_tokens":7,"reasoning_tokens":3,"output":4}"#,
         )];
-        let (usage, _, _) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, _, _) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.cache_read_tokens, Some(7));
         assert_eq!(usage.reasoning_tokens, Some(3));
         assert_eq!(usage.output_tokens, Some(4));
         assert_eq!(usage.input_tokens, None);
 
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.input_tokens", 12),
             string_attr(
                 "langfuse.observation.usage_details",
                 r#"{"input":100,"output":20}"#,
             ),
         ];
-        let (usage, _, bag) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, _, bag) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(12));
         assert_eq!(usage.output_tokens, Some(20));
         assert_eq!(
@@ -1213,11 +1213,11 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.usage_details",
             r#"{"input":-3,"input_cached_tokens":null,"cache_read_input_tokens":9}"#,
         )];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, None);
         assert_eq!(usage.cache_read_tokens, None);
         assert_eq!(
@@ -1233,8 +1233,8 @@ mod tests {
     #[test]
     fn gemini_usage_metadata_adds_thoughts_unless_gen_ai_already_counted() {
         let response = r#"{"usage_metadata":{"prompt_token_count":100,"candidates_token_count":20,"thoughts_token_count":8,"total_token_count":128}}"#;
-        let attrs = [string_attr("gcp.vertex.agent.llm_response", response)];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, None);
+        let mut attrs = [string_attr("gcp.vertex.agent.llm_response", response)];
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(usage.output_tokens, Some(28));
         assert_eq!(usage.reasoning_tokens, Some(8));
@@ -1245,12 +1245,12 @@ mod tests {
             Some(Use::Unread)
         );
 
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.output_tokens", 30),
             int_attr("gen_ai.usage.reasoning.output_tokens", 8),
             string_attr("gcp.vertex.agent.llm_response", response),
         ];
-        let (usage, _, _) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, _, _) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.output_tokens, Some(30));
         assert_eq!(usage.reasoning_tokens, Some(8));
         assert_eq!(usage.input_tokens, Some(100));
@@ -1258,13 +1258,13 @@ mod tests {
 
     #[test]
     fn openinference_counts_are_inclusive() {
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.token_count.prompt", 30),
             int_attr("llm.token_count.completion", 8),
             int_attr("llm.token_count.prompt_details.cache_read", 12),
             int_attr("llm.token_count.prompt_details.audio", 3),
         ];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Embedding, None);
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Embedding, None);
         assert_eq!(usage.input_tokens, Some(30));
         assert_eq!(usage.output_tokens, Some(8));
         assert_eq!(usage.cache_read_tokens, Some(12));
@@ -1278,25 +1278,25 @@ mod tests {
 
     #[test]
     fn vercel_legacy_input_is_exclusive_only_without_token_details() {
-        let attrs = [
+        let mut attrs = [
             int_attr("ai.usage.inputTokens", 100),
             int_attr("ai.usage.cachedInputTokens", 40),
             int_attr("ai.usage.outputTokens", 20),
         ];
-        let (usage, warnings, _) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, warnings, _) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(140));
         assert_eq!(usage.output_tokens, Some(20));
         assert_eq!(usage.cache_read_tokens, Some(40));
         assert_eq!(usage.total_tokens, Some(160));
         assert_eq!(warnings.to_attribute(), None);
 
-        let (usage, warnings, _) = counted(&attrs, SpanKind::Llm, Some("openai"));
+        let (usage, warnings, _) = counted(&mut attrs, SpanKind::Llm, Some("openai"));
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(warnings.to_attribute(), None);
 
         let mut detailed = attrs.to_vec();
         detailed.push(int_attr("ai.usage.inputTokenDetails.cacheReadTokens", 40));
-        let (usage, _, _) = counted(&detailed, SpanKind::Llm, Some("anthropic"));
+        let (usage, _, _) = counted(&mut detailed, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(100));
         assert_eq!(usage.cache_read_tokens, Some(40));
     }
@@ -1304,43 +1304,43 @@ mod tests {
     #[test]
     fn anthropic_cache_write_comes_from_provider_metadata_when_no_attribute_does() {
         let metadata = r#"{"anthropic":{"cacheCreationInputTokens":20,"usage":{"cache_creation_input_tokens":99}}}"#;
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.model.provider", "anthropic"),
             int_attr("ai.usage.inputTokens", 100),
             int_attr("ai.usage.outputTokens", 10),
             string_attr("ai.response.providerMetadata", metadata),
         ];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.cache_write_tokens, Some(20));
         assert_eq!(usage.input_tokens, Some(120));
         assert_eq!(warnings.to_attribute(), None);
         assert_eq!(bag.state("ai.response.providerMetadata"), Some(Use::Unread));
 
         let nested = r#"{"anthropic":{"usage":{"cache_creation_input_tokens":8}}}"#;
-        let attrs = [
+        let mut attrs = [
             int_attr("ai.usage.inputTokens", 100),
             string_attr("ai.response.providerMetadata", nested),
         ];
-        let (usage, _, _) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, _, _) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.cache_write_tokens, Some(8));
         assert_eq!(usage.input_tokens, Some(108));
 
         let mut with_attribute = attrs.to_vec();
         with_attribute.push(int_attr("ai.usage.inputTokenDetails.cacheWriteTokens", 3));
-        let (usage, _, bag) = counted(&with_attribute, SpanKind::Llm, Some("anthropic"));
+        let (usage, _, bag) = counted(&mut with_attribute, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.cache_write_tokens, Some(3));
         assert_eq!(bag.state("ai.response.providerMetadata"), Some(Use::Unread));
     }
 
     #[test]
     fn a_vercel_span_adds_cache_back_onto_mirrored_gen_ai_input() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.model.provider", "anthropic"),
             int_attr("gen_ai.usage.input_tokens", 100),
             int_attr("ai.usage.inputTokens", 100),
             int_attr("ai.usage.cachedInputTokens", 40),
         ];
-        let (usage, _, bag) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, _, bag) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(140));
         assert_eq!(bag.state("gen_ai.usage.input_tokens"), Some(Use::Consumed));
         assert_eq!(bag.state("ai.usage.inputTokens"), Some(Use::Unread));
@@ -1348,14 +1348,14 @@ mod tests {
 
     #[test]
     fn no_cache_tokens_build_an_inclusive_input() {
-        let attrs = [
+        let mut attrs = [
             int_attr(NO_CACHE_TOKENS, 100),
             int_attr("ai.usage.inputTokenDetails.cacheReadTokens", 20),
             int_attr("ai.usage.inputTokenDetails.cacheWriteTokens", 10),
             int_attr("ai.usage.outputTokens", 40),
             int_attr("ai.usage.outputTokenDetails.reasoningTokens", 15),
         ];
-        let (usage, warnings, bag) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, warnings, bag) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(130));
         assert_eq!(usage.output_tokens, Some(40));
         assert_eq!(usage.reasoning_tokens, Some(15));
@@ -1363,25 +1363,25 @@ mod tests {
         assert_eq!(warnings.to_attribute(), None);
         assert_eq!(bag.state(NO_CACHE_TOKENS), Some(Use::Consumed));
 
-        let attrs = [
+        let mut attrs = [
             int_attr("ai.usage.inputTokens", 130),
             int_attr(NO_CACHE_TOKENS, 100),
             int_attr("ai.usage.inputTokenDetails.cacheReadTokens", 20),
         ];
-        let (usage, _, bag) = counted(&attrs, SpanKind::Llm, Some("openai"));
+        let (usage, _, bag) = counted(&mut attrs, SpanKind::Llm, Some("openai"));
         assert_eq!(usage.input_tokens, Some(130));
         assert_eq!(bag.state(NO_CACHE_TOKENS), Some(Use::Unread));
     }
 
     #[test]
     fn the_safety_net_adds_cache_back_and_keeps_a_reported_total() {
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.input_tokens", 10),
             int_attr("gen_ai.usage.cache_read.input_tokens", 40),
             int_attr("gen_ai.usage.cache_write.input_tokens", 10),
             int_attr("gen_ai.usage.output_tokens", 5),
         ];
-        let (usage, warnings, _) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, warnings, _) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(60));
         assert_eq!(usage.output_tokens, Some(5));
         assert_eq!(usage.total_tokens, Some(65));
@@ -1389,7 +1389,7 @@ mod tests {
 
         let mut with_total = attrs.to_vec();
         with_total.push(int_attr("gen_ai.usage.total_tokens", 99));
-        let (usage, warnings, _) = counted(&with_total, SpanKind::Llm, None);
+        let (usage, warnings, _) = counted(&mut with_total, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(60));
         assert_eq!(usage.total_tokens, Some(99));
         assert!(warnings.contains(Warning::InputExcludesCache));
@@ -1397,21 +1397,21 @@ mod tests {
 
     #[test]
     fn token_arithmetic_saturates() {
-        let attrs = [
+        let mut attrs = [
             int_attr("ai.usage.inputTokens", i64::MAX),
             int_attr("ai.usage.cachedInputTokens", 1),
             int_attr("ai.usage.outputTokens", 1),
         ];
-        let (usage, _, _) = counted(&attrs, SpanKind::Llm, Some("anthropic"));
+        let (usage, _, _) = counted(&mut attrs, SpanKind::Llm, Some("anthropic"));
         assert_eq!(usage.input_tokens, Some(i64::MAX));
         assert_eq!(usage.total_tokens, Some(i64::MAX));
 
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.input_tokens", 1),
             int_attr("gen_ai.usage.cache_read.input_tokens", i64::MAX),
             int_attr("gen_ai.usage.output_tokens", 1),
         ];
-        let (usage, warnings, _) = counted(&attrs, SpanKind::Llm, None);
+        let (usage, warnings, _) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(usage.input_tokens, Some(i64::MAX));
         assert_eq!(usage.total_tokens, Some(i64::MAX));
         assert!(warnings.contains(Warning::InputExcludesCache));
@@ -1419,11 +1419,11 @@ mod tests {
 
     #[test]
     fn other_kinds_leave_usage_attributes_unread() {
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.input_tokens", 99),
             int_attr("gen_ai.usage.output_tokens", 5),
         ];
-        let (usage, _, bag) = counted(&attrs, SpanKind::Chain, None);
+        let (usage, _, bag) = counted(&mut attrs, SpanKind::Chain, None);
         assert_eq!(usage, Usage::default());
         assert_eq!(bag.state("gen_ai.usage.input_tokens"), Some(Use::Unread));
         assert_eq!(bag.state("gen_ai.usage.output_tokens"), Some(Use::Unread));
@@ -1434,14 +1434,14 @@ mod tests {
         // V4 (D-IN-6): input includes cache, output includes reasoning, so
         // nothing is added back.
         const VOLTAGENT: &[Convention] = &[Convention::Voltagent];
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.usage.prompt_tokens", 131),
             int_attr("llm.usage.completion_tokens", 12),
             int_attr("llm.usage.cached_tokens", 64),
             int_attr("llm.usage.reasoning_tokens", 4),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1470,13 +1470,13 @@ mod tests {
         const VOLTAGENT: &[Convention] = &[Convention::Voltagent];
         // The generic `gen_ai.usage.input_tokens` wins the input column, so
         // `llm.usage.prompt_tokens` stays unread.
-        let attrs = [
+        let mut attrs = [
             int_attr("gen_ai.usage.input_tokens", 50),
             int_attr("llm.usage.prompt_tokens", 131),
             int_attr("llm.usage.completion_tokens", 12),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1498,7 +1498,7 @@ mod tests {
 
     #[test]
     fn prompt_flow_counts_read_llm_and_embedding_spans() {
-        let attrs = [int_attr("llm.usage.prompt_tokens", 7)];
+        let mut attrs = [int_attr("llm.usage.prompt_tokens", 7)];
         for (kind, scope, filled) in [
             (SpanKind::Llm, "promptflow", true),
             (SpanKind::Embedding, "promptflow", true),
@@ -1506,7 +1506,7 @@ mod tests {
             (SpanKind::Chain, "promptflow", false),
         ] {
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let counts = usage(&mut bag, kind, "", None, scope, &[], &mut warnings);
             let key = "llm.usage.prompt_tokens";
             if filled {
@@ -1523,13 +1523,13 @@ mod tests {
     fn voltagent_counts_need_the_convention_and_an_llm_span() {
         // Without `voltagent` the keys are OpenInference's `llm.` namespace
         // and stay unread (D-IN-23).
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.usage.prompt_tokens", 131),
             string_attr("llm.usage.completion_tokens", ""),
         ];
         for conventions in [&[][..], &[Convention::Openinference][..]] {
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let counts = usage(
                 &mut bag,
                 SpanKind::Llm,
@@ -1545,7 +1545,7 @@ mod tests {
         // A VoltAgent agent span reads no counts: its `usage.*` are the sum of
         // every step (rule 3), and it is not `llm`.
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Agent,
@@ -1559,7 +1559,7 @@ mod tests {
         assert_eq!(bag.state("llm.usage.prompt_tokens"), Some(Use::Unread));
         // An empty count is absent.
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1576,9 +1576,9 @@ mod tests {
     #[test]
     fn ttft_conversions_skip_negative_values() {
         let start = 1_767_225_600_000_000_000;
-        let attrs = [double_attr("gen_ai.response.time_to_first_chunk", 0.25)];
+        let mut attrs = [double_attr("gen_ai.response.time_to_first_chunk", 0.25)];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(250_000_000)
@@ -1588,46 +1588,46 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let attrs = [
+        let mut attrs = [
             int_attr(attr::TTFT_NS, -5),
             double_attr("gen_ai.response.time_to_first_chunk", 1.5),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(1_500_000_000)
         );
         assert_eq!(bag.state(attr::TTFT_NS), Some(Use::Unread));
 
-        let attrs = [int_attr("ai.response.msToFirstChunk", 2)];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut attrs = [int_attr("ai.response.msToFirstChunk", 2)];
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(2_000_000)
         );
 
-        let attrs = [double_attr("ai.stream.msToFirstChunk", 0.5)];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut attrs = [double_attr("ai.stream.msToFirstChunk", 0.5)];
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(500_000)
         );
 
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.completion_start_time",
             "2026-01-01T00:00:00.250000000Z",
         )];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(250_000_000)
         );
 
-        let attrs = [int_attr(
+        let mut attrs = [int_attr(
             "langfuse.observation.completion_start_time",
             start - 1,
         )];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(ttft(&mut bag, &[], start, "", &[], &mut warnings), None);
         assert_eq!(
             bag.state("langfuse.observation.completion_start_time"),
@@ -1639,9 +1639,9 @@ mod tests {
     #[test]
     fn strands_time_to_first_token_is_milliseconds_under_its_scope() {
         let start = 1_767_225_600_000_000_000;
-        let attrs = [int_attr("gen_ai.server.time_to_first_token", 350)];
+        let mut attrs = [int_attr("gen_ai.server.time_to_first_token", 350)];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(
                 &mut bag,
@@ -1660,7 +1660,7 @@ mod tests {
 
         // Another scope leaves the key unread.
         for scope in ["", "semantic_kernel.utils.telemetry.agent_diagnostics"] {
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             assert_eq!(
                 ttft(&mut bag, &[], start, scope, &[], &mut warnings),
                 None,
@@ -1676,12 +1676,12 @@ mod tests {
     #[test]
     fn mastra_completion_start_time_is_an_instant() {
         let start = 1_767_225_600_000_000_000;
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "mastra.completion_start_time",
             "2026-01-01T00:00:00.250000000Z",
         )];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "", &[], &mut warnings),
             Some(250_000_000)
@@ -1692,11 +1692,11 @@ mod tests {
         );
 
         // An instant before the span start gives no ttft and stays unread.
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "mastra.completion_start_time",
             "2025-12-31T23:59:59.750000000Z",
         )];
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(ttft(&mut bag, &[], start, "", &[], &mut warnings), None);
         assert_eq!(bag.state("mastra.completion_start_time"), Some(Use::Unread));
         assert_eq!(warnings.to_attribute(), None);
@@ -1723,7 +1723,7 @@ mod tests {
         // A `llm_request`-shaped span: both keys are set, and the GenAI value
         // (seconds) is the one read, in nanoseconds. The Langfuse key stays unread.
         let start = 1_767_225_600_000_000_000;
-        let attrs = [
+        let mut attrs = [
             double_attr("gen_ai.response.time_to_first_chunk", 0.25),
             string_attr(
                 "langfuse.observation.completion_start_time",
@@ -1731,7 +1731,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             ttft(&mut bag, &[], start, "livekit-agents", &[], &mut warnings),
             Some(250_000_000)
@@ -1745,12 +1745,12 @@ mod tests {
     #[test]
     fn promptflow_llm_counts_fill_their_columns_and_are_consumed() {
         // R-PF-2: the same keys as VoltAgent's, on an `llm` span of scope `promptflow`.
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.usage.prompt_tokens", 131),
             int_attr("llm.usage.completion_tokens", 12),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1771,7 +1771,7 @@ mod tests {
 
     #[test]
     fn promptflow_counts_need_an_llm_span_and_its_scope() {
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.usage.prompt_tokens", 131),
             int_attr("llm.usage.completion_tokens", 12),
         ];
@@ -1782,7 +1782,7 @@ mod tests {
             (SpanKind::Tool, "promptflow"),
         ] {
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let counts = usage(&mut bag, kind, "", None, scope, &[], &mut warnings);
             assert_eq!(counts.input_tokens, None, "{kind:?} {scope}");
             assert_eq!(counts.output_tokens, None, "{kind:?} {scope}");
@@ -1795,7 +1795,7 @@ mod tests {
         // D-IN-31 item 5: Agent Spec's spans have no scope, so the rule is
         // gated on its model-call span name. "null" means absent: consumed,
         // no count, no invalid_number.
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.token_count.prompt", "null"),
             string_attr("llm.token_count.completion", "null"),
             string_attr("llm.token_count.total", "null"),
@@ -1804,7 +1804,7 @@ mod tests {
             string_attr("llm.token_count.completion_details.reasoning", "null"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1823,12 +1823,12 @@ mod tests {
 
     #[test]
     fn agentspec_numeric_tokens_are_read() {
-        let attrs = [
+        let mut attrs = [
             int_attr("llm.token_count.prompt", 82),
             int_attr("llm.token_count.completion", 17),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let counts = usage(
             &mut bag,
             SpanKind::Llm,
@@ -1848,7 +1848,7 @@ mod tests {
     fn null_tokens_on_another_span_still_warn() {
         // `counted` passes the span name `generate`: rule 20 applies, so the
         // values stay unread and invalid_number is recorded.
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.token_count.prompt", "null"),
             string_attr("llm.token_count.completion", "null"),
             string_attr("llm.token_count.total", "null"),
@@ -1856,7 +1856,7 @@ mod tests {
             string_attr("llm.token_count.prompt_details.cache_write", "null"),
             string_attr("llm.token_count.completion_details.reasoning", "null"),
         ];
-        let (counts, warnings, bag) = counted(&attrs, SpanKind::Llm, None);
+        let (counts, warnings, bag) = counted(&mut attrs, SpanKind::Llm, None);
         assert_eq!(counts, Usage::default());
         assert_eq!(
             warnings.to_attribute().as_deref(),
@@ -1872,9 +1872,9 @@ mod tests {
         // Another stage consumed `llm.token_count.prompt` before usage ran. The
         // Agent Spec rule does not run on this span, so rule 20 still applies to
         // that key: it is an invalid number, not an absent count.
-        let attrs = [string_attr("llm.token_count.prompt", "null")];
+        let mut attrs = [string_attr("llm.token_count.prompt", "null")];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         bag.take("llm.token_count.prompt");
         let counts = usage(
             &mut bag,

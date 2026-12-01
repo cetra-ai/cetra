@@ -256,14 +256,14 @@ mod tests {
 
     #[test]
     fn a_tool_role_becomes_a_tool_call_response() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.input_messages.0.message.role", "tool"),
             string_attr("llm.input_messages.0.message.tool_call_id", "call_1"),
             string_attr("llm.input_messages.0.message.content", "{\"temp\":18}"),
             string_attr("llm.input_messages.name.content", "skip"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "llm.input_messages.").expect("messages");
         let messages = openai_messages(&serde_json::Value::Array(raw)).expect("converted");
         assert_eq!(
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn a_function_message_becomes_tool_call_responses() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.input_messages.0.message.role", "user"),
             string_attr("llm.input_messages.0.message.content", "hi"),
             string_attr("llm.input_messages.1.message.role", "function"),
@@ -288,7 +288,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let message = super::function_message(&bag, "llm.input_messages.", 1, &mut warnings)
             .expect("tool message");
         assert_eq!(
@@ -302,21 +302,21 @@ mod tests {
         );
         // Not a role-`function` message, and one with content, stay as rebuilt.
         assert!(super::function_message(&bag, "llm.input_messages.", 0, &mut warnings).is_none());
-        let with_content = [
+        let mut with_content = [
             string_attr("llm.input_messages.2.message.role", "function"),
             string_attr("llm.input_messages.2.message.content", "kept"),
             string_attr("llm.input_messages.2.function.0", "{\"content\":\"x\"}"),
         ];
-        let bag = AttrBag::new(&with_content, &mut warnings);
+        let bag = AttrBag::new(&mut with_content, &mut warnings);
         assert!(super::function_message(&bag, "llm.input_messages.", 2, &mut warnings).is_none());
-        let no_entries = [string_attr("llm.input_messages.3.message.role", "function")];
-        let bag = AttrBag::new(&no_entries, &mut warnings);
+        let mut no_entries = [string_attr("llm.input_messages.3.message.role", "function")];
+        let bag = AttrBag::new(&mut no_entries, &mut warnings);
         assert!(super::function_message(&bag, "llm.input_messages.", 3, &mut warnings).is_none());
     }
 
     #[test]
     fn redacted_text_is_not_content() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.input_messages.0.message.role", "system"),
             string_attr("llm.input_messages.0.message.content", "__REDACTED__"),
             string_attr("llm.input_messages.1.message.role", "user"),
@@ -334,7 +334,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "llm.input_messages.").expect("messages");
         let messages = openai_messages(&serde_json::Value::Array(raw)).expect("converted");
         assert_eq!(
@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn contents_and_tool_calls_keep_index_order() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.output_messages.0.message.role", "assistant"),
             string_attr("llm.output_messages.0.message.finish_reason", "stop"),
             string_attr(
@@ -378,7 +378,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "llm.output_messages.").expect("messages");
         let value = serde_json::Value::Array(raw);
         let mut messages = openai_messages(&value).expect("converted");
@@ -403,7 +403,7 @@ mod tests {
     }
     #[test]
     fn a_content_tool_call_is_kept_once_and_model_is_the_assistant() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.output_messages.0.message.role", "model"),
             string_attr(
                 "llm.output_messages.0.message.contents.0.message_content.type",
@@ -447,7 +447,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "llm.output_messages.").expect("messages");
         let messages = openai_messages(&serde_json::Value::Array(raw)).expect("converted");
         assert_eq!(

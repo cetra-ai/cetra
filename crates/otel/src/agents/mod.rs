@@ -342,10 +342,21 @@ pub(crate) fn kind(agent: Option<CodingAgent>, span_name: &str) -> Option<SpanKi
     }
 }
 
+/// Pre-reads Codex's first non-empty string `thread.id` before `span.attributes`
+/// is borrowed mutably by [`AttrBag`].
+pub(crate) fn codex_thread_id(
+    agent: Option<CodingAgent>,
+    attributes: &[KeyValue],
+) -> Option<String> {
+    (agent == Some(CodingAgent::Codex))
+        .then(|| codex::raw_thread_id(attributes))
+        .flatten()
+}
+
 /// The D-CA-4 metadata, and the session context's person, repository and branch (D-CA-5, D-CA-9).
 pub(crate) fn context(
     agent: Option<CodingAgent>,
-    attributes: &[KeyValue],
+    codex_thread_id: Option<String>,
     bag: &mut AttrBag<'_>,
     fields: &mut ContextFields,
     agents: &AgentContexts,
@@ -358,7 +369,7 @@ pub(crate) fn context(
         .insert(key::CODING_AGENT.to_owned(), agent.wire_name().to_owned());
     match agent {
         CodingAgent::ClaudeCode => claude_code::context(bag, fields, agents),
-        CodingAgent::Codex => codex::context(attributes, bag, fields, agents),
+        CodingAgent::Codex => codex::context(codex_thread_id, bag, fields, agents),
         CodingAgent::GeminiCli => gemini_cli::context(fields, agents),
         CodingAgent::Copilot => copilot::context(bag, fields),
         CodingAgent::QwenCode => qwen_code::context(fields, agents),

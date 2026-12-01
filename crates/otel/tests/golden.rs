@@ -51,7 +51,7 @@ fn run_case(case: &Case, bless: bool) -> Result<(), String> {
     let prices =
         PriceTable::new(load_prices()).map_err(|err| format!("{label}: prices.json: {err}"))?;
     let normalized = normalize(
-        &request,
+        request,
         &context_of(case)?,
         &prices,
         &cetra_otel::AgentContexts::default(),
@@ -360,7 +360,7 @@ fn captured_llm_spans_are_priced_by_the_builtin_snapshot() {
         };
         let expects_none = COST_NONE_CASES.contains(&(case.group.as_str(), case.name.as_str()));
         for span in normalize(
-            &request,
+            request,
             &context,
             &prices,
             &cetra_otel::AgentContexts::default(),

@@ -301,12 +301,7 @@ async fn check_case(app: &TestApp, seeded: &Seeded, case: &Case, prices: &PriceT
         retention_days: case.retention_days,
         limits: app.state.config.ingest.limits(&app.state.config.media),
     };
-    let mut want = normalize(
-        &request,
-        &ctx,
-        prices,
-        &cetra_otel::AgentContexts::default(),
-    );
+    let mut want = normalize(request, &ctx, prices, &cetra_otel::AgentContexts::default());
     rewrite_reserved_environment(&mut want.spans);
     want.spans.sort_by(|a, b| span_key(a).cmp(&span_key(b)));
     let expected = spans_to_batch(&want.spans)

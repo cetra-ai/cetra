@@ -46,6 +46,15 @@ pub(crate) fn to_map_string(value: &AnyValue, warnings: &mut Warnings) -> String
     serde_json::to_string(&json).unwrap_or_else(|_| "null".to_owned())
 }
 
+/// Rule 1 map value: moves a `stringValue` out in place, and encodes every
+/// other value as compact JSON text.
+pub(crate) fn to_map_string_owned(value: &mut AnyValue, warnings: &mut Warnings) -> String {
+    if let Some(Value::StringValue(text)) = value.value.as_mut() {
+        return std::mem::take(text);
+    }
+    to_map_string(value, warnings)
+}
+
 /// `stringValue`, or `None` for every other alternative including empty.
 pub(crate) fn as_str(value: &AnyValue) -> Option<&str> {
     match &value.value {

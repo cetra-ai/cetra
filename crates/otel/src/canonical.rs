@@ -23,9 +23,11 @@ fn contains_potential_data_uri(bytes: &[u8], media_min_bytes: usize) -> bool {
         && memchr::memmem::find(bytes, b"data:").is_some()
 }
 
-/// Returns `true` iff any byte in `word` is `< 0x20`, `b'"'`, or `b'\\'`.
+/// Returns a bitmask whose lowest set bit (`trailing_zeros() >> 3`) identifies
+/// the first byte `k` in little-endian `word` that is `< 0x20`, `b'"'`, or `b'\\'`.
+/// Returns `0` iff no byte in `word` is special.
 #[inline]
-fn word_has_json_special(word: u64) -> bool {
+fn word_has_json_special_mask(word: u64) -> u64 {
     const LO: u64 = 0x0101_0101_0101_0101;
     const HI: u64 = 0x8080_8080_8080_8080;
     const QUOTE: u64 = LO * (b'"' as u64);
@@ -36,7 +38,7 @@ fn word_has_json_special(word: u64) -> bool {
     let has_quote = q.wrapping_sub(LO) & !q & HI;
     let b = word ^ BSLASH;
     let has_bslash = b.wrapping_sub(LO) & !b & HI;
-    (has_ctrl | has_quote | has_bslash) != 0
+    has_ctrl | has_quote | has_bslash
 }
 
 /// Scans a canonical compact JSON string starting at the opening `"` at `pos`.
@@ -51,10 +53,12 @@ fn scan_canonical_json_string(bytes: &[u8], mut pos: usize) -> Option<usize> {
     pos += 1;
     while pos < bytes.len() {
         while let Some(chunk) = bytes.get(pos..pos + 8) {
-            let word = u64::from_ne_bytes([
+            let word = u64::from_le_bytes([
                 chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
             ]);
-            if word_has_json_special(word) {
+            let mask = word_has_json_special_mask(word);
+            if mask != 0 {
+                pos += (mask.trailing_zeros() as usize) >> 3;
                 break;
             }
             pos += 8;
@@ -153,7 +157,6 @@ fn unescape_preview(raw_slices: &[&str], max_scalars: usize) -> String {
 }
 
 pub(crate) struct CanonicalMessages {
-    pub json: String,
     pub preview: Option<String>,
     pub is_empty_assistant: bool,
     pub has_missing_finish_reason: bool,
@@ -177,7 +180,6 @@ pub(crate) fn try_canonical_messages(
     }
     if bytes == b"[]" {
         return Some(CanonicalMessages {
-            json: "[]".to_owned(),
             preview: None,
             is_empty_assistant: false,
             has_missing_finish_reason: false,
@@ -191,6 +193,7 @@ pub(crate) fn try_canonical_messages(
     let mut saw_user = false;
     let mut last_user_texts: Vec<&str> = Vec::new();
     let mut last_msg_texts: Vec<&str> = Vec::new();
+    let mut cur_texts: Vec<&str> = Vec::new();
 
     loop {
         if bytes.get(pos) != Some(&b'{') {
@@ -229,7 +232,7 @@ pub(crate) fn try_canonical_messages(
         pos += PARTS_PREFIX.len();
 
         let mut cur_parts = 0usize;
-        let mut cur_texts: Vec<&str> = Vec::new();
+        cur_texts.clear();
         if bytes.get(pos) == Some(&b']') {
             pos += 1;
         } else {
@@ -277,10 +280,10 @@ pub(crate) fn try_canonical_messages(
         msg_count += 1;
         is_empty_assistant = msg_count == 1 && role == b"assistant" && cur_parts == 0;
         if is_input && role == b"user" {
-            last_user_texts = cur_texts;
+            std::mem::swap(&mut last_user_texts, &mut cur_texts);
             saw_user = true;
         } else if !is_input || !saw_user {
-            last_msg_texts = cur_texts;
+            std::mem::swap(&mut last_msg_texts, &mut cur_texts);
         }
 
         if pos == bytes.len() - 1 {
@@ -304,7 +307,6 @@ pub(crate) fn try_canonical_messages(
     };
 
     Some(CanonicalMessages {
-        json: text.to_owned(),
         preview,
         is_empty_assistant,
         has_missing_finish_reason,
@@ -314,11 +316,11 @@ pub(crate) fn try_canonical_messages(
 /// Validates compact canonical `gen_ai.system_instructions` containing text parts.
 ///
 /// Preserves the exact input key order (`serde_json` uses `preserve_order`).
-pub(crate) fn try_canonical_system_instructions(
+pub(crate) fn is_canonical_system_instructions(
     text: &str,
     max_bytes: usize,
     media_min_bytes: usize,
-) -> Option<String> {
+) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() > max_bytes
         || bytes.len() < 2
@@ -326,42 +328,48 @@ pub(crate) fn try_canonical_system_instructions(
         || bytes[bytes.len() - 1] != b']'
         || contains_potential_data_uri(bytes, media_min_bytes)
     {
-        return None;
+        return false;
     }
     if bytes == b"[]" {
-        return Some("[]".to_owned());
+        return true;
     }
 
     let mut pos = 1usize;
     loop {
         if bytes[pos..].starts_with(TEXT_PART_PREFIX) {
             pos += TEXT_PART_PREFIX.len();
-            pos = scan_canonical_json_string(bytes, pos)?;
+            let Some(next) = scan_canonical_json_string(bytes, pos) else {
+                return false;
+            };
+            pos = next;
             if bytes.get(pos) != Some(&b'}') {
-                return None;
+                return false;
             }
             pos += 1;
         } else if bytes[pos..].starts_with(CONTENT_FIRST_PREFIX) {
             pos += CONTENT_FIRST_PREFIX.len();
-            pos = scan_canonical_json_string(bytes, pos)?;
+            let Some(next) = scan_canonical_json_string(bytes, pos) else {
+                return false;
+            };
+            pos = next;
             if !bytes[pos..].starts_with(CONTENT_FIRST_SUFFIX) {
-                return None;
+                return false;
             }
             pos += CONTENT_FIRST_SUFFIX.len();
         } else {
-            return None;
+            return false;
         }
 
         if pos == bytes.len() - 1 {
             break;
         }
         if bytes.get(pos) != Some(&b',') {
-            return None;
+            return false;
         }
         pos += 1;
     }
 
-    Some(text.to_owned())
+    true
 }
 
 #[cfg(test)]
@@ -375,8 +383,8 @@ mod tests {
     use serde_json::Value as Json;
 
     use super::{
-        scan_canonical_json_string, try_canonical_messages, try_canonical_system_instructions,
-        word_has_json_special,
+        is_canonical_system_instructions, scan_canonical_json_string, try_canonical_messages,
+        word_has_json_special_mask,
     };
     use crate::agents::AgentContexts;
     use crate::bag::AttrBag;
@@ -425,9 +433,8 @@ mod tests {
                 try_canonical_messages(raw, true, 8 * 1024 * 1024, 4096).expect("fast input");
             let fast_out =
                 try_canonical_messages(raw, false, 8 * 1024 * 1024, 4096).expect("fast output");
-            assert_eq!(fast_in.json, expected_json, "input json for {raw}");
+            assert_eq!(raw, &expected_json, "input json for {raw}");
             assert_eq!(fast_in.preview, expected_in, "input preview for {raw}");
-            assert_eq!(fast_out.json, expected_json, "output json for {raw}");
             assert_eq!(fast_out.preview, expected_out, "output preview for {raw}");
         }
     }
@@ -477,17 +484,14 @@ mod tests {
         for raw in cases {
             let expected = serde_json::to_string(&serde_json::from_str::<Json>(raw).expect("json"))
                 .expect("serialize");
-            let fast = try_canonical_system_instructions(raw, 8 * 1024 * 1024, 4096).expect("fast");
-            assert_eq!(fast, expected);
+            assert!(is_canonical_system_instructions(raw, 8 * 1024 * 1024, 4096));
+            assert_eq!(raw, expected);
         }
-        assert!(
-            try_canonical_system_instructions(
-                r#"[{"type":"text","content":"\u0041"}]"#,
-                8 * 1024 * 1024,
-                4096
-            )
-            .is_none()
-        );
+        assert!(!is_canonical_system_instructions(
+            r#"[{"type":"text","content":"\u0041"}]"#,
+            8 * 1024 * 1024,
+            4096
+        ));
     }
 
     fn str_kv(key: &str, text: &str) -> KeyValue {
@@ -558,12 +562,12 @@ mod tests {
                 limits: IngestLimits::default(),
             };
             let prices = PriceTable::new(Vec::new()).expect("empty price table");
-            let normalized = normalize(&req, &ctx, &prices, &AgentContexts::default());
+            let normalized = normalize(req, &ctx, &prices, &AgentContexts::default());
             assert_eq!(normalized.spans.len(), 1);
             let fast_span = &normalized.spans[0];
 
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let assembled = assemble(
                 &mut bag,
                 &[],
@@ -604,12 +608,20 @@ mod tests {
                     let mut bytes = [bg; 8];
                     bytes[lane] = byte;
                     let expected = bytes.iter().any(|&b| b < 0x20 || b == b'"' || b == b'\\');
-                    let word = u64::from_ne_bytes(bytes);
+                    let word = u64::from_le_bytes(bytes);
+                    let mask = word_has_json_special_mask(word);
                     assert_eq!(
-                        word_has_json_special(word),
+                        mask != 0,
                         expected,
                         "bg={bg:#04x} lane={lane} byte={byte:#04x}"
                     );
+                    if expected {
+                        assert_eq!(
+                            (mask.trailing_zeros() as usize) >> 3,
+                            lane,
+                            "bg={bg:#04x} lane={lane} byte={byte:#04x}"
+                        );
+                    }
                 }
             }
         }
@@ -693,6 +705,87 @@ mod tests {
                 let mut dangling_bslash = unclosed;
                 dangling_bslash.push(b'\\');
                 assert_eq!(scan_canonical_json_string(&dangling_bslash, align), None);
+            }
+        }
+    }
+
+    #[test]
+    fn scan_canonical_json_string_handles_escapes_at_every_word_offset() {
+        let valid_snippets = [
+            r#""#,
+            r#"abc"#,
+            r#"hello \"world\""#,
+            r#"back\\slash"#,
+            r#"line1\nline2"#,
+            r#"esc\"and\\and\n"#,
+            r#"utf8 é 世 🚀 𝄞 end"#,
+            r#"mix \"é\" \\ 𝄞\n!"#,
+        ];
+        for raw_snippet in valid_snippets {
+            let quoted = format!("\"{raw_snippet}\"");
+            let expected_decoded: String = serde_json::from_str(&quoted).expect("valid json str");
+            for offset in 0..=15 {
+                let mut buf = vec![b' '; offset];
+                let start = buf.len();
+                buf.extend_from_slice(quoted.as_bytes());
+                buf.extend_from_slice(b",\"next\":1");
+                let end = scan_canonical_json_string(&buf, start).expect("valid scan");
+                assert_eq!(end, start + quoted.len(), "offset={offset}");
+                let scanned = std::str::from_utf8(&buf[start..end]).expect("utf8");
+                let decoded: String = serde_json::from_str(scanned).expect("serde_json");
+                assert_eq!(decoded, expected_decoded, "offset={offset}");
+            }
+        }
+
+        // Quotes, backslashes, \n, \", and UTF-8 placed directly at every prefix length 0..=15.
+        for prefix_len in 0..=15 {
+            let prefix = "p".repeat(prefix_len);
+            for body in [
+                format!("{prefix}\\\"tail"),
+                format!("{prefix}\\\\tail"),
+                format!("{prefix}\\ntail"),
+                format!("{prefix}é🚀𝄞tail"),
+            ] {
+                let quoted = format!("\"{body}\"");
+                let expected_decoded: String =
+                    serde_json::from_str(&quoted).expect("valid json str");
+                for offset in 0..=15 {
+                    let mut buf = vec![b' '; offset];
+                    let start = buf.len();
+                    buf.extend_from_slice(quoted.as_bytes());
+                    buf.push(b'}');
+                    let end = scan_canonical_json_string(&buf, start).expect("valid scan");
+                    assert_eq!(
+                        end,
+                        start + quoted.len(),
+                        "prefix_len={prefix_len} offset={offset}"
+                    );
+                    let decoded: String =
+                        serde_json::from_str(std::str::from_utf8(&buf[start..end]).expect("utf8"))
+                            .expect("serde_json");
+                    assert_eq!(decoded, expected_decoded);
+                }
+            }
+
+            // Unescaped control bytes < 0x20 must be rejected at every prefix length and offset.
+            for ctrl in [0x00u8, 0x0A, 0x0D, 0x1F] {
+                for offset in 0..=15 {
+                    let mut buf = vec![b' '; offset];
+                    let start = buf.len();
+                    buf.push(b'"');
+                    buf.extend(std::iter::repeat_n(b'p', prefix_len));
+                    buf.push(ctrl);
+                    buf.extend_from_slice(b"tail\"");
+                    assert!(
+                        serde_json::from_slice::<String>(&buf[start..]).is_err(),
+                        "serde_json rejects control char"
+                    );
+                    assert_eq!(
+                        scan_canonical_json_string(&buf, start),
+                        None,
+                        "ctrl={ctrl:#04x} prefix_len={prefix_len} offset={offset}"
+                    );
+                }
             }
         }
     }

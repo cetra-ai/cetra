@@ -260,11 +260,11 @@ mod tests {
     }
 
     fn resolve_string<'a>(
-        fixture: &'a Fixture,
+        fixture: &'a mut Fixture,
         sources: &[Source],
     ) -> (Option<Resolved<String>>, AttrBag<'a>) {
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&fixture.span_attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut fixture.span_attrs, &mut warnings);
         let view = ResourceView::new(&fixture.resource_attrs);
         let resolved = first_string(&mut bag, &view, sources);
         (resolved, bag)
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     fn the_first_usable_source_wins() {
-        let fixture = Fixture::span(vec![
+        let mut fixture = Fixture::span(vec![
             string_attr("llm.model_name", "openinference"),
             string_attr("ai.model.id", "vercel"),
             string_attr("gen_ai.request.model", "genai"),
@@ -282,7 +282,7 @@ mod tests {
             span("llm.model_name", Convention::Openinference),
             span("ai.model.id", Convention::Vercel),
         ];
-        let (resolved, bag) = resolve_string(&fixture, &sources);
+        let (resolved, bag) = resolve_string(&mut fixture, &sources);
         let resolved = resolved.expect("genai value");
         assert_eq!(resolved.value, "genai");
         assert_eq!(resolved.source, sources[0]);
@@ -290,11 +290,11 @@ mod tests {
         assert_eq!(bag.state("llm.model_name"), Some(Use::Unread));
         assert_eq!(bag.state("ai.model.id"), Some(Use::Unread));
 
-        let missing_first = Fixture::span(vec![
+        let mut missing_first = Fixture::span(vec![
             string_attr("llm.model_name", "openinference"),
             string_attr("ai.model.id", "vercel"),
         ]);
-        let (resolved, bag) = resolve_string(&missing_first, &sources);
+        let (resolved, bag) = resolve_string(&mut missing_first, &sources);
         let resolved = resolved.expect("openinference value");
         assert_eq!(resolved.value, "openinference");
         assert_eq!(resolved.source, sources[1]);
@@ -304,14 +304,14 @@ mod tests {
 
     #[test]
     fn an_empty_string_is_skipped_and_left_unread() {
-        let attrs = vec![
+        let mut attrs = vec![
             string_attr("gen_ai.request.model", ""),
             string_attr("llm.model_name", "kept"),
             string_attr("empty_count", ""),
             int_attr("count", 8),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let view = ResourceView::new(&[]);
         let text = first_string(
             &mut bag,
@@ -344,7 +344,7 @@ mod tests {
 
     #[test]
     fn an_invalid_number_is_skipped_and_kept() {
-        let attrs = vec![
+        let mut attrs = vec![
             bool_attr("gen_ai.usage.input_tokens", true),
             int_attr("llm.token_count.prompt", 4),
             string_attr("gen_ai.usage.output_tokens", "nope"),
@@ -352,7 +352,7 @@ mod tests {
             string_attr("blank", ""),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let view = ResourceView::new(&[]);
         let input = first_i64(
             &mut bag,
@@ -401,13 +401,13 @@ mod tests {
 
     #[test]
     fn a_resource_source_is_read_and_not_consumed() {
-        let span_attrs = vec![string_attr("langfuse.environment", "dev")];
+        let mut span_attrs = vec![string_attr("langfuse.environment", "dev")];
         let resource_attrs = vec![
             string_attr("deployment.environment.name", ""),
             string_attr("deployment.environment.name", "prod"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&span_attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut span_attrs, &mut warnings);
         let view = ResourceView::new(&resource_attrs);
         let resolved = first_string(
             &mut bag,
@@ -422,7 +422,7 @@ mod tests {
         assert_eq!(resolved.source.scope, Scope::Resource);
         assert_eq!(bag.state("langfuse.environment"), Some(Use::Unread));
 
-        let mut bag = AttrBag::new(&span_attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut span_attrs, &mut warnings);
         let resolved = first_string(
             &mut bag,
             &view,
@@ -437,7 +437,7 @@ mod tests {
 
         let empty_resource = vec![string_attr("deployment.environment.name", "")];
         let view = ResourceView::new(&empty_resource);
-        let mut bag = AttrBag::new(&span_attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut span_attrs, &mut warnings);
         let resolved = first_string(
             &mut bag,
             &view,
@@ -453,13 +453,13 @@ mod tests {
 
     #[test]
     fn the_winning_key_is_consumed_and_losers_stay_unread() {
-        let attrs = vec![
+        let mut attrs = vec![
             string_attr("first", ""),
             string_attr("second", "kept"),
             string_attr("third", "later"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let view = ResourceView::new(&[]);
         let resolved = first_string(
             &mut bag,
@@ -478,13 +478,13 @@ mod tests {
 
     #[test]
     fn a_string_list_uses_the_first_list() {
-        let attrs = vec![
+        let mut attrs = vec![
             int_attr("cetra.tags", 1),
             string_attr("tag.tags", "[]"),
             string_attr("langfuse.trace.tags", "[\"later\"]"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let view = ResourceView::new(&[]);
         let resolved = first_string_list(
             &mut bag,

@@ -140,7 +140,7 @@ pub(crate) fn build(
 ) -> Normalized {
     let request = export_request(input);
     let normalized = normalize(
-        &request,
+        request,
         ingest,
         prices,
         &cetra_otel::AgentContexts::default(),
@@ -183,7 +183,7 @@ pub(crate) fn build_call(input: &CallTraceInput<'_>) -> Normalized {
         spans.push(child_span(trace.trace_id, root_id, child));
     }
     let normalized = normalize(
-        &request(spans),
+        request(spans),
         trace.ingest,
         trace.prices,
         &cetra_otel::AgentContexts::default(),

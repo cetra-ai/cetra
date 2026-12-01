@@ -82,7 +82,7 @@ mod tests {
         };
         let prices = PriceTable::new(Vec::new()).expect("empty price table");
         let normalized = normalize(
-            &request,
+            request,
             &ctx,
             &prices,
             &cetra_otel::AgentContexts::default(),

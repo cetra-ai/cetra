@@ -94,7 +94,7 @@ mod tests {
     }
 
     fn read_as<'a>(
-        attrs: &'a [KeyValue],
+        attrs: &'a mut [KeyValue],
         kind: SpanKind,
         conventions: &[Convention],
     ) -> (Io, AttrBag<'a>, Warnings) {
@@ -114,11 +114,11 @@ mod tests {
 
     #[test]
     fn plain_input_and_output_are_text_on_an_agent_span() {
-        let attrs = [
+        let mut attrs = [
             string_attr("input", "What's the weather in Paris?"),
             string_attr("output", "It is 18C and sunny in Paris."),
         ];
-        let (io, bag, _) = read_as(&attrs, SpanKind::Agent, VOLTAGENT);
+        let (io, bag, _) = read_as(&mut attrs, SpanKind::Agent, VOLTAGENT);
         assert_eq!(
             io.input,
             Some(Payload::Text("What's the weather in Paris?".to_owned()))
@@ -134,11 +134,11 @@ mod tests {
 
     #[test]
     fn tool_spans_read_json_arguments_and_results() {
-        let attrs = [
+        let mut attrs = [
             string_attr("input", r#"{"city":"Paris"}"#),
             string_attr("output", r#"{"temperature_c":18,"city":"Paris"}"#),
         ];
-        let (io, _, _) = read_as(&attrs, SpanKind::Tool, VOLTAGENT);
+        let (io, _, _) = read_as(&mut attrs, SpanKind::Tool, VOLTAGENT);
         assert_eq!(io.input, Some(Payload::Json(json!({"city": "Paris"}))));
         assert_eq!(
             io.output,
@@ -149,11 +149,11 @@ mod tests {
     #[test]
     fn llm_messages_are_the_input_of_an_llm_span_ahead_of_plain_input() {
         let messages = r#"[{"role":"system","content":"You are a weather assistant."},{"role":"user","content":[{"type":"text","text":"What's the weather in Paris?"}]}]"#;
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.messages", messages),
             string_attr("input", "ignored: the messages win"),
         ];
-        let (io, bag, _) = read_as(&attrs, SpanKind::Llm, VOLTAGENT);
+        let (io, bag, _) = read_as(&mut attrs, SpanKind::Llm, VOLTAGENT);
         let Some(Payload::Messages(converted)) = io.input else {
             panic!("expected messages, got {:?}", io.input);
         };
@@ -174,11 +174,11 @@ mod tests {
 
     #[test]
     fn llm_messages_are_not_read_on_other_kinds() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.messages", r#"[{"role":"user","content":"hi"}]"#),
             string_attr("input", "plain"),
         ];
-        let (io, bag, _) = read_as(&attrs, SpanKind::Agent, VOLTAGENT);
+        let (io, bag, _) = read_as(&mut attrs, SpanKind::Agent, VOLTAGENT);
         assert_eq!(io.input, Some(Payload::Text("plain".to_owned())));
         assert_eq!(bag.state("llm.messages"), Some(Use::Unread));
     }
@@ -186,26 +186,26 @@ mod tests {
     #[test]
     fn an_unconvertible_llm_messages_value_follows_the_failure_path() {
         // Not JSON: text, and the error code.
-        let attrs = [string_attr("llm.messages", "not json")];
-        let (io, _, _) = read_as(&attrs, SpanKind::Llm, VOLTAGENT);
+        let mut attrs = [string_attr("llm.messages", "not json")];
+        let (io, _, _) = read_as(&mut attrs, SpanKind::Llm, VOLTAGENT);
         assert_eq!(io.input, Some(Payload::Text("not json".to_owned())));
         assert_eq!(io.errors, ["messages:voltagent:input"]);
 
         // JSON that is not a message array: the raw JSON.
-        let attrs = [string_attr("llm.messages", r#"{"role":"user"}"#)];
-        let (io, _, _) = read_as(&attrs, SpanKind::Llm, VOLTAGENT);
+        let mut attrs = [string_attr("llm.messages", r#"{"role":"user"}"#)];
+        let (io, _, _) = read_as(&mut attrs, SpanKind::Llm, VOLTAGENT);
         assert_eq!(io.input, Some(Payload::Json(json!({"role": "user"}))));
         assert_eq!(io.errors, ["messages:voltagent:input"]);
     }
 
     #[test]
     fn empty_values_are_absent() {
-        let attrs = [
+        let mut attrs = [
             string_attr("input", ""),
             string_attr("output", ""),
             string_attr("llm.messages", ""),
         ];
-        let (io, bag, _) = read_as(&attrs, SpanKind::Llm, VOLTAGENT);
+        let (io, bag, _) = read_as(&mut attrs, SpanKind::Llm, VOLTAGENT);
         assert_eq!(io.input, None);
         assert_eq!(io.output, None);
         assert!(io.errors.is_empty());
@@ -215,13 +215,13 @@ mod tests {
 
     #[test]
     fn nothing_is_read_without_the_voltagent_convention() {
-        let attrs = [
+        let mut attrs = [
             string_attr("input", "plain"),
             string_attr("output", "out"),
             string_attr("llm.messages", r#"[{"role":"user","content":"hi"}]"#),
         ];
         for conventions in [&[][..], &[Convention::Openinference][..]] {
-            let (io, bag, _) = read_as(&attrs, SpanKind::Llm, conventions);
+            let (io, bag, _) = read_as(&mut attrs, SpanKind::Llm, conventions);
             assert_eq!(io, Io::default(), "{conventions:?}");
             assert_eq!(bag.state("input"), Some(Use::Unread));
             assert_eq!(bag.state("output"), Some(Use::Unread));
@@ -232,7 +232,7 @@ mod tests {
     #[test]
     fn genai_input_wins_over_voltagent_plain_input() {
         // The driver keeps the first reader's value. Genai reads before Voltagent.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.input.messages",
                 r#"[{"role":"user","parts":[{"type":"text","content":"from genai"}]}]"#,
@@ -240,7 +240,7 @@ mod tests {
             string_attr("input", "from voltagent"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let assembled = assemble(
             &mut bag,
             &[],

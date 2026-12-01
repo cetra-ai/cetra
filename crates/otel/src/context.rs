@@ -440,8 +440,9 @@ fn voltagent_model(
             .and_then(as_str)
             .filter(|text| !text.is_empty())
         {
+            let text = text.to_owned();
             bag.take(key);
-            return Some(text.to_owned());
+            return Some(text);
         }
     }
     model
@@ -529,8 +530,9 @@ fn voltagent_session(
             .and_then(as_str)
             .filter(|text| !text.is_empty())
         {
+            let text = text.to_owned();
             bag.take(key);
-            return Some(text.to_owned());
+            return Some(text);
         }
     }
     session
@@ -1007,7 +1009,7 @@ mod tests {
     }
 
     fn filled<'a>(
-        attrs: &'a [KeyValue],
+        attrs: &'a mut [KeyValue],
         resource_attrs: &[KeyValue],
     ) -> (ContextFields, AttrBag<'a>) {
         let mut warnings = Warnings::default();
@@ -1017,7 +1019,7 @@ mod tests {
         (fields, bag)
     }
 
-    fn filled_with_warnings(attrs: &[KeyValue]) -> (ContextFields, AttrBag<'_>, Warnings) {
+    fn filled_with_warnings(attrs: &mut [KeyValue]) -> (ContextFields, AttrBag<'_>, Warnings) {
         let mut warnings = Warnings::default();
         let mut bag = AttrBag::new(attrs, &mut warnings);
         let view = ResourceView::new(&[]);
@@ -1025,7 +1027,7 @@ mod tests {
         (fields, bag, warnings)
     }
 
-    fn filled_in_scope<'a>(scope: &str, attrs: &'a [KeyValue]) -> (ContextFields, AttrBag<'a>) {
+    fn filled_in_scope<'a>(scope: &str, attrs: &'a mut [KeyValue]) -> (ContextFields, AttrBag<'a>) {
         let mut warnings = Warnings::default();
         let mut bag = AttrBag::new(attrs, &mut warnings);
         let view = ResourceView::new(&[]);
@@ -1035,7 +1037,7 @@ mod tests {
 
     fn filled_as<'a>(
         scope: &str,
-        attrs: &'a [KeyValue],
+        attrs: &'a mut [KeyValue],
         conventions: &[Convention],
     ) -> (ContextFields, AttrBag<'a>) {
         let mut warnings = Warnings::default();
@@ -1047,11 +1049,11 @@ mod tests {
 
     #[test]
     fn prompt_from_cetra() {
-        let attrs = [
+        let mut attrs = [
             string_attr(attr::PROMPT_NAME, "support-reply"),
             int_attr(attr::PROMPT_VERSION, 2),
         ];
-        let (fields, bag, warnings) = filled_with_warnings(&attrs);
+        let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
         assert_eq!(fields.prompt_name.as_deref(), Some("support-reply"));
         assert_eq!(fields.prompt_version, Some(2));
         assert_eq!(bag.state(attr::PROMPT_NAME), Some(Use::Consumed));
@@ -1062,7 +1064,7 @@ mod tests {
     #[test]
     fn prompt_version_as_string_and_double() {
         let (fields, _) = filled(
-            &[
+            &mut [
                 string_attr(attr::PROMPT_NAME, "p"),
                 string_attr(attr::PROMPT_VERSION, "7"),
             ],
@@ -1070,7 +1072,7 @@ mod tests {
         );
         assert_eq!(fields.prompt_version, Some(7));
         let (fields, _) = filled(
-            &[
+            &mut [
                 string_attr(attr::PROMPT_NAME, "p"),
                 double_attr(attr::PROMPT_VERSION, 7.0),
             ],
@@ -1081,12 +1083,12 @@ mod tests {
 
     #[test]
     fn cetra_name_wins_and_pairs_its_version() {
-        let attrs = [
+        let mut attrs = [
             string_attr(attr::PROMPT_NAME, "support-reply"),
             string_attr("langfuse.observation.prompt.name", "other"),
             int_attr("langfuse.observation.prompt.version", 5),
         ];
-        let (fields, bag, warnings) = filled_with_warnings(&attrs);
+        let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
         assert_eq!(fields.prompt_name.as_deref(), Some("support-reply"));
         assert_eq!(fields.prompt_version, None);
         assert_eq!(
@@ -1102,11 +1104,11 @@ mod tests {
 
     #[test]
     fn langfuse_pair() {
-        let attrs = [
+        let mut attrs = [
             string_attr("langfuse.observation.prompt.name", "summarize"),
             string_attr("langfuse.observation.prompt.version", "3"),
         ];
-        let (fields, bag, warnings) = filled_with_warnings(&attrs);
+        let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
         assert_eq!(fields.prompt_name.as_deref(), Some("summarize"));
         assert_eq!(fields.prompt_version, Some(3));
         assert_eq!(
@@ -1130,8 +1132,8 @@ mod tests {
             bool_attr(attr::PROMPT_VERSION, true),
         ];
         for version in versions {
-            let attrs = [string_attr(attr::PROMPT_NAME, "p"), version];
-            let (fields, bag, warnings) = filled_with_warnings(&attrs);
+            let mut attrs = [string_attr(attr::PROMPT_NAME, "p"), version];
+            let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
             assert_eq!(fields.prompt_name.as_deref(), Some("p"));
             assert_eq!(fields.prompt_version, None);
             assert_eq!(bag.state(attr::PROMPT_VERSION), Some(Use::Unread));
@@ -1144,11 +1146,11 @@ mod tests {
 
     #[test]
     fn version_without_name() {
-        let attrs = [
+        let mut attrs = [
             int_attr(attr::PROMPT_VERSION, 4),
             int_attr("langfuse.observation.prompt.version", 5),
         ];
-        let (fields, bag, warnings) = filled_with_warnings(&attrs);
+        let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
         assert_eq!(fields.prompt_name, None);
         assert_eq!(fields.prompt_version, None);
         assert_eq!(bag.state(attr::PROMPT_VERSION), Some(Use::Unread));
@@ -1165,8 +1167,8 @@ mod tests {
     #[test]
     fn empty_name_is_absent() {
         for name in ["", "  "] {
-            let attrs = [string_attr(attr::PROMPT_NAME, name)];
-            let (fields, bag, warnings) = filled_with_warnings(&attrs);
+            let mut attrs = [string_attr(attr::PROMPT_NAME, name)];
+            let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
             assert_eq!(fields.prompt_name, None, "{name:?}");
             assert_eq!(fields.prompt_version, None);
             assert_eq!(bag.state(attr::PROMPT_NAME), Some(Use::Unread));
@@ -1176,7 +1178,7 @@ mod tests {
 
     #[test]
     fn resource_keys_are_ignored() {
-        let (fields, _) = filled(&[], &[string_attr(attr::PROMPT_NAME, "p")]);
+        let (fields, _) = filled(&mut [], &[string_attr(attr::PROMPT_NAME, "p")]);
         assert_eq!(fields.prompt_name, None);
     }
 
@@ -1193,19 +1195,19 @@ mod tests {
 
     #[test]
     fn framework_names_in_gen_ai_system_are_skipped() {
-        let attrs = [string_attr("gen_ai.system", "autogen")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("gen_ai.system", "autogen")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider, None);
         assert_eq!(bag.state("gen_ai.system"), Some(Use::Unread));
 
-        let (fields, _) = filled(&[string_attr("gen_ai.system", "AutoGen")], &[]);
+        let (fields, _) = filled(&mut [string_attr("gen_ai.system", "AutoGen")], &[]);
         assert_eq!(fields.provider, None);
 
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.system", "spring_ai"),
             string_attr("llm.provider", "openai"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.system"), Some(Use::Unread));
     }
@@ -1217,18 +1219,18 @@ mod tests {
             "microsoft.agent_framework",
             "Strands-Agents",
         ] {
-            let attrs = [string_attr("gen_ai.provider.name", name)];
-            let (fields, bag) = filled(&attrs, &[]);
+            let mut attrs = [string_attr("gen_ai.provider.name", name)];
+            let (fields, bag) = filled(&mut attrs, &[]);
             assert_eq!(fields.provider, None, "{name}");
             assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Unread));
         }
         // Left unread, so the next source decides.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "strands-agents"),
             string_attr("gen_ai.system", "gcp.vertex.agent"),
             string_attr("llm.provider", "openai"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Unread));
         assert_eq!(bag.state("gen_ai.system"), Some(Use::Unread));
@@ -1236,11 +1238,11 @@ mod tests {
 
         // A framework name on `gen_ai.system` behind a real provider on
         // `gen_ai.provider.name` keeps the provider.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "openai"),
             string_attr("gen_ai.system", "microsoft.agent_framework"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
     }
@@ -1254,17 +1256,17 @@ mod tests {
             ("gen_ai.provider.name", "Browser_Use"),
             ("gen_ai.system", "browser_use"),
         ] {
-            let attrs = [string_attr(key, value)];
-            let (fields, bag) = filled(&attrs, &[]);
+            let mut attrs = [string_attr(key, value)];
+            let (fields, bag) = filled(&mut attrs, &[]);
             assert_eq!(fields.provider, None, "{key}={value}");
             assert_eq!(bag.state(key), Some(Use::Unread), "{key}={value}");
         }
         // The next source decides.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "browser_use"),
             string_attr("llm.provider", "openai"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Unread));
         assert_eq!(bag.state("llm.provider"), Some(Use::Consumed));
@@ -1278,17 +1280,17 @@ mod tests {
             ("gen_ai.provider.name", "Koog"),
             ("gen_ai.system", "koog"),
         ] {
-            let attrs = [string_attr(key, value)];
-            let (fields, bag) = filled(&attrs, &[]);
+            let mut attrs = [string_attr(key, value)];
+            let (fields, bag) = filled(&mut attrs, &[]);
             assert_eq!(fields.provider, None, "{key}={value}");
             assert_eq!(bag.state(key), Some(Use::Unread), "{key}={value}");
         }
         // Left unread, so the next source decides.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "koog"),
             string_attr("llm.provider", "openai"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Unread));
         assert_eq!(bag.state("llm.provider"), Some(Use::Consumed));
@@ -1297,8 +1299,9 @@ mod tests {
     /// The endpoint rule over one span: the attributes, its kind and the provider
     /// `fill` resolved.
     fn endpoint(attrs: &[KeyValue], kind: SpanKind, provider: Option<&str>) -> Option<String> {
+        let mut owned = attrs.to_vec();
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(attrs, &mut warnings);
+        let bag = AttrBag::new(&mut owned, &mut warnings);
         endpoint_provider(&bag, kind, provider.map(str::to_owned))
     }
 
@@ -1428,9 +1431,9 @@ mod tests {
 
     #[test]
     fn endpoint_keys_are_not_consumed() {
-        let attrs = [string_attr("server.address", "api.groq.com")];
+        let mut attrs = [string_attr("server.address", "api.groq.com")];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         assert_eq!(
             endpoint_provider(&bag, SpanKind::Llm, None).as_deref(),
             Some("groq")
@@ -1440,22 +1443,22 @@ mod tests {
 
     #[test]
     fn request_model_uses_precedence() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.model.id", "vercel"),
             string_attr("llm.model_name", "openinference"),
             string_attr("gen_ai.request.model", "genai"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.request_model.as_deref(), Some("genai"));
         assert_eq!(bag.state("gen_ai.request.model"), Some(Use::Consumed));
         assert_eq!(bag.state("llm.model_name"), Some(Use::Unread));
         assert_eq!(bag.state("ai.model.id"), Some(Use::Unread));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.request.model", ""),
             string_attr("embedding.model_name", "embed"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.request_model.as_deref(), Some("embed"));
         assert_eq!(bag.state("gen_ai.request.model"), Some(Use::Unread));
         assert_eq!(bag.state("embedding.model_name"), Some(Use::Consumed));
@@ -1463,102 +1466,102 @@ mod tests {
 
     #[test]
     fn response_model_uses_precedence() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.response.model", "vercel"),
             string_attr("gen_ai.response.model", "genai"),
         ];
-        let (fields, _) = filled(&attrs, &[]);
+        let (fields, _) = filled(&mut attrs, &[]);
         assert_eq!(fields.response_model.as_deref(), Some("genai"));
-        let (fields, _) = filled(&[string_attr("ai.response.model", "vercel")], &[]);
+        let (fields, _) = filled(&mut [string_attr("ai.response.model", "vercel")], &[]);
         assert_eq!(fields.response_model.as_deref(), Some("vercel"));
     }
 
     #[test]
     fn mirascope_models_lose_their_provider_prefix_under_its_scope() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "openai"),
             string_attr("gen_ai.request.model", "openai/gpt-4o-mini"),
             string_attr("gen_ai.response.model", "openai/gpt-4o-mini"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(fields.response_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(fields.provider.as_deref(), Some("openai"));
 
         // The registered provider id is aliased for the provider column and
         // stripped raw from the model.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "openai:completions"),
             string_attr("gen_ai.request.model", "openai:completions/gpt-4o-mini"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(fields.provider.as_deref(), Some("openai"));
 
         // A raw provider spelled with capitals still strips.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "OpenAI"),
             string_attr("gen_ai.request.model", "openai/gpt-4o-mini"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.ops", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.ops", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
 
         // Without the scope the model is stored as read.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "openai"),
             string_attr("gen_ai.request.model", "openai/gpt-4o-mini"),
         ];
-        let (fields, _) = filled_in_scope("", &attrs);
+        let (fields, _) = filled_in_scope("", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("openai/gpt-4o-mini"));
-        let (fields, _) = filled_in_scope("other.framework", &attrs);
+        let (fields, _) = filled_in_scope("other.framework", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("openai/gpt-4o-mini"));
 
         // No strip when the prefix differs from the provider, or there is no
         // provider, or the model has no bare name after the slash.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "groq"),
             string_attr("gen_ai.request.model", "openai/gpt-oss-120b"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("openai/gpt-oss-120b"));
 
-        let attrs = [string_attr("gen_ai.request.model", "openai/gpt-4o-mini")];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let mut attrs = [string_attr("gen_ai.request.model", "openai/gpt-4o-mini")];
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("openai/gpt-4o-mini"));
 
         // An empty provider value is no provider.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", ""),
             string_attr("gen_ai.request.model", "/gpt-4o-mini"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("/gpt-4o-mini"));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "openai"),
             string_attr("gen_ai.request.model", "openai/"),
         ];
-        let (fields, _) = filled_in_scope("mirascope.llm", &attrs);
+        let (fields, _) = filled_in_scope("mirascope.llm", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("openai/"));
     }
 
     #[test]
     fn operation_is_the_gen_ai_name() {
-        let attrs = [string_attr("gen_ai.operation.name", "retrieval")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("gen_ai.operation.name", "retrieval")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.operation.as_deref(), Some("retrieval"));
         assert_eq!(bag.state("gen_ai.operation.name"), Some(Use::Consumed));
-        let (fields, _) = filled(&[], &[]);
+        let (fields, _) = filled(&mut [], &[]);
         assert_eq!(fields.operation, None);
     }
 
     #[test]
     fn provider_uses_precedence_and_the_alias_table() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.model.provider", "anthropic.messages"),
             string_attr("gen_ai.provider.name", "OpenAI"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
         assert_eq!(bag.state("ai.model.provider"), Some(Use::Unread));
@@ -1631,7 +1634,7 @@ mod tests {
             ),
         ];
         for (key, raw, expected) in cases {
-            let (fields, _) = filled(&[string_attr(key, raw)], &[]);
+            let (fields, _) = filled(&mut [string_attr(key, raw)], &[]);
             assert_eq!(fields.provider.as_deref(), Some(expected), "{key}={raw}");
         }
     }
@@ -1640,8 +1643,8 @@ mod tests {
     fn open_ai_is_openai() {
         // D-IN-30 item 4: Quarkus LangChain4j writes `open_ai`.
         for key in ["gen_ai.provider.name", "gen_ai.system"] {
-            let attrs = [string_attr(key, "open_ai")];
-            let (fields, bag) = filled(&attrs, &[]);
+            let mut attrs = [string_attr(key, "open_ai")];
+            let (fields, bag) = filled(&mut attrs, &[]);
             assert_eq!(fields.provider.as_deref(), Some("openai"), "{key}");
             assert_eq!(bag.state(key), Some(Use::Consumed), "{key}");
         }
@@ -1649,7 +1652,7 @@ mod tests {
 
     #[test]
     fn request_params_keep_json_types_and_precedence() {
-        let attrs = [
+        let mut attrs = [
             double_attr("gen_ai.request.temperature", 0.2),
             int_attr("gen_ai.request.max_tokens", 128),
             string_attr("gen_ai.request.stop", "stop"),
@@ -1663,7 +1666,7 @@ mod tests {
             string_attr("langfuse.observation.model.parameters", "not-json"),
             string_attr("llm.invocation_parameters.ignored", "{}"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(
             fields.request_params.as_deref(),
             Some(
@@ -1684,33 +1687,33 @@ mod tests {
 
     #[test]
     fn session_id_and_user_id_use_precedence() {
-        let attrs = [
+        let mut attrs = [
             string_attr("langfuse.session.id", "langfuse"),
             string_attr("session.id", "otel"),
             string_attr(attr::SESSION_ID, "ours"),
             string_attr("enduser.id", "end"),
             string_attr("user.id", "user"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.session_id.as_deref(), Some("ours"));
         assert_eq!(fields.user_id.as_deref(), Some("user"));
         assert_eq!(bag.state("session.id"), Some(Use::Unread));
         assert_eq!(bag.state("enduser.id"), Some(Use::Unread));
 
-        let (fields, _) = filled(&[string_attr("gen_ai.conversation.id", "conv")], &[]);
+        let (fields, _) = filled(&mut [string_attr("gen_ai.conversation.id", "conv")], &[]);
         assert_eq!(fields.session_id.as_deref(), Some("conv"));
 
         // Mirascope's session is the last source, on every Mirascope span.
-        let attrs = [
+        let mut attrs = [
             string_attr("langfuse.session.id", "langfuse"),
             string_attr("mirascope.ops.session.id", "sess-1"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.session_id.as_deref(), Some("langfuse"));
         assert_eq!(bag.state("mirascope.ops.session.id"), Some(Use::Unread));
 
-        let attrs = [string_attr("mirascope.ops.session.id", "sess-1")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("mirascope.ops.session.id", "sess-1")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.session_id.as_deref(), Some("sess-1"));
         assert_eq!(bag.state("mirascope.ops.session.id"), Some(Use::Consumed));
     }
@@ -1720,60 +1723,60 @@ mod tests {
         // V3 (D-IN-6): `llm.model` on the `llm` span, `ai.model.name` on the
         // agent span, each after the sources of the table.
         const VOLTAGENT: &[Convention] = &[Convention::Voltagent];
-        let attrs = [string_attr("llm.model", "gpt-4o-mini")];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let mut attrs = [string_attr("llm.model", "gpt-4o-mini")];
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(bag.state("llm.model"), Some(Use::Consumed));
 
-        let attrs = [string_attr("ai.model.name", "gpt-4o-mini")];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let mut attrs = [string_attr("ai.model.name", "gpt-4o-mini")];
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(bag.state("ai.model.name"), Some(Use::Consumed));
         // Neither is a response model.
         assert_eq!(fields.response_model, None);
 
         // `llm.model` comes first; an empty value is skipped.
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.model", "gpt-oss-120b"),
             string_attr("ai.model.name", "gpt-4o-mini"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-oss-120b"));
         assert_eq!(bag.state("ai.model.name"), Some(Use::Unread));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.model", ""),
             string_attr("ai.model.name", "gpt-4o-mini"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(bag.state("llm.model"), Some(Use::Unread));
 
         // The table's sources win, and leave the VoltAgent keys unread.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.request.model", "genai-model"),
             string_attr("llm.model", "gpt-4o-mini"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("genai-model"));
         assert_eq!(bag.state("llm.model"), Some(Use::Unread));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.model_name", "openinference-model"),
             string_attr("llm.model", "gpt-4o-mini"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.request_model.as_deref(), Some("openinference-model"));
         assert_eq!(bag.state("llm.model"), Some(Use::Unread));
 
         // Without the `voltagent` convention `llm.model` is no model source:
         // the span stays OpenInference (D-IN-23).
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.model", "gpt-4o-mini"),
             string_attr("ai.model.name", "gpt-4o-mini"),
         ];
         for conventions in [vec![], vec![Convention::Openinference, Convention::Vercel]] {
-            let (fields, bag) = filled_as("other.framework", &attrs, &conventions);
+            let (fields, bag) = filled_as("other.framework", &mut attrs, &conventions);
             assert_eq!(fields.request_model, None);
             assert_eq!(bag.state("llm.model"), Some(Use::Unread));
             assert_eq!(bag.state("ai.model.name"), Some(Use::Unread));
@@ -1784,39 +1787,39 @@ mod tests {
     fn voltagent_session_fills_an_empty_session_on_voltagent_spans() {
         // V6 (D-IN-6): `conversation.id`, else `voltagent.conversation_id`.
         const VOLTAGENT: &[Convention] = &[Convention::Voltagent];
-        let attrs = [string_attr("conversation.id", "conv-1")];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let mut attrs = [string_attr("conversation.id", "conv-1")];
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.session_id.as_deref(), Some("conv-1"));
         assert_eq!(bag.state("conversation.id"), Some(Use::Consumed));
 
-        let attrs = [string_attr("voltagent.conversation_id", "conv-2")];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let mut attrs = [string_attr("voltagent.conversation_id", "conv-2")];
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.session_id.as_deref(), Some("conv-2"));
         assert_eq!(bag.state("voltagent.conversation_id"), Some(Use::Consumed));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("conversation.id", "conv-1"),
             string_attr("voltagent.conversation_id", "conv-2"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.session_id.as_deref(), Some("conv-1"));
         assert_eq!(bag.state("voltagent.conversation_id"), Some(Use::Unread));
 
         // The table's sources win.
-        let attrs = [
+        let mut attrs = [
             string_attr("session.id", "otel-session"),
             string_attr("conversation.id", "conv-1"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, VOLTAGENT);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, VOLTAGENT);
         assert_eq!(fields.session_id.as_deref(), Some("otel-session"));
         assert_eq!(bag.state("conversation.id"), Some(Use::Unread));
 
         // Without the `voltagent` convention neither key is a session source.
-        let attrs = [
+        let mut attrs = [
             string_attr("conversation.id", "conv-1"),
             string_attr("voltagent.conversation_id", "conv-2"),
         ];
-        let (fields, bag) = filled_as("@voltagent/core", &attrs, &[Convention::Openinference]);
+        let (fields, bag) = filled_as("@voltagent/core", &mut attrs, &[Convention::Openinference]);
         assert_eq!(fields.session_id, None);
         assert_eq!(bag.state("conversation.id"), Some(Use::Unread));
         assert_eq!(bag.state("voltagent.conversation_id"), Some(Use::Unread));
@@ -1824,25 +1827,25 @@ mod tests {
 
     #[test]
     fn tags_use_the_first_list_and_consume_other_forms() {
-        let attrs = [
+        let mut attrs = [
             string_attr("tag.tags", "red,blue"),
             string_attr(attr::TAGS, r#"["alpha","beta","alpha",""]"#),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.tags, vec!["alpha".to_owned(), "beta".to_owned()]);
         assert_eq!(bag.state(attr::TAGS), Some(Use::Consumed));
         assert_eq!(bag.state("tag.tags"), Some(Use::Unread));
 
-        let attrs = [string_attr("tag.tags", "red,blue")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("tag.tags", "red,blue")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert!(fields.tags.is_empty());
         assert_eq!(bag.state("tag.tags"), Some(Use::Consumed));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("tag.tags", "red,blue"),
             list_attr("langfuse.trace.tags", &["red", "green"]),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.tags, vec!["red".to_owned(), "green".to_owned()]);
         assert_eq!(bag.state("tag.tags"), Some(Use::Consumed));
         assert_eq!(bag.state("langfuse.trace.tags"), Some(Use::Consumed));
@@ -1850,19 +1853,19 @@ mod tests {
 
     #[test]
     fn function_id_fills_metadata_unless_that_key_is_already_set() {
-        let attrs = [string_attr("ai.telemetry.functionId", "greet")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("ai.telemetry.functionId", "greet")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(
             fields.metadata.get("functionId").map(String::as_str),
             Some("greet")
         );
         assert_eq!(bag.state("ai.telemetry.functionId"), Some(Use::Consumed));
 
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.telemetry.metadata.functionId", "from-metadata"),
             string_attr("ai.telemetry.functionId", "greet"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(
             fields.metadata.get("functionId").map(String::as_str),
             Some("from-metadata")
@@ -1872,22 +1875,22 @@ mod tests {
 
     #[test]
     fn workflow_name_fills_metadata_unless_that_key_is_already_set() {
-        let attrs = [string_attr("traceloop.workflow.name", "answer")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("traceloop.workflow.name", "answer")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(
             fields.metadata.get("workflow").map(String::as_str),
             Some("answer")
         );
         assert_eq!(bag.state("traceloop.workflow.name"), Some(Use::Consumed));
 
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "traceloop.association.properties.workflow",
                 "from-association",
             ),
             string_attr("traceloop.workflow.name", "answer"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(
             fields.metadata.get("workflow").map(String::as_str),
             Some("from-association")
@@ -1897,7 +1900,7 @@ mod tests {
 
     #[test]
     fn metadata_strips_prefixes_and_skips_context_keys() {
-        let attrs = [
+        let mut attrs = [
             string_attr("ai.telemetry.metadata.feature", "later"),
             string_attr("ai.telemetry.metadata.sessionId", "session"),
             string_attr("ai.telemetry.metadata.plan", "pro"),
@@ -1914,7 +1917,7 @@ mod tests {
             string_attr(attr::DATASET_ITEM_ID, "item-1"),
             string_attr("cetra.metadata.cetra.experiment_id", "from-metadata"),
         ];
-        let (fields, bag) = filled(&attrs, &[]);
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.session_id.as_deref(), Some("ours"));
         assert_eq!(fields.user_id.as_deref(), Some("traceloop-user"));
         assert_eq!(
@@ -1971,21 +1974,21 @@ mod tests {
             string_attr("deployment.environment.name", "prod"),
             string_attr("service.version", "1.2.3"),
         ];
-        let (fields, _) = filled(&[], &resource_attrs);
+        let (fields, _) = filled(&mut [], &resource_attrs);
         assert_eq!(fields.environment.as_deref(), Some("prod"));
         assert_eq!(fields.release.as_deref(), Some("1.2.3"));
 
         let (fields, _) = filled(
-            &[string_attr(attr::ENVIRONMENT, "staging")],
+            &mut [string_attr(attr::ENVIRONMENT, "staging")],
             &resource_attrs,
         );
         assert_eq!(fields.environment.as_deref(), Some("staging"));
 
-        let (fields, _) = filled(&[], &[string_attr("deployment.environment", "legacy")]);
+        let (fields, _) = filled(&mut [], &[string_attr("deployment.environment", "legacy")]);
         assert_eq!(fields.environment.as_deref(), Some("legacy"));
 
-        let attrs = [string_attr("lmnr.span.release", "sha")];
-        let (fields, bag) = filled(&attrs, &[]);
+        let mut attrs = [string_attr("lmnr.span.release", "sha")];
+        let (fields, bag) = filled(&mut attrs, &[]);
         assert_eq!(fields.release.as_deref(), Some("sha"));
         assert_eq!(bag.state("lmnr.span.release"), Some(Use::Consumed));
     }
@@ -2034,37 +2037,37 @@ mod tests {
 
     #[test]
     fn livekit_hosts_in_the_provider_go_through_the_endpoint_table() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "api.openai.com"),
             string_attr("gen_ai.request.model", "gpt-4o-mini"),
         ];
-        let (fields, bag) = filled_in_scope("livekit-agents", &attrs);
+        let (fields, bag) = filled_in_scope("livekit-agents", &mut attrs);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
 
-        let attrs = [string_attr("gen_ai.provider.name", "openrouter.ai")];
-        let (fields, _) = filled_in_scope("livekit-agents", &attrs);
+        let mut attrs = [string_attr("gen_ai.provider.name", "openrouter.ai")];
+        let (fields, _) = filled_in_scope("livekit-agents", &mut attrs);
         assert_eq!(fields.provider.as_deref(), Some("openrouter"));
 
         // An unmapped host leaves the provider empty and is consumed; no later
         // source of the provider is read.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "127.0.0.1:1234"),
             string_attr("gen_ai.system", "anthropic"),
         ];
-        let (fields, bag) = filled_in_scope("livekit-agents", &attrs);
+        let (fields, bag) = filled_in_scope("livekit-agents", &mut attrs);
         assert_eq!(fields.provider, None);
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
         assert_eq!(bag.state("gen_ai.system"), Some(Use::Unread));
 
         // A plain provider name is unchanged.
-        let attrs = [string_attr("gen_ai.provider.name", "openai")];
-        let (fields, _) = filled_in_scope("livekit-agents", &attrs);
+        let mut attrs = [string_attr("gen_ai.provider.name", "openai")];
+        let (fields, _) = filled_in_scope("livekit-agents", &mut attrs);
         assert_eq!(fields.provider.as_deref(), Some("openai"));
 
         // Another scope keeps the host string as the provider, as today.
-        let attrs = [string_attr("gen_ai.provider.name", "127.0.0.1:1234")];
-        let (fields, bag) = filled_in_scope("other.scope", &attrs);
+        let mut attrs = [string_attr("gen_ai.provider.name", "127.0.0.1:1234")];
+        let (fields, bag) = filled_in_scope("other.scope", &mut attrs);
         assert_eq!(fields.provider.as_deref(), Some("127.0.0.1:1234"));
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
 
@@ -2077,8 +2080,8 @@ mod tests {
         // A dotted provider name that no host rule matches is not a host: the
         // key is left to the normal provider rules.
         for name in ["azure.ai.openai", "gcp.vertex_ai"] {
-            let attrs = [string_attr("gen_ai.provider.name", name)];
-            let (fields, bag) = filled_in_scope("livekit-agents", &attrs);
+            let mut attrs = [string_attr("gen_ai.provider.name", name)];
+            let (fields, bag) = filled_in_scope("livekit-agents", &mut attrs);
             assert_eq!(fields.provider.as_deref(), Some(name), "{name}");
             assert_eq!(
                 bag.state("gen_ai.provider.name"),
@@ -2088,11 +2091,11 @@ mod tests {
         }
 
         // An IP address is a host: unmapped, so no provider, and consumed.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.provider.name", "127.0.0.1"),
             string_attr("gen_ai.system", "anthropic"),
         ];
-        let (fields, bag) = filled_in_scope("livekit-agents", &attrs);
+        let (fields, bag) = filled_in_scope("livekit-agents", &mut attrs);
         assert_eq!(fields.provider, None);
         assert_eq!(bag.state("gen_ai.provider.name"), Some(Use::Consumed));
         assert_eq!(bag.state("gen_ai.system"), Some(Use::Unread));
@@ -2100,33 +2103,33 @@ mod tests {
 
     #[test]
     fn pipecat_conversation_id_fills_the_session_on_its_turn_scope_only() {
-        let attrs = [string_attr("conversation.id", "conv-1")];
-        let (fields, bag) = filled_in_scope("pipecat.turn", &attrs);
+        let mut attrs = [string_attr("conversation.id", "conv-1")];
+        let (fields, bag) = filled_in_scope("pipecat.turn", &mut attrs);
         assert_eq!(fields.session_id.as_deref(), Some("conv-1"));
         assert_eq!(bag.state("conversation.id"), Some(Use::Consumed));
 
-        let (fields, bag) = filled_in_scope("pipecat", &attrs);
+        let (fields, bag) = filled_in_scope("pipecat", &mut attrs);
         assert_eq!(fields.session_id, None);
         assert_eq!(bag.state("conversation.id"), Some(Use::Unread));
 
-        let (fields, bag) = filled_in_scope("other.scope", &attrs);
+        let (fields, bag) = filled_in_scope("other.scope", &mut attrs);
         assert_eq!(fields.session_id, None);
         assert_eq!(bag.state("conversation.id"), Some(Use::Unread));
 
         // `gen_ai.conversation.id` still wins when present.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.conversation.id", "genai-1"),
             string_attr("conversation.id", "conv-1"),
         ];
-        let (fields, bag) = filled_in_scope("pipecat.turn", &attrs);
+        let (fields, bag) = filled_in_scope("pipecat.turn", &mut attrs);
         assert_eq!(fields.session_id.as_deref(), Some("genai-1"));
         assert_eq!(bag.state("conversation.id"), Some(Use::Unread));
     }
 
     #[test]
     fn not_given_request_params_are_strings_without_a_warning() {
-        let attrs = [string_attr("gen_ai.request.top_k", "NOT_GIVEN")];
-        let (fields, bag, warnings) = filled_with_warnings(&attrs);
+        let mut attrs = [string_attr("gen_ai.request.top_k", "NOT_GIVEN")];
+        let (fields, bag, warnings) = filled_with_warnings(&mut attrs);
         assert_eq!(
             fields.request_params.as_deref(),
             Some(r#"{"top_k":"NOT_GIVEN"}"#)
@@ -2139,12 +2142,12 @@ mod tests {
     fn promptflow_llm_models_fill_from_the_response_and_the_inputs() {
         // R-PF-2: the response model from `llm.response.model`, the request
         // model from `inputs.model`. `inputs` stays for the input column.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "LLM"),
             string_attr("llm.response.model", "gpt-4o-mini-2024-07-18"),
             string_attr("inputs", r#"{"model":"gpt-4o-mini","messages":[]}"#),
         ];
-        let (fields, bag) = filled_in_scope("promptflow", &attrs);
+        let (fields, bag) = filled_in_scope("promptflow", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o-mini"));
         assert_eq!(
             fields.response_model.as_deref(),
@@ -2154,11 +2157,11 @@ mod tests {
         assert_eq!(bag.state("inputs"), Some(Use::Unread));
 
         // An embedding span is a model span too.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "Embedding"),
             string_attr("inputs", r#"{"model":"text-embedding-3-small"}"#),
         ];
-        let (fields, _) = filled_in_scope("promptflow", &attrs);
+        let (fields, _) = filled_in_scope("promptflow", &mut attrs);
         assert_eq!(
             fields.request_model.as_deref(),
             Some("text-embedding-3-small")
@@ -2168,41 +2171,41 @@ mod tests {
     #[test]
     fn promptflow_models_keep_the_genai_model_and_skip_other_span_types() {
         // A model already filled by a higher source is kept.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "LLM"),
             string_attr("gen_ai.request.model", "gpt-4o"),
             string_attr("gen_ai.response.model", "gpt-4o-2024-08-06"),
             string_attr("llm.response.model", "other"),
             string_attr("inputs", r#"{"model":"other"}"#),
         ];
-        let (fields, bag) = filled_in_scope("promptflow", &attrs);
+        let (fields, bag) = filled_in_scope("promptflow", &mut attrs);
         assert_eq!(fields.request_model.as_deref(), Some("gpt-4o"));
         assert_eq!(fields.response_model.as_deref(), Some("gpt-4o-2024-08-06"));
         assert_eq!(bag.state("llm.response.model"), Some(Use::Unread));
 
         // A `Function` span with a `model` in its inputs gets no model.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "Function"),
             string_attr("inputs", r#"{"model":"gpt-4o-mini"}"#),
         ];
-        let (fields, _) = filled_in_scope("promptflow", &attrs);
+        let (fields, _) = filled_in_scope("promptflow", &mut attrs);
         assert_eq!(fields.request_model, None);
 
         // Inputs without `model` leave the request model empty.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "LLM"),
             string_attr("inputs", r#"{"messages":[]}"#),
         ];
-        let (fields, _) = filled_in_scope("promptflow", &attrs);
+        let (fields, _) = filled_in_scope("promptflow", &mut attrs);
         assert_eq!(fields.request_model, None);
 
         // The same keys on another scope are unchanged.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "LLM"),
             string_attr("llm.response.model", "m-1"),
             string_attr("inputs", r#"{"model":"m-2"}"#),
         ];
-        let (fields, bag) = filled_in_scope("other.scope", &attrs);
+        let (fields, bag) = filled_in_scope("other.scope", &mut attrs);
         assert_eq!(fields.request_model, None);
         assert_eq!(fields.response_model, None);
         assert_eq!(bag.state("llm.response.model"), Some(Use::Unread));

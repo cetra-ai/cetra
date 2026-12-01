@@ -964,7 +964,7 @@ mod tests {
         const LAMINAR_KEYS: &[(Field, KeyPattern)] =
             &[(Field::Output, KeyPattern::Exact("lmnr.span.output"))];
 
-        let attrs = vec![
+        let mut attrs = vec![
             kv("cetra.input", string("keep")),
             kv("gen_ai.input.messages", string("[]")),
             kv("llm.input_messages.0.message.content", string("flat")),
@@ -974,7 +974,7 @@ mod tests {
             kv("lmnr.span.output", string("lower-out")),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let events = vec![
             named("winner.event"),
             named("gen_ai.choice"),
@@ -1086,13 +1086,13 @@ mod tests {
         )];
         const LAMINAR_KEYS: &[(Field, KeyPattern)] =
             &[(Field::ToolDefinitions, KeyPattern::Exact("lmnr.tools"))];
-        let attrs = vec![
+        let mut attrs = vec![
             kv("cetra.tools", string("[]")),
             kv("gen_ai.tool.definitions", string("[]")),
             kv("lmnr.tools", string("[]")),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let readers = [
             super::ConventionPayload {
                 convention: Convention::Cetra,
@@ -1143,9 +1143,9 @@ mod tests {
 
     #[test]
     fn no_winner_drops_nothing() {
-        let attrs = vec![kv("gen_ai.input.messages", string("[]"))];
+        let mut attrs = vec![kv("gen_ai.input.messages", string("[]"))];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let events = vec![named("gen_ai.choice")];
         let dropped = drop_lower_payloads(
             &mut bag,

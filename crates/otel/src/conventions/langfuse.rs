@@ -122,7 +122,7 @@ mod tests {
         }
     }
 
-    fn read_span(attrs: &[KeyValue]) -> (crate::payload::Io, AttrBag<'_>) {
+    fn read_span(attrs: &mut [KeyValue]) -> (crate::payload::Io, AttrBag<'_>) {
         let mut warnings = Warnings::default();
         let mut bag = AttrBag::new(attrs, &mut warnings);
         let io = read(&mut ReadContext {
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn observation_messages_win_and_the_trace_value_is_dropped() {
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "langfuse.observation.input",
                 r#"[{"role":"user","content":"hello"}]"#,
@@ -153,7 +153,7 @@ mod tests {
                 r#"{"role":"assistant","content":"hi"}"#,
             ),
         ];
-        let (io, bag) = read_span(&attrs);
+        let (io, bag) = read_span(&mut attrs);
         let Payload::Messages(messages) = io.input.expect("input") else {
             panic!("input is messages");
         };
@@ -173,22 +173,22 @@ mod tests {
 
     #[test]
     fn trace_input_is_used_when_the_observation_key_is_absent() {
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.trace.output",
             r#"{"not":"messages"}"#,
         )];
-        let (io, _) = read_span(&attrs);
+        let (io, _) = read_span(&mut attrs);
         assert_eq!(io.output, Some(Payload::Json(json!({"not": "messages"}))));
     }
 
     #[test]
     fn error_level_sets_status_only_when_otlp_status_is_unset() {
-        let attrs = [
+        let mut attrs = [
             string_attr("langfuse.observation.level", "ERROR"),
             string_attr("langfuse.observation.status_message", "rate limited"),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let mut status = SpanStatus::Unset;
         let mut message = None;
         apply_status(&mut bag, &mut status, &mut message);
@@ -200,7 +200,11 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut attrs = [
+            string_attr("langfuse.observation.level", "ERROR"),
+            string_attr("langfuse.observation.status_message", "rate limited"),
+        ];
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let mut status = SpanStatus::Ok;
         let mut message = Some("from otlp".to_owned());
         apply_status(&mut bag, &mut status, &mut message);

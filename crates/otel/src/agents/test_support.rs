@@ -97,11 +97,16 @@ fn context() -> IngestContext {
 /// Normalize with the test context, an empty price table and `agents`.
 pub(crate) fn run(request: &ExportTraceServiceRequest, agents: &AgentContexts) -> Normalized {
     let prices = PriceTable::new(Vec::new()).expect("empty price table");
-    crate::normalize(request, &context(), &prices, agents)
+    crate::normalize(request.clone(), &context(), &prices, agents)
 }
 
 /// Normalize with the test context, `rows` as the price table and no agent contexts.
 pub(crate) fn run_priced(request: &ExportTraceServiceRequest, rows: Vec<PriceRow>) -> Normalized {
     let prices = PriceTable::new(rows).expect("price table");
-    crate::normalize(request, &context(), &prices, &AgentContexts::default())
+    crate::normalize(
+        request.clone(),
+        &context(),
+        &prices,
+        &AgentContexts::default(),
+    )
 }

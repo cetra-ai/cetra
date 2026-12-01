@@ -110,8 +110,9 @@ mod tests {
     }
 
     fn read_span(attrs: &[KeyValue]) -> crate::payload::Io {
+        let mut owned = attrs.to_vec();
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut owned, &mut warnings);
         read(&mut ReadContext {
             bag: &mut bag,
             events: &[],
