@@ -895,7 +895,7 @@ it("asks for the all-time probe without waiting for the list", async () => {
   }
 });
 
-it("shows placeholder rows only when the probe is slow", async () => {
+it("shows placeholder rows while the probe loads", async () => {
   savedViewHandlers([]);
   let release: (() => void) | undefined;
   const gate = new Promise<void>((resolve) => {
@@ -911,8 +911,6 @@ it("shows placeholder rows only when the probe is slow", async () => {
   );
   try {
     await renderApp("/acme/support-bot/traces");
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(screen.queryByRole("status", { name: "Loading traces" })).not.toBeInTheDocument();
     expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
     release?.();
     expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();

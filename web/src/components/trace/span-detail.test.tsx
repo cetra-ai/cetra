@@ -328,7 +328,7 @@ it("keeps the previous span's body, and shows the new header, while the next spa
   expect(within(panel).getByRole("tablist").parentElement).not.toHaveClass("opacity-60");
 });
 
-it("shows the header at once on a first load, and the skeleton only after 200ms", async () => {
+it("shows the header and the delayed skeleton at once on a first load", async () => {
   let release: () => void = () => {};
   const gate = new Promise<void>((resolve) => {
     release = resolve;
@@ -344,9 +344,8 @@ it("shows the header at once on a first load, and the skeleton only after 200ms"
   await renderApp(`/acme/support-bot/traces?trace=${TRACE_1}&span=${ROOT_SPAN}`);
   const loading = await screen.findByRole("region", { name: "Loading span" });
   expect(within(loading).getByText("support-agent")).toBeInTheDocument();
-  expect(loading.querySelector('[data-slot="skeleton"]')).toBeNull();
-
-  await waitFor(() => expect(loading.querySelector('[data-slot="skeleton"]')).not.toBeNull());
+  // The `.skeleton` class keeps it hidden for its first 300 ms.
+  expect(loading.querySelector('[data-slot="skeleton"]')).toHaveClass("skeleton");
 
   release();
   const panel = await screen.findByRole("region", { name: "Span" });

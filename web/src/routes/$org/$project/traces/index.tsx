@@ -93,7 +93,6 @@ import {
 } from "@/lib/search/traces";
 import { traceStreamUrl } from "@/lib/sse";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
-import { useDelayedFlag } from "@/lib/use-delayed-flag";
 
 const TABLE_ID = "traces";
 const NO_TRACES: ReadonlySet<string> = new Set();
@@ -403,8 +402,6 @@ function TracesPage() {
     listEmpty &&
     needsOnboarding &&
     (projectProbe.isPending || (projectProbe.isFetching && probeRows === 0));
-  // A probe that answers quickly shows no placeholder rows, so the page never flashes them.
-  const slowProbe = useDelayedFlag(probing, 300);
   const onboarding =
     listEmpty && !probing && onboardingShown(needsOnboarding, probeRows, projectProbe.isError);
   const totals = useQuery({
@@ -761,17 +758,15 @@ function TracesPage() {
                         <p className="text-body text-destructive">{filterMessage(filterError)}</p>
                       </div>
                     ) : probing ? (
-                      slowProbe ? (
-                        <div
-                          className="flex flex-col gap-2 p-4"
-                          role="status"
-                          aria-label="Loading traces"
-                        >
-                          <Skeleton className="h-8 w-full" />
-                          <Skeleton className="h-8 w-full" />
-                          <Skeleton className="h-8 w-full" />
-                        </div>
-                      ) : null
+                      <div
+                        className="flex flex-col gap-2 p-4"
+                        role="status"
+                        aria-label="Loading traces"
+                      >
+                        <Skeleton className="h-8 w-full" />
+                        <Skeleton className="h-8 w-full" />
+                        <Skeleton className="h-8 w-full" />
+                      </div>
                     ) : onboarding ? (
                       <div className="min-h-0 flex-1 overflow-auto">
                         <OnboardingPanel origin={window.location.origin} />
