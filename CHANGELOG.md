@@ -21,7 +21,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Fixed
 
-- The Traces page of a project without traces no longer flashes grey placeholder rows before it shows "Send your first trace".
+- Pages no longer flash grey loading placeholders when their data arrives quickly: a placeholder shows only after 300 ms.
 
 ## [0.1.0-rc.4] - 2026-11-29
 

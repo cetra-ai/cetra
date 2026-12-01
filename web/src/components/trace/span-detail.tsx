@@ -45,9 +45,6 @@ export function SpanDetail({
   });
   const placeholder = span.isPlaceholderData;
   const slow = useDelayedFlag(placeholder);
-  // A first load (no previous span to keep) shows the header from the tree at once and the
-  // skeleton only if it takes long, so a quick load does not flash.
-  const slowFirstLoad = useDelayedFlag(span.isPending);
   const [choice, setChoice] = useState(readStoredTab);
   function select(value: string) {
     if (!isSpanTab(value)) return;
@@ -59,13 +56,12 @@ export function SpanDetail({
     return (
       <section aria-label="Loading span" aria-busy="true" className="flex min-h-0 flex-1 flex-col">
         {summary?.span_id === spanId ? <SpanHeader span={summary} detached={detached} /> : null}
-        {slowFirstLoad ? (
-          <div className="flex flex-col gap-2 p-3">
-            <Skeleton className="h-4 w-2/3" />
-            <Skeleton className="h-4 w-full" />
-            <Skeleton className="h-4 w-1/2" />
-          </div>
-        ) : null}
+        {/* The skeleton waits before it shows (`.skeleton`), so a quick load does not flash. */}
+        <div className="flex flex-col gap-2 p-3">
+          <Skeleton className="h-4 w-2/3" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-1/2" />
+        </div>
       </section>
     );
   }

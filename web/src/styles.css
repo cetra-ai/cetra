@@ -674,6 +674,29 @@
   outline-offset: 2px;
 }
 
+/*
+ * A loading placeholder stays hidden for its first 300 ms, so an answer that comes quickly
+ * never flashes it, then pulses. It keeps its space while hidden, so nothing moves.
+ */
+@keyframes skeleton-wait {
+  from,
+  to {
+    visibility: hidden;
+  }
+}
+
+@keyframes skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+.skeleton {
+  animation:
+    skeleton-wait 300ms step-end,
+    skeleton-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 300ms infinite;
+}
+
 /* The drawer slides in from the right when it mounts, that is when a trace opens. */
 @keyframes drawer-in {
   from {
@@ -776,6 +799,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: skeleton-wait 300ms step-end;
+  }
+
   .drawer-in,
   .drawer-out,
   .slide-start {
