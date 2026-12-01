@@ -158,7 +158,7 @@ export function lineDot(
 }
 
 /** The corner radius of chart bars, in px (the user, 2026-11-23). */
-export const BAR_RADIUS = 2;
+export const BAR_RADIUS = 3;
 
 /**
  * The SVG path of a bar whose two top corners are rounded by `radius`, clamped to half the width

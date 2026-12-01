@@ -69,9 +69,9 @@ describe("xAxisTicks", () => {
 });
 
 describe("topRoundedBarPath", () => {
-  it("rounds a wide bar by 2 px", () => {
+  it("rounds a wide bar by 3 px", () => {
     expect(topRoundedBarPath(10, 20, 30, 40)).toBe(
-      "M10,60 L10,22 Q10,20 12,20 L38,20 Q40,20 40,22 L40,60 Z",
+      "M10,60 L10,23 Q10,20 13,20 L37,20 Q40,20 40,23 L40,60 Z",
     );
   });
 

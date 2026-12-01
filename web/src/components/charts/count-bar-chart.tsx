@@ -1,5 +1,5 @@
 import { Bar, BarChart, Tooltip, XAxis, YAxis } from "recharts";
-import { axisStyle, formatTick } from "@/components/charts/plot-helpers";
+import { AXIS_TICK, axisStyle, BAR_RADIUS, formatTick } from "@/components/charts/plot-helpers";
 import { type ChartConfig, ChartContainer } from "@/components/ui/chart";
 import { formatTimestamp } from "@/lib/format";
 import { type TimeZoneSetting, useTimeZone } from "@/lib/settings";
@@ -43,7 +43,7 @@ export function CountBarChart({
         >
           <XAxis
             dataKey="time"
-            tick={{ fontSize: 10, fill: "var(--muted-foreground)" }}
+            tick={{ ...AXIS_TICK, fontSize: 10 }}
             tickFormatter={(value) => formatTick(value, zone, style)}
             minTickGap={40}
             height={20}
@@ -59,7 +59,7 @@ export function CountBarChart({
           <Bar
             dataKey="count"
             fill="var(--chart-1)"
-            radius={[2, 2, 0, 0]}
+            radius={[BAR_RADIUS, BAR_RADIUS, 0, 0]}
             isAnimationActive={false}
           />
         </BarChart>
@@ -84,7 +84,7 @@ function CountTooltip({
     return null;
   }
   return (
-    <div className="grid min-w-32 gap-1 rounded-md border bg-popover px-2.5 py-1.5 text-caption shadow-md">
+    <div className="grid min-w-32 gap-1 rounded-lg border bg-popover/95 px-2.5 py-1.5 text-caption shadow-lg backdrop-blur-xs">
       <div className="font-mono text-caption text-muted-foreground">
         {formatTimestamp(new Date(row.time).toISOString(), zone, "datetime")}
       </div>

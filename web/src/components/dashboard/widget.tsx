@@ -203,10 +203,17 @@ function ChartWidget({
     <section
       aria-label={title}
       aria-busy={busy || undefined}
-      className="flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-md border p-3 md:h-full md:min-h-0"
+      className="flex min-h-[220px] min-w-0 flex-col overflow-hidden rounded-lg border bg-card text-card-foreground card-elevated p-4 md:h-full md:min-h-0"
     >
       <TitleBar actions={actions}>
-        <h3 className="min-w-0 flex-1 text-body font-medium">{title}</h3>
+        <h3
+          className={cn(
+            "min-w-0 flex-1 text-body font-medium",
+            isNumber && "text-muted-foreground",
+          )}
+        >
+          {title}
+        </h3>
       </TitleBar>
       {children}
     </section>
