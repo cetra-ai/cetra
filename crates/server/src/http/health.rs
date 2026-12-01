@@ -158,6 +158,8 @@ mod tests {
         StorageHealth {
             spans_wal_failed: false,
             scores_wal_failed: false,
+            spans_flush_failed: false,
+            scores_flush_failed: false,
             objects_sync_failed: false,
             catalog_failed: false,
             memtable_bytes: 0,

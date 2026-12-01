@@ -10,6 +10,7 @@
 
 use std::ffi::OsStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use futures::TryStreamExt;
@@ -18,11 +19,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 
+use crate::STORAGE_TASKS;
 use crate::catalog::{Committer, FileId, ObsoleteRemoval, StagedRemoval, now_ns};
 use crate::error::{GcError, OrphanError};
 use crate::hooks::Hooks;
 use crate::media::{MEDIA_INTERVAL, MediaGc};
 use crate::objects::{Objects, is_temp_name};
+use crate::supervise;
 
 /// How often the background task collects, after the pass at open.
 pub(crate) const INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -69,31 +72,44 @@ pub(crate) struct GcStart {
     pub media: MediaGc,
 }
 
-/// Starts the periodic task. The caller already ran one pass at open.
-pub(crate) fn spawn(start: GcStart) -> GcHandle {
-    let (stop_tx, mut stop) = watch::channel(false);
-    let task = tokio::spawn(async move {
-        let mut interval =
-            tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
-        let mut next_media = tokio::time::Instant::now() + MEDIA_INTERVAL;
-        loop {
-            tokio::select! {
-                biased;
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
-                        break;
+/// Starts the periodic task. The caller already ran one pass at open. A panic restarts the
+/// loop after a backoff (D198); `restarts` counts those restarts.
+pub(crate) fn spawn(start: GcStart, restarts: Arc<[AtomicU64; 3]>) -> GcHandle {
+    let (stop_tx, stop) = watch::channel(false);
+    let start = Arc::new(start);
+    let task = supervise::spawn_restarting(
+        STORAGE_TASKS[1],
+        Some(stop.clone()),
+        move || {
+            restarts[1].fetch_add(1, Ordering::Relaxed);
+        },
+        move || {
+            let start = Arc::clone(&start);
+            let mut stop = stop.clone();
+            async move {
+                let mut interval =
+                    tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
+                let mut next_media = tokio::time::Instant::now() + MEDIA_INTERVAL;
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = stop.changed() => {
+                            if changed.is_err() || *stop.borrow() {
+                                break;
+                            }
+                        }
+                        _ = interval.tick() => {
+                            let span = crate::spans::storage_gc();
+                            let failed = gc_tick(&start, &mut next_media, &span)
+                                .instrument(span.clone())
+                                .await;
+                            span.record(crate::spans::OUTCOME, if failed { "error" } else { "ok" });
+                        }
                     }
                 }
-                _ = interval.tick() => {
-                    let span = crate::spans::storage_gc();
-                    let failed = gc_tick(&start, &mut next_media, &span)
-                        .instrument(span.clone())
-                        .await;
-                    span.record(crate::spans::OUTCOME, if failed { "error" } else { "ok" });
-                }
             }
-        }
-    });
+        },
+    );
     GcHandle {
         stop: stop_tx,
         task: std::sync::Mutex::new(Some(task)),

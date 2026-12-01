@@ -266,8 +266,8 @@ pub enum StorageError {
         /// `spans` or `scores`.
         table: &'static str,
     },
-    /// The table's writer task panicked.
-    #[error("WAL writer for {table} panicked")]
+    /// The {table} WAL writer task was cancelled or aborted.
+    #[error("the {table} WAL writer task was cancelled or aborted")]
     WriterPanicked {
         /// `spans` or `scores`.
         table: &'static str,
@@ -290,6 +290,12 @@ pub enum FlushNowError {
     /// A WAL writer has stopped on an I/O error; nothing more will flush.
     #[error("the {table} WAL writer has failed")]
     WriterFailed {
+        /// `spans` or `scores`.
+        table: &'static str,
+    },
+    /// The flush task stopped after a panic; nothing more will flush (D198).
+    #[error("the {table} flush task has failed")]
+    FlushFailed {
         /// `spans` or `scores`.
         table: &'static str,
     },

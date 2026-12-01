@@ -11,7 +11,7 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use cetra_column::Batch;
@@ -64,6 +64,7 @@ mod snapshot;
 pub(crate) mod spans;
 mod sql;
 pub(crate) mod statam_io;
+pub mod supervise;
 pub(crate) mod unwind;
 pub(crate) mod verify;
 mod views;
@@ -217,6 +218,9 @@ pub fn prepare_spans_batch(
     })
 }
 
+/// The supervised storage loops, in the order of `StorageStats::task_restarts` (D198).
+pub const STORAGE_TASKS: [&str; 3] = ["compaction", "gc", "disk_monitor"];
+
 /// What [`Storage::health`] reports. Counters only: this does no I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageHealth {
@@ -224,6 +228,10 @@ pub struct StorageHealth {
     pub spans_wal_failed: bool,
     /// The scores writer has stopped after a WAL error.
     pub scores_wal_failed: bool,
+    /// The spans flush task panicked. Until a restart nothing is flushed (D198).
+    pub spans_flush_failed: bool,
+    /// The scores flush task panicked. Until a restart nothing is flushed (D198).
+    pub scores_flush_failed: bool,
     /// A local object fsync failed. Until a restart, every flush attempt and every
     /// compaction job fails, and GC deletes nothing (D-R-6).
     pub objects_sync_failed: bool,
@@ -267,6 +275,8 @@ pub struct StorageStats {
     pub compaction_bytes_written: u64,
     /// Obsolete data files and staged objects (including staged media uploads); media blobs collected by media GC are not counted.
     pub gc_objects_deleted: u64,
+    /// Restarts after a panic, in the order of [`STORAGE_TASKS`].
+    pub task_restarts: [u64; 3],
 }
 
 /// What [`Storage::apply_retention`] removed.
@@ -303,6 +313,9 @@ pub struct Storage {
     scores: WalWriterHandle,
     spans_flush: FlushHandle,
     scores_flush: FlushHandle,
+    /// Restarts after a panic, in the order of [`STORAGE_TASKS`] (D198). Shared with the
+    /// supervised loops, which bump them.
+    task_restarts: Arc<[AtomicU64; 3]>,
     gc: gc::GcHandle,
     /// Free disk and compaction reservations (spec 03 §10).
     disk: Arc<disk::Disk>,
@@ -809,19 +822,28 @@ impl Storage {
         // Finish drops interrupted by a crash or a failed media step, after
         // the first obsolete-file collection (spec 03 §7).
         media.finish_drops().await;
-        let gc = gc::spawn(gc::GcStart {
-            committer: Arc::clone(&committer),
-            objects: Arc::clone(&objects),
-            hooks: share_hooks(&hooks),
-            grace: config.gc.grace,
-            media: MediaGc::clone(&media),
-        });
-        let disk_monitor = disk::spawn(Arc::clone(&disk), objects.read_cache().map(Arc::clone));
+        let task_restarts = Arc::new([const { AtomicU64::new(0) }; 3]);
+        let gc = gc::spawn(
+            gc::GcStart {
+                committer: Arc::clone(&committer),
+                objects: Arc::clone(&objects),
+                hooks: share_hooks(&hooks),
+                grace: config.gc.grace,
+                media: MediaGc::clone(&media),
+            },
+            Arc::clone(&task_restarts),
+        );
+        let disk_monitor = disk::spawn(
+            Arc::clone(&disk),
+            objects.read_cache().map(Arc::clone),
+            Arc::clone(&task_restarts),
+        );
         let compaction = compaction::task::spawn(
             Arc::clone(&compactor),
             MediaGc::clone(&media),
             config.compaction.interval,
             committer.compaction_notify(),
+            Arc::clone(&task_restarts),
         );
         Ok(Self {
             hard_limit,
@@ -834,6 +856,7 @@ impl Storage {
             scores,
             spans_flush,
             scores_flush,
+            task_restarts,
             gc,
             disk,
             disk_monitor,
@@ -1141,6 +1164,8 @@ impl Storage {
         StorageHealth {
             spans_wal_failed: self.spans.shared().failed(),
             scores_wal_failed: self.scores.shared().failed(),
+            spans_flush_failed: self.spans_flush.failed() || self.spans.shared().panicked(),
+            scores_flush_failed: self.scores_flush.failed() || self.scores.shared().panicked(),
             objects_sync_failed: self.objects.sync_failed(),
             catalog_failed: self.committer.stopped(),
             memtable_bytes: spans.saturating_add(scores),
@@ -1169,6 +1194,13 @@ impl Storage {
             tokio::task::spawn_blocking(move || [wal_bytes(&dirs[0]), wal_bytes(&dirs[1])])
                 .await
                 .unwrap_or_default();
+        for (slot, counter) in stats
+            .task_restarts
+            .iter_mut()
+            .zip(self.task_restarts.iter())
+        {
+            *slot = counter.load(Ordering::Relaxed);
+        }
         stats
     }
 
@@ -1218,6 +1250,15 @@ impl Storage {
                 // on whether a flush happened to commit before this poll.
                 if self.writer(table).shared().failed() {
                     return Err(FlushNowError::WriterFailed {
+                        table: table.name(),
+                    });
+                }
+                let flush = match table {
+                    Table::Spans => &self.spans_flush,
+                    Table::Scores => &self.scores_flush,
+                };
+                if flush.failed() || self.writer(table).shared().panicked() {
+                    return Err(FlushNowError::FlushFailed {
                         table: table.name(),
                     });
                 }
@@ -4487,7 +4528,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let storage = Arc::new(Storage::open(quiet_config_in(dir.path())).await.unwrap());
         let stop = Arc::new(AtomicBool::new(false));
-        let acknowledged = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let acknowledged = Arc::new(AtomicU64::new(0));
         let appender = {
             let storage = Arc::clone(&storage);
             let stop = Arc::clone(&stop);
@@ -4609,6 +4650,147 @@ mod tests {
             },
             ..config_in(dir)
         }
+    }
+
+    /// Polls `ready` every few milliseconds for at most 2 s.
+    async fn wait_until(mut ready: impl FnMut() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !ready() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "condition not reached"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_wal_writer_panic_is_a_wal_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = quiet_config_in(dir.path());
+        let storage = Storage::open(config.clone()).await.unwrap();
+        storage.hooks().panic_at(HookPoint::BeforePublish);
+        let error = storage
+            .append_spans(project(), spans_at(&[1]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AppendError::WalFailed | AppendError::ShuttingDown),
+            "{error}"
+        );
+        wait_until(|| storage.health().spans_wal_failed).await;
+        let health = storage.health();
+        assert!(
+            health.spans_flush_failed,
+            "a writer panic also stops the flush"
+        );
+        assert!(!health.scores_wal_failed);
+        let error = storage
+            .append_spans(project(), spans_at(&[2]))
+            .await
+            .unwrap_err();
+        assert_eq!(error, AppendError::WalFailed);
+        let error = storage
+            .flush_now(Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, FlushNowError::WriterFailed { table: "spans" }),
+            "{error}"
+        );
+        let shutdown = tokio::time::timeout(Duration::from_secs(10), storage.shutdown())
+            .await
+            .expect("shutdown returned within 10 s")
+            .unwrap_err();
+        assert!(
+            matches!(shutdown, StorageError::WalFailed { table: "spans" }),
+            "{shutdown}"
+        );
+        assert_eq!(storage.catalog_rows(Table::Spans), 0);
+
+        // The restart replays the WAL, which still holds the appended row.
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(span_count(&storage).await, 1);
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_poisoned_memtable_stops_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = quiet_config_in(dir.path());
+        let storage = Storage::open(config.clone()).await.unwrap();
+        storage
+            .append_spans(project(), spans_at(&[1]))
+            .await
+            .unwrap();
+        let shared = Arc::clone(storage.writer(Table::Spans).shared());
+        let poisoner = std::thread::spawn(move || {
+            let _guard = shared.memtable().lock();
+            panic!("poison the memtable lock");
+        });
+        assert!(poisoner.join().is_err());
+
+        let health = storage.health();
+        assert!(health.spans_flush_failed);
+        assert!(!health.spans_wal_failed);
+        let error = storage
+            .flush_now(Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, FlushNowError::FlushFailed { table: "spans" }),
+            "{error}"
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(10), storage.shutdown())
+            .await
+            .expect("shutdown returned within 10 s");
+        assert_eq!(storage.catalog_rows(Table::Spans), 0);
+
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(span_count(&storage).await, 1);
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_flush_task_panic_is_sticky() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = quiet_config_in(dir.path());
+        let storage = Storage::open(config.clone()).await.unwrap();
+        storage
+            .append_spans(project(), spans_at(&[1]))
+            .await
+            .unwrap();
+        storage.hooks().panic_at(HookPoint::FlushAfterFreeze);
+        let started = std::time::Instant::now();
+        let error = storage
+            .flush_now(Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, FlushNowError::FlushFailed { table: "spans" }),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "flush_now waited"
+        );
+        assert!(storage.health().spans_flush_failed);
+        let error = storage
+            .flush_now(Duration::from_secs(10))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, FlushNowError::FlushFailed { table: "spans" }),
+            "{error}"
+        );
+        let _ = tokio::time::timeout(Duration::from_secs(10), storage.shutdown())
+            .await
+            .expect("shutdown returned within 10 s");
+
+        // The rows stayed in the WAL, so a restart flushes them.
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(span_count(&storage).await, 1);
+        storage.shutdown().await.unwrap();
     }
 
     /// Spans rows that `project` sees through a query.

@@ -72,6 +72,9 @@ pub(crate) enum HookPoint {
     ///
     /// A crash here leaves the drained segment and the new one on disk.
     FlushAfterRotate,
+    /// At the start of a background compaction pass, in the loop task.
+    #[cfg(test)]
+    CompactionPass,
     /// Before GC deletes a staged object that is not in the catalog.
     GcBeforeDelete,
     /// Before GC deletes an obsolete file's object.
@@ -101,7 +104,7 @@ pub(crate) enum HookPoint {
 
 #[cfg(test)]
 impl HookPoint {
-    const COUNT: usize = 29;
+    const COUNT: usize = 30;
 
     const fn index(self) -> usize {
         match self {
@@ -134,6 +137,7 @@ impl HookPoint {
             Self::MediaBeforeDelete => 22,
             Self::QuarantineBeforeCommit => 23,
             Self::CatalogFsync => 28,
+            Self::CompactionPass => 29,
         }
     }
 }
@@ -186,6 +190,7 @@ mod fault {
         groups: Mutex<Vec<(usize, u64)>>,
         passed: Mutex<Vec<HookPoint>>,
         abort_at: Mutex<HashSet<HookPoint>>,
+        panic_at: Mutex<HashSet<HookPoint>>,
     }
 
     impl std::fmt::Debug for State {
@@ -210,6 +215,7 @@ mod fault {
                     groups: Mutex::new(Vec::new()),
                     passed: Mutex::new(Vec::new()),
                     abort_at: Mutex::new(HashSet::new()),
+                    panic_at: Mutex::new(HashSet::new()),
                 }),
             }
         }
@@ -246,6 +252,9 @@ mod fault {
                 }
                 #[allow(clippy::exit)]
                 std::process::abort();
+            }
+            if lock(&self.inner.panic_at).remove(&point) {
+                panic!("injected panic at {point:?}");
             }
             let mut held = lock(&self.inner.held);
             if !held.contains(&point) {
@@ -304,6 +313,11 @@ mod fault {
         /// Used by the flush crash child. The parent reopens the directory.
         pub(crate) fn abort_at(&self, point: HookPoint) {
             lock(&self.inner.abort_at).insert(point);
+        }
+
+        /// The next [`Self::pause`] on `point` panics, once.
+        pub(crate) fn panic_at(&self, point: HookPoint) {
+            lock(&self.inner.panic_at).insert(point);
         }
 
         /// The next [`Self::fail`] on `point` returns an error, once.

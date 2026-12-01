@@ -16,10 +16,12 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use crate::STORAGE_TASKS;
 use crate::error::OpenError;
 use crate::fs;
 use crate::open_io;
 use crate::read_cache::{self, ReadCache};
+use crate::supervise;
 
 /// How often the monitor measures free disk.
 const INTERVAL: Duration = Duration::from_secs(1);
@@ -232,63 +234,80 @@ impl DiskHandle {
 /// Refreshes `disk` every second until stopped. The caller measured once at open.
 ///
 /// While free disk is under `min_free`, the monitor gives back read-cache
-/// blocks (spec 03 §6) until it is above the floor again.
-pub(crate) fn spawn(disk: Arc<Disk>, cache: Option<Arc<ReadCache>>) -> DiskHandle {
-    let (stop_tx, mut stop) = watch::channel(false);
-    let task = tokio::spawn(async move {
-        let mut interval =
-            tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
-        let mut measuring_ok = true;
-        let mut was_low = disk.low();
-        loop {
-            tokio::select! {
-                biased;
-                changed = stop.changed() => {
-                    if changed.is_err() || *stop.borrow() {
-                        break;
-                    }
-                }
-                _ = interval.tick() => {
-                    let measured = Arc::clone(&disk);
-                    let outcome = match tokio::task::spawn_blocking(move || measured.refresh()).await {
-                        Ok(result) => result,
-                        Err(_) => Err(io::Error::other("measuring task panicked")),
-                    };
-                    match outcome {
-                        Ok(_) => measuring_ok = true,
-                        Err(error) => {
-                            if measuring_ok {
-                                tracing::warn!(%error, "measuring free disk failed");
+/// blocks (spec 03 §6) until it is above the floor again. A panic restarts the
+/// loop after a backoff (D198); `restarts` counts those restarts.
+pub(crate) fn spawn(
+    disk: Arc<Disk>,
+    cache: Option<Arc<ReadCache>>,
+    restarts: Arc<[AtomicU64; 3]>,
+) -> DiskHandle {
+    let (stop_tx, stop) = watch::channel(false);
+    let task = supervise::spawn_restarting(
+        STORAGE_TASKS[2],
+        Some(stop.clone()),
+        move || {
+            restarts[2].fetch_add(1, Ordering::Relaxed);
+        },
+        move || {
+            let disk = Arc::clone(&disk);
+            let cache = cache.clone();
+            let mut stop = stop.clone();
+            async move {
+                let mut interval =
+                    tokio::time::interval_at(tokio::time::Instant::now() + INTERVAL, INTERVAL);
+                let mut measuring_ok = true;
+                let mut was_low = disk.low();
+                loop {
+                    tokio::select! {
+                        biased;
+                        changed = stop.changed() => {
+                            if changed.is_err() || *stop.borrow() {
+                                break;
                             }
-                            measuring_ok = false;
                         }
-                    }
-                    let now_low = disk.low();
-                    if let Some(cache) = &cache
-                        && now_low
-                    {
-                        let shed = disk.min_free - disk.free() + read_cache::BLOCK;
-                        let cache = Arc::clone(cache);
-                        let _ = tokio::task::spawn_blocking(move || cache.shed(shed)).await;
-                    }
-                    if now_low != was_low {
-                        let free = disk.free();
-                        let min_free = disk.min_free;
-                        if now_low {
-                            tracing::warn!(
-                                free,
-                                min_free,
-                                "free disk is under storage.min_free_bytes; ingestion is refused"
-                            );
-                        } else {
-                            tracing::info!(free, "free disk is back above storage.min_free_bytes");
+                        _ = interval.tick() => {
+                            let measured = Arc::clone(&disk);
+                            let outcome = match tokio::task::spawn_blocking(move || measured.refresh()).await {
+                                Ok(result) => result,
+                                Err(_) => Err(io::Error::other("measuring task panicked")),
+                            };
+                            match outcome {
+                                Ok(_) => measuring_ok = true,
+                                Err(error) => {
+                                    if measuring_ok {
+                                        tracing::warn!(%error, "measuring free disk failed");
+                                    }
+                                    measuring_ok = false;
+                                }
+                            }
+                            let now_low = disk.low();
+                            if let Some(cache) = &cache
+                                && now_low
+                            {
+                                let shed = disk.min_free - disk.free() + read_cache::BLOCK;
+                                let cache = Arc::clone(cache);
+                                let _ = tokio::task::spawn_blocking(move || cache.shed(shed)).await;
+                            }
+                            if now_low != was_low {
+                                let free = disk.free();
+                                let min_free = disk.min_free;
+                                if now_low {
+                                    tracing::warn!(
+                                        free,
+                                        min_free,
+                                        "free disk is under storage.min_free_bytes; ingestion is refused"
+                                    );
+                                } else {
+                                    tracing::info!(free, "free disk is back above storage.min_free_bytes");
+                                }
+                                was_low = now_low;
+                            }
                         }
-                        was_low = now_low;
                     }
                 }
             }
-        }
-    });
+        },
+    );
     DiskHandle {
         stop: stop_tx,
         task: Mutex::new(Some(task)),
