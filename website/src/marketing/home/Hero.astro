@@ -2,12 +2,7 @@
 import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
 import StoryPicture from "../components/StoryPicture.astro";
-import { findResult, formatValue, loadBenchmarks } from "../data/benchmarks.mjs";
 import { CLOUD, DEMO_URL, INSTALL_COMMANDS } from "../site";
-
-const b = loadBenchmarks();
-const idleMem = findResult(b, "idle-memory");
-const idleRam = formatValue(idleMem.values.cetra.value, idleMem.unit);
 
 const HERO_COMMANDS = [
   ...INSTALL_COMMANDS,
@@ -27,11 +22,11 @@ const HERO_COMMANDS = [
         Open-source · MIT core · Single Rust binary
       </p>
       <h1 id="hero-title" class="hero-title">
-        LLM observability<br />
-        without <span class="accent">the 7&#8209;container tax.</span>
+        Know what your AI agents<br />
+        <span class="accent">are doing in production.</span>
       </h1>
       <p class="lede">
-        One binary. Ultra-fast ingest and search, {idleRam} idle RAM, zero ClickHouse or Redis to babysit. Free self-hosted, or live in our cloud in 60 seconds.
+        Traces, evaluations, issues, prompts and alerts for your AI apps and agents. Ultra-fast in our cloud, or self-host free in one binary with no ClickHouse or Redis.
       </p>
       <div class="actions">
         <Button href={CLOUD.signup} size="lg" external>Start free</Button>
@@ -120,7 +115,7 @@ const HERO_COMMANDS = [
     line-height: 1.04;
     letter-spacing: -0.035em;
     margin-top: var(--space-4);
-    max-width: 24ch;
+    max-width: 26ch;
   }
   .accent {
     color: var(--accent);
