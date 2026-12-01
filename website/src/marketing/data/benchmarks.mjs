@@ -1,0 +1,341 @@
+// The benchmark results (design §7, §14; D-W-29). One file, ./benchmarks.json, written by the
+// harness in tools/bench/ (copied by hand from docs/research/benchmarks/ until it does).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { textProblems } from "./compare.mjs";
+
+/**
+ * @typedef {{ value: number, hits?: number, note?: string }} Value
+ * @typedef {{ id: string, name: string, version: string, setup: string }} Product
+ * @typedef {{ id: string, title: string, lede: string }} Group
+ * @typedef {{ id: string, group: string, label: string, method: string, unit: Unit,
+ *   better: "higher" | "lower", values: Record<string, Value> }} Result
+ * @typedef {"spans/s" | "req/s" | "ms" | "s" | "MiB" | "services"} Unit
+ * @typedef {{ date: string, machine: string, dataset: string, reproduce: string,
+ *   products: Product[], groups: Group[], results: Result[], headline: string[], home: string[] }} Benchmarks
+ */
+
+export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
+export const HEADLINE_COUNT = 5;
+export const HOME_COUNT = 3;
+export const LABEL_MAX = 60;
+export const METHOD_MAX = 120;
+export const NOTE_MAX = 60;
+export const REPRODUCE_PREFIX = "https://github.com/cetra-ai/cetra/";
+
+// Both `astro build` and `node --test` run with the cwd at website/ (as compare.mjs).
+const FILE = join(process.cwd(), "src/marketing/data/benchmarks.json");
+
+const fmt = (n, digits) =>
+  new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(n);
+
+/** One decimal under 100, none from 100 up. */
+const num = (n) => fmt(n, n >= 100 ? 0 : 1);
+
+/** "41672", "ms" -> "41.7 s"; "10970.5", "MiB" -> "10.7 GiB". @param {number} value @param {Unit} unit */
+export function formatValue(value, unit) {
+  switch (unit) {
+    case "ms":
+      return value >= 1000 ? `${num(value / 1000)} s` : `${num(value)} ms`;
+    case "s":
+      return `${num(value)} s`;
+    case "MiB":
+      return value >= 1024 ? `${num(value / 1024)} GiB` : `${num(value)} MiB`;
+    case "services":
+      return `${fmt(value, 0)} ${value === 1 ? "service" : "services"}`;
+    default:
+      return `${num(value)} ${unit}`;
+  }
+}
+
+/** 28.67 -> "28.7×", 11.02 -> "11×", 232.8 -> "233×". @param {number} ratio */
+export function formatRatio(ratio) {
+  const text = ratio >= 100 ? fmt(ratio, 0) : fmt(ratio, 1).replace(/\.0$/, "");
+  return `${text}×`;
+}
+
+/** The words after a ratio, by unit: "27.4× more than", "233× faster than". @param {Unit} unit */
+export function leadWords(unit) {
+  switch (unit) {
+    case "ms":
+    case "s":
+      return "faster than";
+    case "MiB":
+      return "less than";
+    case "services":
+      return "fewer than";
+    default:
+      return "more than";
+  }
+}
+
+/** The competitors' names, "Langfuse, Laminar and Phoenix". @param {Benchmarks} b */
+export function competitorNames(b) {
+  const names = b.products.slice(1).map((p) => p.name);
+  return names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+    : (names[0] ?? "");
+}
+
+/** A bar's width in percent of the longest; at least 1 for a non-zero value. */
+export function barPercent(value, max) {
+  if (value === 0 || max === 0) return 0;
+  return Math.max(1, Math.round((value / max) * 1000) / 10);
+}
+
+/**
+ * Whether a competitor's value can be compared with cetra's: it has no note, and when cetra's
+ * value counts results, it found the same number.
+ * @param {Value} own @param {Value} other
+ */
+export function comparable(own, other) {
+  return other.note === undefined && (own.hits === undefined || other.hits === own.hits);
+}
+
+/**
+ * The best competitor value comparable with cetra's, and cetra's lead over it (above 1 when
+ * cetra is ahead, 1 on a tie); null when no value is comparable.
+ * @param {Result} result
+ * @returns {{ id: string, value: number, ratio: number } | null}
+ */
+export function lead(result) {
+  const own = result.values.cetra;
+  const rivals = Object.entries(result.values).filter(
+    ([id, v]) => id !== "cetra" && comparable(own, v),
+  );
+  if (rivals.length === 0) return null;
+  const higher = result.better === "higher";
+  const [id, best] = rivals.reduce((a, b) =>
+    higher ? (b[1].value > a[1].value ? b : a) : b[1].value < a[1].value ? b : a,
+  );
+  const ratio = higher ? own.value / best.value : best.value / own.value;
+  return { id, value: best.value, ratio };
+}
+
+/** @param {Benchmarks} b @param {string} id @returns {Result} */
+export function findResult(b, id) {
+  const result = b.results.find((r) => r.id === id);
+  if (!result) throw new Error(`benchmarks.json: no result ${id}`);
+  return result;
+}
+
+/** Reads and validates the file; throws with every problem. @returns {Benchmarks} */
+export function loadBenchmarks() {
+  const b = JSON.parse(readFileSync(FILE, "utf8"));
+  const problems = validate(b, new Date());
+  if (problems.length > 0) throw new Error(`benchmarks.json: ${problems.join("; ")}`);
+  return b;
+}
+
+const ID = /^[a-z0-9-]+$/;
+const DAY_MS = 86_400_000;
+
+/** A string of 1 to `max` characters (counted by code point). */
+function isText(s, max) {
+  return typeof s === "string" && [...s].length >= 1 && [...s].length <= max;
+}
+
+/** Non-empty after trimming. */
+function isFilled(s) {
+  return typeof s === "string" && s.trim() !== "";
+}
+
+/** A real YYYY-MM-DD date, the same test as compare.mjs's checkedOn. */
+function isIsoDate(s) {
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Problems with the results file; empty when valid. Never throws: a field of the wrong type is a
+ * problem, and the checks that need it are skipped.
+ * @param {any} b @param {Date} now
+ * @returns {string[]}
+ */
+export function validate(b, now) {
+  const problems = [];
+  if (!b || typeof b !== "object") return ["file is not a JSON object"];
+
+  if (!isIsoDate(b.date)) {
+    problems.push("date must be YYYY-MM-DD");
+  } else if (new Date(`${b.date}T00:00:00Z`).getTime() - now.getTime() > DAY_MS) {
+    problems.push("date is in the future");
+  }
+
+  if (!isFilled(b.machine) || !isFilled(b.dataset)) {
+    problems.push("machine and dataset are required");
+  }
+
+  if (typeof b.reproduce !== "string" || !b.reproduce.startsWith(REPRODUCE_PREFIX)) {
+    problems.push(`reproduce must be a link into ${REPRODUCE_PREFIX}`);
+  }
+
+  // Products. A product that is not valid adds no id, so the rules below treat it as unknown.
+  const productIds = new Set();
+  if (!Array.isArray(b.products) || b.products.length < 2) {
+    problems.push("products must list cetra and at least one competitor");
+  }
+  if (Array.isArray(b.products)) {
+    if (b.products.length > 0 && b.products[0]?.id !== "cetra") {
+      problems.push("the first product must be cetra");
+    }
+    b.products.forEach((p, index) => {
+      if (!p || typeof p !== "object" || typeof p.id !== "string" || !ID.test(p.id)) {
+        problems.push(`product ${index}: bad id`);
+        return;
+      }
+      if (!isFilled(p.name) || !isFilled(p.version) || !isFilled(p.setup)) {
+        problems.push(`product ${p.id}: name, version and setup are required`);
+      }
+      if (productIds.has(p.id)) problems.push(`duplicate product ${p.id}`);
+      productIds.add(p.id);
+    });
+  }
+
+  // Groups.
+  const groupIds = new Set();
+  if (!Array.isArray(b.groups) || b.groups.length === 0) {
+    problems.push("groups must be a non-empty array");
+  } else {
+    b.groups.forEach((g, index) => {
+      if (
+        !g ||
+        typeof g !== "object" ||
+        typeof g.id !== "string" ||
+        !ID.test(g.id) ||
+        !isFilled(g.title) ||
+        !isFilled(g.lede)
+      ) {
+        problems.push(`group ${index}: id, title and lede are required`);
+        return;
+      }
+      if (groupIds.has(g.id)) problems.push(`duplicate group ${g.id}`);
+      groupIds.add(g.id);
+      problems.push(...textProblems(`${g.id}.lede`, g.lede));
+      problems.push(...textProblems(`${g.id}.title`, g.title));
+    });
+  }
+
+  // Results. `passed` holds the results that pass every check of this rule (textProblems aside).
+  const passed = new Map();
+  if (!Array.isArray(b.results) || b.results.length === 0) {
+    problems.push("results must be a non-empty array");
+  } else {
+    const seen = new Set();
+    const groupsWithResults = new Set();
+    b.results.forEach((r, index) => {
+      const o = r && typeof r === "object" ? r : {};
+      const id = typeof o.id === "string" ? o.id : `result ${index}`;
+      const found = [];
+      const text = [];
+
+      if (!ID.test(id) || seen.has(id)) found.push(`${id}: bad or duplicate id`);
+      seen.add(id);
+
+      if (typeof o.group === "string") groupsWithResults.add(o.group);
+      if (typeof o.group !== "string" || !groupIds.has(o.group)) {
+        found.push(`${id}: unknown group ${o.group}`);
+      }
+
+      if (isText(o.label, LABEL_MAX)) {
+        text.push(...textProblems(`${id}.label`, o.label));
+      } else {
+        found.push(`${id}: label must be 1 to ${LABEL_MAX} characters`);
+      }
+      if (isText(o.method, METHOD_MAX)) {
+        text.push(...textProblems(`${id}.method`, o.method));
+      } else {
+        found.push(`${id}: method must be 1 to ${METHOD_MAX} characters`);
+      }
+
+      if (!UNITS.includes(o.unit)) found.push(`${id}: unit must be one of ${UNITS.join(", ")}`);
+      if (o.better !== "higher" && o.better !== "lower") {
+        found.push(`${id}: better must be higher or lower`);
+      }
+
+      const values = o.values;
+      if (!values || typeof values !== "object") {
+        found.push(`${id}: values must be an object`);
+      } else {
+        for (const key of Object.keys(values)) {
+          if (!productIds.has(key)) found.push(`${id}: unknown product ${key}`);
+        }
+        if (!("cetra" in values)) found.push(`${id}: no value for cetra`);
+
+        for (const [p, v] of Object.entries(values)) {
+          if (!v || typeof v !== "object" || !Number.isFinite(v.value) || v.value <= 0) {
+            found.push(`${id}.${p}: value must be a number above 0`);
+            continue;
+          }
+          if (v.hits !== undefined && !(Number.isInteger(v.hits) && v.hits >= 0)) {
+            found.push(`${id}.${p}: hits must be a whole number`);
+          }
+          if (v.note !== undefined) {
+            if (isText(v.note, NOTE_MAX)) {
+              text.push(...textProblems(`${id}.${p}.note`, v.note));
+            } else {
+              found.push(`${id}.${p}: note must be 1 to ${NOTE_MAX} characters`);
+            }
+          }
+        }
+
+        const cetra = values.cetra;
+        if (cetra && typeof cetra === "object" && cetra.hits !== undefined) {
+          for (const [p, v] of Object.entries(values)) {
+            if (v && typeof v === "object" && v.note === undefined && v.hits === undefined) {
+              found.push(`${id}.${p}: hits missing`);
+            }
+          }
+        }
+      }
+
+      // Cetra must lead every comparable value (design §14 answer 8).
+      if (found.length === 0) {
+        const best = lead(o);
+        if (best && best.ratio < 1) {
+          found.push(`${id}: cetra does not lead (${best.id} is better)`);
+        }
+      }
+      if (found.length === 0) passed.set(id, o);
+
+      problems.push(...found, ...text);
+    });
+    for (const gid of groupIds) {
+      if (!groupsWithResults.has(gid)) problems.push(`group ${gid} has no result`);
+    }
+  }
+
+  // Headline: five different results, each one cetra beats on a comparable value.
+  const headline = Array.isArray(b.headline) ? b.headline : null;
+  if (
+    !headline ||
+    headline.length !== HEADLINE_COUNT ||
+    new Set(headline).size !== HEADLINE_COUNT
+  ) {
+    problems.push(`headline must list ${HEADLINE_COUNT} different results`);
+  }
+  for (const id of headline ?? []) {
+    const r = passed.get(id);
+    if (!r) continue;
+    const best = lead(r);
+    if (!best || best.ratio <= 1) problems.push(`headline ${id}: no comparable value cetra beats`);
+  }
+
+  // Home: three different headline results.
+  const home = Array.isArray(b.home) ? b.home : null;
+  const headlineIds = new Set(headline ?? []);
+  if (
+    !home ||
+    home.length !== HOME_COUNT ||
+    new Set(home).size !== HOME_COUNT ||
+    !home.every((id) => headlineIds.has(id))
+  ) {
+    problems.push(`home must list ${HOME_COUNT} different headline results`);
+  }
+
+  return problems;
+}

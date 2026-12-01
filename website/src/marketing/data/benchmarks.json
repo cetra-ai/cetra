@@ -1,0 +1,566 @@
+{
+  "date": "2026-12-01",
+  "machine": "Intel Core i7-8700 (6 cores, 12 threads), 94 GiB RAM, virtio SSD, Linux x86_64 VM; one product at a time",
+  "dataset": "OpenAssistant oasst2 (Apache-2.0) as span text, seed 42, about 7.4 KiB per span, sent over OTLP/HTTP protobuf",
+  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench",
+  "products": [
+    {
+      "id": "cetra",
+      "name": "cetra",
+      "version": "main at 30c26fc, release build (codegen-units = 1)",
+      "setup": "1 process, no containers"
+    },
+    {
+      "id": "langfuse",
+      "name": "Langfuse",
+      "version": "4.86",
+      "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO"
+    },
+    {
+      "id": "laminar",
+      "name": "Laminar",
+      "version": "latest images of 2026-11-28 (app server sha256:d2457055)",
+      "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey"
+    },
+    {
+      "id": "phoenix",
+      "name": "Phoenix",
+      "version": "22.0.1",
+      "setup": "2 containers: Phoenix, Postgres 17"
+    }
+  ],
+  "groups": [
+    {
+      "id": "ingest",
+      "title": "Ingest",
+      "lede": "For each product, the highest send rate it held for 120 seconds with no rejected span, while achieving at least 95% of that rate and showing new spans in the trace list within 60 seconds. The rate shown is the one it achieved."
+    },
+    {
+      "id": "browse",
+      "title": "Browsing 1 million spans",
+      "lede": "On 1 million stored spans: median latency, or total time where the test says so."
+    },
+    {
+      "id": "concurrency",
+      "title": "Four users at once",
+      "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans."
+    },
+    {
+      "id": "search",
+      "title": "Full-text search over 1 million spans",
+      "lede": "Each product's own full-text search on 1 million stored spans, up to 500 results, median latency. Under each time, the number of results it returned."
+    },
+    {
+      "id": "load",
+      "title": "Under load",
+      "lede": "Reads and memory while 1,000 spans per second arrive, on 1 million stored spans. Latencies are medians."
+    },
+    {
+      "id": "resources",
+      "title": "What it takes to run",
+      "lede": "Memory, disk, start-up and services, each product in its own documented self-hosted setup."
+    }
+  ],
+  "results": [
+    {
+      "id": "ingest-rate",
+      "group": "ingest",
+      "label": "Sustained ingest",
+      "method": "Spans per second achieved over a 120 s hold at the highest rate that passed, 50 spans per request.",
+      "unit": "spans/s",
+      "better": "higher",
+      "values": {
+        "cetra": { "value": 41133.5 },
+        "langfuse": { "value": 1500.2 },
+        "laminar": { "value": 850 },
+        "phoenix": { "value": 200.8 }
+      }
+    },
+    {
+      "id": "visibility-lag",
+      "group": "ingest",
+      "label": "Time until a new span shows, at its top rate",
+      "method": "Time from sending a span to finding it through the trace-list API, during the hold above.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 60.5 },
+        "langfuse": { "value": 41672 },
+        "laminar": { "value": 14087 },
+        "phoenix": { "value": 30084 }
+      }
+    },
+
+    {
+      "id": "trace-list",
+      "group": "browse",
+      "label": "Trace list, first page",
+      "method": "The trace-list API, first page.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 6.1 },
+        "langfuse": { "value": 55.0 },
+        "laminar": { "value": 302.3 },
+        "phoenix": { "value": 24.4, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "trace-list-filtered",
+      "group": "browse",
+      "label": "Trace list filtered by name",
+      "method": "The same call filtered by span name.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 6.6 },
+        "langfuse": { "value": 55.4 },
+        "laminar": { "value": 275.9 },
+        "phoenix": { "value": 32.9, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "trace-detail",
+      "group": "browse",
+      "label": "One trace of 30 spans",
+      "method": "The trace API for one trace of 30 spans.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 9.6 },
+        "langfuse": { "value": 344.7 },
+        "laminar": { "value": 69.5 },
+        "phoenix": { "value": 24.0, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "filter-errors",
+      "group": "browse",
+      "label": "Traces with errors",
+      "method": "The trace list with an error filter, first page.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 12.01, "hits": 50 },
+        "langfuse": { "value": 24.48, "hits": 50 },
+        "laminar": { "value": 317.09, "hits": 0 }
+      }
+    },
+    {
+      "id": "filter-model",
+      "group": "browse",
+      "label": "Traces of one model",
+      "method": "The trace list filtered by model, first page.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 3.78, "hits": 50 },
+        "langfuse": { "value": 24.61, "hits": 50 },
+        "laminar": { "value": 319.7, "hits": 50 }
+      }
+    },
+    {
+      "id": "filter-slow",
+      "group": "browse",
+      "label": "Traces slower than 2 s",
+      "method": "The trace list filtered by latency, first page.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 4.92, "hits": 50 },
+        "langfuse": { "value": 25.49, "hits": 50 },
+        "laminar": { "value": 315.21, "hits": 50 }
+      }
+    },
+    {
+      "id": "filter-user",
+      "group": "browse",
+      "label": "Traces of one user",
+      "method": "The trace list filtered by user id, first page.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 35.8, "hits": 7 },
+        "langfuse": { "value": 20.84, "hits": 0 },
+        "laminar": { "value": 289.59, "hits": 0 }
+      }
+    },
+    {
+      "id": "pagination",
+      "group": "browse",
+      "label": "Ten pages of the trace list",
+      "method": "Pages 1 to 10, one after the other, total time.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 54.6 },
+        "langfuse": { "value": 286.7 },
+        "laminar": { "value": 2596 }
+      }
+    },
+    {
+      "id": "dashboard-timeseries",
+      "group": "browse",
+      "label": "Dashboard time series, last hour",
+      "method": "The dashboard's time-series query.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 25.9 },
+        "langfuse": { "value": 53.91 },
+        "laminar": { "value": 89.41 }
+      }
+    },
+    {
+      "id": "dashboard-by-model",
+      "group": "browse",
+      "label": "Dashboard breakdown by model",
+      "method": "The dashboard's group-by-model query.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 15.36 },
+        "langfuse": { "value": 54.01 },
+        "laminar": { "value": 100.14 }
+      }
+    },
+    {
+      "id": "concurrent-throughput",
+      "group": "concurrency",
+      "label": "Requests per second, 4 users at once",
+      "method": "Requests answered per second, all calls together.",
+      "unit": "req/s",
+      "better": "higher",
+      "values": {
+        "cetra": { "value": 158.76 },
+        "langfuse": { "value": 11.57 },
+        "laminar": { "value": 10.89 }
+      }
+    },
+    {
+      "id": "concurrent-memory",
+      "group": "concurrency",
+      "label": "Peak memory, 4 users at once",
+      "method": "Peak memory of the whole stack during those 15 s.",
+      "unit": "MiB",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 1237.4 },
+        "langfuse": { "value": 4694.8 },
+        "laminar": { "value": 2411.9 }
+      }
+    },
+
+    {
+      "id": "search-rare",
+      "group": "search",
+      "label": "“photosynthesis”, a rare word",
+      "method": "In 0.04% of spans.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 33.05, "hits": 500 },
+        "langfuse": { "value": 616.23, "hits": 500 },
+        "laminar": { "value": 446.88, "hits": 500 },
+        "phoenix": { "value": 16158, "hits": 500, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-python",
+      "group": "search",
+      "label": "“python”, a common word",
+      "method": "In 2.9% of spans.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 18.86, "hits": 500 },
+        "langfuse": { "value": 598.33, "hits": 500 },
+        "laminar": { "value": 341.39, "hits": 500 },
+        "phoenix": { "value": 16011, "hits": 500, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-error",
+      "group": "search",
+      "label": "“error”",
+      "method": "In 1.4% of spans.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 20.39, "hits": 500 },
+        "langfuse": { "value": 500.34, "hits": 500 },
+        "laminar": { "value": 336.36, "hits": 500 },
+        "phoenix": { "value": 16084, "hits": 500, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-phrase",
+      "group": "search",
+      "label": "“machine learning”, two words",
+      "method": "In 0.6% of spans.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 19.16, "hits": 500 },
+        "langfuse": { "value": 516.33, "hits": 500 },
+        "laminar": { "value": 353.1, "hits": 500 },
+        "phoenix": { "value": 15465, "hits": 500, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-long",
+      "group": "search",
+      "label": "A 75-byte phrase",
+      "method": "A sentence longer than 64 bytes.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 176.73, "hits": 168 },
+        "langfuse": { "value": 6918.24, "hits": 153 },
+        "laminar": { "value": 399.48, "hits": 168 },
+        "phoenix": { "value": 16627, "hits": 13, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-short",
+      "group": "search",
+      "label": "“ai”, two letters",
+      "method": "A word too short for a trigram index.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 19.63, "hits": 500 },
+        "langfuse": { "value": 578.12, "hits": 500 },
+        "laminar": { "value": 352.08, "hits": 500 },
+        "phoenix": { "value": 14864, "hits": 500, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-spanish",
+      "group": "search",
+      "label": "“programación”, Spanish",
+      "method": "A word with an accent.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 84.65, "hits": 161 },
+        "langfuse": { "value": 4815.59, "hits": 148 },
+        "laminar": { "value": 393.84, "hits": 161 },
+        "phoenix": { "value": 15654, "hits": 16, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-russian",
+      "group": "search",
+      "label": "“привет”, Russian",
+      "method": "A word in Cyrillic.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 57.93, "hits": 169 },
+        "langfuse": { "value": 4363.98, "hits": 153 },
+        "laminar": { "value": 397.31, "hits": 169 },
+        "phoenix": { "value": 16326, "hits": 12, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-chinese",
+      "group": "search",
+      "label": "“人工智能”, Chinese",
+      "method": "Four characters with no spaces.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 67.23, "hits": 299 },
+        "langfuse": { "value": 22.54, "hits": 0 },
+        "laminar": { "value": 17.05, "hits": 0 },
+        "phoenix": { "value": 15108, "hits": 43, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-miss",
+      "group": "search",
+      "label": "A word in no span",
+      "method": "Every span must be ruled out.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 8.1, "hits": 0 },
+        "langfuse": { "value": 21.68, "hits": 0 },
+        "laminar": { "value": 15.61, "hits": 0 },
+        "phoenix": { "value": 16273, "hits": 0, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-miss-chinese",
+      "group": "search",
+      "label": "Chinese text in no span",
+      "method": "Every span must be ruled out.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 8.25, "hits": 0 },
+        "langfuse": { "value": 20.06, "hits": 0 },
+        "laminar": { "value": 16.57, "hits": 0 },
+        "phoenix": { "value": 16098, "hits": 0, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "search-miss-long",
+      "group": "search",
+      "label": "An 84-byte error message in no span",
+      "method": "Every span must be ruled out.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 9.29, "hits": 0 },
+        "langfuse": { "value": 21.87, "hits": 0 },
+        "laminar": { "value": 15.39, "hits": 0 },
+        "phoenix": { "value": 16527, "hits": 0, "note": "on 100k spans" }
+      }
+    },
+
+    {
+      "id": "load-list",
+      "group": "load",
+      "label": "Trace list",
+      "method": "The trace-list call, during the load.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 29.5 },
+        "langfuse": { "value": 225.0 },
+        "laminar": { "value": 612.6 },
+        "phoenix": { "value": 29.5, "note": "on 100k spans, at 50 spans/s" }
+      }
+    },
+    {
+      "id": "load-detail",
+      "group": "load",
+      "label": "One trace of 30 spans",
+      "method": "The trace-detail call, during the load.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 9.6 },
+        "langfuse": { "value": 952.1 },
+        "laminar": { "value": 134.5 },
+        "phoenix": { "value": 38.2, "note": "on 100k spans, at 50 spans/s" }
+      }
+    },
+    {
+      "id": "load-visibility",
+      "group": "load",
+      "label": "Time until a new span shows",
+      "method": "From sending a span to finding it in the trace list, during the load.",
+      "unit": "ms",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 40.8 },
+        "langfuse": { "value": 55753, "note": "1,239 errors" },
+        "laminar": { "value": 12846 },
+        "phoenix": { "value": 331.8, "note": "on 100k spans, at 50 spans/s" }
+      }
+    },
+    {
+      "id": "load-memory",
+      "group": "load",
+      "label": "Memory",
+      "method": "Median memory of the whole stack during the load.",
+      "unit": "MiB",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 634.9 },
+        "langfuse": { "value": 4782.1 },
+        "laminar": { "value": 8499.2 },
+        "phoenix": { "value": 860.2, "note": "on 100k spans, at 50 spans/s" }
+      }
+    },
+
+    {
+      "id": "idle-memory",
+      "group": "resources",
+      "label": "Memory after start, idle",
+      "method": "Memory of the whole stack after a cold start.",
+      "unit": "MiB",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 100.3 },
+        "langfuse": { "value": 3813.3 },
+        "laminar": { "value": 899.5 },
+        "phoenix": { "value": 825.9 }
+      }
+    },
+    {
+      "id": "settled-memory",
+      "group": "resources",
+      "label": "Memory with 1 million spans stored",
+      "method": "Memory of the whole stack once the data has settled.",
+      "unit": "MiB",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 287.5 },
+        "langfuse": { "value": 3332.6 },
+        "laminar": { "value": 6217.8 },
+        "phoenix": { "value": 688.8, "note": "on 100k spans" }
+      }
+    },
+    {
+      "id": "disk",
+      "group": "resources",
+      "label": "Disk per million spans",
+      "method": "Bytes on disk once compaction and merges have settled.",
+      "unit": "MiB",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 995.9 },
+        "langfuse": { "value": 10970.5 },
+        "laminar": { "value": 24541.9 },
+        "phoenix": { "value": 12619.1, "note": "on 100k spans, scaled to 1M" }
+      }
+    },
+    {
+      "id": "cold-start",
+      "group": "resources",
+      "label": "Start-up",
+      "method": "From the start command to the first successful call.",
+      "unit": "s",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 2.89 },
+        "langfuse": { "value": 44.24 },
+        "laminar": { "value": 33.68 },
+        "phoenix": { "value": 27.34 }
+      }
+    },
+    {
+      "id": "restore",
+      "group": "resources",
+      "label": "Restart with 1 million spans stored",
+      "method": "From the start command to ready, on a restored snapshot.",
+      "unit": "s",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 0.9 },
+        "langfuse": { "value": 72.93 },
+        "laminar": { "value": 63.76 }
+      }
+    },
+    {
+      "id": "services",
+      "group": "resources",
+      "label": "Services to run",
+      "method": "Processes or containers in the documented setup.",
+      "unit": "services",
+      "better": "lower",
+      "values": {
+        "cetra": { "value": 1 },
+        "langfuse": { "value": 7 },
+        "laminar": { "value": 7 },
+        "phoenix": { "value": 2 }
+      }
+    }
+  ],
+  "headline": ["ingest-rate", "visibility-lag", "search-rare", "disk", "idle-memory"],
+  "home": ["ingest-rate", "visibility-lag", "disk"]
+}
