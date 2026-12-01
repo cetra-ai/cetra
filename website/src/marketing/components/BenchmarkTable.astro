@@ -1,0 +1,87 @@
+---
+import { formatValue, type loadBenchmarks } from "../data/benchmarks.mjs";
+
+type Benchmarks = ReturnType<typeof loadBenchmarks>;
+interface Props {
+  group: Benchmarks["groups"][number];
+  results: Benchmarks["results"];
+  products: Benchmarks["products"];
+}
+const { group, results, products } = Astro.props;
+---
+
+<div class="table-wrap" tabindex="0" role="region" aria-label={group.title}>
+  <table class="fact-table">
+    <thead>
+      <tr>
+        <th scope="col">Test</th>
+        {
+          products.map((p) => (
+            <th scope="col" class:list={[p.id === "cetra" && "ours"]}>
+              {p.name}
+            </th>
+          ))
+        }
+      </tr>
+    </thead>
+    <tbody>
+      {
+        results.map((r) => (
+          <tr>
+            <th scope="row">
+              {r.label}
+              <span class="method muted">{r.method}</span>
+            </th>
+            {products.map((p) => {
+              const v = r.values[p.id];
+              return (
+                <td class:list={[p.id === "cetra" && "ours"]}>
+                  {v ? (
+                    <>
+                      {formatValue(v.value, r.unit)}
+                      {v.hits !== undefined && <span class="sub muted">{v.hits} returned</span>}
+                      {v.note !== undefined && <span class="sub muted">{v.note}</span>}
+                    </>
+                  ) : (
+                    <>
+                      <span aria-hidden="true">—</span>
+                      <span class="visually-hidden">not in this test</span>
+                    </>
+                  )}
+                </td>
+              );
+            })}
+          </tr>
+        ))
+      }
+    </tbody>
+  </table>
+</div>
+
+<style>
+  .table-wrap {
+    overflow-x: auto;
+    margin-top: var(--space-6);
+  }
+  table {
+    min-width: 640px;
+  }
+  .method,
+  .sub {
+    display: block;
+    font-weight: 400;
+    font-size: var(--text-xs);
+    margin-top: var(--space-1);
+  }
+  td {
+    /* Contains the absolutely positioned "not in this test" text, which would otherwise widen the page on phones. */
+    position: relative;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    white-space: nowrap;
+  }
+  .ours {
+    color: var(--accent);
+    font-weight: 600;
+  }
+</style>

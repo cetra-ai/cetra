@@ -1,0 +1,147 @@
+---
+import BenchmarkCard from "../marketing/components/BenchmarkCard.astro";
+import BenchmarkTable from "../marketing/components/BenchmarkTable.astro";
+import Button from "../marketing/components/Button.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import { competitorNames, findResult, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { formatDate } from "../marketing/data/compare.mjs";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+
+const b = loadBenchmarks();
+const names = competitorNames(b);
+const headline = b.headline.map((id) => findResult(b, id));
+
+// Bands alternate ink and raised, starting with ink; the setup band takes the next one.
+const tones = ["ink", "raised"] as const;
+const setupTone = tones[b.groups.length % 2];
+---
+
+<MarketingLayout
+  title="Benchmarks"
+  description="cetra against Langfuse, Laminar and Phoenix on the same machine with the same traces: ingest, search, browsing, memory, disk and start-up."
+  route="/benchmarks/"
+>
+  <Section tone="ink" labelledby="bench-hero-title">
+    <SectionHeading
+      level={1}
+      eyebrow="Benchmarks"
+      title="One binary, ahead of the stacks."
+      id="bench-hero-title"
+      lede={`cetra against ${names}, on the same machine with the same traces.`}
+    />
+    <p class="muted run">Results as of {formatDate(b.date)} · {b.machine}</p>
+  </Section>
+
+  <Section tone="raised" divider labelledby="bench-headline-title">
+    <SectionHeading title="The headline numbers" id="bench-headline-title" />
+    <div class="cards">
+      {headline.map((r) => <BenchmarkCard result={r} products={b.products} />)}
+    </div>
+  </Section>
+
+  {
+    b.groups.map((group, i) => (
+      <Section tone={tones[i % 2]} divider labelledby={`bench-${group.id}-title`}>
+        <SectionHeading
+          title={group.title}
+          lede={group.lede}
+          id={`bench-${group.id}-title`}
+        />
+        <BenchmarkTable
+          group={group}
+          results={b.results.filter((r) => r.group === group.id)}
+          products={b.products}
+        />
+      </Section>
+    ))
+  }
+
+  <Section tone={setupTone} divider labelledby="bench-setup-title">
+    <SectionHeading
+      title="How it was run"
+      id="bench-setup-title"
+      lede="Each product ran alone on the same machine, from its own documented self-hosted setup, with the same seeded traces."
+    />
+    <dl class="setup">
+      <dt>Date</dt>
+      <dd>{formatDate(b.date)}</dd>
+      <dt>Machine</dt>
+      <dd>{b.machine}</dd>
+      <dt>Traces</dt>
+      <dd>{b.dataset}</dd>
+    </dl>
+    <div class="products" tabindex="0" role="region" aria-label="Products and versions">
+    <table class="fact-table">
+      <thead>
+        <tr>
+          <th scope="col">Product</th>
+          <th scope="col">Version</th>
+          <th scope="col">What runs</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          b.products.map((p) => (
+            <tr>
+              <th scope="row">{p.name}</th>
+              <td>{p.version}</td>
+              <td>{p.setup}</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+    </div>
+    <p>The load generator, the setups and the exact commands are in the repository.</p>
+    <div class="actions">
+      <Button href={b.reproduce} variant="secondary" external>The scripts on GitHub</Button>
+    </div>
+  </Section>
+</MarketingLayout>
+
+<style>
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-7);
+  }
+  .run {
+    margin-top: var(--space-5);
+    font-size: var(--text-sm);
+  }
+  .setup {
+    display: grid;
+    grid-template-columns: 8rem 1fr;
+    gap: var(--space-2) var(--space-5);
+    margin-top: var(--space-6);
+  }
+  .setup dt {
+    color: var(--fg-muted);
+  }
+  .setup dd {
+    margin: 0;
+  }
+  .products {
+    overflow-x: auto;
+    margin-top: var(--space-6);
+  }
+  .products table {
+    min-width: 560px;
+  }
+  .actions {
+    margin-top: var(--space-5);
+  }
+  @media (max-width: 1200px) {
+    .cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .cards,
+    .setup {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

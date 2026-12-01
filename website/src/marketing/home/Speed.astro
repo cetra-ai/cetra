@@ -1,0 +1,49 @@
+---
+import BenchmarkCard from "../components/BenchmarkCard.astro";
+import Button from "../components/Button.astro";
+import Section from "../components/Section.astro";
+import SectionHeading from "../components/SectionHeading.astro";
+import { competitorNames, findResult, loadBenchmarks } from "../data/benchmarks.mjs";
+import { formatDate } from "../data/compare.mjs";
+
+const b = loadBenchmarks();
+const names = competitorNames(b);
+const shown = b.home.map((id) => findResult(b, id));
+---
+
+<Section tone="teal" divider labelledby="speed-title">
+  <SectionHeading
+    eyebrow="Benchmarks"
+    title="Faster than the stacks it replaces."
+    id="speed-title"
+    lede={`One binary against ${names}, on the same machine with the same traces.`}
+  />
+  <div class="cards">
+    {shown.map((r) => <BenchmarkCard result={r} products={b.products} />)}
+  </div>
+  <p class="muted run">Results as of {formatDate(b.date)} · {b.machine} · versions and method on the benchmarks page</p>
+  <div class="more">
+    <Button href="/benchmarks/" variant="secondary">See every benchmark</Button>
+  </div>
+</Section>
+
+<style>
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-7);
+  }
+  .run {
+    margin-top: var(--space-5);
+    font-size: var(--text-sm);
+  }
+  .more {
+    margin-top: var(--space-6);
+  }
+  @media (max-width: 1200px) {
+    .cards {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

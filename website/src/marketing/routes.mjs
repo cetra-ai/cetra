@@ -19,6 +19,7 @@ export const MARKETING_ROUTES = [
   "/self-hosting/",
   "/security/",
   "/integrations/",
+  "/benchmarks/",
 ];
 
 /** @param {string} route */

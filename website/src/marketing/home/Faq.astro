@@ -1,6 +1,11 @@
 ---
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
+import { findResult, formatValue, loadBenchmarks } from "../data/benchmarks.mjs";
+
+const b = loadBenchmarks();
+const ingest = findResult(b, "ingest-rate");
+const lag = findResult(b, "visibility-lag");
 ---
 
 <Section tone="ink" width="narrow" labelledby="faq-title">
@@ -8,7 +13,7 @@ import SectionHeading from "../components/SectionHeading.astro";
   <div class="faq">
     <details>
       <summary><span class="question">Will one machine handle my traffic?</span></summary>
-      <p class="muted">cetra is built for analytical queries over many spans. Recent spans stay in memory; older ones go to compressed columnar files that queries scan in parallel, on local disk or in S3. We will publish benchmarks with their method.</p>
+      <p class="muted">cetra is built for analytical queries over many spans. Recent spans stay in memory; older ones go to compressed columnar files that queries scan in parallel, on local disk or in S3. On the benchmark machine it took in {formatValue(ingest.values.cetra.value, ingest.unit)} with no rejected span, and new spans showed in the trace list after about {formatValue(lag.values.cetra.value, lag.unit)}. <a href="/benchmarks/">See the benchmarks</a></p>
     </details>
     <details>
       <summary><span class="question">Is one binary a toy?</span></summary>
