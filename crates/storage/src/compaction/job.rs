@@ -1030,33 +1030,38 @@ impl Compactor {
                 )?;
 
                 let mut should_erase =
-                    |batch: &Batch| -> Result<cetra_format::Bitmap, FormatError> {
+                    |fmt_batch: &cetra_format::DecodedBatch| -> Result<cetra_format::Bitmap, FormatError> {
                         if let Some(ref pred) = covered_owned {
-                            let bm = eval_filter(pred, batch, &eval_ctx, None).map_err(|_| {
+                            let batch =
+                                crate::format_io::convert::from_format_batch(fmt_batch.clone())?;
+                            let bm = eval_filter(pred, &batch, &eval_ctx, None).map_err(|_| {
                                 FormatError::SchemaMismatch {
                                     reason: "evaluating deletion predicate during GDPR rewrite",
                                 }
                             })?;
                             crate::format_io::convert::to_format_bitmap_owned(bm)
                         } else {
-                            Ok(cetra_format::Bitmap::new_zeroed(batch.raw_len()))
+                            Ok(cetra_format::Bitmap::new_zeroed(fmt_batch.raw_len()))
                         }
                     };
-                let mut on_surviving = |batch: &Batch| -> Result<(), FormatError> {
-                    if batch.num_rows() == 0 {
-                        return Ok(());
-                    }
-                    let b = extract_bounds(FileTable::Spans, batch).map_err(|_| {
-                        FormatError::Corrupt {
-                            reason: "invalid timestamps in surviving GDPR batch",
+                let mut on_surviving =
+                    |fmt_batch: &cetra_format::DecodedBatch| -> Result<(), FormatError> {
+                        if fmt_batch.num_rows() == 0 {
+                            return Ok(());
                         }
-                    })?;
-                    match &mut bounds {
-                        Some(acc) => acc.merge(b),
-                        None => bounds = Some(b),
-                    }
-                    push_surviving_spans_batch(batch, &mut trailing, &mut partials)
-                };
+                        let batch =
+                            crate::format_io::convert::from_format_batch(fmt_batch.clone())?;
+                        let b = extract_bounds(FileTable::Spans, &batch).map_err(|_| {
+                            FormatError::Corrupt {
+                                reason: "invalid timestamps in surviving GDPR batch",
+                            }
+                        })?;
+                        match &mut bounds {
+                            Some(acc) => acc.merge(b),
+                            None => bounds = Some(b),
+                        }
+                        push_surviving_spans_batch(&batch, &mut trailing, &mut partials)
+                    };
 
                 let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
                     crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
@@ -1351,14 +1356,17 @@ fn push_surviving_spans_batch(
     let dense = if batch.selection().is_all(batch.raw_len()) {
         batch.clone()
     } else {
-        batch.compact(None)?
+        batch
+            .compact(None)
+            .map_err(crate::format_io::convert::column_err_to_format)?
     };
     let combined = match trailing.take() {
         Some(prev) => {
             let prev_last = span_trace_id_at(&prev, prev.num_rows() - 1)?;
             let next_first = span_trace_id_at(&dense, 0)?;
             if prev_last == next_first {
-                Batch::concat(Arc::clone(dense.schema()), &[&prev, &dense], None)?
+                Batch::concat(Arc::clone(dense.schema()), &[&prev, &dense], None)
+                    .map_err(crate::format_io::convert::column_err_to_format)?
             } else {
                 let p = partials_from_spans_batch(&prev).map_err(|_| FormatError::Corrupt {
                     reason: "computing trace partials during GDPR rewrite",
@@ -1376,8 +1384,12 @@ fn push_surviving_spans_batch(
         split -= 1;
     }
     if split > 0 {
-        let prefix = combined.slice(0, split, None)?;
-        let tail = combined.slice(split, n - split, None)?;
+        let prefix = combined
+            .slice(0, split, None)
+            .map_err(crate::format_io::convert::column_err_to_format)?;
+        let tail = combined
+            .slice(split, n - split, None)
+            .map_err(crate::format_io::convert::column_err_to_format)?;
         let p = partials_from_spans_batch(&prefix).map_err(|_| FormatError::Corrupt {
             reason: "computing trace partials during GDPR rewrite",
         })?;

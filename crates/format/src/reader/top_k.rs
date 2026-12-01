@@ -8,7 +8,9 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Column, DataType, FlatData, ScalarValue, Schema, Selection};
+use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, Selection};
+use crate::types::ScalarValue;
+use crate::types::{FormatSchema, PhysicalType};
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -42,7 +44,7 @@ pub struct TopKSpec {
     pub limit: usize,
 }
 
-type TopKScanOutput = (Vec<Batch>, Vec<u64>, Vec<Option<TopKKey>>);
+type TopKScanOutput = (Vec<DecodedBatch>, Vec<u64>, Vec<Option<TopKKey>>);
 
 impl TopKSpec {
     /// Creates a descending Top-K specification (`ORDER BY col_idx DESC LIMIT limit`).
@@ -65,10 +67,13 @@ impl TopKSpec {
 }
 
 /// Returns `true` if `dt` is supported by [`TopKSpec`].
-pub(super) fn is_supported_top_k_type(dt: &DataType) -> bool {
+pub(super) fn is_supported_top_k_type(dt: &PhysicalType) -> bool {
     matches!(
         dt,
-        DataType::I64 | DataType::TimestampNs { .. } | DataType::Date | DataType::F64
+        PhysicalType::Int64
+            | PhysicalType::TimestampNs { .. }
+            | PhysicalType::Date32
+            | PhysicalType::Float64
     )
 }
 
@@ -149,7 +154,7 @@ impl Ord for TopKHeapEntry {
 }
 
 /// Decodes exact scalar `(min, max)` zone-map bounds for `blk` when valid and `NaN`-free.
-fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKKey)> {
+fn block_top_k_bounds(blk: &BlockEntry, dt: &PhysicalType) -> Option<(TopKKey, TopKKey)> {
     if blk.encoding == Encoding::Dict
         || blk.encoding == Encoding::ConstNull
         || blk.null_count >= blk.row_count
@@ -158,7 +163,7 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKK
         return None;
     }
     match dt {
-        DataType::I64 | DataType::TimestampNs { .. } => {
+        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
             if blk.min_inline_len != 8 || blk.max_inline_len != 8 {
                 return None;
             }
@@ -166,7 +171,7 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKK
             let hi = i64::from_le_bytes(blk.max_inline[0..8].try_into().ok()?);
             (lo <= hi).then_some((TopKKey::I64(lo), TopKKey::I64(hi)))
         }
-        DataType::Date => {
+        PhysicalType::Date32 => {
             if blk.min_inline_len != 4 || blk.max_inline_len != 4 {
                 return None;
             }
@@ -174,7 +179,7 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKK
             let hi = i32::from_le_bytes(blk.max_inline[0..4].try_into().ok()?);
             (lo <= hi).then_some((TopKKey::I64(i64::from(lo)), TopKKey::I64(i64::from(hi))))
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             if (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
                 || blk.min_inline_len != 8
                 || blk.max_inline_len != 8
@@ -198,7 +203,7 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &DataType) -> Option<(TopKKey, TopKK
 /// Returns `true` if `blk` definitely cannot enter the full Top-K heap `heap`.
 fn block_pruned_by_heap(
     blk: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     descending: bool,
     k: usize,
     heap: &BinaryHeap<TopKHeapEntry>,
@@ -259,7 +264,7 @@ fn push_null_candidate(null_rows: &mut BinaryHeap<u64>, global_row: u64, k: usiz
 }
 
 fn push_column_top_k(
-    col: &Column,
+    col: &DecodedColumn,
     mask: &Bitmap,
     mb_first_row: u64,
     descending: bool,
@@ -268,14 +273,14 @@ fn push_column_top_k(
     null_rows: &mut BinaryHeap<u64>,
 ) -> Result<(), FormatError> {
     match col {
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             let key_opt = match value {
                 ScalarValue::Null(_) => None,
-                ScalarValue::I64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+                ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
                     Some(TopKKey::I64(*v))
                 }
-                ScalarValue::Date(v) => Some(TopKKey::I64(i64::from(*v))),
-                ScalarValue::F64(v) => Some(TopKKey::F64(*v)),
+                ScalarValue::Date32(v) => Some(TopKKey::I64(i64::from(*v))),
+                ScalarValue::Float64(v) => Some(TopKKey::F64(*v)),
                 _ => {
                     return Err(FormatError::SchemaMismatch {
                         reason: "unsupported TopK order-by column data type",
@@ -308,10 +313,10 @@ fn push_column_top_k(
             }
             Ok(())
         }
-        Column::Flat(fc) => {
+        DecodedColumn::Flat(fc) => {
             let nulls = fc.nulls();
             match fc.data() {
-                FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+                DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
                     for r in mask.iter_ones() {
                         let grow = mb_first_row.saturating_add(r as u64);
                         if nulls.is_some_and(|bm| !bm.get(r)) {
@@ -329,7 +334,7 @@ fn push_column_top_k(
                         }
                     }
                 }
-                FlatData::Date(vals) => {
+                DecodedFlat::Date32(vals) => {
                     for r in mask.iter_ones() {
                         let grow = mb_first_row.saturating_add(r as u64);
                         if nulls.is_some_and(|bm| !bm.get(r)) {
@@ -347,7 +352,7 @@ fn push_column_top_k(
                         }
                     }
                 }
-                FlatData::F64(vals) => {
+                DecodedFlat::Float64(vals) => {
                     for r in mask.iter_ones() {
                         let grow = mb_first_row.saturating_add(r as u64);
                         if nulls.is_some_and(|bm| !bm.get(r)) {
@@ -373,10 +378,10 @@ fn push_column_top_k(
             }
             Ok(())
         }
-        Column::Dict(_) | Column::Rle(_) => {
-            let flat = col.materialize(None)?;
+        DecodedColumn::Dict(_) | DecodedColumn::Rle(_) => {
+            let flat = col.materialize()?;
             push_column_top_k(
-                &Column::Flat(flat),
+                &DecodedColumn::Flat(flat),
                 mask,
                 mb_first_row,
                 descending,
@@ -403,7 +408,7 @@ impl CetraReader {
         &self,
         req: &ScanRequest,
         spec: TopKSpec,
-    ) -> Result<(DataType, Schema), FormatError> {
+    ) -> Result<(PhysicalType, FormatSchema), FormatError> {
         self.validate_top_k_spec(spec)?;
         let schema = &self.meta.schema_meta.schema;
         let num_logical = schema.len();
@@ -441,7 +446,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_key predicate on non-MapUtf8 column",
                 });
@@ -467,7 +472,7 @@ impl CetraReader {
                     .ok_or(FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
                     })?;
-                if schema.fields()[cidx].data_type != DataType::Utf8 {
+                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
@@ -480,7 +485,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_projections specified for non-MapUtf8 column",
                 });
@@ -497,7 +502,7 @@ impl CetraReader {
     pub fn scan_top_k_files(
         readers: &[&CetraReader],
         req: &ScanRequest,
-    ) -> Result<Vec<Batch>, FormatError> {
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
         let Some(spec) = req.top_k else {
             let mut out = Vec::new();
             let mut remaining = req.limit;
@@ -592,7 +597,7 @@ impl CetraReader {
         // is always the cutoff threshold.
         let mut cutoff_heap: BinaryHeap<TopKHeapEntry> =
             BinaryHeap::with_capacity(effective_k.min(65_536).saturating_add(1));
-        let mut per_file_results: Vec<(usize, Batch, Vec<Option<TopKKey>>)> = Vec::new();
+        let mut per_file_results: Vec<(usize, DecodedBatch, Vec<Option<TopKKey>>)> = Vec::new();
 
         for fc in file_cands {
             if cutoff_heap.len() >= effective_k {
@@ -643,8 +648,8 @@ impl CetraReader {
 
         // Merge surviving files' top-K batches in exact global `(key, file_idx, row_in_batch)` order.
         let proj_schema = Arc::clone(per_file_results[0].1.schema());
-        let batch_refs: Vec<&Batch> = per_file_results.iter().map(|(_, b, _)| b).collect();
-        let combined = Batch::concat(Arc::clone(&proj_schema), &batch_refs, None)?;
+        let batch_refs: Vec<&DecodedBatch> = per_file_results.iter().map(|(_, b, _)| b).collect();
+        let combined = DecodedBatch::concat(Arc::clone(&proj_schema), &batch_refs)?;
 
         let mut merged: Vec<(Option<TopKKey>, usize, usize, u32)> = Vec::new();
         let mut base = 0u32;
@@ -671,13 +676,13 @@ impl CetraReader {
 
         let take_indices: Vec<u32> = merged.into_iter().map(|(_, _, _, idx)| idx).collect();
         let out_batch = if combined.columns().is_empty() {
-            Batch::try_new(proj_schema, Vec::new(), take_indices.len(), Selection::All)?
+            DecodedBatch::try_new(proj_schema, Vec::new(), take_indices.len(), Selection::All)?
         } else {
             let mut out_cols = Vec::with_capacity(combined.columns().len());
             for col in combined.columns() {
-                out_cols.push(Column::Flat(col.take(&take_indices, None)?));
+                out_cols.push(col.take(&take_indices, None)?);
             }
-            Batch::try_new(proj_schema, out_cols, take_indices.len(), Selection::All)?
+            DecodedBatch::try_new(proj_schema, out_cols, take_indices.len(), Selection::All)?
         };
         Ok(vec![out_batch])
     }
@@ -798,7 +803,7 @@ impl CetraReader {
         req: &ScanRequest,
         spec: TopKSpec,
         effective_k: usize,
-    ) -> Result<(Vec<Batch>, Vec<Option<TopKKey>>), FormatError> {
+    ) -> Result<(Vec<DecodedBatch>, Vec<Option<TopKKey>>), FormatError> {
         let _exec_guard =
             crate::parallel::enter_executor_scope(req.executor.as_ref().or(self.executor.as_ref()));
         let schema = &self.meta.schema_meta.schema;
@@ -850,7 +855,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_key predicate on non-MapUtf8 column",
                 });
@@ -887,7 +892,7 @@ impl CetraReader {
                     .ok_or(FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
                     })?;
-                if schema.fields()[cidx].data_type != DataType::Utf8 {
+                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
@@ -903,7 +908,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_projections specified for non-MapUtf8 column",
                 });
@@ -1024,7 +1029,7 @@ impl CetraReader {
     }
 
     /// Executes a late-materialized Top-K scan, returning the sorted winning batch (at most one
-    /// non-empty [`Batch`]) and its exact 0-based file-global row indices.
+    /// non-empty [`DecodedBatch`]) and its exact 0-based file-global row indices.
     ///
     /// Respects `cancel` cooperatively and maintains exact `MemoryBudget` accounting.
     #[allow(clippy::too_many_arguments)]
@@ -1034,7 +1039,7 @@ impl CetraReader {
         effective_k: usize,
         rg_order: &[usize],
         proj_indices: &[usize],
-        proj_schema: &Arc<Schema>,
+        proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
         time_range: TimeRange,
@@ -1047,7 +1052,7 @@ impl CetraReader {
         read_threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
         res: Option<&mut (dyn MemoryBudget + 'b)>,
-    ) -> Result<(Vec<Batch>, Vec<u64>), FormatError> {
+    ) -> Result<(Vec<DecodedBatch>, Vec<u64>), FormatError> {
         let (batches, row_ids, _) = self.scan_top_k_with_limits_and_keys(
             spec,
             effective_k,
@@ -1077,7 +1082,7 @@ impl CetraReader {
         effective_k: usize,
         rg_order: &[usize],
         proj_indices: &[usize],
-        proj_schema: &Arc<Schema>,
+        proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
         time_range: TimeRange,
@@ -1486,13 +1491,12 @@ impl CetraReader {
                         } else {
                             std::borrow::Cow::Borrowed(&[][..])
                         };
-                        let col_mask = crate::fmt_to_col_bitmap(&mask)?;
                         decode_mini_block_selected(
                             &raw,
                             blk,
                             order_dt,
                             order_dict.as_deref(),
-                            &col_mask,
+                            &mask,
                         )?
                     }
                 };
@@ -1545,7 +1549,7 @@ impl CetraReader {
 
         let res_before = res.as_ref().map(|r| r.size());
         let phase2 =
-            (|mut res: Option<&mut (dyn MemoryBudget + 'b)>| -> Result<Vec<Batch>, FormatError> {
+            (|mut res: Option<&mut (dyn MemoryBudget + 'b)>| -> Result<Vec<DecodedBatch>, FormatError> {
                 let taken = self.take_rows_inner(
                     &sorted_rows,
                     Some(proj_indices),
@@ -1570,14 +1574,14 @@ impl CetraReader {
                         reason: "missing single top_k batch",
                     })?
                 } else {
-                    let refs: Vec<&Batch> = taken.iter().collect();
+                    let refs: Vec<&DecodedBatch> = taken.iter().collect();
                     if let Some(r) = res.as_deref_mut() {
                         let est_bytes: usize = refs.iter().map(|b| b.memory_bytes()).sum();
                         if est_bytes > 0 {
                             r.try_grow(est_bytes)?;
                         }
                     }
-                    let concat_batch = Batch::concat(Arc::clone(proj_schema), &refs, None)?;
+                    let concat_batch = DecodedBatch::concat(Arc::clone(proj_schema), &refs)?;
                     drop(taken);
                     if let (Some(r), Some(before)) = (res.as_deref_mut(), res_before) {
                         let cur = r.size();
@@ -1610,7 +1614,7 @@ impl CetraReader {
                     }
                     let mut out_cols = Vec::with_capacity(combined.columns().len());
                     for col in combined.columns() {
-                        let taken_col = Column::Flat(col.take(&reorder_idx, None)?);
+                        let taken_col = col.take(&reorder_idx, None)?;
                         if let Some(r) = res.as_deref_mut() {
                             let col_bytes = taken_col.memory_bytes();
                             if col_bytes > 0 {
@@ -1621,7 +1625,7 @@ impl CetraReader {
                         out_cols.push(taken_col);
                     }
                     drop(combined);
-                    Batch::try_new(
+                    DecodedBatch::try_new(
                         Arc::clone(proj_schema),
                         out_cols,
                         reorder_idx.len(),
@@ -1687,10 +1691,12 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{
-        Batch, Bitmap, Column, DataType, Field, FlatColumn, FlatData, ScalarValue, Schema,
-        Selection, Utf8Data,
+    use crate::bitmap::Bitmap;
+    use crate::column::{
+        DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Selection, Utf8Buffer,
     };
+    use crate::types::ScalarValue;
+    use crate::types::{FormatField, FormatSchema, PhysicalType};
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
@@ -1704,11 +1710,11 @@ mod tests {
     type TestRow = (u64, Option<i64>, Option<f64>, String, String);
 
     fn make_test_file() -> (Arc<CetraReader>, Vec<TestRow>) {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("ts", DataType::TimestampNs { utc: true }, true),
-            Field::new("score", DataType::F64, true),
-            Field::new("kind", DataType::Utf8, false),
-            Field::new("payload", DataType::Utf8, false),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, true),
+            FormatField::new("score", PhysicalType::Float64, true),
+            FormatField::new("kind", PhysicalType::Utf8, false),
+            FormatField::new("payload", PhysicalType::Utf8, false),
         ])
         .unwrap();
 
@@ -1795,12 +1801,12 @@ mod tests {
 
                 let kind_refs: Vec<&str> = kinds.iter().map(String::as_str).collect();
                 let pay_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
-                let batch = Batch::try_new(
+                let batch = DecodedBatch::try_new(
                     Arc::clone(&schema),
                     vec![
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::TimestampNs {
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::TimestampNs {
                                     values: ts_vals,
                                     utc: true,
                                 },
@@ -1808,23 +1814,23 @@ mod tests {
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::F64(sc_vals),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Float64(sc_vals),
                                 Some(Bitmap::from_bools(&sc_valid)),
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::Utf8(Utf8Data::try_from_slices(kind_refs).unwrap()),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(kind_refs).unwrap()),
                                 None,
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::Utf8(Utf8Data::try_from_slices(pay_refs).unwrap()),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(pay_refs).unwrap()),
                                 None,
                             )
                             .unwrap(),
@@ -1890,7 +1896,7 @@ mod tests {
                         value: v,
                         utc: true
                     },
-                    None => ScalarValue::Null(DataType::TimestampNs { utc: true }),
+                    None => ScalarValue::Null(PhysicalType::TimestampNs { utc: true }),
                 }
             );
             assert_eq!(pay, ScalarValue::Utf8(exp.4.clone()));
@@ -1921,7 +1927,7 @@ mod tests {
                         value: v,
                         utc: true
                     },
-                    None => ScalarValue::Null(DataType::TimestampNs { utc: true }),
+                    None => ScalarValue::Null(PhysicalType::TimestampNs { utc: true }),
                 }
             );
         }
@@ -1936,7 +1942,7 @@ mod tests {
         assert_eq!(f64_batches.len(), 1);
         assert_eq!(f64_batches[0].num_rows(), 5);
         match f64_batches[0].column(0).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::F64(v) => {
+            ScalarValue::Float64(v) => {
                 assert!(v.is_nan(), "expected NaN first under F64 total_cmp DESC");
             }
             other => panic!("unexpected scalar: {other:?}"),
@@ -1999,11 +2005,11 @@ mod tests {
 
     #[test]
     fn top_k_f64_neg_zero_asc_and_shredded_map_projections() {
-        use cetra_column::MapData;
+        use crate::column::{MapUtf8Buffer, RawUtf8Buffer};
 
-        let schema = Schema::try_new_arc(vec![
-            Field::new("score", DataType::F64, false),
-            Field::new("metadata", DataType::MapUtf8, false),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("score", PhysicalType::Float64, false),
+            FormatField::new("metadata", PhysicalType::MapUtf8, false),
         ])
         .unwrap();
 
@@ -2042,20 +2048,25 @@ mod tests {
                     offsets.push(keys.len() as u32);
                 }
                 let val_refs: Vec<&str> = vals.iter().map(String::as_str).collect();
-                let map_data = MapData::try_new(
+                let map_data = MapUtf8Buffer::try_new(
                     offsets,
-                    Utf8Data::try_from_slices(keys).unwrap(),
-                    Utf8Data::try_from_slices(val_refs).unwrap(),
+                    RawUtf8Buffer::try_from_slices(keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(val_refs).unwrap(),
                     None,
                 )
                 .unwrap();
-                let batch = Batch::try_new(
+                let batch = DecodedBatch::try_new(
                     Arc::clone(&schema),
                     vec![
-                        Column::Flat(FlatColumn::try_new(FlatData::F64(scores), None).unwrap()),
-                        Column::Flat(
-                            FlatColumn::try_new(FlatData::MapUtf8(Box::new(map_data)), None)
-                                .unwrap(),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Float64(scores), None).unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::MapUtf8(Box::new(map_data)),
+                                None,
+                            )
+                            .unwrap(),
                         ),
                     ],
                     32,
@@ -2086,7 +2097,9 @@ mod tests {
         assert_eq!(b_keys.len(), 1);
         assert_eq!(b_keys[0].num_rows(), 2);
         match b_keys[0].column(0).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::F64(v) => assert!(v == 0.0 && v.is_sign_negative(), "expected -0.0 first"),
+            ScalarValue::Float64(v) => {
+                assert!(v == 0.0 && v.is_sign_negative(), "expected -0.0 first");
+            }
             other => panic!("unexpected scalar: {other:?}"),
         }
         match b_keys[0].column(1).unwrap().get_scalar(0).unwrap() {
@@ -2120,9 +2133,9 @@ mod tests {
 
     #[test]
     fn scan_top_k_files_prunes_dominated_files_and_merges_ties() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("ts", DataType::TimestampNs { utc: true }, true),
-            Field::new("tag", DataType::Utf8, false),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, true),
+            FormatField::new("tag", PhysicalType::Utf8, false),
         ])
         .unwrap();
 
@@ -2136,12 +2149,12 @@ mod tests {
                 tags.push(format!("{prefix}-{i}"));
             }
             let tag_refs: Vec<&str> = tags.iter().map(String::as_str).collect();
-            let batch = Batch::try_new(
+            let batch = DecodedBatch::try_new(
                 Arc::clone(&schema),
                 vec![
-                    Column::Flat(
-                        FlatColumn::try_new(
-                            FlatData::TimestampNs {
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::TimestampNs {
                                 values: raw_ts,
                                 utc: true,
                             },
@@ -2149,9 +2162,9 @@ mod tests {
                         )
                         .unwrap(),
                     ),
-                    Column::Flat(
-                        FlatColumn::try_new(
-                            FlatData::Utf8(Utf8Data::try_from_slices(tag_refs).unwrap()),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(tag_refs).unwrap()),
                             None,
                         )
                         .unwrap(),
@@ -2243,19 +2256,21 @@ mod tests {
         // Cross-file `order_col` DataType mismatch (`TimestampNs` vs `I64`) is rejected even when
         // only the shared `tag` column is projected.
         let i64_schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("ts", DataType::I64, true),
-                Field::new("tag", DataType::Utf8, false),
+            FormatSchema::try_new(vec![
+                FormatField::new("ts", PhysicalType::Int64, true),
+                FormatField::new("tag", PhysicalType::Utf8, false),
             ])
             .unwrap(),
         );
-        let i64_batch = Batch::try_new(
+        let i64_batch = DecodedBatch::try_new(
             Arc::clone(&i64_schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(vec![1, 2]), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(vec!["a", "b"]).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2]), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(vec!["a", "b"]).unwrap()),
                         None,
                     )
                     .unwrap(),
@@ -2297,7 +2312,7 @@ mod tests {
             },
         )
         .unwrap();
-        let total_rows: usize = fallback_batches.iter().map(Batch::num_rows).sum();
+        let total_rows: usize = fallback_batches.iter().map(DecodedBatch::num_rows).sum();
         assert_eq!(total_rows, 4);
     }
 
@@ -2363,15 +2378,15 @@ mod tests {
 
     #[test]
     fn sorted_multi_rg_filtered_top_k_prunes_dominated_rgs_on_direct_s3() {
-        use cetra_column::BinaryData;
+        use crate::column::BinaryBuffer;
 
         use crate::format::BLOCK_FRAME_HEADER_LEN;
         use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
 
-        let schema = Schema::try_new_arc(vec![
-            Field::new("ts", DataType::TimestampNs { utc: true }, false),
-            Field::new("kind", DataType::Utf8, false),
-            Field::new("pad", DataType::Binary, false),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("kind", PhysicalType::Utf8, false),
+            FormatField::new("pad", PhysicalType::Binary, false),
         ])
         .unwrap();
 
@@ -2408,12 +2423,12 @@ mod tests {
                     pads.push(make_incompressible_bytes(&mut rng, pad_len));
                 }
                 let pad_refs: Vec<&[u8]> = pads.iter().map(Vec::as_slice).collect();
-                let batch = Batch::try_new(
+                let batch = DecodedBatch::try_new(
                     Arc::clone(&schema),
                     vec![
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::TimestampNs {
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::TimestampNs {
                                     values: ts_vals,
                                     utc: true,
                                 },
@@ -2421,16 +2436,18 @@ mod tests {
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::Utf8(Utf8Data::try_from_slices(kinds).unwrap()),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(kinds).unwrap()),
                                 None,
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::Binary(BinaryData::try_from_slices(pad_refs).unwrap()),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Binary(
+                                    BinaryBuffer::try_from_slices(pad_refs).unwrap(),
+                                ),
                                 None,
                             )
                             .unwrap(),
@@ -2517,14 +2534,14 @@ mod tests {
 
     #[test]
     fn overlapping_multi_rg_top_k_coalesces_phase1_regardless_of_remote_hint() {
-        use cetra_column::BinaryData;
+        use crate::column::BinaryBuffer;
 
         use crate::format::BLOCK_FRAME_HEADER_LEN;
         use crate::io::RangeReader;
 
-        let schema = Schema::try_new_arc(vec![
-            Field::new("ts", DataType::TimestampNs { utc: true }, false),
-            Field::new("pad", DataType::Binary, false),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("pad", PhysicalType::Binary, false),
         ])
         .unwrap();
 
@@ -2558,12 +2575,12 @@ mod tests {
                     pads.push(make_incompressible_bytes(&mut rng, pad_len));
                 }
                 let pad_refs: Vec<&[u8]> = pads.iter().map(Vec::as_slice).collect();
-                let batch = Batch::try_new(
+                let batch = DecodedBatch::try_new(
                     Arc::clone(&schema),
                     vec![
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::TimestampNs {
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::TimestampNs {
                                     values: ts_vals,
                                     utc: true,
                                 },
@@ -2571,9 +2588,11 @@ mod tests {
                             )
                             .unwrap(),
                         ),
-                        Column::Flat(
-                            FlatColumn::try_new(
-                                FlatData::Binary(BinaryData::try_from_slices(pad_refs).unwrap()),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Binary(
+                                    BinaryBuffer::try_from_slices(pad_refs).unwrap(),
+                                ),
                                 None,
                             )
                             .unwrap(),

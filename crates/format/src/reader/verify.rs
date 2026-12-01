@@ -127,20 +127,22 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
-
     use crate::codec::WriteProfile;
+    use crate::column::{
+        DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, FixedBinaryBuffer, Utf8Buffer,
+    };
     use crate::format::{PACK_HEADER_LEN, TableKind};
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
     use crate::reader::CetraReader;
+    use crate::types::{FormatField, FormatSchema, PhysicalType};
     use crate::writer::{CetraWriter, WriteOptions};
 
-    fn spans_test_schema() -> Arc<Schema> {
-        Schema::try_new_arc(vec![
-            Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("input", DataType::Utf8, true),
+    fn spans_test_schema() -> Arc<FormatSchema> {
+        FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap()
     }
@@ -194,12 +196,12 @@ mod tests {
             }
             inputs.push(s);
         }
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: ts,
                             utc: true,
                         },
@@ -207,17 +209,19 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -401,12 +405,12 @@ mod tests {
         // 13. Healthy L0Fast file (no external pack) passes with pack = None.
         {
             let schema = spans_test_schema();
-            let batch = Batch::try_new_all(
+            let batch = DecodedBatch::try_new_all(
                 Arc::clone(&schema),
                 vec![
-                    Column::Flat(
-                        FlatColumn::try_new(
-                            FlatData::TimestampNs {
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::TimestampNs {
                                 values: vec![100, 200],
                                 utc: true,
                             },
@@ -414,20 +418,20 @@ mod tests {
                         )
                         .unwrap(),
                     ),
-                    Column::Flat(
-                        FlatColumn::try_new(
-                            FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
-                                [1u8; 16];
-                                2
-                            ])),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedBytes16(
+                                FixedBinaryBuffer::try_new(16, vec![[1u8; 16]; 2].into_flattened())
+                                    .unwrap(),
+                            ),
                             None,
                         )
                         .unwrap(),
                     ),
-                    Column::Flat(
-                        FlatColumn::try_new(
-                            FlatData::Utf8(
-                                Utf8Data::try_from_slices(["short", &"L0_LARGE_".repeat(500)])
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices(["short", &"L0_LARGE_".repeat(500)])
                                     .unwrap(),
                             ),
                             None,

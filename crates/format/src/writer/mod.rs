@@ -12,11 +12,11 @@ use std::fmt;
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Column, DataType, FlatColumn, FlatData, ScalarValue, Schema};
-
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::codec::dict::FileDict;
+use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
     BLOCK_ENTRY_LEN, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
     CHECKSUM_ALG_CRC32C, COL_FLAG_DICT_SORTED, COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_PAYLOAD_REFS,
@@ -36,6 +36,8 @@ use crate::payload::{
     encode_payload_refs_l0_from_bytes,
 };
 use crate::simd::bloom::Sbbf;
+use crate::types::ScalarValue;
+use crate::types::{FormatField, FormatSchema, PhysicalType};
 
 use concat::{
     StoredProbeScratch, concat_rg_column, estimate_column_slice_bytes,
@@ -67,7 +69,7 @@ type PrechunkedRefs<'a> = (
     &'a HashMap<usize, Vec<PayloadRefRow>>,
     Option<&'a mut crate::reader::StreamingL0Payload>,
 );
-type Rg0DictResult = (FileDict, Vec<u32>, Option<cetra_column::Bitmap>);
+type Rg0DictResult = (FileDict, Vec<u32>, Option<Bitmap>);
 
 /// Tier-1A small Hot Analytics `Core` columns written FIRST at `core_offset`.
 const HOT_ANALYTICS_TIER1_SMALL_COLS: &[&str] = &[
@@ -171,7 +173,7 @@ pub struct WriteOptions {
     pub table_kind: TableKind,
     /// Logical column indices forming the sort key.
     pub sort_cols: Vec<u16>,
-    /// Column names that receive SBBF bloom filters.
+    /// DecodedColumn names that receive SBBF bloom filters.
     pub bloom_cols: Vec<String>,
     /// Primary bloom column placed directly inside the Hot Tail (default: `Some("trace_id")`).
     pub hot_bloom_col: Option<String>,
@@ -373,7 +375,7 @@ pub(super) struct PendingPayloadMb {
 pub struct CetraWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<Vec<u8>>> {
     out: W,
     start_offset: u64,
-    schema: Arc<Schema>,
+    schema: Arc<FormatSchema>,
     options: WriteOptions,
     pack_builder: Option<PackBuilderTarget<'a, PW>>,
     logical_locality: Vec<LocalityGroup>,
@@ -384,7 +386,7 @@ pub struct CetraWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<V
     uses_external_pack: bool,
 
     // Bounded 1-RG input buffer (`<= row_group_size` rows).
-    rg_buf_cols: Vec<Vec<Column>>,
+    rg_buf_cols: Vec<Vec<DecodedColumn>>,
     rg_buf_rows: usize,
     rg_buf_est_non_payload_bytes: usize,
     rg_buf_probed_stored_bytes: usize,
@@ -423,7 +425,7 @@ pub struct CetraWriter<'a, W: Write + Seek, PW: Write + Seek = std::io::Cursor<V
     // Highest chunk_id observed per logical payload col for dedup hit tracking.
     max_chunk_id_seen: HashMap<usize, u32>,
     // Precomputed RG0 FileDict codes + column null bitmaps from `init_rg0` to avoid double-hashing.
-    rg0_dict_codes: HashMap<usize, (Vec<u32>, Option<cetra_column::Bitmap>)>,
+    rg0_dict_codes: HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
 }
 
 struct PhysColWriteState {
@@ -459,7 +461,7 @@ impl<'a, W: Write + Seek> CetraWriter<'a, W, std::io::Cursor<Vec<u8>>> {
     /// [`Self::finish`] patches in place once all Row Groups and tail sections are written.
     pub fn new(
         out: W,
-        schema: Arc<Schema>,
+        schema: Arc<FormatSchema>,
         options: WriteOptions,
         pack_builder: Option<&'a mut ChunkPackBuilder>,
     ) -> Result<Self, FormatError> {
@@ -479,7 +481,7 @@ impl<W: Write + Seek, PW: Write + Seek> CetraWriter<'static, W, PW> {
     /// `options.pack_id = Some(p.pack_id())` so callers never fall back to `[0u8; 16]`.
     pub fn new_with_owned_pack(
         out: W,
-        schema: Arc<Schema>,
+        schema: Arc<FormatSchema>,
         mut options: WriteOptions,
         pack: Option<ChunkPackBuilder<PW>>,
     ) -> Result<Self, FormatError> {
@@ -506,7 +508,7 @@ impl<W: Write + Seek, PW: Write + Seek> CetraWriter<'static, W, PW> {
 impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     fn new_inner(
         mut out: W,
-        schema: Arc<Schema>,
+        schema: Arc<FormatSchema>,
         options: WriteOptions,
         mut pack_builder: Option<PackBuilderTarget<'a, PW>>,
     ) -> Result<Self, FormatError> {
@@ -625,7 +627,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         if options.profile == WriteProfile::L1Compact {
             for name in &options.narrow_trigram_cols {
                 if let Some(idx) = schema.index_of(name)
-                    && fields[idx].data_type == DataType::Utf8
+                    && fields[idx].data_type == PhysicalType::Utf8
                 {
                     narrow_trigram_col_set.insert(idx);
                     narrow_trigrams.insert(idx, Vec::new());
@@ -706,8 +708,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         self.pack_ids = pack_ids;
     }
 
-    /// Appends a [`Batch`] to the stream, flushing full Row Groups incrementally.
-    pub fn write_batch(&mut self, batch: &Batch) -> Result<(), FormatError> {
+    /// Appends a [`DecodedBatch`] to the stream, flushing full Row Groups incrementally.
+    pub fn write_batch(&mut self, batch: &DecodedBatch) -> Result<(), FormatError> {
         let _exec_guard = crate::parallel::enter_executor_scope(self.options.executor.as_ref());
         if batch.schema().as_ref() != self.schema.as_ref() {
             return Err(FormatError::SchemaMismatch {
@@ -722,7 +724,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         let active_batch = if batch.selection().is_all(batch.raw_len()) {
             batch
         } else {
-            compacted = batch.compact(None)?;
+            compacted = batch.compact()?;
             &compacted
         };
 
@@ -905,7 +907,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                     let piece = if offset == 0 && take == total {
                         (**col).clone()
                     } else {
-                        col.slice(offset, take, None)?
+                        col.slice(offset, take)?
                     };
                     let piece_mat_bytes = estimate_column_bytes(&piece);
                     self.rg_buf_est_non_payload_bytes = self
@@ -1037,7 +1039,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn estimate_slice_local_payload_raw_bytes(
         &self,
-        cols: &[Arc<Column>],
+        cols: &[Arc<DecodedColumn>],
         offset: usize,
         len: usize,
     ) -> usize {
@@ -1050,14 +1052,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 continue;
             }
             let col_bytes = match col.as_ref() {
-                Column::Flat(f) => match f.data() {
-                    FlatData::Utf8(u) => {
-                        let offs = u.offsets();
+                DecodedColumn::Flat(f) => match f.data() {
+                    DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                        let Some((offs, _)) = f.data().as_utf8_raw_parts() else {
+                            unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                        };
                         let start = offs.get(offset).copied().unwrap_or(0) as usize;
                         let end = offs.get(offset + len).copied().unwrap_or(0) as usize;
                         end.saturating_sub(start)
                     }
-                    FlatData::Binary(b) => {
+                    DecodedFlat::Binary(b) => {
                         let offs = b.offsets();
                         let start = offs.get(offset).copied().unwrap_or(0) as usize;
                         let end = offs.get(offset + len).copied().unwrap_or(0) as usize;
@@ -1065,22 +1069,26 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                     }
                     _ => 0,
                 },
-                Column::Const { value, .. } => match value {
+                DecodedColumn::Const { value, .. } => match value {
                     ScalarValue::Utf8(s) => s.len().saturating_mul(len),
                     ScalarValue::Binary(b) => b.len().saturating_mul(len),
                     _ => 0,
                 },
-                Column::Dict(d) => match d.values().data() {
-                    FlatData::Utf8(u) => {
+                DecodedColumn::Dict(d) => match d.values().data() {
+                    DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                        let Some((offs, _)) = d.values().data().as_utf8_raw_parts() else {
+                            unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                        };
                         let codes = d.codes();
                         let end = (offset + len).min(codes.len());
                         let mut acc = 0usize;
                         for &code in &codes[offset.min(end)..end] {
-                            acc = acc.saturating_add(crate::codec::utf8_len_at(u, code as usize));
+                            acc =
+                                acc.saturating_add(crate::codec::utf8_len_at(offs, code as usize));
                         }
                         acc
                     }
-                    FlatData::Binary(b) => {
+                    DecodedFlat::Binary(b) => {
                         let codes = d.codes();
                         let end = (offset + len).min(codes.len());
                         let mut acc = 0usize;
@@ -1093,8 +1101,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                     }
                     _ => 0,
                 },
-                Column::Rle(r) => match r.values().data() {
-                    FlatData::Utf8(u) => {
+                DecodedColumn::Rle(r) => match r.values().data() {
+                    DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                        let Some((offs, _)) = r.values().data().as_utf8_raw_parts() else {
+                            unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                        };
                         let mut acc = 0usize;
                         let mut run_start = 0usize;
                         let slice_end = offset.saturating_add(len);
@@ -1104,7 +1115,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                             let hi = run_end.min(slice_end);
                             if hi > lo {
                                 acc = acc.saturating_add(
-                                    crate::codec::utf8_len_at(u, run_idx).saturating_mul(hi - lo),
+                                    crate::codec::utf8_len_at(offs, run_idx)
+                                        .saturating_mul(hi - lo),
                                 );
                             }
                             run_start = run_end;
@@ -1114,7 +1126,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                         }
                         acc
                     }
-                    FlatData::Binary(b) => {
+                    DecodedFlat::Binary(b) => {
                         let mut acc = 0usize;
                         let mut run_start = 0usize;
                         let slice_end = offset.saturating_add(len);
@@ -1144,7 +1156,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn estimate_slice_non_payload_bytes(
         &self,
-        cols: &[Arc<Column>],
+        cols: &[Arc<DecodedColumn>],
         offset: usize,
         len: usize,
     ) -> usize {
@@ -1163,7 +1175,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn estimate_slice_non_payload_materialized_bytes(
         &self,
-        cols: &[Arc<Column>],
+        cols: &[Arc<DecodedColumn>],
         offset: usize,
         len: usize,
     ) -> usize {
@@ -1182,7 +1194,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn slice_fits_mb_raw_cap(
         &self,
-        cols: &[Arc<Column>],
+        cols: &[Arc<DecodedColumn>],
         offset: usize,
         len: usize,
         aligned_to_rg_buf: bool,
@@ -1235,7 +1247,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn estimate_slice_non_payload_stored(
         &self,
-        cols: &[Arc<Column>],
+        cols: &[Arc<DecodedColumn>],
         offset: usize,
         len: usize,
         probe_threshold: usize,
@@ -1263,7 +1275,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     fn append_l0_payload_slice(
         &mut self,
         cidx: usize,
-        col: &Column,
+        col: &DecodedColumn,
         offset: usize,
         take: usize,
     ) -> Result<(), FormatError> {
@@ -1272,7 +1284,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         }
         let mb_size = self.options.mini_block_size;
 
-        if let Column::Const { value, .. } = col
+        if let DecodedColumn::Const { value, .. } = col
             && value.is_null()
         {
             let mut pos = 0usize;
@@ -1332,11 +1344,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
         let fc = as_flat_cow(col)?;
         let (offsets, all_bytes, is_binary): (&[u32], &[u8], bool) = match fc.data() {
-            FlatData::Utf8(u) => (u.offsets(), u.bytes(), false),
-            FlatData::Binary(b) => (b.offsets(), b.bytes(), true),
+            DecodedFlat::Utf8(u) => (u.offsets(), u.bytes().as_bytes(), false),
+            DecodedFlat::Utf8Raw(u) => (u.offsets(), u.bytes(), false),
+            DecodedFlat::Binary(b) => (b.offsets(), b.bytes(), true),
             _ => {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "ExternalPayload column must be DataType::Utf8 or DataType::Binary",
+                    reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
                 });
             }
         };
@@ -1420,13 +1433,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
             }
         }
 
-        let fmt_nulls = col_nulls.map(crate::col_to_fmt_bitmap).transpose()?;
         while take - pos >= mb_size {
             let mut raw_body = Vec::new();
             let null_count = encode_payload_refs_l0_from_bytes(
                 offsets,
                 all_bytes,
-                fmt_nulls.as_ref(),
+                col_nulls,
                 offset + pos,
                 mb_size,
                 INLINE_PAYLOAD_THRESHOLD,
@@ -1470,7 +1482,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     fn append_l1_payload_slice(
         &mut self,
         cidx: usize,
-        col: &Column,
+        col: &DecodedColumn,
         offset: usize,
         take: usize,
     ) -> Result<(), FormatError> {
@@ -1479,7 +1491,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         }
         let mb_size = self.options.mini_block_size;
 
-        if let Column::Const { value, .. } = col
+        if let DecodedColumn::Const { value, .. } = col
             && value.is_null()
         {
             let mut pos = 0usize;
@@ -1683,7 +1695,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     /// Rewrites pre-encoded `PayloadRefRow` slices for `ExternalPayload` columns (used by GDPR).
     pub(crate) fn write_batch_with_prechunked_refs(
         &mut self,
-        batch: &Batch,
+        batch: &DecodedBatch,
         prechunked: &HashMap<usize, Vec<PayloadRefRow>>,
         mut l0_local_source: Option<&mut crate::reader::StreamingL0Payload>,
     ) -> Result<(), FormatError> {
@@ -1716,7 +1728,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 let piece = if offset == 0 && take == n {
                     (**col).clone()
                 } else {
-                    col.slice(offset, take, None)?
+                    col.slice(offset, take)?
                 };
                 self.rg_buf_cols[col_idx].push(piece);
             }
@@ -2160,7 +2172,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         for (cidx, pieces) in self.rg_buf_cols.iter_mut().enumerate() {
             let dt = &self.schema.fields()[cidx].data_type;
             if pieces.is_empty() && self.logical_locality[cidx] == LocalityGroup::ExternalPayload {
-                rg_cols.push(Arc::new(Column::Flat(FlatColumn::empty(dt))));
+                rg_cols.push(Arc::new(DecodedColumn::Flat(DecodedFlatColumn::empty(dt))));
             } else {
                 let combined = concat_rg_column(dt, pieces, rg_rows)?;
                 pieces.clear();
@@ -2178,11 +2190,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     }
 }
 
-fn classify_locality_group(
-    field: &cetra_column::Field,
-    payload_names: &HashSet<&str>,
-) -> LocalityGroup {
-    if matches!(field.data_type, DataType::Utf8 | DataType::Binary)
+fn classify_locality_group(field: &FormatField, payload_names: &HashSet<&str>) -> LocalityGroup {
+    if matches!(field.data_type, PhysicalType::Utf8 | PhysicalType::Binary)
         && payload_names.contains(field.name.as_str())
     {
         return LocalityGroup::ExternalPayload;
@@ -2190,11 +2199,11 @@ fn classify_locality_group(
     if WIDE_ROW_COL_NAMES.contains(&field.name.as_str())
         || matches!(
             field.data_type,
-            DataType::MapUtf8
-                | DataType::Events
-                | DataType::Links
-                | DataType::List(_)
-                | DataType::Binary
+            PhysicalType::MapUtf8
+                | PhysicalType::Events
+                | PhysicalType::Links
+                | PhysicalType::List(_)
+                | PhysicalType::Binary
         )
     {
         return LocalityGroup::WideRow;

@@ -290,7 +290,7 @@ pub fn encode_payload_refs_l0_direct(
     Ok(())
 }
 
-/// Zero-copy `L0Fast` streaming encoder directly from `(offsets, all_bytes)` (`Utf8Data` or `BinaryData`) into `out`.
+/// Zero-copy `L0Fast` streaming encoder directly from `(offsets, all_bytes)` (`Utf8Buffer`, `RawUtf8Buffer`, or `BinaryBuffer`) into `out`.
 ///
 /// Returns the mini-block's `null_count`. When all `mb_len` rows are null, `out` is left empty.
 #[allow(clippy::too_many_arguments)]
@@ -4304,14 +4304,15 @@ mod tests {
         assert_eq!(decoded, rows);
 
         let long = "Z".repeat(300);
-        let u = cetra_column::Utf8Data::try_from_slices(["tiny", "", long.as_str(), "also short"])
-            .unwrap();
+        let u =
+            crate::column::Utf8Buffer::try_from_slices(["tiny", "", long.as_str(), "also short"])
+                .unwrap();
         let nulls = Bitmap::from_bools(&[true, false, true, true]);
         let mut streamed = Vec::new();
         let mut next_cid = 0u32;
         let nc = encode_payload_refs_l0_from_bytes(
             u.offsets(),
-            u.bytes(),
+            u.bytes().as_bytes(),
             Some(&nulls),
             0,
             4,

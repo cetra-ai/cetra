@@ -569,16 +569,20 @@ impl CetraSource {
                 schema: Arc::clone(out_schema),
                 slots,
             };
-            for batch in batches {
-                if batch.is_empty() {
+            for fmt_batch in batches {
+                if fmt_batch.is_empty() {
                     continue;
                 }
+                let batch = crate::format_io::convert::from_format_batch(fmt_batch)
+                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
                 let filled = fill_missing_columns(&batch, &fill_layout)?;
                 out_batches.push(filled);
             }
         } else {
-            for batch in batches {
-                if !batch.is_empty() {
+            for fmt_batch in batches {
+                if !fmt_batch.is_empty() {
+                    let batch = crate::format_io::convert::from_format_batch(fmt_batch)
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
                     out_batches.push(batch);
                 }
             }
@@ -918,7 +922,7 @@ where
 /// `DataType` mismatches report `file_id` as corrupt and return [`QueryError::CorruptData`].
 fn validate_file_schema(
     schema: &Schema,
-    file_schema: &Schema,
+    file_schema: &cetra_format::FormatSchema,
     suspects: &Suspects,
     file_id: FileId,
 ) -> Result<Vec<Option<usize>>, QueryError> {
@@ -926,7 +930,9 @@ fn validate_file_schema(
     for field in schema.fields() {
         match file_schema.index_of(&field.name) {
             Some(file_idx) => {
-                if file_schema.fields()[file_idx].data_type != field.data_type {
+                if file_schema.fields()[file_idx].data_type
+                    != crate::format_io::convert::to_format_type(&field.data_type)
+                {
                     suspects.report_corrupt(file_id);
                     return Err(QueryError::CorruptData(
                         "column type mismatch in statam file".to_owned(),
@@ -968,6 +974,7 @@ fn make_query_executor(
     }
 }
 
+#[allow(clippy::needless_pass_by_value)]
 pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: FormatError) -> QueryError {
     if err.is_corrupt() {
         suspects.report_corrupt(file_id);
@@ -979,7 +986,10 @@ pub(super) fn map_statam_err(suspects: &Suspects, file_id: FileId, err: FormatEr
     match err {
         FormatError::Cancelled => QueryError::Cancelled,
         FormatError::MemoryExceeded => QueryError::TooLarge,
-        FormatError::Column(c) => QueryError::Column(c),
+        FormatError::InvalidBatch { reason } => {
+            QueryError::Column(ColumnError::InvalidBatch { reason })
+        }
+        FormatError::Overflow { reason } => QueryError::Column(ColumnError::Overflow { reason }),
         _ => QueryError::internal("statam read failed"),
     }
 }
@@ -1711,7 +1721,7 @@ fn extract_exact_substring_clause(expr: &Expr, schema: &Schema) -> Option<Vec<Su
 fn target_allows_pred_in_file(
     target: &PredTarget<'_>,
     pred: &ZonePred,
-    file_schema: &Schema,
+    file_schema: &cetra_format::FormatSchema,
     meta: &CetraFileMeta,
 ) -> bool {
     let Some(cidx) = file_schema.index_of(target.col_name()) else {
@@ -1735,7 +1745,7 @@ fn target_allows_pred_in_file(
 fn translate_exact_filter_expr(
     expr: &Expr,
     schema: &Schema,
-    file_schema: &Schema,
+    file_schema: &cetra_format::FormatSchema,
     meta: &CetraFileMeta,
 ) -> Option<FilterExpr> {
     match expr {
@@ -1980,7 +1990,7 @@ enum MissingColOutcome {
 fn classify_missing_col_top_conjunct(
     expr: &Expr,
     schema: &Schema,
-    file_schema: &Schema,
+    file_schema: &cetra_format::FormatSchema,
 ) -> MissingColOutcome {
     match expr {
         Expr::Unary {
@@ -2186,12 +2196,16 @@ fn rg_blocks_in_meta(meta: &CetraFileMeta, pidx: usize, rg_idx: usize) -> &[Bloc
     &col_blocks[lo..hi]
 }
 
-fn id_lookup_zone_pred_in_meta(dt: &DataType, values: &[Vec<u8>]) -> Option<ZonePred> {
+fn id_lookup_zone_pred_in_meta(
+    dt: &cetra_format::PhysicalType,
+    values: &[Vec<u8>],
+) -> Option<ZonePred> {
     let to_zval = |b: &[u8]| -> Option<ZoneValue> {
         match dt {
-            DataType::Utf8 | DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16 => {
-                Some(ZoneValue::Bytes(b.to_vec()))
-            }
+            cetra_format::PhysicalType::Utf8
+            | cetra_format::PhysicalType::Binary
+            | cetra_format::PhysicalType::FixedBytes8
+            | cetra_format::PhysicalType::FixedBytes16 => Some(ZoneValue::Bytes(b.to_vec())),
             _ => None,
         }
     };
@@ -2279,7 +2293,9 @@ fn filter_expr_may_be_false_in_meta(
             };
             let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
-            if matches!(dt, DataType::F64) && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 {
+            if matches!(dt, cetra_format::PhysicalType::Float64)
+                && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
+            {
                 return true;
             }
             zone_map_may_match(
@@ -2368,7 +2384,11 @@ fn visit_surviving_mbs(
             try_load_hot_dict(cidx)?;
         }
     }
-    fn collect_expr_cols(expr: &FilterExpr, file_schema: &Schema, out: &mut BTreeSet<usize>) {
+    fn collect_expr_cols(
+        expr: &FilterExpr,
+        file_schema: &cetra_format::FormatSchema,
+        out: &mut BTreeSet<usize>,
+    ) {
         match expr {
             FilterExpr::Pred(p) => {
                 if p.map_key.is_none()
@@ -2715,7 +2735,13 @@ impl FileScanCursor {
                 let budget = budget_adapter
                     .as_mut()
                     .map(|a| a as &mut dyn cetra_format::MemoryBudget);
-                Ok(guard_sync(|| iter.next_batch(Some(&cancel_flag), budget))?.map(|b| (b, None)))
+                match guard_sync(|| iter.next_batch(Some(&cancel_flag), budget))? {
+                    Some(fmt_batch) => {
+                        let batch = crate::format_io::convert::from_format_batch(fmt_batch)?;
+                        Ok(Some((batch, None)))
+                    }
+                    None => Ok(None),
+                }
             }
             Self::IterWithCoords { iter, file_ordinal } => {
                 let ord = *file_ordinal;
@@ -2726,10 +2752,13 @@ impl FileScanCursor {
                 let budget = budget_adapter
                     .as_mut()
                     .map(|a| a as &mut dyn cetra_format::MemoryBudget);
-                Ok(
-                    guard_sync(|| iter.next_batch_with_row_ids(Some(&cancel_flag), budget))?
-                        .map(|(b, rids)| (b, Some((ord, rids)))),
-                )
+                match guard_sync(|| iter.next_batch_with_row_ids(Some(&cancel_flag), budget))? {
+                    Some((fmt_batch, rids)) => {
+                        let batch = crate::format_io::convert::from_format_batch(fmt_batch)?;
+                        Ok(Some((batch, Some((ord, rids)))))
+                    }
+                    None => Ok(None),
+                }
             }
             Self::ZeroIoCount {
                 schema,
@@ -2745,7 +2774,8 @@ impl FileScanCursor {
                 let take_u64 = (*remaining_rows).min(*chunk_size as u64);
                 let take = usize::try_from(take_u64).unwrap_or(*chunk_size);
                 *remaining_rows -= take as u64;
-                let batch = Batch::try_new(Arc::clone(schema), Vec::new(), take, Selection::All)?;
+                let batch = Batch::try_new(Arc::clone(schema), Vec::new(), take, Selection::All)
+                    .map_err(crate::format_io::convert::column_err_to_format)?;
                 Ok(Some((batch, None)))
             }
             Self::TakeRows {
@@ -2808,9 +2838,10 @@ impl FileScanCursor {
                             None,
                         )
                     })?;
-                    for b in batches {
-                        if !b.is_empty() {
-                            buffered.push_back(b);
+                    for fmt_b in batches {
+                        if !fmt_b.is_empty() {
+                            buffered
+                                .push_back(crate::format_io::convert::from_format_batch(fmt_b)?);
                         }
                     }
                 }
@@ -3114,7 +3145,7 @@ impl StatamPartitionStream {
                         && file_schema
                             .fields()
                             .get(cidx)
-                            .is_some_and(|f| f.data_type == DataType::MapUtf8)
+                            .is_some_and(|f| f.data_type == cetra_format::PhysicalType::MapUtf8)
                 });
                 if !is_valid_map {
                     continue;
@@ -3529,7 +3560,11 @@ pub(crate) mod tests {
         if batches.is_empty() {
             return Batch::empty(schema);
         }
-        let refs: Vec<&Batch> = batches.iter().collect();
+        let converted: Vec<Batch> = batches
+            .into_iter()
+            .map(|b| crate::format_io::convert::from_format_batch(b).expect("convert statam batch"))
+            .collect();
+        let refs: Vec<&Batch> = converted.iter().collect();
         Batch::concat(schema, &refs, None).expect("concat statam batches")
     }
 
@@ -4948,12 +4983,14 @@ pub(crate) mod tests {
         opts.mini_block_size = 8;
         let mut writer = cetra_format::CetraWriter::new(
             Cursor::new(Vec::new()),
-            Arc::clone(&schema),
+            Arc::new(crate::format_io::convert::to_format_schema(&schema).unwrap()),
             opts,
             None,
         )
         .unwrap();
-        writer.write_batch(&batch).unwrap();
+        writer
+            .write_batch(&crate::format_io::convert::to_format_batch(&batch).unwrap())
+            .unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
         let (path, id) =
@@ -5377,12 +5414,14 @@ pub(crate) mod tests {
         opts.mini_block_size = 8;
         let mut writer = cetra_format::CetraWriter::new(
             Cursor::new(Vec::new()),
-            Arc::clone(&schema),
+            Arc::new(crate::format_io::convert::to_format_schema(&schema).unwrap()),
             opts,
             None,
         )
         .unwrap();
-        writer.write_batch(&batch).unwrap();
+        writer
+            .write_batch(&crate::format_io::convert::to_format_batch(&batch).unwrap())
+            .unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
         let (path, id) =
@@ -5527,12 +5566,14 @@ pub(crate) mod tests {
         opts.mini_block_size = 8;
         let mut writer = cetra_format::CetraWriter::new(
             Cursor::new(Vec::new()),
-            Arc::clone(&base_schema),
+            Arc::new(crate::format_io::convert::to_format_schema(&base_schema).unwrap()),
             opts,
             None,
         )
         .unwrap();
-        writer.write_batch(&batch).unwrap();
+        writer
+            .write_batch(&crate::format_io::convert::to_format_batch(&batch).unwrap())
+            .unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
         let (path, id) =
@@ -6529,12 +6570,14 @@ pub(crate) mod tests {
         opts.mini_block_size = 16;
         let mut writer = cetra_format::CetraWriter::new(
             Cursor::new(Vec::new()),
-            Arc::clone(&schema),
+            Arc::new(crate::format_io::convert::to_format_schema(&schema).unwrap()),
             opts,
             None,
         )
         .unwrap();
-        writer.write_batch(&batch).unwrap();
+        writer
+            .write_batch(&crate::format_io::convert::to_format_batch(&batch).unwrap())
+            .unwrap();
         let (cursor, stats, _) = writer.finish_into_inner().unwrap();
         let bytes = Bytes::from(cursor.into_inner());
         let (path, id) =

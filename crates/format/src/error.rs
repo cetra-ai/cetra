@@ -69,10 +69,6 @@ pub enum FormatError {
     #[error("i/o error: {0}")]
     Io(#[from] std::io::Error),
 
-    /// Error propagated from `cetra-column`.
-    #[error("column error: {0}")]
-    Column(#[from] cetra_column::ColumnError),
-
     /// Transient object-store or transport error (privacy-safe static reason only).
     #[error("store error: {reason}")]
     Store {
@@ -80,11 +76,11 @@ pub enum FormatError {
         reason: &'static str,
     },
 
-    /// Operation was cancelled cooperatively via a `CancelToken`.
+    /// Operation was cancelled cooperatively via a `CancelFlag`.
     #[error("format operation cancelled")]
     Cancelled,
 
-    /// Operation exceeded its memory `Reservation` budget.
+    /// Operation exceeded its `MemoryBudget`.
     #[error("format memory limit exceeded")]
     MemoryExceeded,
 
@@ -134,7 +130,6 @@ impl FormatError {
             | Self::Cancelled
             | Self::MemoryExceeded
             | Self::EncryptionRequired
-            | Self::Column(_)
             | Self::InvalidBatch { .. }
             | Self::Overflow { .. } => false,
         }
@@ -178,12 +173,6 @@ mod tests {
         let enc = FormatError::EncryptionRequired;
         assert!(!enc.is_store_error());
         assert!(!enc.is_corrupt());
-
-        let col_err = FormatError::Column(cetra_column::ColumnError::InvalidBatch {
-            reason: "bad batch",
-        });
-        assert!(!col_err.is_store_error());
-        assert!(!col_err.is_corrupt());
 
         let invalid_batch = FormatError::InvalidBatch {
             reason: "length mismatch",

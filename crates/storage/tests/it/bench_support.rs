@@ -402,22 +402,28 @@ fn column_sizes_reads_statam_metadata() {
     use std::sync::Arc;
 
     use crate::common::parquet_stats::column_sizes;
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
-    use cetra_format::{CetraWriter, TableKind, WriteOptions, WriteProfile};
+    use cetra_format::{
+        CetraWriter, DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, FormatField,
+        FormatSchema, PhysicalType, TableKind, Utf8Buffer, WriteOptions, WriteProfile,
+    };
 
     let dir = tempfile::tempdir().unwrap();
-    let schema = Schema::try_new_arc(vec![Field::new("input", DataType::Utf8, true)]).unwrap();
+    let schema =
+        FormatSchema::try_new_arc(vec![FormatField::new("input", PhysicalType::Utf8, true)])
+            .unwrap();
     let values: Vec<String> = (0..100)
         .map(|i| format!("message {i} ").repeat(20))
         .collect();
-    let col = Column::Flat(
-        FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(values.iter().map(String::as_str)).unwrap()),
+    let col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(values.iter().map(String::as_str)).unwrap(),
+            ),
             None,
         )
         .unwrap(),
     );
-    let batch = Batch::try_new_all(Arc::clone(&schema), vec![col], values.len()).unwrap();
+    let batch = DecodedBatch::try_new_all(Arc::clone(&schema), vec![col], values.len()).unwrap();
     let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
     let mut writer = CetraWriter::new(
         File::create(dir.path().join("0.cetra")).unwrap(),

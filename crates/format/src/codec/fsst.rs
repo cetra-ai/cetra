@@ -13,9 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use cetra_column::{BinaryData, Bitmap, Utf8Data};
 
+use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
+use crate::column::{BinaryBuffer, RawUtf8Buffer};
 use crate::format::{Codec, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, check_decompress_bounds};
 use crate::parallel::{in_parallel_scope, parallel_map_in_order_static_with_ctx};
 use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32};
@@ -3159,43 +3160,43 @@ impl<'a> FsstSubchunkedView<'a> {
     }
 }
 
-/// Decodes an FSST-encoded block body into [`Utf8Data`].
-pub fn decode_fsst_utf8(src: &[u8], row_count: usize) -> Result<Utf8Data, FormatError> {
+/// Decodes an FSST-encoded block body into [`RawUtf8Buffer`] (without scanning UTF-8).
+pub fn decode_fsst_utf8(src: &[u8], row_count: usize) -> Result<RawUtf8Buffer, FormatError> {
     let view = FsstBlockView::parse(src, row_count)?;
     let (offsets, bytes) = view.decode_all()?;
-    Ok(Utf8Data::try_new(offsets, bytes)?)
+    RawUtf8Buffer::try_new(offsets, bytes)
 }
 
-/// Decodes an FSST-encoded block body into [`BinaryData`].
-pub fn decode_fsst_binary(src: &[u8], row_count: usize) -> Result<BinaryData, FormatError> {
+/// Decodes an FSST-encoded block body into [`BinaryBuffer`].
+pub fn decode_fsst_binary(src: &[u8], row_count: usize) -> Result<BinaryBuffer, FormatError> {
     let view = FsstBlockView::parse(src, row_count)?;
     let (offsets, bytes) = view.decode_all()?;
-    Ok(BinaryData::try_new(offsets, bytes)?)
+    BinaryBuffer::try_new(offsets, bytes)
 }
 
-/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`Utf8Data`].
+/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`RawUtf8Buffer`].
 pub(crate) fn decode_fsst_utf8_subchunked(
     src: &[u8],
     row_count: usize,
     max_total_bytes: usize,
-) -> Result<Utf8Data, FormatError> {
+) -> Result<RawUtf8Buffer, FormatError> {
     let view = FsstSubchunkedView::parse(src, row_count)?;
     let (offsets, bytes) = view.decode_all_with_limit(max_total_bytes)?;
-    Ok(Utf8Data::try_new(offsets, bytes)?)
+    RawUtf8Buffer::try_new(offsets, bytes)
 }
 
-/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`BinaryData`].
+/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`BinaryBuffer`].
 pub(crate) fn decode_fsst_binary_subchunked(
     src: &[u8],
     row_count: usize,
     max_total_bytes: usize,
-) -> Result<BinaryData, FormatError> {
+) -> Result<BinaryBuffer, FormatError> {
     let view = FsstSubchunkedView::parse(src, row_count)?;
     let (offsets, bytes) = view.decode_all_with_limit(max_total_bytes)?;
-    Ok(BinaryData::try_new(offsets, bytes)?)
+    BinaryBuffer::try_new(offsets, bytes)
 }
 
-/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`Utf8Data`]
+/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`RawUtf8Buffer`]
 /// in parallel across sub-chunks when large enough and outside a parallel scope.
 pub(crate) fn decode_fsst_utf8_subchunked_parallel(
     body: Bytes,
@@ -3203,7 +3204,7 @@ pub(crate) fn decode_fsst_utf8_subchunked_parallel(
     row_count: usize,
     max_total_bytes: usize,
     threads: usize,
-) -> Result<Utf8Data, FormatError> {
+) -> Result<RawUtf8Buffer, FormatError> {
     let (offsets, bytes) = FsstSubchunkedView::decode_all_parallel_bytes(
         body,
         payload_base,
@@ -3211,10 +3212,10 @@ pub(crate) fn decode_fsst_utf8_subchunked_parallel(
         max_total_bytes,
         threads,
     )?;
-    Ok(Utf8Data::try_new(offsets, bytes)?)
+    RawUtf8Buffer::try_new(offsets, bytes)
 }
 
-/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`BinaryData`]
+/// Decodes a sub-chunked (`BLOCK_FLAG_FSST_SUBCHUNKED`) FSST block body into [`BinaryBuffer`]
 /// in parallel across sub-chunks when large enough and outside a parallel scope.
 pub(crate) fn decode_fsst_binary_subchunked_parallel(
     body: Bytes,
@@ -3222,7 +3223,7 @@ pub(crate) fn decode_fsst_binary_subchunked_parallel(
     row_count: usize,
     max_total_bytes: usize,
     threads: usize,
-) -> Result<BinaryData, FormatError> {
+) -> Result<BinaryBuffer, FormatError> {
     let (offsets, bytes) = FsstSubchunkedView::decode_all_parallel_bytes(
         body,
         payload_base,
@@ -3230,10 +3231,10 @@ pub(crate) fn decode_fsst_binary_subchunked_parallel(
         max_total_bytes,
         threads,
     )?;
-    Ok(BinaryData::try_new(offsets, bytes)?)
+    BinaryBuffer::try_new(offsets, bytes)
 }
 
-/// Decodes only `mask`-selected rows of a sub-chunked FSST block body into `(Utf8Data, nulls)`
+/// Decodes only `mask`-selected rows of a sub-chunked FSST block body into `(RawUtf8Buffer, nulls)`
 /// in parallel across touched sub-chunks when large enough and outside a parallel scope.
 pub(crate) fn decode_fsst_utf8_selected_subchunked_parallel(
     body: Bytes,
@@ -3243,7 +3244,7 @@ pub(crate) fn decode_fsst_utf8_selected_subchunked_parallel(
     nulls: Option<&Bitmap>,
     max_total_bytes: usize,
     threads: usize,
-) -> Result<(Utf8Data, Option<Bitmap>), FormatError> {
+) -> Result<(RawUtf8Buffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = FsstSubchunkedView::decode_selected_parallel_bytes(
         body,
         payload_base,
@@ -3253,10 +3254,10 @@ pub(crate) fn decode_fsst_utf8_selected_subchunked_parallel(
         max_total_bytes,
         threads,
     )?;
-    Ok((Utf8Data::try_new(offsets, bytes)?, out_nulls))
+    Ok((RawUtf8Buffer::try_new(offsets, bytes)?, out_nulls))
 }
 
-/// Decodes only `mask`-selected rows of a sub-chunked FSST block body into `(BinaryData, nulls)`
+/// Decodes only `mask`-selected rows of a sub-chunked FSST block body into `(BinaryBuffer, nulls)`
 /// in parallel across touched sub-chunks when large enough and outside a parallel scope.
 pub(crate) fn decode_fsst_binary_selected_subchunked_parallel(
     body: Bytes,
@@ -3266,7 +3267,7 @@ pub(crate) fn decode_fsst_binary_selected_subchunked_parallel(
     nulls: Option<&Bitmap>,
     max_total_bytes: usize,
     threads: usize,
-) -> Result<(BinaryData, Option<Bitmap>), FormatError> {
+) -> Result<(BinaryBuffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = FsstSubchunkedView::decode_selected_parallel_bytes(
         body,
         payload_base,
@@ -3276,26 +3277,26 @@ pub(crate) fn decode_fsst_binary_selected_subchunked_parallel(
         max_total_bytes,
         threads,
     )?;
-    Ok((BinaryData::try_new(offsets, bytes)?, out_nulls))
+    Ok((BinaryBuffer::try_new(offsets, bytes)?, out_nulls))
 }
 
-/// Decodes only `mask`-selected rows of an FSST-encoded block body into `(Utf8Data, nulls)`.
+/// Decodes only `mask`-selected rows of an FSST-encoded block body into `(RawUtf8Buffer, nulls)`.
 pub fn decode_fsst_utf8_selected(
     src: &[u8],
     row_count: usize,
     mask: &Bitmap,
     nulls: Option<&Bitmap>,
-) -> Result<(Utf8Data, Option<Bitmap>), FormatError> {
+) -> Result<(RawUtf8Buffer, Option<Bitmap>), FormatError> {
     decode_fsst_utf8_selected_with_flag(src, row_count, mask, nulls, false, MAX_BLOCK_RAW_BYTES)
 }
 
-/// Decodes only `mask`-selected rows of an FSST-encoded block body into `(BinaryData, nulls)`.
+/// Decodes only `mask`-selected rows of an FSST-encoded block body into `(BinaryBuffer, nulls)`.
 pub fn decode_fsst_binary_selected(
     src: &[u8],
     row_count: usize,
     mask: &Bitmap,
     nulls: Option<&Bitmap>,
-) -> Result<(BinaryData, Option<Bitmap>), FormatError> {
+) -> Result<(BinaryBuffer, Option<Bitmap>), FormatError> {
     decode_fsst_binary_selected_with_flag(src, row_count, mask, nulls, false, MAX_BLOCK_RAW_BYTES)
 }
 
@@ -3306,7 +3307,7 @@ pub(crate) fn decode_fsst_utf8_selected_with_flag(
     nulls: Option<&Bitmap>,
     subchunked: bool,
     max_total_bytes: usize,
-) -> Result<(Utf8Data, Option<Bitmap>), FormatError> {
+) -> Result<(RawUtf8Buffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = if subchunked {
         let view = FsstSubchunkedView::parse(src, row_count)?;
         view.decode_selected_with_limit(mask, nulls, max_total_bytes)?
@@ -3314,7 +3315,7 @@ pub(crate) fn decode_fsst_utf8_selected_with_flag(
         let view = FsstBlockView::parse(src, row_count)?;
         view.decode_selected(mask, nulls)?
     };
-    Ok((Utf8Data::try_new(offsets, bytes)?, out_nulls))
+    Ok((RawUtf8Buffer::try_new(offsets, bytes)?, out_nulls))
 }
 
 pub(crate) fn decode_fsst_binary_selected_with_flag(
@@ -3324,7 +3325,7 @@ pub(crate) fn decode_fsst_binary_selected_with_flag(
     nulls: Option<&Bitmap>,
     subchunked: bool,
     max_total_bytes: usize,
-) -> Result<(BinaryData, Option<Bitmap>), FormatError> {
+) -> Result<(BinaryBuffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = if subchunked {
         let view = FsstSubchunkedView::parse(src, row_count)?;
         view.decode_selected_with_limit(mask, nulls, max_total_bytes)?
@@ -3332,18 +3333,18 @@ pub(crate) fn decode_fsst_binary_selected_with_flag(
         let view = FsstBlockView::parse(src, row_count)?;
         view.decode_selected(mask, nulls)?
     };
-    Ok((BinaryData::try_new(offsets, bytes)?, out_nulls))
+    Ok((BinaryBuffer::try_new(offsets, bytes)?, out_nulls))
 }
 
 /// Decodes only `indices` of an FSST-encoded block body into a compact `indices.len()`-row
-/// `(Utf8Data, nulls)`.
+/// `(RawUtf8Buffer, nulls)`.
 pub(crate) fn decode_fsst_utf8_take(
     body: &[u8],
     row_count: usize,
     indices: &[usize],
     nulls: Option<&Bitmap>,
     subchunked: bool,
-) -> Result<(Utf8Data, Option<Bitmap>), FormatError> {
+) -> Result<(RawUtf8Buffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = if subchunked {
         let view = FsstSubchunkedView::parse(body, row_count)?;
         view.decode_take(indices, nulls)?
@@ -3351,18 +3352,18 @@ pub(crate) fn decode_fsst_utf8_take(
         let view = FsstBlockView::parse(body, row_count)?;
         view.decode_take(indices, nulls)?
     };
-    Ok((Utf8Data::try_new(offsets, bytes)?, out_nulls))
+    Ok((RawUtf8Buffer::try_new(offsets, bytes)?, out_nulls))
 }
 
 /// Decodes only `indices` of an FSST-encoded block body into a compact `indices.len()`-row
-/// `(BinaryData, nulls)`.
+/// `(BinaryBuffer, nulls)`.
 pub(crate) fn decode_fsst_binary_take(
     body: &[u8],
     row_count: usize,
     indices: &[usize],
     nulls: Option<&Bitmap>,
     subchunked: bool,
-) -> Result<(BinaryData, Option<Bitmap>), FormatError> {
+) -> Result<(BinaryBuffer, Option<Bitmap>), FormatError> {
     let (offsets, bytes, out_nulls) = if subchunked {
         let view = FsstSubchunkedView::parse(body, row_count)?;
         view.decode_take(indices, nulls)?
@@ -3370,7 +3371,7 @@ pub(crate) fn decode_fsst_binary_take(
         let view = FsstBlockView::parse(body, row_count)?;
         view.decode_take(indices, nulls)?
     };
-    Ok((BinaryData::try_new(offsets, bytes)?, out_nulls))
+    Ok((BinaryBuffer::try_new(offsets, bytes)?, out_nulls))
 }
 
 #[cfg(test)]
@@ -3666,7 +3667,7 @@ mod tests {
                 assert_eq!(u_nulls.get(r), expected_valid, "{name} row {r}");
                 assert_eq!(b_nulls.get(r), expected_valid, "{name} row {r}");
                 if expected_valid {
-                    assert_eq!(sel_u.get(r), full_u.get(r), "{name} row {r}");
+                    assert_eq!(sel_u.get_bytes(r), full_u.get_bytes(r), "{name} row {r}");
                     assert_eq!(sel_b.get(r), full_b.get(r), "{name} row {r}");
                     let slice = view.decode_row_into(r, &mut scratch).unwrap();
                     assert_eq!(slice, expected_slice, "{name} row {r}");
@@ -3772,7 +3773,7 @@ mod tests {
             assert_eq!(full_u.len(), row_count);
             assert_eq!(full_b.len(), row_count);
             for (r, &expected) in refs.iter().enumerate() {
-                assert_eq!(full_u.get(r).unwrap().as_bytes(), expected);
+                assert_eq!(full_u.get_bytes(r).unwrap(), expected);
                 assert_eq!(full_b.get(r).unwrap(), expected);
             }
 
@@ -3795,7 +3796,7 @@ mod tests {
                 let want_valid = mask.get(r) && nulls.get(r);
                 assert_eq!(sel_nulls.get(r), want_valid, "{profile:?} row {r}");
                 if want_valid {
-                    assert_eq!(sel_u.get(r).unwrap().as_bytes(), expected);
+                    assert_eq!(sel_u.get_bytes(r).unwrap(), expected);
                 }
             }
 
@@ -3812,7 +3813,7 @@ mod tests {
                     let is_valid = taken_nulls.as_ref().is_none_or(|bm| bm.get(pos));
                     assert_eq!(is_valid, nulls.get(r), "{profile:?} take pos {pos}");
                     if is_valid {
-                        assert_eq!(taken_u.get(pos).unwrap().as_bytes(), refs[r]);
+                        assert_eq!(taken_u.get_bytes(pos).unwrap(), refs[r]);
                     }
                 }
             }
@@ -3872,8 +3873,8 @@ mod tests {
             &raw_sub,
         );
         let u = decode_fsst_utf8_subchunked(&valid, 2, MAX_BLOCK_RAW_BYTES).unwrap();
-        assert_eq!(u.get(0), Some("a"));
-        assert_eq!(u.get(1), Some("a"));
+        assert_eq!(u.get_bytes(0), Some(b"a".as_slice()));
+        assert_eq!(u.get_bytes(1), Some(b"a".as_slice()));
 
         // 1. Zip-bomb sub_raw_len (> MAX_DECOMPRESS_RATIO * stored + slack).
         let lz4_sub = lz4_flex::block::compress(&raw_sub);
@@ -4037,7 +4038,7 @@ mod tests {
         let decoded = decode_fsst_utf8(&body, row_count).unwrap();
         assert_eq!(decoded.len(), row_count);
         for (r, &expected) in refs.iter().enumerate() {
-            assert_eq!(decoded.get(r).unwrap().as_bytes(), expected);
+            assert_eq!(decoded.get_bytes(r).unwrap(), expected);
         }
     }
 

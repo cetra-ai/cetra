@@ -23,12 +23,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytesize::ByteSize;
-use cetra_column::{Column, FlatData, ScalarValue, Selection};
 use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::span::Span;
-use cetra_format::{CetraReader, FileReader as StatamFileReader, ScanRequest};
+use cetra_format::{
+    CetraReader, DecodedBatch, DecodedColumn, DecodedFlat, FileReader as StatamFileReader,
+    ScalarValue, ScanRequest, Selection,
+};
 use cetra_storage::config::{
     CompactionConfig, FlushConfig, GcConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig,
     WalConfig, WalSync,
@@ -683,7 +685,7 @@ fn scan_statam_columns(
     dir: &Path,
     path: &str,
     columns: &[&str],
-) -> Result<Vec<cetra_column::Batch>, String> {
+) -> Result<Vec<DecodedBatch>, String> {
     let rr = Arc::new(
         StatamFileReader::open(dir.join("objects").join(path))
             .map_err(|error| format!("{path}: {error}"))?,
@@ -706,27 +708,33 @@ fn scan_statam_columns(
         .map_err(|error| format!("{path}: {error}"))
 }
 
-fn read_fixed16(col: &Column, row: usize) -> Option<[u8; 16]> {
+fn read_fixed16(col: &DecodedColumn, row: usize) -> Option<[u8; 16]> {
     match col {
-        Column::Flat(flat) if !flat.is_null(row) => match flat.data() {
-            FlatData::FixedBytes16(vals) => vals.get(row).copied(),
+        DecodedColumn::Flat(flat) if !flat.is_null(row) => match flat.data() {
+            DecodedFlat::FixedBytes16(vals) => {
+                vals.get(row).and_then(|s| <[u8; 16]>::try_from(s).ok())
+            }
             _ => None,
         },
-        Column::Const {
+        DecodedColumn::Const {
             value: ScalarValue::FixedBytes16(b),
             len,
         } if row < *len => Some(*b),
-        Column::Dict(dict) if !dict.is_null(row) => {
+        DecodedColumn::Dict(dict) if !dict.is_null(row) => {
             let code = *dict.codes().get(row)? as usize;
             match dict.values().data() {
-                FlatData::FixedBytes16(vals) => vals.get(code).copied(),
+                DecodedFlat::FixedBytes16(vals) => {
+                    vals.get(code).and_then(|s| <[u8; 16]>::try_from(s).ok())
+                }
                 _ => None,
             }
         }
-        Column::Rle(rle) if row < rle.len() => {
+        DecodedColumn::Rle(rle) if row < rle.len() => {
             let run = rle.run_ends().partition_point(|&end| (end as usize) <= row);
             match rle.values().data() {
-                FlatData::FixedBytes16(vals) => vals.get(run).copied(),
+                DecodedFlat::FixedBytes16(vals) => {
+                    vals.get(run).and_then(|s| <[u8; 16]>::try_from(s).ok())
+                }
                 _ => None,
             }
         }
@@ -734,27 +742,27 @@ fn read_fixed16(col: &Column, row: usize) -> Option<[u8; 16]> {
     }
 }
 
-fn read_i64(col: &Column, row: usize) -> Option<i64> {
+fn read_i64(col: &DecodedColumn, row: usize) -> Option<i64> {
     match col {
-        Column::Flat(flat) if !flat.is_null(row) => match flat.data() {
-            FlatData::I64(vals) => vals.get(row).copied(),
+        DecodedColumn::Flat(flat) if !flat.is_null(row) => match flat.data() {
+            DecodedFlat::Int64(vals) => vals.get(row).copied(),
             _ => None,
         },
-        Column::Const {
-            value: ScalarValue::I64(v),
+        DecodedColumn::Const {
+            value: ScalarValue::Int64(v),
             len,
         } if row < *len => Some(*v),
-        Column::Dict(dict) if !dict.is_null(row) => {
+        DecodedColumn::Dict(dict) if !dict.is_null(row) => {
             let code = *dict.codes().get(row)? as usize;
             match dict.values().data() {
-                FlatData::I64(vals) => vals.get(code).copied(),
+                DecodedFlat::Int64(vals) => vals.get(code).copied(),
                 _ => None,
             }
         }
-        Column::Rle(rle) if row < rle.len() => {
+        DecodedColumn::Rle(rle) if row < rle.len() => {
             let run = rle.run_ends().partition_point(|&end| (end as usize) <= row);
             match rle.values().data() {
-                FlatData::I64(vals) => vals.get(run).copied(),
+                DecodedFlat::Int64(vals) => vals.get(run).copied(),
                 _ => None,
             }
         }
@@ -762,7 +770,7 @@ fn read_i64(col: &Column, row: usize) -> Option<i64> {
     }
 }
 
-fn for_each_row(batch: &cetra_column::Batch, mut f: impl FnMut(usize)) {
+fn for_each_row(batch: &DecodedBatch, mut f: impl FnMut(usize)) {
     match batch.selection() {
         Selection::All => {
             for r in 0..batch.raw_len() {
@@ -1012,11 +1020,11 @@ async fn stored_rows(query: &ProjectQuery) -> Vec<(String, Vec<u8>)> {
             .unwrap();
         for index in 0..batch.num_rows() {
             let name = match names.get_scalar(index).unwrap() {
-                ScalarValue::Utf8(s) => s,
+                cetra_column::ScalarValue::Utf8(s) => s,
                 other => panic!("unexpected name scalar: {other:?}"),
             };
             let id = match ids.get_scalar(index).unwrap() {
-                ScalarValue::FixedBytes8(bytes) => bytes.to_vec(),
+                cetra_column::ScalarValue::FixedBytes8(bytes) => bytes.to_vec(),
                 other => panic!("unexpected span_id scalar: {other:?}"),
             };
             rows.push((name, id));

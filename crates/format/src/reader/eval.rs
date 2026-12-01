@@ -5,8 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
+use crate::column::{
+    DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer, RawUtf8Buffer,
+};
+use crate::types::PhysicalType;
+use crate::types::ScalarValue;
 use bytes::Bytes;
-use cetra_column::{Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data};
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -149,7 +153,7 @@ impl CetraReader {
                 if plan.phase1_phys_cols.contains(&cidx)
                     && proj_indices.contains(&cidx)
                     && self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload
-                    && fields[cidx].data_type != DataType::MapUtf8
+                    && fields[cidx].data_type != PhysicalType::MapUtf8
                 {
                     Some(cidx)
                 } else {
@@ -2062,7 +2066,7 @@ fn eval_phase1_mb_narrow_impl(
                             reason: "expected MapUtf8 residual in Phase 1",
                         });
                     };
-                    let res_flat = res_col.materialize(None)?;
+                    let res_flat = res_col.materialize()?;
                     let single_map = decode_single_map_key(
                         mb_row_count,
                         res_flat.nulls(),
@@ -2089,7 +2093,7 @@ fn eval_phase1_mb_narrow_impl(
                         reason: "expected MapUtf8 in Phase 1",
                     });
                 };
-                let flat = col.materialize(None)?;
+                let flat = col.materialize()?;
                 eval_map_key_pred(&flat, key, &pred.pred)?
             };
             mask = mask.and(&bm)?;
@@ -2281,7 +2285,7 @@ fn eval_filter_expr_3vl(
                                 reason: "expected MapUtf8 residual in Phase 1",
                             });
                         };
-                        let res_flat = res_col.materialize(None)?;
+                        let res_flat = res_col.materialize()?;
                         let single_map = decode_single_map_key(
                             mb_row_count,
                             res_flat.nulls(),
@@ -2308,7 +2312,7 @@ fn eval_filter_expr_3vl(
                             reason: "expected MapUtf8 in Phase 1",
                         });
                     };
-                    let flat = col.materialize(None)?;
+                    let flat = col.materialize()?;
                     eval_map_key_pred_3vl(&flat, key, &pred.pred)
                 }
             } else {
@@ -2448,7 +2452,7 @@ fn eval_payload_refs_pred_3vl(
 }
 
 fn eval_column_pred_3vl(
-    col: &Column,
+    col: &DecodedColumn,
     pred: &ZonePred,
     has_nan: bool,
 ) -> Result<(Bitmap, Bitmap), FormatError> {
@@ -2480,18 +2484,18 @@ fn eval_shredded_subcol_pred_3vl(
         ZonePred::In(vs) if vs.is_empty() => Ok((Bitmap::new_zeroed(n), Bitmap::new_ones(n))),
         _ => {
             let is_true = eval_shredded_subcol_pred(sub, pred)?;
-            let is_valid = crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?)?;
+            let is_valid = sub.in_map.and(&sub.value_null)?;
             Ok((is_true, is_valid))
         }
     }
 }
 
 fn eval_map_key_pred_3vl(
-    map_col: &FlatColumn,
+    map_col: &DecodedFlatColumn,
     key: &str,
     pred: &ZonePred,
 ) -> Result<(Bitmap, Bitmap), FormatError> {
-    let FlatData::MapUtf8(map) = map_col.data() else {
+    let DecodedFlat::MapUtf8(map) = map_col.data() else {
         return Err(FormatError::SchemaMismatch {
             reason: "eval_map_key_pred_3vl expects MapUtf8",
         });
@@ -2524,11 +2528,11 @@ fn eval_map_key_pred_3vl(
         let e = offsets[r + 1] as usize;
         let mut found: Option<Option<&[u8]>> = None;
         for idx in s..e {
-            if utf8_bytes_at(keys, idx) == Some(key_bytes) {
+            if utf8_bytes_at(keys.offsets(), keys.bytes(), idx) == Some(key_bytes) {
                 if val_nulls.is_some_and(|bm| !bm.get(idx)) {
                     found = Some(None);
                 } else {
-                    found = Some(utf8_bytes_at(vals, idx));
+                    found = Some(utf8_bytes_at(vals.offsets(), vals.bytes(), idx));
                 }
                 break;
             }
@@ -2593,7 +2597,7 @@ fn ensure_p1_col_with_meta(
             Cow::Borrowed(&[][..])
         };
         let flat = decode_shredded_residual_block(&raw, blk)?;
-        DecodedPhase1::Col(Column::Flat(flat))
+        DecodedPhase1::Col(DecodedColumn::Flat(flat))
     } else {
         let raw = if blk.stored_len > 0 {
             read_block.read_block(blk)?
@@ -2664,36 +2668,37 @@ pub(super) fn is_always_false_pred(pred: &ZonePred) -> bool {
     }
 }
 
-pub(super) fn is_supported_id_lookup_type(dt: &DataType) -> bool {
+pub(super) fn is_supported_id_lookup_type(dt: &PhysicalType) -> bool {
     matches!(
         dt,
-        DataType::Utf8
-            | DataType::Binary
-            | DataType::FixedBytes8
-            | DataType::FixedBytes16
-            | DataType::I64
-            | DataType::TimestampNs { .. }
-            | DataType::Date
-            | DataType::Decimal128 { .. }
+        PhysicalType::Utf8
+            | PhysicalType::Binary
+            | PhysicalType::FixedBytes8
+            | PhysicalType::FixedBytes16
+            | PhysicalType::Int64
+            | PhysicalType::TimestampNs { .. }
+            | PhysicalType::Date32
+            | PhysicalType::Decimal128 { .. }
     )
 }
 
-pub(super) fn id_lookup_zone_pred(dt: &DataType, values: &[Vec<u8>]) -> Option<ZonePred> {
+pub(super) fn id_lookup_zone_pred(dt: &PhysicalType, values: &[Vec<u8>]) -> Option<ZonePred> {
     let to_zval = |b: &[u8]| -> Option<ZoneValue> {
         match dt {
-            DataType::Utf8 | DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16 => {
-                Some(ZoneValue::Bytes(b.to_vec()))
-            }
-            DataType::I64 if b.len() == 8 => {
+            PhysicalType::Utf8
+            | PhysicalType::Binary
+            | PhysicalType::FixedBytes8
+            | PhysicalType::FixedBytes16 => Some(ZoneValue::Bytes(b.to_vec())),
+            PhysicalType::Int64 if b.len() == 8 => {
                 Some(ZoneValue::I64(i64::from_le_bytes(b.try_into().ok()?)))
             }
-            DataType::TimestampNs { .. } if b.len() == 8 => Some(ZoneValue::TimestampNs(
+            PhysicalType::TimestampNs { .. } if b.len() == 8 => Some(ZoneValue::TimestampNs(
                 i64::from_le_bytes(b.try_into().ok()?),
             )),
-            DataType::Date if b.len() == 4 => {
+            PhysicalType::Date32 if b.len() == 4 => {
                 Some(ZoneValue::Date(i32::from_le_bytes(b.try_into().ok()?)))
             }
-            DataType::Decimal128 { .. } if b.len() == 16 => Some(ZoneValue::Decimal128(
+            PhysicalType::Decimal128 { .. } if b.len() == 16 => Some(ZoneValue::Decimal128(
                 i128::from_le_bytes(b.try_into().ok()?),
             )),
             _ => None,
@@ -2737,7 +2742,11 @@ fn eval_payload_refs_pred(refs: &FlatPayloadRefs, pred: &ZonePred) -> Result<Bit
     }
 }
 
-fn eval_id_lookup(col: &Column, dt: &DataType, values: &[Vec<u8>]) -> Result<Bitmap, FormatError> {
+fn eval_id_lookup(
+    col: &DecodedColumn,
+    dt: &PhysicalType,
+    values: &[Vec<u8>],
+) -> Result<Bitmap, FormatError> {
     if let Some(pred) = id_lookup_zone_pred(dt, values) {
         eval_column_pred(col, &pred, false)
     } else {
@@ -2745,14 +2754,18 @@ fn eval_id_lookup(col: &Column, dt: &DataType, values: &[Vec<u8>]) -> Result<Bit
     }
 }
 
-fn eval_column_pred(col: &Column, pred: &ZonePred, has_nan: bool) -> Result<Bitmap, FormatError> {
+fn eval_column_pred(
+    col: &DecodedColumn,
+    pred: &ZonePred,
+    has_nan: bool,
+) -> Result<Bitmap, FormatError> {
     let n = col.len();
     if n == 0 {
         return Ok(Bitmap::new_zeroed(0));
     }
 
     match col {
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             let hit = eval_scalar_pred(value, pred);
             Ok(if hit {
                 Bitmap::new_ones(n)
@@ -2760,7 +2773,7 @@ fn eval_column_pred(col: &Column, pred: &ZonePred, has_nan: bool) -> Result<Bitm
                 Bitmap::new_zeroed(n)
             })
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_mask = eval_flat_pred(r.values(), pred, has_nan)?;
             let mut out = Bitmap::new_zeroed(n);
             let mut prev = 0u32;
@@ -2774,22 +2787,22 @@ fn eval_column_pred(col: &Column, pred: &ZonePred, has_nan: bool) -> Result<Bitm
             }
             Ok(out)
         }
-        Column::Dict(d) => eval_dict_pred(d, pred, has_nan),
-        Column::Flat(f) => eval_flat_pred(f, pred, has_nan),
+        DecodedColumn::Dict(d) => eval_dict_pred(d, pred, has_nan),
+        DecodedColumn::Flat(f) => eval_flat_pred(f, pred, has_nan),
     }
 }
 
 pub(super) fn eval_dict_pred(
-    d: &cetra_column::DictColumn,
+    d: &DecodedDictColumn,
     pred: &ZonePred,
     has_nan: bool,
 ) -> Result<Bitmap, FormatError> {
     let n = d.len();
     match pred {
         ZonePred::IsNull => {
-            if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
+            if d.values().nulls().is_none() && !matches!(d.values().data(), DecodedFlat::Null(_)) {
                 return Ok(match d.nulls() {
-                    Some(bm) => crate::col_to_fmt_bitmap(bm)?.not(),
+                    Some(bm) => bm.not(),
                     None => Bitmap::new_zeroed(n),
                 });
             }
@@ -2802,9 +2815,9 @@ pub(super) fn eval_dict_pred(
             Ok(bm)
         }
         ZonePred::IsNotNull => {
-            if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
+            if d.values().nulls().is_none() && !matches!(d.values().data(), DecodedFlat::Null(_)) {
                 return Ok(match d.nulls() {
-                    Some(bm) => crate::col_to_fmt_bitmap(bm)?,
+                    Some(bm) => bm.clone(),
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -2825,7 +2838,7 @@ pub(super) fn eval_dict_pred(
             }
             if ones == d.values().len() {
                 return Ok(match d.nulls() {
-                    Some(code_nulls) => crate::col_to_fmt_bitmap(code_nulls)?,
+                    Some(code_nulls) => code_nulls.clone(),
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -2843,8 +2856,7 @@ pub(super) fn eval_dict_pred(
                 out
             };
             if let Some(code_nulls) = d.nulls() {
-                let fmt_nulls = crate::col_to_fmt_bitmap(code_nulls)?;
-                bm = bm.and(&fmt_nulls)?;
+                bm = bm.and(code_nulls)?;
             }
             Ok(bm)
         }
@@ -2852,7 +2864,7 @@ pub(super) fn eval_dict_pred(
 }
 
 fn eval_flat_pred(
-    flat: &FlatColumn,
+    flat: &DecodedFlatColumn,
     pred: &ZonePred,
     has_nan: bool,
 ) -> Result<Bitmap, FormatError> {
@@ -2861,33 +2873,33 @@ fn eval_flat_pred(
 
     match pred {
         ZonePred::IsNull => {
-            if matches!(flat.data(), FlatData::Null(_)) {
+            if matches!(flat.data(), DecodedFlat::Null(_)) {
                 return Ok(Bitmap::new_ones(n));
             }
             return Ok(match nulls {
-                Some(bm) => crate::col_to_fmt_bitmap(bm)?.not(),
+                Some(bm) => bm.not(),
                 None => Bitmap::new_zeroed(n),
             });
         }
         ZonePred::IsNotNull => {
-            if matches!(flat.data(), FlatData::Null(_)) {
+            if matches!(flat.data(), DecodedFlat::Null(_)) {
                 return Ok(Bitmap::new_zeroed(n));
             }
             return Ok(match nulls {
-                Some(bm) => crate::col_to_fmt_bitmap(bm)?,
+                Some(bm) => bm.clone(),
                 None => Bitmap::new_ones(n),
             });
         }
         _ => {}
     }
 
-    if matches!(flat.data(), FlatData::Null(_)) {
+    if matches!(flat.data(), DecodedFlat::Null(_)) {
         return Ok(Bitmap::new_zeroed(n));
     }
 
     let mut bm = match flat.data() {
-        FlatData::Null(_) => Bitmap::new_zeroed(n),
-        FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => match pred {
+        DecodedFlat::Null(_) => Bitmap::new_zeroed(n),
+        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => match pred {
             ZonePred::Eq(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
                 filter_i64(vals, FilterOp::Eq, *x)
             }
@@ -2921,7 +2933,7 @@ fn eval_flat_pred(
             }
             _ => Bitmap::new_zeroed(n),
         },
-        FlatData::F64(vals) => {
+        DecodedFlat::Float64(vals) => {
             let eval_one = |op: FilterOp, rhs: f64| -> Bitmap {
                 if !has_nan && !rhs.is_nan() {
                     filter_f64(vals, op, rhs)
@@ -2967,15 +2979,15 @@ fn eval_flat_pred(
                 _ => Bitmap::new_zeroed(n),
             }
         }
-        FlatData::Date(vals) => eval_ord_slice(vals, pred, |zv| match zv {
+        DecodedFlat::Date32(vals) => eval_ord_slice(vals, pred, |zv| match zv {
             ZoneValue::Date(d) => Some(*d),
             _ => None,
         }),
-        FlatData::Decimal128 { values, .. } => eval_ord_slice(values, pred, |zv| match zv {
+        DecodedFlat::Decimal128 { values, .. } => eval_ord_slice(values, pred, |zv| match zv {
             ZoneValue::Decimal128(d) => Some(*d),
             _ => None,
         }),
-        FlatData::Bool(b_bm) => {
+        DecodedFlat::Bool(b_bm) => {
             let mut out = Bitmap::new_zeroed(n);
             for r in 0..n {
                 if eval_ord_val(b_bm.get(r), pred, |zv| match zv {
@@ -2987,20 +2999,24 @@ fn eval_flat_pred(
             }
             out
         }
-        FlatData::Utf8(u) => eval_bytes_rows(n, |r| utf8_bytes_at(u, r), pred),
-        FlatData::Binary(b) => eval_bytes_rows(n, |r| b.get(r), pred),
-        FlatData::FixedBytes8(v) => eval_bytes_rows(n, |r| Some(v[r].as_slice()), pred),
-        FlatData::FixedBytes16(v) => eval_bytes_rows(n, |r| Some(v[r].as_slice()), pred),
-        FlatData::Interval(_)
-        | FlatData::List { .. }
-        | FlatData::MapUtf8(_)
-        | FlatData::Events(_)
-        | FlatData::Links(_) => Bitmap::new_zeroed(n),
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let Some((offs, bytes)) = flat.data().as_utf8_raw_parts() else {
+                unreachable!("Utf8 | Utf8Raw always yields raw parts");
+            };
+            eval_bytes_rows(n, |r| utf8_bytes_at(offs, bytes, r), pred)
+        }
+        DecodedFlat::Binary(b) => eval_bytes_rows(n, |r| b.get(r), pred),
+        DecodedFlat::FixedBytes8(v) => eval_bytes_rows(n, |r| v.get(r), pred),
+        DecodedFlat::FixedBytes16(v) => eval_bytes_rows(n, |r| v.get(r), pred),
+        DecodedFlat::Interval(_)
+        | DecodedFlat::List { .. }
+        | DecodedFlat::MapUtf8(_)
+        | DecodedFlat::Events(_)
+        | DecodedFlat::Links(_) => Bitmap::new_zeroed(n),
     };
 
     if let Some(nbm) = nulls {
-        let fmt_nulls = crate::col_to_fmt_bitmap(nbm)?;
-        bm = bm.and(&fmt_nulls)?;
+        bm = bm.and(nbm)?;
     }
     Ok(bm)
 }
@@ -3124,13 +3140,13 @@ fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
             ZoneValue::Bool(x) => Some(*x),
             _ => None,
         }),
-        ScalarValue::I64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
             eval_ord_val(*v, pred, |zv| match zv {
                 ZoneValue::I64(x) | ZoneValue::TimestampNs(x) => Some(*x),
                 _ => None,
             })
         }
-        ScalarValue::Date(v) => eval_ord_val(*v, pred, |zv| match zv {
+        ScalarValue::Date32(v) => eval_ord_val(*v, pred, |zv| match zv {
             ZoneValue::Date(x) => Some(*x),
             _ => None,
         }),
@@ -3138,7 +3154,7 @@ fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
             ZoneValue::Decimal128(x) => Some(*x),
             _ => None,
         }),
-        ScalarValue::F64(v) => match pred {
+        ScalarValue::Float64(v) => match pred {
             ZonePred::Eq(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) == std::cmp::Ordering::Equal,
             ZonePred::Ne(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) != std::cmp::Ordering::Equal,
             ZonePred::Lt(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) == std::cmp::Ordering::Less,
@@ -3191,28 +3207,28 @@ fn eval_shredded_subcol_pred(sub: &ShreddedSubCol, pred: &ZonePred) -> Result<Bi
         ZonePred::IsNull => {
             // Key absent OR key present with SQL NULL value.
             let present_valid = sub.in_map.and(&sub.value_null)?;
-            Ok(crate::col_to_fmt_bitmap(&present_valid)?.not())
+            Ok(present_valid.not())
         }
-        ZonePred::IsNotNull => crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?),
+        ZonePred::IsNotNull => sub.in_map.and(&sub.value_null),
         _ => {
             let val_mask = eval_column_pred(&sub.values, pred, false)?;
-            let present_valid = crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?)?;
+            let present_valid = sub.in_map.and(&sub.value_null)?;
             if present_valid.len() != n {
                 return Err(FormatError::Corrupt {
                     reason: "shredded subcol bitmap length mismatch",
                 });
             }
-            Ok(val_mask.and(&present_valid)?)
+            val_mask.and(&present_valid)
         }
     }
 }
 
 fn eval_map_key_pred(
-    map_col: &FlatColumn,
+    map_col: &DecodedFlatColumn,
     key: &str,
     pred: &ZonePred,
 ) -> Result<Bitmap, FormatError> {
-    let FlatData::MapUtf8(map) = map_col.data() else {
+    let DecodedFlat::MapUtf8(map) = map_col.data() else {
         return Err(FormatError::SchemaMismatch {
             reason: "eval_map_key_pred expects MapUtf8",
         });
@@ -3237,11 +3253,11 @@ fn eval_map_key_pred(
         let e = offsets[r + 1] as usize;
         let mut found: Option<Option<&[u8]>> = None;
         for idx in s..e {
-            if utf8_bytes_at(keys, idx) == Some(key_bytes) {
+            if utf8_bytes_at(keys.offsets(), keys.bytes(), idx) == Some(key_bytes) {
                 if val_nulls.is_some_and(|bm| !bm.get(idx)) {
                     found = Some(None);
                 } else {
-                    found = Some(utf8_bytes_at(vals, idx));
+                    found = Some(utf8_bytes_at(vals.offsets(), vals.bytes(), idx));
                 }
                 break;
             }
@@ -3260,10 +3276,10 @@ fn eval_map_key_pred(
 }
 
 pub(super) fn filter_residual_to_keys(
-    map_col: &FlatColumn,
+    map_col: &DecodedFlatColumn,
     keys_keep: &[String],
-) -> Result<FlatColumn, FormatError> {
-    let FlatData::MapUtf8(map) = map_col.data() else {
+) -> Result<DecodedFlatColumn, FormatError> {
+    let DecodedFlat::MapUtf8(map) = map_col.data() else {
         return Err(FormatError::SchemaMismatch {
             reason: "filter_residual_to_keys expects MapUtf8",
         });
@@ -3274,50 +3290,68 @@ pub(super) fn filter_residual_to_keys(
     let n = map_col.len();
     let mut out_offsets = Vec::with_capacity(n + 1);
     out_offsets.push(0u32);
-    let mut out_keys = Vec::new();
-    let mut out_vals = Vec::new();
+    let mut k_offs = Vec::new();
+    k_offs.push(0u32);
+    let mut k_bytes = Vec::new();
+    let mut v_offs = Vec::new();
+    v_offs.push(0u32);
+    let mut v_bytes = Vec::new();
     let mut out_val_valid = Vec::new();
 
     let offsets = map.offsets();
-    let mkeys = FastUtf8Ref::new(map.keys())?;
-    let mvals = FastUtf8Ref::new(map.values())?;
+    let mkeys = FastUtf8Ref::from_raw(map.keys());
+    let mvals = FastUtf8Ref::from_raw(map.values());
     let mval_nulls = map.value_nulls();
     let row_nulls = map_col.nulls();
+    let mut entry_count = 0u32;
 
     for r in 0..n {
         if row_nulls.is_none_or(|bm| bm.get(r)) {
             let s = offsets[r] as usize;
             let e = offsets[r + 1] as usize;
             for idx in s..e {
-                let k = mkeys.get(idx).unwrap_or("");
-                if keys_keep.iter().any(|keep| keep == k) {
+                let k = mkeys.get(idx).unwrap_or(b"");
+                if keys_keep.iter().any(|keep| keep.as_bytes() == k) {
                     let valid = mval_nulls.is_none_or(|bm| bm.get(idx));
                     let v = if valid {
-                        mvals.get(idx).unwrap_or("")
+                        mvals.get(idx).unwrap_or(b"")
                     } else {
-                        ""
+                        b""
                     };
-                    out_keys.push(k);
-                    out_vals.push(v);
+                    k_bytes.extend_from_slice(k);
+                    k_offs.push(u32::try_from(k_bytes.len()).map_err(|_| {
+                        FormatError::BoundsExceeded {
+                            reason: "filtered map keys exceed u32::MAX",
+                        }
+                    })?);
+                    v_bytes.extend_from_slice(v);
+                    v_offs.push(u32::try_from(v_bytes.len()).map_err(|_| {
+                        FormatError::BoundsExceeded {
+                            reason: "filtered map values exceed u32::MAX",
+                        }
+                    })?);
                     out_val_valid.push(valid);
+                    entry_count =
+                        entry_count
+                            .checked_add(1)
+                            .ok_or(FormatError::BoundsExceeded {
+                                reason: "filtered map entry count exceeds u32::MAX",
+                            })?;
                 }
             }
         }
-        out_offsets.push(out_keys.len() as u32);
+        out_offsets.push(entry_count);
     }
 
-    let keys_data = Utf8Data::try_from_slices(out_keys)?;
-    let vals_data = Utf8Data::try_from_slices(out_vals)?;
+    let keys_data = RawUtf8Buffer::try_new(k_offs, k_bytes)?;
+    let vals_data = RawUtf8Buffer::try_new(v_offs, v_bytes)?;
     let val_nulls = if out_val_valid.iter().all(|&b| b) {
         None
     } else {
-        Some(cetra_column::Bitmap::from_bools(&out_val_valid))
+        Some(Bitmap::from_bools(&out_val_valid))
     };
-    let m = cetra_column::MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(m)),
-        row_nulls.cloned(),
-    )?)
+    let m = MapUtf8Buffer::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
+    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(m)), row_nulls.cloned())
 }
 
 /// Evaluates a `Utf8` mini-block substring filter directly over raw encoded block bytes.
@@ -3387,25 +3421,15 @@ pub(super) fn eval_utf8_block_substring_raw(
             if (blk.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
                 let view = PlainSubchunkedView::parse(body, mb_row_count)?;
                 if needle.is_empty() {
-                    return Ok(nulls
-                        .as_ref()
-                        .map(crate::col_to_fmt_bitmap)
-                        .transpose()?
-                        .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                    return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-                let col_active = crate::fmt_to_col_bitmap(active_mask)?;
-                let col_bm = view
-                    .eval_substring(&col_active, nulls.as_ref(), |slice| matcher.matches(slice))?;
-                return crate::col_to_fmt_bitmap(&col_bm);
+                return view
+                    .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
             }
             let (off_raw, data) = parse_plain_varlen_slices(body, mb_row_count)?;
             if needle.is_empty() {
-                return Ok(nulls
-                    .as_ref()
-                    .map(crate::col_to_fmt_bitmap)
-                    .transpose()?
-                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Bitmap::new_zeroed(mb_row_count);
@@ -3428,25 +3452,15 @@ pub(super) fn eval_utf8_block_substring_raw(
             if (blk.block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 {
                 let view = FsstSubchunkedView::parse(body, mb_row_count)?;
                 if needle.is_empty() {
-                    return Ok(nulls
-                        .as_ref()
-                        .map(crate::col_to_fmt_bitmap)
-                        .transpose()?
-                        .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                    return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-                let col_active = crate::fmt_to_col_bitmap(active_mask)?;
-                let col_bm = view
-                    .eval_substring(&col_active, nulls.as_ref(), |slice| matcher.matches(slice))?;
-                return crate::col_to_fmt_bitmap(&col_bm);
+                return view
+                    .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
             }
             let view = FsstBlockView::parse(body, mb_row_count)?;
             if needle.is_empty() {
-                return Ok(nulls
-                    .as_ref()
-                    .map(crate::col_to_fmt_bitmap)
-                    .transpose()?
-                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut scratch = Vec::new();
@@ -3584,7 +3598,7 @@ pub(super) fn eval_utf8_block_substring_raw(
                     reason: "Dict mini-block requires FileDict",
                 });
             };
-            if dict.values().data_type() != DataType::Utf8 {
+            if dict.values().data_type() != PhysicalType::Utf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "FileDict DataType mismatch",
                 });
@@ -3592,11 +3606,7 @@ pub(super) fn eval_utf8_block_substring_raw(
             let (nulls, body) = read_optional_nulls(raw, mb_row_count, blk.block_flags)?;
             let codes = decode_dict_codes_body(body, mb_row_count, dict.len(), nulls.as_ref())?;
             if needle.is_empty() {
-                return Ok(nulls
-                    .as_ref()
-                    .map(crate::col_to_fmt_bitmap)
-                    .transpose()?
-                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let Some(code_bm) = dict_sub_bitmap else {
                 return Err(FormatError::Corrupt {
@@ -3612,11 +3622,7 @@ pub(super) fn eval_utf8_block_substring_raw(
                 return Ok(Bitmap::new_zeroed(mb_row_count));
             }
             if code_bm.all_ones() {
-                return Ok(nulls
-                    .as_ref()
-                    .map(crate::col_to_fmt_bitmap)
-                    .transpose()?
-                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut out = Bitmap::new_zeroed(mb_row_count);
             for row in active_mask.iter_ones() {
@@ -3741,7 +3747,7 @@ fn set_bit_range(words: &mut [u64], start: usize, end: usize) {
 }
 
 pub(super) fn eval_utf8_substring(
-    col: &Column,
+    col: &DecodedColumn,
     needle: &[u8],
     case_insensitive: bool,
     precomputed_dict_bm: Option<&Bitmap>,
@@ -3757,7 +3763,7 @@ pub(super) fn eval_utf8_substring(
         return Ok(out);
     }
     match col {
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let hit = match value {
                 ScalarValue::Utf8(s) => matcher.matches(s.as_bytes()),
@@ -3769,8 +3775,8 @@ pub(super) fn eval_utf8_substring(
                 Bitmap::new_zeroed(n)
             })
         }
-        Column::Dict(d) => {
-            if matches!(d.values().data(), FlatData::Null(_)) {
+        DecodedColumn::Dict(d) => {
+            if matches!(d.values().data(), DecodedFlat::Null(_)) {
                 return Ok(Bitmap::new_zeroed(n));
             }
             let owned_bm;
@@ -3778,8 +3784,7 @@ pub(super) fn eval_utf8_substring(
                 && bm.len() == d.values().len()
             {
                 if let Some(val_nulls) = d.values().nulls() {
-                    let fmt_val_nulls = crate::col_to_fmt_bitmap(val_nulls)?;
-                    owned_bm = bm.and(&fmt_val_nulls)?;
+                    owned_bm = bm.and(val_nulls)?;
                     &owned_bm
                 } else {
                     bm
@@ -3787,10 +3792,10 @@ pub(super) fn eval_utf8_substring(
             } else {
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
                 let mut vm = Bitmap::new_zeroed(d.values().len());
-                if let FlatData::Utf8(u) = d.values().data() {
-                    for i in 0..u.len() {
+                if let Some((offs, bytes)) = d.values().data().as_utf8_raw_parts() {
+                    for i in 0..d.values().len() {
                         if !d.values().is_null(i)
-                            && let Some(b) = utf8_bytes_at(u, i)
+                            && let Some(b) = utf8_bytes_at(offs, bytes, i)
                             && matcher.matches(b)
                         {
                             let _ = vm.set(i, true);
@@ -3805,7 +3810,7 @@ pub(super) fn eval_utf8_substring(
             }
             if val_match.all_ones() {
                 return Ok(match d.nulls() {
-                    Some(nulls) => crate::col_to_fmt_bitmap(nulls)?,
+                    Some(nulls) => nulls.clone(),
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -3816,18 +3821,17 @@ pub(super) fn eval_utf8_substring(
                 }
             }
             if let Some(nulls) = d.nulls() {
-                let fmt_nulls = crate::col_to_fmt_bitmap(nulls)?;
-                out = out.and(&fmt_nulls)?;
+                out = out.and(nulls)?;
             }
             Ok(out)
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut run_match = Bitmap::new_zeroed(r.values().len());
-            if let FlatData::Utf8(u) = r.values().data() {
-                for i in 0..u.len() {
+            if let Some((offs, bytes)) = r.values().data().as_utf8_raw_parts() {
+                for i in 0..r.values().len() {
                     if !r.values().is_null(i)
-                        && let Some(b) = utf8_bytes_at(u, i)
+                        && let Some(b) = utf8_bytes_at(offs, bytes, i)
                         && matcher.matches(b)
                     {
                         let _ = run_match.set(i, true);
@@ -3846,14 +3850,14 @@ pub(super) fn eval_utf8_substring(
             }
             Ok(out)
         }
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Bitmap::new_zeroed(n);
-            if let FlatData::Utf8(u) = f.data() {
+            if let Some((offs, bytes)) = f.data().as_utf8_raw_parts() {
                 let nulls = f.nulls();
                 for r in 0..n {
                     if nulls.is_none_or(|bm| bm.get(r))
-                        && let Some(b) = utf8_bytes_at(u, r)
+                        && let Some(b) = utf8_bytes_at(offs, bytes, r)
                         && matcher.matches(b)
                     {
                         let _ = out.set(r, true);
@@ -3995,21 +3999,21 @@ mod tests {
         assert!(ascii.matches(b"needle"));
     }
 
-    fn collect_i64_ids(batches: &[cetra_column::Batch]) -> Vec<i64> {
+    fn collect_i64_ids(batches: &[crate::column::DecodedBatch]) -> Vec<i64> {
         let mut out = Vec::new();
         for b in batches {
-            let col = b.columns()[0].materialize(None).unwrap();
-            let cetra_column::FlatData::I64(vals) = col.data() else {
+            let col = b.columns()[0].materialize().unwrap();
+            let crate::column::DecodedFlat::Int64(vals) = col.data() else {
                 panic!("expected I64 id column");
             };
             match b.selection() {
-                cetra_column::Selection::All => out.extend_from_slice(vals),
-                cetra_column::Selection::Mask(bm) => {
+                crate::column::Selection::All => out.extend_from_slice(vals),
+                crate::column::Selection::Mask(bm) => {
                     for r in bm.iter_ones() {
                         out.push(vals[r]);
                     }
                 }
-                cetra_column::Selection::Indices(idxs) => {
+                crate::column::Selection::Indices(idxs) => {
                     for &r in idxs {
                         out.push(vals[r as usize]);
                     }
@@ -4019,11 +4023,14 @@ mod tests {
         out
     }
 
-    fn collect_utf8_col(batches: &[cetra_column::Batch], col_idx: usize) -> Vec<Option<String>> {
+    fn collect_utf8_col(
+        batches: &[crate::column::DecodedBatch],
+        col_idx: usize,
+    ) -> Vec<Option<String>> {
         let mut out = Vec::new();
         for b in batches {
-            let col = b.columns()[col_idx].materialize(None).unwrap();
-            let cetra_column::FlatData::Utf8(u) = col.data() else {
+            let col = b.columns()[col_idx].materialize().unwrap();
+            let Some((offs, all_bytes)) = col.data().as_utf8_raw_parts() else {
                 panic!("expected Utf8 column");
             };
             let push_row = |r: usize, dst: &mut Vec<Option<String>>| {
@@ -4031,23 +4038,23 @@ mod tests {
                     dst.push(None);
                 } else {
                     dst.push(
-                        crate::codec::utf8_bytes_at(u, r)
+                        crate::codec::utf8_bytes_at(offs, all_bytes, r)
                             .map(|bytes| String::from_utf8(bytes.to_vec()).unwrap()),
                     );
                 }
             };
             match b.selection() {
-                cetra_column::Selection::All => {
+                crate::column::Selection::All => {
                     for r in 0..b.num_rows() {
                         push_row(r, &mut out);
                     }
                 }
-                cetra_column::Selection::Mask(bm) => {
+                crate::column::Selection::Mask(bm) => {
                     for r in bm.iter_ones() {
                         push_row(r, &mut out);
                     }
                 }
-                cetra_column::Selection::Indices(idxs) => {
+                crate::column::Selection::Indices(idxs) => {
                     for &r in idxs {
                         push_row(r as usize, &mut out);
                     }
@@ -4057,8 +4064,8 @@ mod tests {
         out
     }
 
-    fn opt_utf8_col(vals: &[Option<String>]) -> cetra_column::Column {
-        let mut bm = cetra_column::Bitmap::new_zeroed(vals.len());
+    fn opt_utf8_col(vals: &[Option<String>]) -> crate::column::DecodedColumn {
+        let mut bm = crate::bitmap::Bitmap::new_zeroed(vals.len());
         let refs: Vec<&str> = vals
             .iter()
             .enumerate()
@@ -4070,10 +4077,10 @@ mod tests {
                 None => "",
             })
             .collect();
-        cetra_column::Column::Flat(
-            cetra_column::FlatColumn::try_new(
-                cetra_column::FlatData::Utf8(
-                    cetra_column::Utf8Data::try_from_slices(refs).unwrap(),
+        crate::column::DecodedColumn::Flat(
+            crate::column::DecodedFlatColumn::try_new(
+                crate::column::DecodedFlat::Utf8(
+                    crate::column::Utf8Buffer::try_from_slices(refs).unwrap(),
                 ),
                 Some(bm),
             )
@@ -4156,12 +4163,16 @@ mod tests {
         use std::io::Cursor;
         use std::sync::Arc;
 
-        let schema = cetra_column::Schema::try_new_arc(vec![
-            cetra_column::Field::new("id", cetra_column::DataType::I64, false),
-            cetra_column::Field::new("name", cetra_column::DataType::Utf8, false),
-            cetra_column::Field::new("input", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("output", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("system_instructions", cetra_column::DataType::Utf8, true),
+        let schema = crate::types::FormatSchema::try_new_arc(vec![
+            crate::types::FormatField::new("id", crate::types::PhysicalType::Int64, false),
+            crate::types::FormatField::new("name", crate::types::PhysicalType::Utf8, false),
+            crate::types::FormatField::new("input", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new("output", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new(
+                "system_instructions",
+                crate::types::PhysicalType::Utf8,
+                true,
+            ),
         ])
         .unwrap();
 
@@ -4229,17 +4240,20 @@ mod tests {
             sys.push(sy);
         }
 
-        let batch = cetra_column::Batch::try_new_all(
+        let batch = crate::column::DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(ids), None)
-                        .unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Int64(ids),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Utf8(
-                            cetra_column::Utf8Data::try_from_slices(name_refs).unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Utf8(
+                            crate::column::Utf8Buffer::try_from_slices(name_refs).unwrap(),
                         ),
                         None,
                     )
@@ -4454,12 +4468,16 @@ mod tests {
         use std::io::Cursor;
         use std::sync::Arc;
 
-        let schema = cetra_column::Schema::try_new_arc(vec![
-            cetra_column::Field::new("id", cetra_column::DataType::I64, false),
-            cetra_column::Field::new("name", cetra_column::DataType::Utf8, false),
-            cetra_column::Field::new("input", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("output", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("system_instructions", cetra_column::DataType::Utf8, true),
+        let schema = crate::types::FormatSchema::try_new_arc(vec![
+            crate::types::FormatField::new("id", crate::types::PhysicalType::Int64, false),
+            crate::types::FormatField::new("name", crate::types::PhysicalType::Utf8, false),
+            crate::types::FormatField::new("input", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new("output", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new(
+                "system_instructions",
+                crate::types::PhysicalType::Utf8,
+                true,
+            ),
         ])
         .unwrap();
 
@@ -4545,17 +4563,20 @@ mod tests {
         }
         let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
 
-        let batch = cetra_column::Batch::try_new_all(
+        let batch = crate::column::DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(ids), None)
-                        .unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Int64(ids),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Utf8(
-                            cetra_column::Utf8Data::try_from_slices(name_refs).unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Utf8(
+                            crate::column::Utf8Buffer::try_from_slices(name_refs).unwrap(),
                         ),
                         None,
                     )
@@ -4753,11 +4774,11 @@ mod tests {
         use std::io::Cursor;
         use std::sync::Arc;
 
-        let schema = cetra_column::Schema::try_new_arc(vec![
-            cetra_column::Field::new("id", cetra_column::DataType::I64, false),
-            cetra_column::Field::new("name", cetra_column::DataType::Utf8, false),
-            cetra_column::Field::new("input", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("output", cetra_column::DataType::Utf8, true),
+        let schema = crate::types::FormatSchema::try_new_arc(vec![
+            crate::types::FormatField::new("id", crate::types::PhysicalType::Int64, false),
+            crate::types::FormatField::new("name", crate::types::PhysicalType::Utf8, false),
+            crate::types::FormatField::new("input", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new("output", crate::types::PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -4784,17 +4805,20 @@ mod tests {
             });
             outputs.push(Some(format!("inline_out_{r:03}")));
         }
-        let batch = cetra_column::Batch::try_new_all(
+        let batch = crate::column::DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(ids), None)
-                        .unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Int64(ids),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(
-                        cetra_column::FlatData::Utf8(
-                            cetra_column::Utf8Data::try_from_slices(name_refs).unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Utf8(
+                            crate::column::Utf8Buffer::try_from_slices(name_refs).unwrap(),
                         ),
                         None,
                     )
@@ -4924,8 +4948,8 @@ mod tests {
             Some(new_pack_cur),
             None,
             &mut |b| {
-                let col = b.columns()[0].materialize(None)?;
-                let cetra_column::FlatData::I64(vals) = col.data() else {
+                let col = b.columns()[0].materialize()?;
+                let crate::column::DecodedFlat::Int64(vals) = col.data() else {
                     unreachable!();
                 };
                 let mut erase = crate::bitmap::Bitmap::new_zeroed(vals.len());
@@ -5027,10 +5051,10 @@ mod tests {
             }
         }
 
-        let schema = cetra_column::Schema::try_new_arc(vec![
-            cetra_column::Field::new("id", cetra_column::DataType::I64, false),
-            cetra_column::Field::new("input", cetra_column::DataType::Utf8, true),
-            cetra_column::Field::new("output", cetra_column::DataType::Utf8, true),
+        let schema = crate::types::FormatSchema::try_new_arc(vec![
+            crate::types::FormatField::new("id", crate::types::PhysicalType::Int64, false),
+            crate::types::FormatField::new("input", crate::types::PhysicalType::Utf8, true),
+            crate::types::FormatField::new("output", crate::types::PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -5058,12 +5082,15 @@ mod tests {
             })
             .collect();
 
-        let batch = cetra_column::Batch::try_new_all(
+        let batch = crate::column::DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                cetra_column::Column::Flat(
-                    cetra_column::FlatColumn::try_new(cetra_column::FlatData::I64(ids), None)
-                        .unwrap(),
+                crate::column::DecodedColumn::Flat(
+                    crate::column::DecodedFlatColumn::try_new(
+                        crate::column::DecodedFlat::Int64(ids),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 opt_utf8_col(&inputs),
                 opt_utf8_col(&outputs),
@@ -5240,8 +5267,9 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
         use bytes::Bytes;
-        use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
 
         use crate::{FormatError, PayloadRefRow};
 
@@ -5279,10 +5307,10 @@ mod tests {
         }
 
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("input", DataType::Utf8, true),
-                Field::new("output", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
+                FormatField::new("output", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         );
@@ -5337,10 +5365,12 @@ mod tests {
             outputs.push(outp);
         }
 
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
                 opt_utf8_col(&inputs),
                 opt_utf8_col(&outputs),
             ],
@@ -5603,9 +5633,9 @@ mod tests {
             let res_sieve = Arc::new(res_sieve);
 
             let schema_s = Arc::new(
-                Schema::try_new(vec![
-                    Field::new("id", DataType::I64, false),
-                    Field::new("input", DataType::Utf8, true),
+                FormatSchema::try_new(vec![
+                    FormatField::new("id", PhysicalType::Int64, false),
+                    FormatField::new("input", PhysicalType::Utf8, true),
                 ])
                 .unwrap(),
             );
@@ -5624,12 +5654,15 @@ mod tests {
             )
             .unwrap();
             ws.set_pack_ids(vec![pack_id_sieve]);
-            let s_batch = Batch::try_new_all(
+            let s_batch = DecodedBatch::try_new_all(
                 Arc::clone(&schema_s),
                 vec![
-                    Column::Flat(
-                        FlatColumn::try_new(FlatData::I64((0..n_sieve as i64).collect()), None)
-                            .unwrap(),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Int64((0..n_sieve as i64).collect()),
+                            None,
+                        )
+                        .unwrap(),
                     ),
                     opt_utf8_col(&s_rows),
                 ],
@@ -5778,9 +5811,9 @@ mod tests {
         let res_unidx = Arc::new(res_unidx);
 
         let schema_u = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("input", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         );
@@ -5799,10 +5832,12 @@ mod tests {
         )
         .unwrap();
         wu.set_pack_ids(vec![pack_id_unidx]);
-        let u_batch = Batch::try_new_all(
+        let u_batch = DecodedBatch::try_new_all(
             Arc::clone(&schema_u),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64((0..8).collect()), None).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..8).collect()), None).unwrap(),
+                ),
                 opt_utf8_col(&vec![Some("dummy".to_owned()); 8]),
             ],
             8,
@@ -5851,16 +5886,17 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
+        use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
 
         use crate::FormatError;
         use crate::codec::{ZonePred, ZoneValue};
         use crate::format::Encoding;
 
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("input", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         );
@@ -5917,10 +5953,12 @@ mod tests {
         for &(start, end) in &[(0usize, 50usize), (50, 140), (140, n)] {
             let sub_ids: Vec<i64> = (start as i64..end as i64).collect();
             let sub_inputs = &inputs[start..end];
-            let batch = Batch::try_new_all(
+            let batch = DecodedBatch::try_new_all(
                 Arc::clone(&schema),
                 vec![
-                    Column::Flat(FlatColumn::try_new(FlatData::I64(sub_ids), None).unwrap()),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(sub_ids), None).unwrap(),
+                    ),
                     opt_utf8_col(sub_inputs),
                 ],
                 end - start,
@@ -6115,11 +6153,15 @@ mod tests {
                 }
             })
             .collect();
-        let mp_batch = Batch::try_new_all(
+        let mp_batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::I64((0..mp_n as i64).collect()), None).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int64((0..mp_n as i64).collect()),
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 opt_utf8_col(&mp_inputs),
             ],
@@ -6198,10 +6240,11 @@ mod tests {
     #[cfg(not(miri))]
     #[test]
     fn cr01_inline_header_and_split_inline_s3_1_rtt_and_partial_read() {
-        use crate::{FormatError, ZonePred, ZoneValue};
-        use cetra_column::{
-            Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
         };
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
+        use crate::{FormatError, ZonePred, ZoneValue};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -6245,11 +6288,11 @@ mod tests {
         // 192 KiB inline window for the full CR01 section, while ChunkRowHeader stays inside!)
         // and whose PayloadRefs MBs mix inline + large unique external payloads (`SplitInline`).
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("trace_tag", DataType::Utf8, false),
-                Field::new("day", DataType::Date, false),
-                Field::new("input", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("trace_tag", PhysicalType::Utf8, false),
+                FormatField::new("day", PhysicalType::Date32, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         );
@@ -6283,24 +6326,28 @@ mod tests {
             }
         }
 
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(tags.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::Date(days), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Date32(days), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -6521,25 +6568,27 @@ mod tests {
 
     #[test]
     fn eval_dict_pred_is_null_fast_path_and_nullable_values_parity() {
-        use cetra_column::{
-            Bitmap as ColBitmap, Column, DictColumn, FlatColumn, FlatData, Utf8Data,
+        use std::sync::Arc;
+
+        use crate::bitmap::Bitmap;
+        use crate::column::{
+            DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
         };
 
         use super::{eval_dict_pred, eval_utf8_substring};
-        use crate::bitmap::Bitmap;
         use crate::codec::ZonePred;
 
         let n = 131usize; // non-multiple of 64 to exercise word-tail bits
         let make_code_nulls = || {
-            let mut bm = ColBitmap::new_ones(n);
+            let mut bm = Bitmap::new_ones(n);
             for r in (0..n).step_by(5) {
                 let _ = bm.set(r, false);
             }
             bm
         };
 
-        let check_case = |d: DictColumn, raw_dict_bm: &Bitmap| {
-            let col = Column::Dict(d.clone());
+        let check_case = |d: DecodedDictColumn, raw_dict_bm: &Bitmap| {
+            let col = DecodedColumn::Dict(d.clone());
             let is_null_bm = eval_dict_pred(&d, &ZonePred::IsNull, false).unwrap();
             let is_not_null_bm = eval_dict_pred(&d, &ZonePred::IsNotNull, false).unwrap();
             let sub_uncached = eval_utf8_substring(&col, b"hit", false, None).unwrap();
@@ -6565,9 +6614,9 @@ mod tests {
                 );
                 let expected_sub = if expected_null {
                     false
-                } else if let FlatData::Utf8(u) = d.values().data() {
+                } else if let Some((offs, bytes)) = d.values().data().as_utf8_raw_parts() {
                     let c = d.codes()[r] as usize;
-                    u.bytes()[u.offsets()[c] as usize..u.offsets()[c + 1] as usize]
+                    bytes[offs[c] as usize..offs[c + 1] as usize]
                         .windows(3)
                         .any(|w| w == b"hit")
                 } else {
@@ -6587,43 +6636,53 @@ mod tests {
         };
 
         let codes: Vec<u32> = (0..n).map(|r| (r % 4) as u32).collect();
-        let utf8_vals = Utf8Data::try_from_slices(["alpha", "hit_one", "miss", "hit_two"]).unwrap();
+        let utf8_vals =
+            Utf8Buffer::try_from_slices(["alpha", "hit_one", "miss", "hit_two"]).unwrap();
         let mut raw_bm_partial = Bitmap::new_zeroed(4);
         let _ = raw_bm_partial.set(1, true);
         let _ = raw_bm_partial.set(3, true);
 
         // (a) nulls = None, values.nulls = None
-        let flat_no_nulls = FlatColumn::try_new(FlatData::Utf8(utf8_vals.clone()), None).unwrap();
-        let d_none_none = DictColumn::try_new(flat_no_nulls.clone(), codes.clone(), None).unwrap();
+        let flat_no_nulls = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Utf8(utf8_vals.clone()), None).unwrap(),
+        );
+        let d_none_none =
+            DecodedDictColumn::try_new(Arc::clone(&flat_no_nulls), codes.clone(), None).unwrap();
         check_case(d_none_none, &raw_bm_partial);
 
         // (b) nulls = Some(...), values.nulls = None
         let d_some_none =
-            DictColumn::try_new(flat_no_nulls, codes.clone(), Some(make_code_nulls())).unwrap();
+            DecodedDictColumn::try_new(flat_no_nulls, codes.clone(), Some(make_code_nulls()))
+                .unwrap();
         check_case(d_some_none, &raw_bm_partial);
 
         // (c) nulls = Some(...), values.nulls = Some(...)
         // Value 3 contains "hit_two" in underlying bytes, but is marked null in values.nulls!
-        let mut val_nulls = ColBitmap::new_ones(4);
+        let mut val_nulls = Bitmap::new_ones(4);
         let _ = val_nulls.set(3, false);
-        let flat_val_nulls =
-            FlatColumn::try_new(FlatData::Utf8(utf8_vals), Some(val_nulls)).unwrap();
+        let flat_val_nulls = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Utf8(utf8_vals), Some(val_nulls)).unwrap(),
+        );
         let d_some_some =
-            DictColumn::try_new(flat_val_nulls, codes.clone(), Some(make_code_nulls())).unwrap();
+            DecodedDictColumn::try_new(flat_val_nulls, codes.clone(), Some(make_code_nulls()))
+                .unwrap();
         check_case(d_some_some, &raw_bm_partial);
 
         // Also check val_match.all_ones() path on cached and uncached when all non-null values match.
-        let all_hit_utf8 = Utf8Data::try_from_slices(["hit_a", "hit_b"]).unwrap();
+        let all_hit_utf8 = Utf8Buffer::try_from_slices(["hit_a", "hit_b"]).unwrap();
         let all_ones_bm = Bitmap::new_ones(2);
-        let mut one_null_val = ColBitmap::new_ones(2);
+        let mut one_null_val = Bitmap::new_ones(2);
         let _ = one_null_val.set(1, false);
-        let all_hit_flat_clean =
-            FlatColumn::try_new(FlatData::Utf8(all_hit_utf8.clone()), None).unwrap();
-        let all_hit_flat_nullable =
-            FlatColumn::try_new(FlatData::Utf8(all_hit_utf8), Some(one_null_val)).unwrap();
+        let all_hit_flat_clean = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Utf8(all_hit_utf8.clone()), None).unwrap(),
+        );
+        let all_hit_flat_nullable = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Utf8(all_hit_utf8), Some(one_null_val))
+                .unwrap(),
+        );
         let binary_codes: Vec<u32> = (0..n).map(|r| (r % 2) as u32).collect();
         check_case(
-            DictColumn::try_new(
+            DecodedDictColumn::try_new(
                 all_hit_flat_clean,
                 binary_codes.clone(),
                 Some(make_code_nulls()),
@@ -6632,19 +6691,24 @@ mod tests {
             &all_ones_bm,
         );
         check_case(
-            DictColumn::try_new(all_hit_flat_nullable, binary_codes, Some(make_code_nulls()))
-                .unwrap(),
+            DecodedDictColumn::try_new(
+                all_hit_flat_nullable,
+                binary_codes,
+                Some(make_code_nulls()),
+            )
+            .unwrap(),
             &all_ones_bm,
         );
 
-        // (d) FlatData::Null(_) dict values with both nulls = None and nulls = Some(...)
-        let flat_null_data = FlatColumn::try_new(FlatData::Null(4), None).unwrap();
+        // (d) DecodedFlat::Null(_) dict values with both nulls = None and nulls = Some(...)
+        let flat_null_data =
+            Arc::new(DecodedFlatColumn::try_new(DecodedFlat::Null(4), None).unwrap());
         let all_ones_4 = Bitmap::new_ones(4);
         let d_flat_null_a =
-            DictColumn::try_new(flat_null_data.clone(), codes.clone(), None).unwrap();
+            DecodedDictColumn::try_new(Arc::clone(&flat_null_data), codes.clone(), None).unwrap();
         check_case(d_flat_null_a, &all_ones_4);
         let d_flat_null_b =
-            DictColumn::try_new(flat_null_data, codes, Some(make_code_nulls())).unwrap();
+            DecodedDictColumn::try_new(flat_null_data, codes, Some(make_code_nulls())).unwrap();
         check_case(d_flat_null_b, &all_ones_4);
     }
 }

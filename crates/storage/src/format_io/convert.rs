@@ -1,7 +1,5 @@
 //! Zero-copy adapter between `cetra-format` neutral buffers and `cetra-column` batches.
 
-#![allow(dead_code)]
-
 use std::sync::Arc;
 
 use cetra_column::{
@@ -31,7 +29,7 @@ pub(crate) fn column_err_to_format(err: ColumnError) -> FormatError {
     }
 }
 
-fn to_format_type(dt: &DataType) -> PhysicalType {
+pub(crate) fn to_format_type(dt: &DataType) -> PhysicalType {
     match dt {
         DataType::Null => PhysicalType::Null,
         DataType::Bool => PhysicalType::Bool,

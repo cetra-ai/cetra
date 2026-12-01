@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, DataType};
 
+use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
 use crate::codec::{
     ZonePred, ZoneValue, decode_mini_block, decode_mini_block_selected, decode_mini_block_take,
@@ -33,6 +33,7 @@ use crate::simd::bitpack::{
 use crate::simd::bloom::{BloomIndex, Sbbf};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
 use crate::simd::trigram::{TrigramBloom, ascii_lowercase_into, extract_trigram_hashes};
+use crate::types::PhysicalType;
 
 const MAX_FUZZ_PACK_CHUNKS_TO_READ: usize = 32;
 const MAX_FUZZ_PACK_FRAMES_TO_READ: usize = 4;
@@ -100,22 +101,25 @@ fn exercise_direct_mini_block_decoders(data: &[u8]) {
         return;
     }
     let dt = match data[0] % 16 {
-        0 => DataType::Null,
-        1 => DataType::Bool,
-        2 => DataType::I64,
-        3 => DataType::F64,
-        4 => DataType::cost_decimal(),
-        5 => DataType::TimestampNs { utc: true },
-        6 => DataType::Date,
-        7 => DataType::Interval,
-        8 => DataType::Utf8,
-        9 => DataType::Binary,
-        10 => DataType::FixedBytes8,
-        11 => DataType::FixedBytes16,
-        12 => DataType::List(Box::new(DataType::Utf8)),
-        13 => DataType::MapUtf8,
-        14 => DataType::Events,
-        _ => DataType::Links,
+        0 => PhysicalType::Null,
+        1 => PhysicalType::Bool,
+        2 => PhysicalType::Int64,
+        3 => PhysicalType::Float64,
+        4 => PhysicalType::Decimal128 {
+            precision: 38,
+            scale: 18,
+        },
+        5 => PhysicalType::TimestampNs { utc: true },
+        6 => PhysicalType::Date32,
+        7 => PhysicalType::Interval,
+        8 => PhysicalType::Utf8,
+        9 => PhysicalType::Binary,
+        10 => PhysicalType::FixedBytes8,
+        11 => PhysicalType::FixedBytes16,
+        12 => PhysicalType::List(Box::new(PhysicalType::Utf8)),
+        13 => PhysicalType::MapUtf8,
+        14 => PhysicalType::Events,
+        _ => PhysicalType::Links,
     };
     let Ok(encoding) = Encoding::from_u8(data[1] % 15) else {
         return;
@@ -388,7 +392,7 @@ fn exercise_reader_queries(reader: &CetraReader) {
 
     let utf8_cols: Vec<&str> = fields
         .iter()
-        .filter(|f| f.data_type == DataType::Utf8)
+        .filter(|f| f.data_type == PhysicalType::Utf8)
         .map(|f| f.name.as_str())
         .collect();
     if let Some(&first_utf8) = utf8_cols.first() {
@@ -402,7 +406,7 @@ fn exercise_reader_queries(reader: &CetraReader) {
 
     if let Some(fb16) = fields
         .iter()
-        .find(|f| f.data_type == DataType::FixedBytes16)
+        .find(|f| f.data_type == PhysicalType::FixedBytes16)
     {
         let _ = reader.scan(&ScanRequest {
             id_lookups: vec![IdLookup::eq(&fb16.name, [0u8; 16])],
@@ -411,7 +415,7 @@ fn exercise_reader_queries(reader: &CetraReader) {
         });
     }
 
-    if let Some(map_col) = fields.iter().find(|f| f.data_type == DataType::MapUtf8) {
+    if let Some(map_col) = fields.iter().find(|f| f.data_type == PhysicalType::MapUtf8) {
         let key = meta
             .schema_meta
             .shredded_maps
@@ -437,12 +441,12 @@ fn exercise_reader_queries(reader: &CetraReader) {
     if let Some(num_col) = fields.iter().find(|f| {
         matches!(
             f.data_type,
-            DataType::I64 | DataType::TimestampNs { .. } | DataType::F64
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Float64
         )
     }) {
         let pred = match num_col.data_type {
-            DataType::F64 => ZonePred::Lt(ZoneValue::F64(100.0)),
-            DataType::TimestampNs { .. } => ZonePred::Ge(ZoneValue::TimestampNs(0)),
+            PhysicalType::Float64 => ZonePred::Lt(ZoneValue::F64(100.0)),
+            PhysicalType::TimestampNs { .. } => ZonePred::Ge(ZoneValue::TimestampNs(0)),
             _ => ZonePred::Ge(ZoneValue::I64(0)),
         };
         let _ = reader.scan(&ScanRequest {
@@ -490,11 +494,16 @@ fn run_utf8_queries(reader: &CetraReader, col_name: &str) {
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
 
-    use cetra_column::{
-        Batch, BinaryData, Bitmap, COST_DECIMAL_PRECISION, COST_DECIMAL_SCALE, Column, DataType,
-        DictColumn, EventsData, Field, FlatColumn, FlatData, Interval, LinksData, MapData,
-        RleColumn, ScalarValue, Schema, Selection, Utf8Data,
+    use crate::bitmap::Bitmap;
+    use crate::column::{
+        BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat,
+        DecodedFlatColumn, DecodedRleColumn, EventsBuffer, FixedBinaryBuffer, LinksBuffer,
+        MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
     };
+    use crate::types::ScalarValue;
+    use crate::types::{FormatField, FormatSchema, Interval};
+    const COST_DECIMAL_PRECISION: u8 = 38;
+    const COST_DECIMAL_SCALE: i8 = 18;
 
     use crate::codec::WriteProfile;
     use crate::codec::dict::DictBuilder;
@@ -521,26 +530,30 @@ pub(crate) mod tests {
         files
     }
 
-    fn spans_schema() -> Arc<Schema> {
-        Schema::try_new_arc(vec![
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("span_id", DataType::FixedBytes8, false),
-            Field::new("start_time", DataType::timestamp_utc(), false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("status_code", DataType::Utf8, false),
-            Field::new("model", DataType::Utf8, false),
-            Field::new("session_id", DataType::Utf8, false),
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("latency_ms", DataType::F64, false),
-            Field::new("is_error", DataType::Bool, false),
-            Field::new("attributes", DataType::MapUtf8, true),
-            Field::new("input", DataType::Utf8, true),
-            Field::new("output", DataType::Utf8, true),
+    fn spans_schema() -> Arc<FormatSchema> {
+        FormatSchema::try_new_arc(vec![
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("span_id", PhysicalType::FixedBytes8, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("status_code", PhysicalType::Utf8, false),
+            FormatField::new("model", PhysicalType::Utf8, false),
+            FormatField::new("session_id", PhysicalType::Utf8, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("latency_ms", PhysicalType::Float64, false),
+            FormatField::new("is_error", PhysicalType::Bool, false),
+            FormatField::new("attributes", PhysicalType::MapUtf8, true),
+            FormatField::new("input", PhysicalType::Utf8, true),
+            FormatField::new("output", PhysicalType::Utf8, true),
         ])
         .unwrap()
     }
 
-    fn spans_batch(schema: &Arc<Schema>, count: usize, include_long_payloads: bool) -> Batch {
+    fn spans_batch(
+        schema: &Arc<FormatSchema>,
+        count: usize,
+        include_long_payloads: bool,
+    ) -> DecodedBatch {
         let mut trace_ids = Vec::with_capacity(count);
         let mut span_ids = Vec::with_capacity(count);
         let mut start_times = Vec::with_capacity(count);
@@ -627,23 +640,27 @@ pub(crate) mod tests {
         let out_refs: Vec<&str> = outputs.iter().map(String::as_str).collect();
 
         let cols = vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(trace_ids)),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes16(
+                        FixedBinaryBuffer::try_new(16, (trace_ids).into_flattened()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(span_ids)),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes8(
+                        FixedBinaryBuffer::try_new(8, span_ids.into_flattened()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::TimestampNs {
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::TimestampNs {
                         values: start_times,
                         utc: true,
                     },
@@ -651,52 +668,55 @@ pub(crate) mod tests {
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(names).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(names).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(status_codes).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(status_codes).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(models).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(models).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(sess_refs).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(sess_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(user_refs).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(user_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(FlatColumn::try_new(FlatData::F64(latencies), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(FlatData::Bool(Bitmap::from_bools(&is_errors)), None).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Float64(latencies), None).unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::MapUtf8(Box::new(
-                        MapData::try_new(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Bool(Bitmap::from_bools(&is_errors)), None)
+                    .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::MapUtf8(Box::new(
+                        MapUtf8Buffer::try_new(
                             map_offsets,
-                            Utf8Data::try_from_slices(mk_refs).unwrap(),
-                            Utf8Data::try_from_slices(mv_refs).unwrap(),
+                            RawUtf8Buffer::try_from_slices(mk_refs).unwrap(),
+                            RawUtf8Buffer::try_from_slices(mv_refs).unwrap(),
                             None,
                         )
                         .unwrap(),
@@ -705,74 +725,91 @@ pub(crate) mod tests {
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(in_refs).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(in_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(out_refs).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(out_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
         ];
 
-        Batch::try_new_all(Arc::clone(schema), cols, count).unwrap()
+        DecodedBatch::try_new_all(Arc::clone(schema), cols, count).unwrap()
     }
 
-    fn all_16_types_schema() -> Arc<Schema> {
-        Schema::try_new_arc(vec![
-            Field::new("null_col", DataType::Null, true),
-            Field::new("bool_col", DataType::Bool, true),
-            Field::new("i64_col", DataType::I64, true),
-            Field::new("f64_col", DataType::F64, true),
-            Field::new("dec_col", DataType::cost_decimal(), true),
-            Field::new("ts_col", DataType::timestamp_utc(), true),
-            Field::new("ts_naive_col", DataType::TimestampNs { utc: false }, true),
-            Field::new("date_col", DataType::Date, true),
-            Field::new("iv_col", DataType::Interval, true),
-            Field::new("utf8_col", DataType::Utf8, true),
-            Field::new("bin_col", DataType::Binary, true),
-            Field::new("fb8_col", DataType::FixedBytes8, true),
-            Field::new("fb16_col", DataType::FixedBytes16, true),
-            Field::new("list_col", DataType::List(Box::new(DataType::I64)), true),
-            Field::new("map_col", DataType::MapUtf8, true),
-            Field::new("events_col", DataType::Events, true),
-            Field::new("links_col", DataType::Links, true),
+    fn all_16_types_schema() -> Arc<FormatSchema> {
+        FormatSchema::try_new_arc(vec![
+            FormatField::new("null_col", PhysicalType::Null, true),
+            FormatField::new("bool_col", PhysicalType::Bool, true),
+            FormatField::new("i64_col", PhysicalType::Int64, true),
+            FormatField::new("f64_col", PhysicalType::Float64, true),
+            FormatField::new(
+                "dec_col",
+                PhysicalType::Decimal128 {
+                    precision: 38,
+                    scale: 18,
+                },
+                true,
+            ),
+            FormatField::new("ts_col", PhysicalType::timestamp_utc(), true),
+            FormatField::new(
+                "ts_naive_col",
+                PhysicalType::TimestampNs { utc: false },
+                true,
+            ),
+            FormatField::new("date_col", PhysicalType::Date32, true),
+            FormatField::new("iv_col", PhysicalType::Interval, true),
+            FormatField::new("utf8_col", PhysicalType::Utf8, true),
+            FormatField::new("bin_col", PhysicalType::Binary, true),
+            FormatField::new("fb8_col", PhysicalType::FixedBytes8, true),
+            FormatField::new("fb16_col", PhysicalType::FixedBytes16, true),
+            FormatField::new(
+                "list_col",
+                PhysicalType::List(Box::new(PhysicalType::Int64)),
+                true,
+            ),
+            FormatField::new("map_col", PhysicalType::MapUtf8, true),
+            FormatField::new("events_col", PhysicalType::Events, true),
+            FormatField::new("links_col", PhysicalType::Links, true),
         ])
         .unwrap()
     }
 
-    fn all_16_types_batch() -> Batch {
+    fn all_16_types_batch() -> DecodedBatch {
         let schema = all_16_types_schema();
         let n = 4usize;
         let nulls = Some(Bitmap::from_bools(&[true, false, true, true]));
 
-        let c_null = Column::Flat(FlatColumn::try_new(FlatData::Null(n), None).unwrap());
-        let c_bool = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Bool(Bitmap::from_bools(&[true, false, false, true])),
+        let c_null =
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Null(n), None).unwrap());
+        let c_bool = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Bool(Bitmap::from_bools(&[true, false, false, true])),
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let c_i64 = Column::Flat(
-            FlatColumn::try_new(FlatData::I64(vec![10, 0, -5, 42]), nulls.clone()).unwrap(),
+        let c_i64 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 0, -5, 42]), nulls.clone())
+                .unwrap(),
         );
-        let c_f64 = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::F64(vec![1.25, 0.0, f64::NAN, -0.0]),
+        let c_f64 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Float64(vec![1.25, 0.0, f64::NAN, -0.0]),
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let c_dec = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Decimal128 {
+        let c_dec = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal128 {
                     values: vec![1_000_000_000_000_000_000, 0, -42, 999],
                     precision: COST_DECIMAL_PRECISION,
                     scale: COST_DECIMAL_SCALE,
@@ -781,9 +818,9 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_ts = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::TimestampNs {
+        let c_ts = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::TimestampNs {
                     values: vec![1, 0, 2, 3],
                     utc: true,
                 },
@@ -791,9 +828,9 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_ts_naive = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::TimestampNs {
+        let c_ts_naive = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::TimestampNs {
                     values: vec![4, 0, 5, 6],
                     utc: false,
                 },
@@ -801,13 +838,16 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_date = Column::Flat(
-            FlatColumn::try_new(FlatData::Date(vec![19_000, 0, -1, 20_000]), nulls.clone())
-                .unwrap(),
+        let c_date = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Date32(vec![19_000, 0, -1, 20_000]),
+                nulls.clone(),
+            )
+            .unwrap(),
         );
-        let c_iv = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Interval(vec![
+        let c_iv = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Interval(vec![
                     Interval {
                         months: 1,
                         days: 2,
@@ -829,19 +869,19 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_utf8 = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(["hello", "", "err-🚀", "world"]).unwrap(),
+        let c_utf8 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(["hello", "", "err-🚀", "world"]).unwrap(),
                 ),
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let c_bin = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Binary(
-                    BinaryData::try_from_slices([
+        let c_bin = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(
+                    BinaryBuffer::try_from_slices([
                         &b"ab"[..],
                         &b""[..],
                         &b"\x00\xff"[..],
@@ -853,47 +893,56 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_fb8 = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::FixedBytes8(cetra_column::FixedBytes::from(vec![
-                    [1; 8], [0; 8], [2; 8], [3; 8],
-                ])),
+        let c_fb8 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes8(
+                    FixedBinaryBuffer::try_new(
+                        8,
+                        vec![[1; 8], [0; 8], [2; 8], [3; 8]].into_flattened(),
+                    )
+                    .unwrap(),
+                ),
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let c_fb16 = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
-                    [4; 16], [0; 16], [5; 16], [6; 16],
-                ])),
+        let c_fb16 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes16(
+                    FixedBinaryBuffer::try_new(
+                        16,
+                        (vec![[4; 16], [0; 16], [5; 16], [6; 16]]).into_flattened(),
+                    )
+                    .unwrap(),
+                ),
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let list_items = FlatColumn::try_new(
-            FlatData::I64(vec![1, 0, 3, 4]),
+        let list_items = DecodedFlatColumn::try_new(
+            DecodedFlat::Int64(vec![1, 0, 3, 4]),
             Some(Bitmap::from_bools(&[true, false, true, true])),
         )
         .unwrap();
-        let c_list = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::List {
-                    item_type: DataType::I64,
+        let c_list = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Int64,
                     offsets: vec![0, 2, 2, 3, 4],
-                    values: Box::new(Column::Flat(list_items)),
+                    values: Box::new(DecodedColumn::Flat(list_items)),
                 },
                 nulls.clone(),
             )
             .unwrap(),
         );
-        let c_map = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::MapUtf8(Box::new(
-                    MapData::try_new(
+        let c_map = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::MapUtf8(Box::new(
+                    MapUtf8Buffer::try_new(
                         vec![0, 2, 2, 3, 3],
-                        Utf8Data::try_from_slices(["customer_id", "k2", "customer_id"]).unwrap(),
-                        Utf8Data::try_from_slices(["cust_0", "", "cust_1"]).unwrap(),
+                        RawUtf8Buffer::try_from_slices(["customer_id", "k2", "customer_id"])
+                            .unwrap(),
+                        RawUtf8Buffer::try_from_slices(["cust_0", "", "cust_1"]).unwrap(),
                         Some(Bitmap::from_bools(&[true, false, true])),
                     )
                     .unwrap(),
@@ -902,14 +951,14 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_events = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Events(Box::new(
-                    EventsData::try_new(
+        let c_events = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Events(Box::new(
+                    EventsBuffer::try_new(
                         vec![0, 1, 1, 2, 2],
                         vec![100, 200],
-                        Utf8Data::try_from_slices(["ev1", "ev2"]).unwrap(),
-                        Utf8Data::try_from_slices(["{}", ""]).unwrap(),
+                        RawUtf8Buffer::try_from_slices(["ev1", "ev2"]).unwrap(),
+                        RawUtf8Buffer::try_from_slices(["{}", ""]).unwrap(),
                         Some(Bitmap::from_bools(&[true, false])),
                     )
                     .unwrap(),
@@ -918,14 +967,16 @@ pub(crate) mod tests {
             )
             .unwrap(),
         );
-        let c_links = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Links(Box::new(
-                    LinksData::try_new(
+        let c_links = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Links(Box::new(
+                    LinksBuffer::try_new(
                         vec![0, 1, 1, 2, 2],
-                        cetra_column::FixedBytes::from(vec![[9; 16], [8; 16]]),
-                        cetra_column::FixedBytes::from(vec![[7; 8], [6; 8]]),
-                        Utf8Data::try_from_slices(["", "{\"a\":1}"]).unwrap(),
+                        FixedBinaryBuffer::try_new(16, (vec![[9; 16], [8; 16]]).into_flattened())
+                            .unwrap(),
+                        FixedBinaryBuffer::try_new(8, vec![[7; 8], [6; 8]].into_flattened())
+                            .unwrap(),
+                        RawUtf8Buffer::try_from_slices(["", "{\"a\":1}"]).unwrap(),
                         Some(Bitmap::from_bools(&[false, true])),
                     )
                     .unwrap(),
@@ -935,7 +986,7 @@ pub(crate) mod tests {
             .unwrap(),
         );
 
-        Batch::try_new_all(
+        DecodedBatch::try_new_all(
             schema,
             vec![
                 c_null, c_bool, c_i64, c_f64, c_dec, c_ts, c_ts_naive, c_date, c_iv, c_utf8, c_bin,
@@ -946,7 +997,11 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn write_statam_bytes(schema: &Arc<Schema>, batches: &[&Batch], opts: WriteOptions) -> Vec<u8> {
+    fn write_statam_bytes(
+        schema: &Arc<FormatSchema>,
+        batches: &[&DecodedBatch],
+        opts: WriteOptions,
+    ) -> Vec<u8> {
         let mut out = Vec::new();
         let mut w = CetraWriter::new(
             std::io::Cursor::new(&mut out),
@@ -998,28 +1053,41 @@ pub(crate) mod tests {
         write("seed-02-l1-spans", &l1_spans);
 
         // 03: L1Compact traces.
-        let traces_schema = Schema::try_new_arc(vec![
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("session_id", DataType::Utf8, true),
-            Field::new("start_time", DataType::timestamp_utc(), false),
-            Field::new("duration_ns", DataType::I64, false),
-            Field::new("total_cost", DataType::cost_decimal(), true),
+        let traces_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("session_id", PhysicalType::Utf8, true),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("duration_ns", PhysicalType::Int64, false),
+            FormatField::new(
+                "total_cost",
+                PhysicalType::Decimal128 {
+                    precision: 38,
+                    scale: 18,
+                },
+                true,
+            ),
         ])
         .unwrap();
-        let traces_batch = Batch::try_new_all(
+        let traces_batch = DecodedBatch::try_new_all(
             Arc::clone(&traces_schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16((0..8u8).map(|i| [i; 16]).collect()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(
+                                16,
+                                (0..8u8).flat_map(|i| [i; 16]).collect(),
+                            )
+                            .unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices([
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices([
                                 "s0", "s1", "s0", "s2", "s0", "s1", "s3", "s0",
                             ])
                             .unwrap(),
@@ -1028,9 +1096,9 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: (0..8).map(|i| 1_700_000_000 + i * 10).collect(),
                             utc: true,
                         },
@@ -1038,13 +1106,16 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::I64(vec![10, 20, 30, 40, 50, 60, 70, 80]), None)
-                        .unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Int64(vec![10, 20, 30, 40, 50, 60, 70, 80]),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Decimal128 {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Decimal128 {
                             values: vec![100, 200, 300, 400, 500, 600, 700, 800],
                             precision: COST_DECIMAL_PRECISION,
                             scale: COST_DECIMAL_SCALE,
@@ -1065,39 +1136,47 @@ pub(crate) mod tests {
         write("seed-03-l1-traces", &l1_traces);
 
         // 04: L0Fast scores with NaN / -0.0 / Inf.
-        let scores_schema = Schema::try_new_arc(vec![
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("score_id", DataType::FixedBytes16, false),
-            Field::new("timestamp", DataType::timestamp_utc(), false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("value", DataType::F64, false),
-            Field::new("date", DataType::Date, false),
+        let scores_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("score_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("timestamp", PhysicalType::timestamp_utc(), false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("value", PhysicalType::Float64, false),
+            FormatField::new("date", PhysicalType::Date32, false),
         ])
         .unwrap();
-        let scores_batch = Batch::try_new_all(
+        let scores_batch = DecodedBatch::try_new_all(
             Arc::clone(&scores_schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
-                            [1; 16], [2; 16], [3; 16], [4; 16],
-                        ])),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(
+                                16,
+                                (vec![[1; 16], [2; 16], [3; 16], [4; 16]]).into_flattened(),
+                            )
+                            .unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
-                            [10; 16], [20; 16], [30; 16], [40; 16],
-                        ])),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(
+                                16,
+                                (vec![[10; 16], [20; 16], [30; 16], [40; 16]]).into_flattened(),
+                            )
+                            .unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: vec![100, 200, 300, 400],
                             utc: true,
                         },
@@ -1105,25 +1184,28 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(["acc", "err_rate", "acc", "lat"]).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["acc", "err_rate", "acc", "lat"]).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::F64(vec![0.95, f64::NAN, -0.0, f64::INFINITY]),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Float64(vec![0.95, f64::NAN, -0.0, f64::INFINITY]),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::Date(vec![19_800, 19_801, 19_802, 19_803]), None)
-                        .unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Date32(vec![19_800, 19_801, 19_802, 19_803]),
+                        None,
+                    )
+                    .unwrap(),
                 ),
             ],
             4,
@@ -1157,7 +1239,7 @@ pub(crate) mod tests {
         );
 
         // 07: Empty 0-row `.cetra` file.
-        let empty_batch = Batch::empty(Arc::clone(&all16_schema));
+        let empty_batch = DecodedBatch::empty(Arc::clone(&all16_schema));
         write(
             "seed-07-empty",
             &write_statam_bytes(
@@ -1168,73 +1250,81 @@ pub(crate) mod tests {
         );
 
         // 08: Encodings + nested list + shredded map edge cases (null values, duplicate keys, Dict/Rle/Const).
-        let enc_schema = Schema::try_new_arc(vec![
-            Field::new("const_str", DataType::Utf8, false),
-            Field::new("dict_str", DataType::Utf8, true),
-            Field::new("rle_i64", DataType::I64, true),
-            Field::new(
+        let enc_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("const_str", PhysicalType::Utf8, false),
+            FormatField::new("dict_str", PhysicalType::Utf8, true),
+            FormatField::new("rle_i64", PhysicalType::Int64, true),
+            FormatField::new(
                 "nested_list",
-                DataType::List(Box::new(DataType::List(Box::new(DataType::Utf8)))),
+                PhysicalType::List(Box::new(PhysicalType::List(Box::new(PhysicalType::Utf8)))),
                 true,
             ),
-            Field::new("attrs", DataType::MapUtf8, true),
+            FormatField::new("attrs", PhysicalType::MapUtf8, true),
         ])
         .unwrap();
-        let inner_utf8 = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["a", "b", "c", "d"]).unwrap()),
+        let inner_utf8 = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["a", "b", "c", "d"]).unwrap()),
             None,
         )
         .unwrap();
-        let l1_list = FlatColumn::try_new(
-            FlatData::List {
-                item_type: DataType::Utf8,
+        let l1_list = DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: PhysicalType::Utf8,
                 offsets: vec![0, 2, 3, 4],
-                values: Box::new(Column::Flat(inner_utf8)),
+                values: Box::new(DecodedColumn::Flat(inner_utf8)),
             },
             None,
         )
         .unwrap();
-        let l2_list = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::List {
-                    item_type: DataType::List(Box::new(DataType::Utf8)),
+        let l2_list = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::List(Box::new(PhysicalType::Utf8)),
                     offsets: vec![0, 1, 2, 3],
-                    values: Box::new(Column::Flat(l1_list)),
+                    values: Box::new(DecodedColumn::Flat(l1_list)),
                 },
                 None,
             )
             .unwrap(),
         );
-        let enc_batch = Batch::try_new(
+        let enc_batch = DecodedBatch::try_new(
             Arc::clone(&enc_schema),
             vec![
-                Column::try_new_const(ScalarValue::Utf8("constant-val".to_owned()), 3).unwrap(),
-                Column::Dict(
-                    DictColumn::try_new(
-                        FlatColumn::try_new(
-                            FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "beta"]).unwrap()),
-                            None,
-                        )
-                        .unwrap(),
+                DecodedColumn::try_new_const(ScalarValue::Utf8("constant-val".to_owned()), 3)
+                    .unwrap(),
+                DecodedColumn::Dict(
+                    DecodedDictColumn::try_new(
+                        Arc::new(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Utf8(
+                                    Utf8Buffer::try_from_slices(["alpha", "beta"]).unwrap(),
+                                ),
+                                None,
+                            )
+                            .unwrap(),
+                        ),
                         vec![0, 1, 0],
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Rle(
-                    RleColumn::try_new(
-                        FlatColumn::try_new(FlatData::I64(vec![11, 22]), None).unwrap(),
+                DecodedColumn::Rle(
+                    DecodedRleColumn::try_new(
+                        Arc::new(
+                            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![11, 22]), None)
+                                .unwrap(),
+                        ),
                         vec![2, 3],
                     )
                     .unwrap(),
                 ),
                 l2_list,
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::MapUtf8(Box::new(
-                            MapData::try_new(
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::MapUtf8(Box::new(
+                            MapUtf8Buffer::try_new(
                                 vec![0, 3, 5, 7],
-                                Utf8Data::try_from_slices([
+                                RawUtf8Buffer::try_from_slices([
                                     "customer_id",
                                     "customer_id",
                                     "null_key",
@@ -1244,7 +1334,7 @@ pub(crate) mod tests {
                                     "null_key",
                                 ])
                                 .unwrap(),
-                                Utf8Data::try_from_slices([
+                                RawUtf8Buffer::try_from_slices([
                                     "cust_0", "cust_dup", "", "cust_1", "v", "cust_2", "",
                                 ])
                                 .unwrap(),
@@ -1333,9 +1423,9 @@ pub(crate) mod tests {
         );
 
         // 12: Paired multi-turn conversation tail-sharing + mixed live/dead GDPR frames.
-        let mt_schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let mt_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
         let turn0 = format!(
@@ -1360,22 +1450,22 @@ pub(crate) mod tests {
             format!("[{turn0},{turn1},{turn2}]"),
             format!("[{turn0},{turn1},{turn2},{turn3}]"),
         ];
-        let mt_batch = Batch::try_new_all(
+        let mt_batch = DecodedBatch::try_new_all(
             Arc::clone(&mt_schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(["u0", "u1", "u0", "u1"]).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["u0", "u1", "u0", "u1"]).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(
                                 mt_inputs.iter().map(String::as_str).collect::<Vec<_>>(),
                             )
                             .unwrap(),
@@ -1423,8 +1513,10 @@ pub(crate) mod tests {
         write("seed-13-lowlevel-sbbf", &sbbf.to_bytes());
 
         // 14: Low-level FileDict (`DT01`).
-        let dict_col = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "beta", "gamma", "alpha"]).unwrap()),
+        let dict_col = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(["alpha", "beta", "gamma", "alpha"]).unwrap(),
+            ),
             None,
         )
         .unwrap();
@@ -1472,14 +1564,14 @@ pub(crate) mod tests {
 
         // 19: >= 1,030-row L1Compact file exercising full FastLanes-1024 SIMD tiles + scalar tail.
         let simd_n = 1_030usize;
-        let simd_schema = Schema::try_new_arc(vec![
-            Field::new("start_time", DataType::timestamp_utc(), false),
-            Field::new("duration_ns", DataType::I64, false),
-            Field::new("cost", DataType::F64, true),
-            Field::new("ok", DataType::Bool, false),
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("model", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
+        let simd_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("duration_ns", PhysicalType::Int64, false),
+            FormatField::new("cost", PhysicalType::Float64, true),
+            FormatField::new("ok", PhysicalType::Bool, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("model", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
         ])
         .unwrap();
         let simd_times: Vec<i64> = (0..simd_n as i64)
@@ -1508,12 +1600,12 @@ pub(crate) mod tests {
         let simd_names: Vec<String> = (0..simd_n)
             .map(|i| format!("agent.step.{:04}.run_{}", i % 192, i % 13))
             .collect();
-        let simd_batch = Batch::try_new_all(
+        let simd_batch = DecodedBatch::try_new_all(
             Arc::clone(&simd_schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: simd_times,
                             utc: true,
                         },
@@ -1521,27 +1613,35 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::I64(simd_dur), None).unwrap()),
-                Column::Flat(FlatColumn::try_new(FlatData::F64(simd_cost), None).unwrap()),
-                Column::Flat(FlatColumn::try_new(FlatData::Bool(simd_ok), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(simd_tids)),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(simd_dur), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Float64(simd_cost), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Bool(simd_ok), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(16, (simd_tids).into_flattened()).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(simd_models).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(simd_models).unwrap()),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(
                                 simd_names.iter().map(String::as_str).collect::<Vec<_>>(),
                             )
                             .unwrap(),
@@ -1580,10 +1680,14 @@ pub(crate) mod tests {
 
         // 21: 1,030-row L1Compact file with ~60 B strings + List<Utf8> triggering BLOCK_FLAG_FSST_SUBCHUNKED.
         let fsst_n = 1_030usize;
-        let fsst_schema = Schema::try_new_arc(vec![
-            Field::new("id", DataType::I64, false),
-            Field::new("url", DataType::Utf8, true),
-            Field::new("tags_list", DataType::List(Box::new(DataType::Utf8)), true),
+        let fsst_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("url", PhysicalType::Utf8, true),
+            FormatField::new(
+                "tags_list",
+                PhysicalType::List(Box::new(PhysicalType::Utf8)),
+                true,
+            ),
         ])
         .unwrap();
         let fsst_ids: Vec<i64> = (0..fsst_n as i64).collect();
@@ -1611,14 +1715,16 @@ pub(crate) mod tests {
             ));
             list_offsets.push(list_items.len() as u32);
         }
-        let fsst_batch = Batch::try_new_all(
+        let fsst_batch = DecodedBatch::try_new_all(
             Arc::clone(&fsst_schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(fsst_ids), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(fsst_ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(
                                 url_strings.iter().map(String::as_str).collect::<Vec<_>>(),
                             )
                             .unwrap(),
@@ -1627,15 +1733,15 @@ pub(crate) mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::List {
-                            item_type: DataType::Utf8,
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::List {
+                            item_type: PhysicalType::Utf8,
                             offsets: list_offsets,
-                            values: Box::new(Column::Flat(
-                                FlatColumn::try_new(
-                                    FlatData::Utf8(
-                                        Utf8Data::try_from_slices(
+                            values: Box::new(DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::Utf8(
+                                        Utf8Buffer::try_from_slices(
                                             list_items
                                                 .iter()
                                                 .map(String::as_str)
@@ -1668,10 +1774,10 @@ pub(crate) mod tests {
         );
         write("seed-21-fsst-subchunked-l1", &fsst_bytes);
 
-        // 22: Paired `.cetra` + `.ctpk` with `DataType::Binary` in `payload_cols` (dedicated blob frames).
-        let blob_schema = Schema::try_new_arc(vec![
-            Field::new("id", DataType::I64, false),
-            Field::new("blob", DataType::Binary, true),
+        // 22: Paired `.cetra` + `.ctpk` with `PhysicalType::Binary` in `payload_cols` (dedicated blob frames).
+        let blob_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("blob", PhysicalType::Binary, true),
         ])
         .unwrap();
         let mut comp_blob = Vec::with_capacity(36 * 1024);
@@ -1696,15 +1802,16 @@ pub(crate) mod tests {
             &comp_blob[..33 * 1024],
         ];
         let blob_nulls = Bitmap::from_bools(&[false, true, true, true, true, true]);
-        let blob_batch = Batch::try_new_all(
+        let blob_batch = DecodedBatch::try_new_all(
             Arc::clone(&blob_schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::I64(vec![0, 1, 2, 3, 4, 5]), None).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2, 3, 4, 5]), None)
+                        .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Binary(BinaryData::try_from_slices(blob_slices).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(BinaryBuffer::try_from_slices(blob_slices).unwrap()),
                         Some(blob_nulls),
                     )
                     .unwrap(),
@@ -1738,9 +1845,9 @@ pub(crate) mod tests {
         );
 
         // 23: L1Compact `BLOCK_FLAG_PLAIN_SUBCHUNKED` (`Binary` > 512 rows, >= 64 KiB raw, tiny Zstd-compressed seed).
-        let ps_schema = Schema::try_new_arc(vec![
-            Field::new("id", DataType::I64, false),
-            Field::new("bin", DataType::Binary, true),
+        let ps_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("bin", PhysicalType::Binary, true),
         ])
         .unwrap();
         let ps_rows = 520usize;
@@ -1761,14 +1868,17 @@ pub(crate) mod tests {
         let mut ps_valid = vec![true; ps_rows];
         ps_valid[0] = false;
         ps_valid[256] = false;
-        let ps_batch = Batch::try_new_all(
+        let ps_batch = DecodedBatch::try_new_all(
             Arc::clone(&ps_schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(ps_ids), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Binary(
-                            BinaryData::try_from_slices(ps_bins.iter().map(Vec::as_slice)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ps_ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Binary(
+                            BinaryBuffer::try_from_slices(ps_bins.iter().map(Vec::as_slice))
+                                .unwrap(),
                         ),
                         Some(Bitmap::from_bools(&ps_valid)),
                     )

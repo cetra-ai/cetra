@@ -10939,13 +10939,13 @@ mod tests {
 
     #[test]
     fn disjunctive_trigram_probes_prune_cyrillic_greek_latin1_with_zero_false_negatives() {
-        use cetra_column::{
-            Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
-        };
-
         use crate::codec::WriteProfile;
+        use crate::column::{
+            DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer,
+        };
         use crate::io::RangeReader;
         use crate::reader::{CetraReader, ScanRequest, SubstringQuery};
+        use crate::types::{FormatField, FormatSchema, PhysicalType};
         use crate::writer::{CetraWriter, WriteOptions};
 
         let needles = [
@@ -11120,9 +11120,9 @@ mod tests {
 
         // 2. `.stbl` narrow_trigrams: 0 block reads on absent Cyrillic + zero false negatives on matches.
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("ts", DataType::TimestampNs { utc: true }, false),
-                Field::new("title", DataType::Utf8, false),
+            FormatSchema::try_new(vec![
+                FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+                FormatField::new("title", PhysicalType::Utf8, false),
             ])
             .unwrap(),
         );
@@ -11141,12 +11141,12 @@ mod tests {
                 titles.push(format!("qqq mmm qqq mmm row {i:04}"));
             }
         }
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: ts_vals,
                             utc: true,
                         },
@@ -11154,10 +11154,10 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(titles.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(titles.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )

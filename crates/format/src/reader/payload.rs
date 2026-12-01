@@ -4,11 +4,13 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
-use cetra_column::{
-    Batch, BinaryData, Bitmap as ColBitmap, Column, DataType, FlatColumn, FlatData, ScalarValue,
-    Schema, Selection, Utf8Data,
+use crate::column::{
+    BinaryBuffer, DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, RawUtf8Buffer,
+    Selection,
 };
+use crate::types::ScalarValue;
+use crate::types::{FormatSchema, PhysicalType};
+use bytes::Bytes;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -350,13 +352,13 @@ impl CetraReader {
         mut active_mbs: Vec<ActiveMiniBlock>,
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
-        proj_schema: &Arc<Schema>,
+        proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         l0_local: Option<&Arc<ParsedL0Payload>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
-    ) -> Result<Vec<Batch>, FormatError> {
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
         let mut proj_payload_cols: Vec<usize> = proj_indices
             .iter()
             .copied()
@@ -1331,13 +1333,13 @@ impl CetraReader {
         proj_payload_cols: &[usize],
         by_pack: Vec<(u16, Vec<u32>)>,
         col_decoded: &[usize],
-        proj_schema: &Arc<Schema>,
+        proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         l0_local: Option<Arc<ParsedL0Payload>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         threads: usize,
-    ) -> Result<Batch, FormatError> {
+    ) -> Result<DecodedBatch, FormatError> {
         struct PreparedExternalPack {
             pack_idx: u16,
             pack: Arc<ChunkPackReader>,
@@ -1377,8 +1379,8 @@ impl CetraReader {
             PackChunks(u16, Vec<(u32, Bytes)>),
             L0Chunks(Vec<(u32, Bytes)>),
             ShreddedSub(usize, DecodedSubCol),
-            ShreddedResidual(usize, FlatColumn),
-            IndepCol(usize, Column),
+            ShreddedResidual(usize, DecodedFlatColumn),
+            IndepCol(usize, DecodedColumn),
         }
 
         struct Stage1Ctx {
@@ -1387,7 +1389,6 @@ impl CetraReader {
             l0_local: Option<Arc<ParsedL0Payload>>,
             block_reader: BlockCacheReader,
             mask: Arc<Bitmap>,
-            col_mask: Arc<ColBitmap>,
             plan: Arc<RgIoPlan>,
             map_proj: Arc<HashMap<usize, MapReadMode>>,
             empty_subs: HashMap<usize, DecodedSubCol>,
@@ -1405,7 +1406,7 @@ impl CetraReader {
             ShreddedMap {
                 cidx: usize,
                 cached_p1: Option<DecodedPhase1>,
-                pre_residual: Option<FlatColumn>,
+                pre_residual: Option<DecodedFlatColumn>,
                 est_bytes: usize,
             },
         }
@@ -1423,7 +1424,7 @@ impl CetraReader {
             resolved_chunks: &ResolvedChunks,
             block_reader: &BlockCacheReader,
             task: StageBTask,
-        ) -> Result<(usize, Column), FormatError> {
+        ) -> Result<(usize, DecodedColumn), FormatError> {
             let fields = meta.schema_meta.schema.fields();
             match task {
                 StageBTask::PayloadCol { cidx, refs, .. } => {
@@ -1480,8 +1481,8 @@ impl CetraReader {
                         if keys_only && blk.encoding == Encoding::ConstNull {
                             return Ok((
                                 cidx,
-                                Column::try_new_const(
-                                    ScalarValue::Null(DataType::MapUtf8),
+                                DecodedColumn::try_new_const(
+                                    ScalarValue::Null(PhysicalType::MapUtf8),
                                     mb_row_count,
                                 )?,
                             ));
@@ -1497,11 +1498,10 @@ impl CetraReader {
                             } else {
                                 Cow::Borrowed(&[][..])
                             };
-                            let col_mask = crate::fmt_to_col_bitmap(mask)?;
                             Some(if keys_only {
-                                decode_shredded_residual_block_keys_only(&raw, blk, &col_mask)?
+                                decode_shredded_residual_block_keys_only(&raw, blk, mask)?
                             } else {
-                                decode_shredded_residual_block_selected(&raw, blk, &col_mask)?
+                                decode_shredded_residual_block_selected(&raw, blk, mask)?
                             })
                         };
                         build_shredded_map_col_with_meta(
@@ -1629,7 +1629,7 @@ impl CetraReader {
         let mut decoded_subs: HashMap<usize, DecodedSubCol> = HashMap::new();
         let mut uncached_subs: Vec<(usize, bool)> = Vec::new();
         for &cidx in proj_indices {
-            if fields[cidx].data_type == DataType::MapUtf8
+            if fields[cidx].data_type == PhysicalType::MapUtf8
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -1655,12 +1655,12 @@ impl CetraReader {
                             if sblk.null_count == 0 {
                                 decoded_subs.insert(
                                     sub_pidx,
-                                    DecodedSubCol::InMapOnly(ColBitmap::new_ones(mb_row_count)),
+                                    DecodedSubCol::InMapOnly(Bitmap::new_ones(mb_row_count)),
                                 );
                             } else if sblk.null_count == sblk.row_count {
                                 decoded_subs.insert(
                                     sub_pidx,
-                                    DecodedSubCol::InMapOnly(ColBitmap::new_zeroed(mb_row_count)),
+                                    DecodedSubCol::InMapOnly(Bitmap::new_zeroed(mb_row_count)),
                                 );
                             } else if let Some(DecodedPhase1::ShreddedSub(sub)) =
                                 decoded_p1.remove(&sub_pidx)
@@ -1733,7 +1733,7 @@ impl CetraReader {
             {
                 continue;
             }
-            let is_shredded_map = fields[cidx].data_type == DataType::MapUtf8
+            let is_shredded_map = fields[cidx].data_type == PhysicalType::MapUtf8
                 && self
                     .meta
                     .schema_meta
@@ -1792,14 +1792,12 @@ impl CetraReader {
         } else {
             1
         };
-        let col_mask = Arc::new(crate::fmt_to_col_bitmap(&mask)?);
         let stage1_ctx = Stage1Ctx {
             meta: Arc::clone(&self.meta),
             prepared_packs,
             l0_local,
             block_reader: read_block.clone(),
             mask: Arc::clone(&mask),
-            col_mask,
             plan: Arc::clone(plan),
             map_proj: Arc::clone(map_proj_by_col),
             empty_subs: HashMap::new(),
@@ -1853,7 +1851,7 @@ impl CetraReader {
                                 DecodedSubCol::Full(decode_shredded_subcol_selected(
                                     &raw,
                                     ctx.mb_row_count,
-                                    &ctx.col_mask,
+                                    &ctx.mask,
                                 )?)
                             };
                             Ok(Stage1Out::ShreddedSub(sub_pidx, sub))
@@ -1862,9 +1860,9 @@ impl CetraReader {
                             let blk = &ctx.meta.rg_blocks(cidx, ctx.rg_idx)[ctx.mb_idx];
                             let raw = ctx.block_reader.read_block(blk)?;
                             let res = if keys_only {
-                                decode_shredded_residual_block_keys_only(&raw, blk, &ctx.col_mask)?
+                                decode_shredded_residual_block_keys_only(&raw, blk, &ctx.mask)?
                             } else {
-                                decode_shredded_residual_block_selected(&raw, blk, &ctx.col_mask)?
+                                decode_shredded_residual_block_selected(&raw, blk, &ctx.mask)?
                             };
                             Ok(Stage1Out::ShreddedResidual(cidx, res))
                         }
@@ -1890,8 +1888,8 @@ impl CetraReader {
         )?;
 
         let mut chunk_groups = pre_resolved_by_pack;
-        let mut stage1_cols: HashMap<usize, Column> = HashMap::new();
-        let mut decoded_residuals: HashMap<usize, FlatColumn> = HashMap::new();
+        let mut stage1_cols: HashMap<usize, DecodedColumn> = HashMap::new();
+        let mut decoded_residuals: HashMap<usize, DecodedFlatColumn> = HashMap::new();
         for out in stage1_outputs {
             match out {
                 Stage1Out::PackChunks(pidx, pairs) => chunk_groups.push((pidx, pairs)),
@@ -1934,7 +1932,7 @@ impl CetraReader {
                     refs,
                     est_bytes,
                 });
-            } else if fields[cidx].data_type == DataType::MapUtf8
+            } else if fields[cidx].data_type == PhysicalType::MapUtf8
                 && self
                     .meta
                     .schema_meta
@@ -1963,7 +1961,8 @@ impl CetraReader {
             }
         }
 
-        let mut stage_b_cols: HashMap<usize, Column> = HashMap::with_capacity(small_stage_b.len());
+        let mut stage_b_cols: HashMap<usize, DecodedColumn> =
+            HashMap::with_capacity(small_stage_b.len());
 
         let small_stage_b_bytes: usize = small_stage_b
             .iter()
@@ -2038,7 +2037,7 @@ impl CetraReader {
         }
 
         let mut out_cols = Vec::with_capacity(proj_indices.len());
-        let mut stage2_cached_cols: HashMap<usize, Column> = HashMap::new();
+        let mut stage2_cached_cols: HashMap<usize, DecodedColumn> = HashMap::new();
         for &cidx in proj_indices {
             let is_last = match remaining_uses.get_mut(&cidx) {
                 Some(cnt) => {
@@ -2135,14 +2134,9 @@ impl CetraReader {
         let sel = if mask.all_ones() {
             Selection::All
         } else {
-            Selection::Mask(crate::fmt_to_col_bitmap(&mask)?)
+            Selection::Mask((*mask).clone())
         };
-        Ok(Batch::try_new(
-            Arc::clone(proj_schema),
-            out_cols,
-            mb_row_count,
-            sel,
-        )?)
+        DecodedBatch::try_new(Arc::clone(proj_schema), out_cols, mb_row_count, sel)
     }
 
     /// Fused LPT single-RG `take_rows` fast path: collapses external `.ctpk` frame decompression,
@@ -2158,12 +2152,12 @@ impl CetraReader {
         active_mbs: Vec<ActiveMiniBlock>,
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
-        proj_schema: &Arc<Schema>,
+        proj_schema: &Arc<FormatSchema>,
         empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
         merged_ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
         read_block: &BlockCacheReader,
         threads: usize,
-    ) -> Result<Vec<Batch>, FormatError> {
+    ) -> Result<Vec<DecodedBatch>, FormatError> {
         struct PreparedExternalPack {
             pack_idx: u16,
             pack: Arc<ChunkPackReader>,
@@ -2182,19 +2176,19 @@ impl CetraReader {
                 sub_pidx: usize,
                 blk: BlockEntry,
                 mb_row_count: usize,
-                mask: Arc<ColBitmap>,
+                mask: Arc<Bitmap>,
             },
             ShreddedResidual {
                 mb_pos: usize,
                 cidx: usize,
                 blk: BlockEntry,
-                mask: Arc<ColBitmap>,
+                mask: Arc<Bitmap>,
             },
             NonPayloadCol {
                 mb_pos: usize,
                 cidx: usize,
                 blk: BlockEntry,
-                dt: DataType,
+                dt: PhysicalType,
                 dict: Option<Arc<FileDict>>,
                 local_indices: Arc<Vec<usize>>,
             },
@@ -2208,8 +2202,8 @@ impl CetraReader {
         enum TakeStage1Out {
             PackChunks(u16, Vec<(u32, Bytes)>),
             ShreddedSub(usize, usize, DecodedSubCol),
-            ShreddedResidual(usize, usize, FlatColumn),
-            NonPayloadCol(usize, usize, Column),
+            ShreddedResidual(usize, usize, DecodedFlatColumn),
+            NonPayloadCol(usize, usize, DecodedColumn),
         }
 
         struct TakeStage1Ctx {
@@ -2224,9 +2218,9 @@ impl CetraReader {
             u32_indices: Option<Vec<u32>>,
             mask_opt: Option<Arc<Bitmap>>,
             payload_p1: HashMap<usize, DecodedPhase1>,
-            mb_cols: HashMap<usize, Column>,
+            mb_cols: HashMap<usize, DecodedColumn>,
             mb_subs: HashMap<usize, DecodedSubCol>,
-            mb_residuals: HashMap<usize, FlatColumn>,
+            mb_residuals: HashMap<usize, DecodedFlatColumn>,
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -2235,12 +2229,12 @@ impl CetraReader {
             rg_idx: usize,
             plan: &RgIoPlan,
             proj_indices: &[usize],
-            proj_schema: &Arc<Schema>,
+            proj_schema: &Arc<FormatSchema>,
             empty_map_proj: &HashMap<usize, MapReadMode>,
             resolved_chunks: &ResolvedChunks,
             block_reader: &BlockCacheReader,
             mut job: FusedTakeMbJob,
-        ) -> Result<Batch, FormatError> {
+        ) -> Result<DecodedBatch, FormatError> {
             let fields = meta.schema_meta.schema.fields();
             let mut remaining_uses: HashMap<usize, usize> =
                 HashMap::with_capacity(proj_indices.len());
@@ -2249,7 +2243,7 @@ impl CetraReader {
             }
 
             let mut out_cols = Vec::with_capacity(proj_indices.len());
-            let mut reconstructed_cache: HashMap<usize, Column> = HashMap::new();
+            let mut reconstructed_cache: HashMap<usize, DecodedColumn> = HashMap::new();
             for &cidx in proj_indices {
                 let is_last = match remaining_uses.get_mut(&cidx) {
                     Some(cnt) => {
@@ -2289,7 +2283,7 @@ impl CetraReader {
                 let dt = &fields[cidx].data_type;
                 let col = if meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload {
                     if job.local_indices.is_empty() {
-                        Column::Flat(FlatColumn::empty(dt))
+                        DecodedColumn::Flat(DecodedFlatColumn::empty(dt))
                     } else {
                         match job.payload_p1.remove(&cidx) {
                             Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
@@ -2312,7 +2306,7 @@ impl CetraReader {
                             _ => {
                                 let blk = &meta.rg_blocks(cidx, rg_idx)[job.mb_idx];
                                 if blk.encoding == Encoding::ConstNull {
-                                    Column::try_new_const(
+                                    DecodedColumn::try_new_const(
                                         ScalarValue::Null(dt.clone()),
                                         job.local_indices.len(),
                                     )?
@@ -2363,7 +2357,7 @@ impl CetraReader {
                             }
                         }
                     }
-                } else if *dt == DataType::MapUtf8
+                } else if *dt == PhysicalType::MapUtf8
                     && let Some(sm) = meta
                         .schema_meta
                         .shredded_maps
@@ -2377,7 +2371,7 @@ impl CetraReader {
                         reason: "missing take_rows u32 indices",
                     })?;
                     let skip_residual = plan.phase2_map_fast_path.contains(&(job.mb_idx, cidx));
-                    let residual_flat: Option<Cow<'_, FlatColumn>> = if skip_residual {
+                    let residual_flat: Option<Cow<'_, DecodedFlatColumn>> = if skip_residual {
                         None
                     } else if let Some(pre) = job.mb_residuals.get(&cidx) {
                         Some(Cow::Borrowed(pre))
@@ -2389,9 +2383,7 @@ impl CetraReader {
                             Cow::Borrowed(&[][..])
                         };
                         Some(Cow::Owned(decode_shredded_residual_block_selected(
-                            &raw,
-                            blk,
-                            &crate::fmt_to_col_bitmap(mask)?,
+                            &raw, blk, mask,
                         )?))
                     };
                     let full_col = build_shredded_map_col_with_meta(
@@ -2404,7 +2396,7 @@ impl CetraReader {
                         empty_map_proj,
                         &job.mb_subs,
                     )?;
-                    Column::Flat(full_col.take(u32_idx, None)?)
+                    full_col.take(u32_idx, None)?
                 } else {
                     return Err(FormatError::Corrupt {
                         reason: "missing fused take projected column",
@@ -2417,12 +2409,12 @@ impl CetraReader {
                 out_cols.push(col);
             }
 
-            Ok(Batch::try_new(
+            DecodedBatch::try_new(
                 Arc::clone(proj_schema),
                 out_cols,
                 job.local_indices.len(),
                 Selection::All,
-            )?)
+            )
         }
 
         // Step 1 (Exact two-loop S3-invariant budget check + fetch):
@@ -2494,7 +2486,7 @@ impl CetraReader {
             if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload {
                 continue;
             }
-            if fields[cidx].data_type == DataType::MapUtf8
+            if fields[cidx].data_type == PhysicalType::MapUtf8
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -2542,7 +2534,6 @@ impl CetraReader {
             };
 
             if let Some(ref mask_arc) = mask_opt {
-                let col_mask_arc = Arc::new(crate::fmt_to_col_bitmap(mask_arc)?);
                 for &sub_pidx in &needed_sub_pidxs {
                     let blk = self.meta.rg_blocks(sub_pidx, rg_idx)[mb_idx];
                     let work_len = blk.raw_len as usize;
@@ -2554,7 +2545,7 @@ impl CetraReader {
                             sub_pidx,
                             blk,
                             mb_row_count,
-                            mask: Arc::clone(&col_mask_arc),
+                            mask: Arc::clone(mask_arc),
                         },
                     });
                 }
@@ -2570,7 +2561,7 @@ impl CetraReader {
                                 mb_pos,
                                 cidx,
                                 blk,
-                                mask: Arc::clone(&col_mask_arc),
+                                mask: Arc::clone(mask_arc),
                             },
                         });
                     }
@@ -2686,7 +2677,7 @@ impl CetraReader {
                             local_indices,
                         } => {
                             let col = if local_indices.is_empty() {
-                                Column::Flat(FlatColumn::empty(&dt))
+                                DecodedColumn::Flat(DecodedFlatColumn::empty(&dt))
                             } else {
                                 let raw = if blk.stored_len > 0 {
                                     ctx.block_reader.read_block(&blk)?
@@ -3731,28 +3722,30 @@ pub(super) fn clone_decoded_p1_for_wave(
 }
 
 fn finish_payload_column(
-    dt: &DataType,
+    dt: &PhysicalType,
     offsets: Vec<u32>,
     data_bytes: Vec<u8>,
-    nulls: ColBitmap,
-) -> Result<Column, FormatError> {
+    nulls: Bitmap,
+) -> Result<DecodedColumn, FormatError> {
     let flat_data = match dt {
-        DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?),
-        DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, data_bytes)?),
+        PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?),
+        PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?),
         _ => {
             return Err(FormatError::SchemaMismatch {
-                reason: "ExternalPayload column must be DataType::Utf8 or DataType::Binary",
+                reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
             });
         }
     };
     let nulls_opt = if nulls.all_ones() { None } else { Some(nulls) };
-    Ok(Column::Flat(FlatColumn::try_new(flat_data, nulls_opt)?))
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        flat_data, nulls_opt,
+    )?))
 }
 
 fn measure_payload_row(
     row: &PayloadRefRow,
     row_idx: usize,
-    nulls: &mut ColBitmap,
+    nulls: &mut Bitmap,
     offsets: &mut Vec<u32>,
     total_decoded: &mut usize,
     active_non_null_rows: &mut usize,
@@ -3849,7 +3842,7 @@ fn measure_flat_row(
     refs: &FlatPayloadRefs,
     src_row: usize,
     dst_row: usize,
-    nulls: &mut ColBitmap,
+    nulls: &mut Bitmap,
     offsets: &mut Vec<u32>,
     total_decoded: &mut usize,
     active_non_null_rows: &mut usize,
@@ -3927,12 +3920,12 @@ pub(super) fn reconstruct_payload_column_from_flat(
     refs: &FlatPayloadRefs,
     active_mask: &Bitmap,
     resolved_chunks: &ResolvedChunks,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let row_count = refs.len();
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
-    let mut nulls = ColBitmap::new_zeroed(row_count);
+    let mut nulls = Bitmap::new_zeroed(row_count);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
 
@@ -3954,10 +3947,7 @@ pub(super) fn reconstruct_payload_column_from_flat(
     }
 
     if active_non_null_rows == 0 {
-        return Ok(Column::try_new_const(
-            ScalarValue::Null(dt.clone()),
-            row_count,
-        )?);
+        return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), row_count);
     }
 
     let mut data_bytes = Vec::with_capacity(total_decoded);
@@ -3988,11 +3978,11 @@ pub(super) fn reconstruct_payload_column_selected(
     selected: &[(usize, PayloadRefRow)],
     active_mask: &Bitmap,
     resolved_chunks: &ResolvedChunks,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
-    let mut nulls = ColBitmap::new_zeroed(row_count);
+    let mut nulls = Bitmap::new_zeroed(row_count);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
     let mut sel_idx = 0usize;
@@ -4023,10 +4013,7 @@ pub(super) fn reconstruct_payload_column_selected(
     }
 
     if active_non_null_rows == 0 {
-        return Ok(Column::try_new_const(
-            ScalarValue::Null(dt.clone()),
-            row_count,
-        )?);
+        return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), row_count);
     }
 
     let mut data_bytes = Vec::with_capacity(total_decoded);
@@ -4049,10 +4036,10 @@ pub(super) fn reconstruct_payload_column_take_from_flat(
     refs: &FlatPayloadRefs,
     local_indices: &[usize],
     resolved_chunks: &ResolvedChunks,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     if local_indices.is_empty() {
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
     let mb_row_count = refs.len();
     for &r in local_indices {
@@ -4066,7 +4053,7 @@ pub(super) fn reconstruct_payload_column_take_from_flat(
     let out_len = local_indices.len();
     let mut offsets = Vec::with_capacity(out_len + 1);
     offsets.push(0u32);
-    let mut nulls = ColBitmap::new_zeroed(out_len);
+    let mut nulls = Bitmap::new_zeroed(out_len);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
 
@@ -4084,10 +4071,7 @@ pub(super) fn reconstruct_payload_column_take_from_flat(
     }
 
     if active_non_null_rows == 0 {
-        return Ok(Column::try_new_const(
-            ScalarValue::Null(dt.clone()),
-            out_len,
-        )?);
+        return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), out_len);
     }
 
     let mut data_bytes = Vec::with_capacity(total_decoded);
@@ -4115,10 +4099,10 @@ pub(super) fn reconstruct_payload_column_take_selected(
     selected: &[(usize, PayloadRefRow)],
     local_indices: &[usize],
     resolved_chunks: &ResolvedChunks,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     if local_indices.is_empty() {
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
     for &r in local_indices {
         if r >= mb_row_count {
@@ -4148,7 +4132,7 @@ pub(super) fn reconstruct_payload_column_take_selected(
     let out_len = local_indices.len();
     let mut offsets = Vec::with_capacity(out_len + 1);
     offsets.push(0u32);
-    let mut nulls = ColBitmap::new_zeroed(out_len);
+    let mut nulls = Bitmap::new_zeroed(out_len);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
     let mut sel_idx = 0usize;
@@ -4171,10 +4155,7 @@ pub(super) fn reconstruct_payload_column_take_selected(
     }
 
     if active_non_null_rows == 0 {
-        return Ok(Column::try_new_const(
-            ScalarValue::Null(dt.clone()),
-            out_len,
-        )?);
+        return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), out_len);
     }
 
     let mut data_bytes = Vec::with_capacity(total_decoded);

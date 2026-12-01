@@ -5,12 +5,9 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::BuildHasherDefault;
+use std::sync::Arc;
 
-use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, DictColumn, EventsData, FixedBytes, FlatColumn, FlatData,
-    LinksData, MapData, RleColumn, ScalarValue, Utf8Data,
-};
-
+use crate::bitmap::Bitmap;
 use crate::codec::dict::{
     DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, DictValueKind, FastSliceHasher, FileDict,
     decode_dict_codes_body, decode_dict_column, decode_dict_selected,
@@ -32,11 +29,16 @@ use crate::codec::zonemap::{ZoneMapSummary, compute_zone_map, count_col_nulls};
 use crate::codec::{
     EncodedMiniBlock, FastUtf8Ref, WriteProfile, preferred_block_codec, utf8_bytes_at, utf8_len_at,
 };
+use crate::column::{
+    BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
+    DecodedRleColumn, EventsBuffer, FixedBinaryBuffer, LinksBuffer, MapUtf8Buffer, RawUtf8Buffer,
+};
 use crate::format::{
     BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS,
     BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding, MAX_SHREDDED_KEYS,
 };
 use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32, unpack_u32_at};
+use crate::types::{PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
 
 /// Minimum fraction of rows (`1 / 20` = 5%) required to promote a `MapUtf8` key.
@@ -50,7 +52,7 @@ pub struct ShreddedSubCol {
     /// Validity bitmap of the key's value (`1` = non-null string, `0` = SQL NULL value).
     pub value_null: Bitmap,
     /// Typed `Utf8` values column (`Const`, `Dict`, `Rle`, or `Flat`).
-    pub values: Column,
+    pub values: DecodedColumn,
 }
 
 impl fmt::Debug for ShreddedSubCol {
@@ -64,7 +66,7 @@ impl fmt::Debug for ShreddedSubCol {
     }
 }
 
-/// Output of shredding a `MapUtf8` [`FlatColumn`] against a list of promoted keys.
+/// Output of shredding a `MapUtf8` [`DecodedFlatColumn`] against a list of promoted keys.
 #[derive(Clone)]
 pub struct ShreddedMapBlocks {
     /// Promoted key names in sub-column order.
@@ -72,7 +74,7 @@ pub struct ShreddedMapBlocks {
     /// One [`ShreddedSubCol`] per entry in `promoted_keys`.
     pub sub_cols: Vec<ShreddedSubCol>,
     /// Residual `MapUtf8` column holding only rare & duplicate keys.
-    pub residual: FlatColumn,
+    pub residual: DecodedFlatColumn,
     /// Number of rows where promoted key `i` spilled to `residual` (e.g. duplicate keys).
     pub residual_counts: Vec<u32>,
 }
@@ -92,7 +94,7 @@ impl fmt::Debug for ShreddedMapBlocks {
 ///
 /// If a key appears multiple times in the same row, it counts as 1 row for presence.
 /// For high-cardinality dynamic maps (e.g. `W4` with 5,000 distinct keys), returns `vec![]`.
-pub fn select_shredded_keys(map: &MapData) -> Vec<String> {
+pub fn select_shredded_keys(map: &MapUtf8Buffer) -> Vec<String> {
     let total_rows = map.len();
     if total_rows == 0 || map.entry_count() == 0 {
         return Vec::new();
@@ -114,7 +116,7 @@ pub fn select_shredded_keys(map: &MapData) -> Vec<String> {
         let start = offsets[row] as usize;
         let end = offsets[row + 1] as usize;
         for idx in start..end {
-            if let Some(k) = utf8_bytes_at(keys, idx) {
+            if let Some(k) = utf8_bytes_at(keys.offsets(), keys.bytes(), idx) {
                 match counts.get_mut(k) {
                     Some((cnt, last_row)) => {
                         if *last_row != row {
@@ -148,21 +150,21 @@ pub fn select_shredded_keys(map: &MapData) -> Vec<String> {
     selected
 }
 
-/// Shreds a `MapUtf8` [`FlatColumn`] into `promoted_keys.len()` [`ShreddedSubCol`]s
+/// Shreds a `MapUtf8` [`DecodedFlatColumn`] into `promoted_keys.len()` [`ShreddedSubCol`]s
 /// plus a compact residual `MapUtf8` column containing only rare and duplicate keys.
 ///
 /// `ShreddedMap` preserves logical map entries per row (lexicographically sorted promoted
 /// keys merged with residual entries). Sorted input maps (such as Cetra's `BTreeMap`-backed
 /// `attributes`, `metadata`, and `resource_attributes`) round-trip with exact
-/// `FlatColumn::semantic_eq` when `promoted_keys` is sorted; unsorted input maps preserve
+/// `DecodedFlatColumn::semantic_eq` when `promoted_keys` is sorted; unsorted input maps preserve
 /// logical key-value pairs per row.
 pub fn shred_map(
-    col: &FlatColumn,
+    col: &DecodedFlatColumn,
     promoted_keys: &[String],
 ) -> Result<ShreddedMapBlocks, FormatError> {
-    if col.data_type() != DataType::MapUtf8 {
+    if col.data_type() != PhysicalType::MapUtf8 {
         return Err(FormatError::SchemaMismatch {
-            reason: "shred_map expects DataType::MapUtf8",
+            reason: "shred_map expects PhysicalType::MapUtf8",
         });
     }
     if promoted_keys.len() > MAX_SHREDDED_KEYS {
@@ -170,18 +172,18 @@ pub fn shred_map(
             reason: "promoted_keys exceeds MAX_SHREDDED_KEYS",
         });
     }
-    let FlatData::MapUtf8(map) = col.data() else {
+    let DecodedFlat::MapUtf8(map) = col.data() else {
         return Err(FormatError::SchemaMismatch {
-            reason: "shred_map expected FlatData::MapUtf8",
+            reason: "shred_map expected DecodedFlat::MapUtf8",
         });
     };
 
     let row_count = col.len();
     let k_count = promoted_keys.len();
-    let mut key_to_idx: HashMap<&str, usize, BuildHasherDefault<FastSliceHasher>> =
+    let mut key_to_idx: HashMap<&[u8], usize, BuildHasherDefault<FastSliceHasher>> =
         HashMap::with_capacity_and_hasher(k_count, BuildHasherDefault::default());
     for (idx, k) in promoted_keys.iter().enumerate() {
-        if key_to_idx.insert(k.as_str(), idx).is_some() {
+        if key_to_idx.insert(k.as_bytes(), idx).is_some() {
             return Err(FormatError::SchemaMismatch {
                 reason: "duplicate key in promoted_keys",
             });
@@ -214,8 +216,8 @@ pub fn shred_map(
     let mut res_entry_count = 0usize;
 
     let map_offsets = map.offsets();
-    let map_keys = FastUtf8Ref::new(map.keys())?;
-    let map_vals = FastUtf8Ref::new(map.values())?;
+    let map_keys = FastUtf8Ref::from_raw(map.keys());
+    let map_vals = FastUtf8Ref::from_raw(map.values());
     let map_val_nulls = map.value_nulls();
     let row_nulls = col.nulls();
 
@@ -240,7 +242,7 @@ pub fn shred_map(
         let mut any_spill = false;
 
         for idx in start..end {
-            let k = map_keys.get(idx).unwrap_or("");
+            let k = map_keys.get(idx).unwrap_or(b"");
             if let Some(&pidx) = key_to_idx.get(k) {
                 if row_counts[pidx] == 0 {
                     touched.push(pidx);
@@ -263,14 +265,14 @@ pub fn shred_map(
                 let is_valid = map_val_nulls.is_none_or(|bm| bm.get(idx));
                 if is_valid {
                     let _ = value_nulls[pidx].set(row, true);
-                    let v = map_vals.get(idx).unwrap_or("");
+                    let v = map_vals.get(idx).unwrap_or(b"");
                     let offs = &mut sub_offs[pidx];
                     let bytes = &mut sub_bytes[pidx];
                     let cur_off = bytes.len() as u32;
                     if offs.len() <= row {
                         offs.resize(row + 1, cur_off);
                     }
-                    bytes.extend_from_slice(v.as_bytes());
+                    bytes.extend_from_slice(v);
                     let new_off =
                         u32::try_from(bytes.len()).map_err(|_| FormatError::BoundsExceeded {
                             reason: "shredded sub-column string bytes exceed u32::MAX",
@@ -287,13 +289,13 @@ pub fn shred_map(
         // Emit rare keys and duplicate promoted keys into residual in original order.
         if any_spill {
             for idx in start..end {
-                let k = map_keys.get(idx).unwrap_or("");
+                let k = map_keys.get(idx).unwrap_or(b"");
                 let spill = match key_to_idx.get(k) {
                     None => true,
                     Some(&pidx) => row_counts[pidx] > 1,
                 };
                 if spill {
-                    res_key_bytes.extend_from_slice(k.as_bytes());
+                    res_key_bytes.extend_from_slice(k);
                     let rk_end = u32::try_from(res_key_bytes.len()).map_err(|_| {
                         FormatError::BoundsExceeded {
                             reason: "shredded residual key bytes exceed u32::MAX",
@@ -303,8 +305,8 @@ pub fn shred_map(
 
                     let is_valid = map_val_nulls.is_none_or(|bm| bm.get(idx));
                     if is_valid {
-                        let v = map_vals.get(idx).unwrap_or("");
-                        res_val_bytes.extend_from_slice(v.as_bytes());
+                        let v = map_vals.get(idx).unwrap_or(b"");
+                        res_val_bytes.extend_from_slice(v);
                         let rv_end = u32::try_from(res_val_bytes.len()).map_err(|_| {
                             FormatError::BoundsExceeded {
                                 reason: "shredded residual value bytes exceed u32::MAX",
@@ -345,21 +347,22 @@ pub fn shred_map(
         if offs.len() < row_count + 1 {
             offs.resize(row_count + 1, tail_off);
         }
-        let utf8 = Utf8Data::try_new(offs, bytes)?;
-        let flat_vals = FlatColumn::try_new(FlatData::Utf8(utf8), None)?;
+        let utf8 = RawUtf8Buffer::try_new(offs, bytes)?;
+        let flat_vals = DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(utf8), None)?;
         sub_cols.push(ShreddedSubCol {
             in_map,
             value_null,
-            values: Column::Flat(flat_vals),
+            values: DecodedColumn::Flat(flat_vals),
         });
     }
 
-    let res_keys_data = Utf8Data::try_new(res_key_offs, res_key_bytes)?;
-    let res_vals_data = Utf8Data::try_new(res_val_offs, res_val_bytes)?;
+    let res_keys_data = RawUtf8Buffer::try_new(res_key_offs, res_key_bytes)?;
+    let res_vals_data = RawUtf8Buffer::try_new(res_val_offs, res_val_bytes)?;
     let res_val_nulls = res_val_valid.map(|vv| Bitmap::from_bools(&vv));
-    let residual_map = MapData::try_new(res_offsets, res_keys_data, res_vals_data, res_val_nulls)?;
-    let residual = FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(residual_map)),
+    let residual_map =
+        MapUtf8Buffer::try_new(res_offsets, res_keys_data, res_vals_data, res_val_nulls)?;
+    let residual = DecodedFlatColumn::try_new(
+        DecodedFlat::MapUtf8(Box::new(residual_map)),
         row_nulls.cloned(),
     )?;
 
@@ -371,7 +374,7 @@ pub fn shred_map(
     })
 }
 
-/// Zero-materialization borrowed view over a `Utf8` [`Column`] for `O(1)` per-row indexing
+/// Zero-materialization borrowed view over a `Utf8` [`DecodedColumn`] for `O(1)` per-row indexing
 /// across `Flat`, `Dict`, `Rle`, and `Const` sub-columns.
 enum SubColUtf8Ref<'a> {
     Flat(FastUtf8Ref<'a>, Option<&'a Bitmap>),
@@ -386,48 +389,48 @@ enum SubColUtf8Ref<'a> {
         run_nulls: Option<&'a Bitmap>,
         run_ends: &'a [u32],
     },
-    Const(Option<&'a str>),
+    Const(Option<&'a [u8]>),
 }
 
 impl<'a> SubColUtf8Ref<'a> {
-    fn from_column(col: &'a Column) -> Result<Self, FormatError> {
+    fn from_column(col: &'a DecodedColumn) -> Result<Self, FormatError> {
         match col {
-            Column::Flat(fc) => {
-                let FlatData::Utf8(u) = fc.data() else {
+            DecodedColumn::Flat(fc) => {
+                let Some(u) = FastUtf8Ref::from_flat(fc.data()) else {
                     return Err(FormatError::SchemaMismatch {
                         reason: "shredded sub-column values must be Utf8",
                     });
                 };
-                Ok(Self::Flat(FastUtf8Ref::new(u)?, fc.nulls()))
+                Ok(Self::Flat(u, fc.nulls()))
             }
-            Column::Dict(dc) => {
-                let FlatData::Utf8(u) = dc.values().data() else {
+            DecodedColumn::Dict(dc) => {
+                let Some(u) = FastUtf8Ref::from_flat(dc.values().data()) else {
                     return Err(FormatError::SchemaMismatch {
                         reason: "shredded sub-column values must be Utf8",
                     });
                 };
                 Ok(Self::Dict {
-                    dict_vals: FastUtf8Ref::new(u)?,
+                    dict_vals: u,
                     dict_nulls: dc.values().nulls(),
                     codes: dc.codes(),
                     code_nulls: dc.nulls(),
                 })
             }
-            Column::Rle(rc) => {
-                let FlatData::Utf8(u) = rc.values().data() else {
+            DecodedColumn::Rle(rc) => {
+                let Some(u) = FastUtf8Ref::from_flat(rc.values().data()) else {
                     return Err(FormatError::SchemaMismatch {
                         reason: "shredded sub-column values must be Utf8",
                     });
                 };
                 Ok(Self::Rle {
-                    run_vals: FastUtf8Ref::new(u)?,
+                    run_vals: u,
                     run_nulls: rc.values().nulls(),
                     run_ends: rc.run_ends(),
                 })
             }
-            Column::Const { value, .. } => match value {
-                ScalarValue::Utf8(s) => Ok(Self::Const(Some(s.as_str()))),
-                ScalarValue::Null(DataType::Utf8) => Ok(Self::Const(None)),
+            DecodedColumn::Const { value, .. } => match value {
+                ScalarValue::Utf8(s) => Ok(Self::Const(Some(s.as_bytes()))),
+                ScalarValue::Null(PhysicalType::Utf8) => Ok(Self::Const(None)),
                 _ => Err(FormatError::SchemaMismatch {
                     reason: "shredded sub-column values must be Utf8",
                 }),
@@ -436,13 +439,13 @@ impl<'a> SubColUtf8Ref<'a> {
     }
 
     #[inline]
-    fn get(&self, row: usize) -> &'a str {
+    fn get(&self, row: usize) -> &'a [u8] {
         match self {
             Self::Flat(u, nulls) => {
                 if nulls.is_some_and(|bm| !bm.get(row)) {
-                    ""
+                    b""
                 } else {
-                    u.get(row).unwrap_or("")
+                    u.get(row).unwrap_or(b"")
                 }
             }
             Self::Dict {
@@ -452,13 +455,13 @@ impl<'a> SubColUtf8Ref<'a> {
                 code_nulls,
             } => {
                 if code_nulls.is_some_and(|bm| !bm.get(row)) {
-                    return "";
+                    return b"";
                 }
                 let code = codes[row] as usize;
                 if dict_nulls.is_some_and(|bm| !bm.get(code)) {
-                    ""
+                    b""
                 } else {
-                    dict_vals.get(code).unwrap_or("")
+                    dict_vals.get(code).unwrap_or(b"")
                 }
             }
             Self::Rle {
@@ -468,16 +471,16 @@ impl<'a> SubColUtf8Ref<'a> {
             } => {
                 let run_idx = run_ends.partition_point(|&end| (end as usize) <= row);
                 if run_nulls.is_some_and(|bm| !bm.get(run_idx)) {
-                    ""
+                    b""
                 } else {
-                    run_vals.get(run_idx).unwrap_or("")
+                    run_vals.get(run_idx).unwrap_or(b"")
                 }
             }
-            Self::Const(opt) => opt.unwrap_or(""),
+            Self::Const(opt) => opt.unwrap_or(b""),
         }
     }
     #[inline]
-    fn get_seq(&self, row: usize, cursor: &mut usize) -> &'a str {
+    fn get_seq(&self, row: usize, cursor: &mut usize) -> &'a [u8] {
         match self {
             Self::Rle {
                 run_vals,
@@ -489,9 +492,9 @@ impl<'a> SubColUtf8Ref<'a> {
                 }
                 let run_idx = *cursor;
                 if run_nulls.is_some_and(|bm| !bm.get(run_idx)) {
-                    ""
+                    b""
                 } else {
-                    run_vals.get(run_idx).unwrap_or("")
+                    run_vals.get(run_idx).unwrap_or(b"")
                 }
             }
             _ => self.get(row),
@@ -526,7 +529,7 @@ type SelectedVarlenResult = (Vec<u32>, Vec<u8>, Option<Bitmap>);
 fn validate_unshred_inputs<'a>(
     row_count: usize,
     row_nulls: Option<&Bitmap>,
-    residual: Option<&'a FlatColumn>,
+    residual: Option<&'a DecodedFlatColumn>,
     subcols: &[(&'a str, &'a ShreddedSubCol)],
 ) -> Result<UnshredInputs<'a>, FormatError> {
     if let Some(bm) = row_nulls
@@ -554,15 +557,15 @@ fn validate_unshred_inputs<'a>(
                     reason: "shredded residual row count mismatch",
                 });
             }
-            let FlatData::MapUtf8(m) = fc.data() else {
+            let DecodedFlat::MapUtf8(m) = fc.data() else {
                 return Err(FormatError::SchemaMismatch {
                     reason: "shredded residual is not MapUtf8",
                 });
             };
             Some(ResidualMapRef {
                 offsets: m.offsets(),
-                keys: FastUtf8Ref::new(m.keys())?,
-                vals: FastUtf8Ref::new(m.values())?,
+                keys: FastUtf8Ref::from_raw(m.keys()),
+                vals: FastUtf8Ref::from_raw(m.values()),
                 val_nulls: m.value_nulls(),
                 row_nulls: fc.nulls(),
                 entry_count: m.entry_count(),
@@ -627,15 +630,15 @@ impl UnshredOut {
     }
 
     #[inline(always)]
-    fn push_valid_entry(&mut self, k: &str, v: &str) -> Result<(), FormatError> {
-        self.key_bytes.extend_from_slice(k.as_bytes());
+    fn push_valid_entry(&mut self, k: &[u8], v: &[u8]) -> Result<(), FormatError> {
+        self.key_bytes.extend_from_slice(k);
         let k_end =
             u32::try_from(self.key_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
                 reason: "unshred_map key bytes exceed u32::MAX",
             })?;
         self.key_offs.push(k_end);
 
-        self.val_bytes.extend_from_slice(v.as_bytes());
+        self.val_bytes.extend_from_slice(v);
         let v_end =
             u32::try_from(self.val_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
                 reason: "unshred_map value bytes exceed u32::MAX",
@@ -645,7 +648,7 @@ impl UnshredOut {
     }
 
     #[inline(always)]
-    fn push_entry(&mut self, k: &str, v: &str, valid: bool) -> Result<(), FormatError> {
+    fn push_entry(&mut self, k: &[u8], v: &[u8], valid: bool) -> Result<(), FormatError> {
         self.push_valid_entry(k, v)?;
         if let Some(vv) = self.val_valid.as_mut() {
             vv.push(valid);
@@ -657,9 +660,9 @@ impl UnshredOut {
         self,
         out_offsets: Vec<u32>,
         out_nulls: Option<Bitmap>,
-    ) -> Result<FlatColumn, FormatError> {
-        let keys_data = Utf8Data::try_new(self.key_offs, self.key_bytes)?;
-        let vals_data = Utf8Data::try_new(self.val_offs, self.val_bytes)?;
+    ) -> Result<DecodedFlatColumn, FormatError> {
+        let keys_data = RawUtf8Buffer::try_new(self.key_offs, self.key_bytes)?;
+        let vals_data = RawUtf8Buffer::try_new(self.val_offs, self.val_bytes)?;
         let val_nulls = self.val_valid.and_then(|vv| {
             if vv.iter().all(|&b| b) {
                 None
@@ -667,11 +670,8 @@ impl UnshredOut {
                 Some(Bitmap::from_bools(&vv))
             }
         });
-        let map = MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
-        Ok(FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(map)),
-            out_nulls,
-        )?)
+        let map = MapUtf8Buffer::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
+        DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), out_nulls)
     }
 }
 
@@ -708,7 +708,7 @@ fn merge_unshred_row<'a>(
             for sv in sub_views.iter_mut() {
                 if sv.in_map_all_ones || sv.in_map.get(row) {
                     let v = sv.values.get_seq(row, &mut sv.rle_cursor);
-                    out.push_valid_entry(sv.key, v)?;
+                    out.push_valid_entry(sv.key.as_bytes(), v)?;
                 }
             }
         } else {
@@ -718,9 +718,9 @@ fn merge_unshred_row<'a>(
                     let v = if valid {
                         sv.values.get_seq(row, &mut sv.rle_cursor)
                     } else {
-                        ""
+                        b""
                     };
-                    out.push_entry(sv.key, v, valid)?;
+                    out.push_entry(sv.key.as_bytes(), v, valid)?;
                 }
             }
         }
@@ -742,8 +742,8 @@ fn merge_unshred_row<'a>(
             p_idx += 1;
             continue;
         }
-        let pk = sv.key;
-        let rk = rm.keys.get(r_idx).unwrap_or("");
+        let pk = sv.key.as_bytes();
+        let rk = rm.keys.get(r_idx).unwrap_or(b"");
         if pk <= rk {
             if !check_val_nulls {
                 let v = sv.values.get_seq(row, &mut sv.rle_cursor);
@@ -753,21 +753,21 @@ fn merge_unshred_row<'a>(
                 let v = if valid {
                     sv.values.get_seq(row, &mut sv.rle_cursor)
                 } else {
-                    ""
+                    b""
                 };
                 out.push_entry(pk, v, valid)?;
             }
             p_idx += 1;
         } else {
             if !check_val_nulls {
-                let v = rm.vals.get(r_idx).unwrap_or("");
+                let v = rm.vals.get(r_idx).unwrap_or(b"");
                 out.push_valid_entry(rk, v)?;
             } else {
                 let valid = rm.val_nulls.is_none_or(|bm| bm.get(r_idx));
                 let v = if valid {
-                    rm.vals.get(r_idx).unwrap_or("")
+                    rm.vals.get(r_idx).unwrap_or(b"")
                 } else {
-                    ""
+                    b""
                 };
                 out.push_entry(rk, v, valid)?;
             }
@@ -779,30 +779,30 @@ fn merge_unshred_row<'a>(
         if sv.in_map_all_ones || sv.in_map.get(row) {
             if !check_val_nulls {
                 let v = sv.values.get_seq(row, &mut sv.rle_cursor);
-                out.push_valid_entry(sv.key, v)?;
+                out.push_valid_entry(sv.key.as_bytes(), v)?;
             } else {
                 let valid = sv.value_null.get(row);
                 let v = if valid {
                     sv.values.get_seq(row, &mut sv.rle_cursor)
                 } else {
-                    ""
+                    b""
                 };
-                out.push_entry(sv.key, v, valid)?;
+                out.push_entry(sv.key.as_bytes(), v, valid)?;
             }
         }
         p_idx += 1;
     }
     while r_idx < res_range_end {
-        let rk = rm.keys.get(r_idx).unwrap_or("");
+        let rk = rm.keys.get(r_idx).unwrap_or(b"");
         if !check_val_nulls {
-            let v = rm.vals.get(r_idx).unwrap_or("");
+            let v = rm.vals.get(r_idx).unwrap_or(b"");
             out.push_valid_entry(rk, v)?;
         } else {
             let valid = rm.val_nulls.is_none_or(|bm| bm.get(r_idx));
             let v = if valid {
-                rm.vals.get(r_idx).unwrap_or("")
+                rm.vals.get(r_idx).unwrap_or(b"")
             } else {
-                ""
+                b""
             };
             out.push_entry(rk, v, valid)?;
         }
@@ -811,19 +811,19 @@ fn merge_unshred_row<'a>(
     Ok(())
 }
 
-/// Reconstructs a full `MapUtf8` [`FlatColumn`] from an optional residual map and
+/// Reconstructs a full `MapUtf8` [`DecodedFlatColumn`] from an optional residual map and
 /// promoted sub-columns.
 ///
 /// `ShreddedMap` preserves logical map entries per row (merging sorted promoted keys
 /// with residual entries). When the original map's keys were sorted (e.g. `BTreeMap`-backed
 /// Cetra maps) and `subcols` is in lexicographical key order, the reconstructed column
-/// matches the original under `FlatColumn::semantic_eq`.
+/// matches the original under `DecodedFlatColumn::semantic_eq`.
 pub fn unshred_map(
     row_count: usize,
     row_nulls: Option<&Bitmap>,
-    residual: Option<&FlatColumn>,
+    residual: Option<&DecodedFlatColumn>,
     subcols: &[(&str, &ShreddedSubCol)],
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let (res_map, mut sub_views) =
         validate_unshred_inputs(row_count, row_nulls, residual, subcols)?;
 
@@ -876,7 +876,7 @@ pub fn unshred_map(
             for sv in &mut sub_views {
                 if sv.in_map_all_ones || sv.in_map.get(row) {
                     let v = sv.values.get_seq(row, &mut sv.rle_cursor);
-                    out.push_valid_entry(sv.key, v)?;
+                    out.push_valid_entry(sv.key.as_bytes(), v)?;
                 }
             }
             let end_u32 =
@@ -923,7 +923,7 @@ pub fn unshred_map(
     out.finish(out_offsets, out_nulls)
 }
 
-/// Reconstructs a `MapUtf8` [`FlatColumn`] from an optional residual map and promoted
+/// Reconstructs a `MapUtf8` [`DecodedFlatColumn`] from an optional residual map and promoted
 /// sub-columns, merging only rows selected by `mask` when `mask` is sparse
 /// (`!mask.all_ones() && mask.count_ones().saturating_mul(16) < row_count`).
 ///
@@ -931,10 +931,10 @@ pub fn unshred_map(
 pub fn unshred_map_selected(
     row_count: usize,
     row_nulls: Option<&Bitmap>,
-    residual: Option<&FlatColumn>,
+    residual: Option<&DecodedFlatColumn>,
     subcols: &[(&str, &ShreddedSubCol)],
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -997,8 +997,8 @@ pub fn decode_single_map_key(
     key: &str,
     subcol: &ShreddedSubCol,
     residual_count: u32,
-    residual: Option<&FlatColumn>,
-) -> Result<FlatColumn, FormatError> {
+    residual: Option<&DecodedFlatColumn>,
+) -> Result<DecodedFlatColumn, FormatError> {
     if let Some(bm) = row_nulls
         && bm.len() != row_count
     {
@@ -1024,15 +1024,15 @@ pub fn decode_single_map_key(
                 reason: "shredded residual row count mismatch",
             });
         }
-        let FlatData::MapUtf8(m) = fc.data() else {
+        let DecodedFlat::MapUtf8(m) = fc.data() else {
             return Err(FormatError::SchemaMismatch {
                 reason: "shredded residual is not MapUtf8",
             });
         };
         Some(ResidualMapRef {
             offsets: m.offsets(),
-            keys: FastUtf8Ref::new(m.keys())?,
-            vals: FastUtf8Ref::new(m.values())?,
+            keys: FastUtf8Ref::from_raw(m.keys()),
+            vals: FastUtf8Ref::from_raw(m.values()),
             val_nulls: m.value_nulls(),
             row_nulls: fc.nulls(),
             entry_count: m.entry_count(),
@@ -1062,11 +1062,15 @@ pub fn decode_single_map_key(
             .min(MAX_SINGLE_KEY_PREALLOC_ENTRIES)
     };
 
+    let key_bytes = key.as_bytes();
     let mut out_offsets = Vec::with_capacity(row_count + 1);
     out_offsets.push(0u32);
-    let mut out_keys: Vec<&str> = Vec::with_capacity(est_entries);
-    let mut out_vals: Vec<&str> = Vec::with_capacity(est_entries);
-    let mut out_val_valid: Vec<bool> = Vec::with_capacity(est_entries);
+    let mut out = UnshredOut::with_capacity(
+        est_entries,
+        est_entries.saturating_mul(key_bytes.len()),
+        0,
+        true,
+    );
     let mut out_row_valid = vec![true; row_count];
 
     for (row, valid_slot) in out_row_valid.iter_mut().enumerate().take(row_count) {
@@ -1074,53 +1078,38 @@ pub fn decode_single_map_key(
             || res_map.is_some_and(|rm| rm.row_nulls.is_some_and(|bm| !bm.get(row)));
         if is_row_null {
             *valid_slot = false;
-            out_offsets.push(out_keys.len() as u32);
+            out_offsets.push(out.entry_count() as u32);
             continue;
         }
 
         if subcol.in_map.get(row) {
             let valid = subcol.value_null.get(row);
-            let v = if valid { sub_ref.get(row) } else { "" };
-            out_keys.push(key);
-            out_vals.push(v);
-            out_val_valid.push(valid);
+            let v = if valid { sub_ref.get(row) } else { b"" };
+            out.push_entry(key_bytes, v, valid)?;
         } else if let Some(rm) = res_map {
             let start = rm.offsets[row] as usize;
             let end = rm.offsets[row + 1] as usize;
             for idx in start..end {
-                if rm.keys.get(idx) == Some(key) {
+                if rm.keys.get(idx) == Some(key_bytes) {
                     let valid = rm.val_nulls.is_none_or(|bm| bm.get(idx));
                     let v = if valid {
-                        rm.vals.get(idx).unwrap_or("")
+                        rm.vals.get(idx).unwrap_or(b"")
                     } else {
-                        ""
+                        b""
                     };
-                    out_keys.push(key);
-                    out_vals.push(v);
-                    out_val_valid.push(valid);
+                    out.push_entry(key_bytes, v, valid)?;
                 }
             }
         }
-        out_offsets.push(out_keys.len() as u32);
+        out_offsets.push(out.entry_count() as u32);
     }
 
-    let keys_data = Utf8Data::try_from_slices(out_keys)?;
-    let vals_data = Utf8Data::try_from_slices(out_vals)?;
-    let val_nulls = if out_val_valid.iter().all(|&b| b) {
-        None
-    } else {
-        Some(Bitmap::from_bools(&out_val_valid))
-    };
-    let map = MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
     let out_nulls = if out_row_valid.iter().all(|&b| b) {
         None
     } else {
         Some(Bitmap::from_bools(&out_row_valid))
     };
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(map)),
-        out_nulls,
-    )?)
+    out.finish(out_offsets, out_nulls)
 }
 
 fn encode_bitmap_mode(bm: &Bitmap, out: &mut Vec<u8>) {
@@ -1179,7 +1168,7 @@ pub(crate) fn encode_shredded_subcol_with_codec(
     encode_bitmap_mode(&sub.in_map, &mut out);
     encode_bitmap_mode(&sub.value_null, &mut out);
 
-    let child_payload = encode_child_column_payload(&sub.values, &DataType::Utf8, profile, 1)?;
+    let child_payload = encode_child_column_payload(&sub.values, &PhysicalType::Utf8, profile, 1)?;
     out.push(child_payload.encoding as u8);
     out.push(child_payload.block_flags);
     out.push(child_payload.min_inline_len);
@@ -1327,7 +1316,7 @@ pub fn decode_shredded_subcol(src: &[u8], row_count: usize) -> Result<ShreddedSu
         None,
         hdr.min_inline_len,
         hdr.min_inline,
-        &DataType::Utf8,
+        &PhysicalType::Utf8,
         hdr.dict.as_ref(),
         1,
         &mut budget,
@@ -1367,7 +1356,7 @@ pub fn decode_shredded_subcol_selected(
                 reason: "trailing bytes in empty child column",
             });
         }
-        Column::Flat(FlatColumn::empty(&DataType::Utf8))
+        DecodedColumn::Flat(DecodedFlatColumn::empty(&PhysicalType::Utf8))
     } else if hdr.enc == Encoding::Fsst {
         let mut budget = MAX_BLOCK_RAW_BYTES;
         let (nulls, after_nulls) = read_optional_nulls(hdr.body, row_count, hdr.flags)?;
@@ -1389,7 +1378,10 @@ pub fn decode_shredded_subcol_selected(
             subchunked,
             budget,
         )?;
-        Column::Flat(FlatColumn::try_new(FlatData::Utf8(u), out_nulls)?)
+        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(u),
+            out_nulls,
+        )?)
     } else if hdr.enc == Encoding::Plain {
         let (nulls, after_nulls) = read_optional_nulls(hdr.body, row_count, hdr.flags)?;
         let (offsets, bytes) = if (hdr.flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
@@ -1411,8 +1403,8 @@ pub fn decode_shredded_subcol_selected(
         } else {
             decode_plain_varlen_selected(after_nulls, row_count, mask, nulls.as_ref())?
         };
-        Column::Flat(FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?),
+        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?),
             nulls,
         )?)
     } else if hdr.enc == Encoding::Dict {
@@ -1421,9 +1413,9 @@ pub fn decode_shredded_subcol_selected(
                 reason: "shredded subcol Dict missing inline dict",
             });
         };
-        if dict.values().data_type() != DataType::Utf8 {
+        if dict.values().data_type() != PhysicalType::Utf8 {
             return Err(FormatError::SchemaMismatch {
-                reason: "child FileDict DataType mismatch",
+                reason: "child FileDict PhysicalType mismatch",
             });
         }
         let (nulls, after_nulls) = read_optional_nulls(hdr.body, row_count, hdr.flags)?;
@@ -1438,7 +1430,7 @@ pub fn decode_shredded_subcol_selected(
             None,
             hdr.min_inline_len,
             hdr.min_inline,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             hdr.dict.as_ref(),
             1,
             &mut budget,
@@ -1452,16 +1444,16 @@ pub fn decode_shredded_subcol_selected(
     })
 }
 
-/// Encodes a residual `MapUtf8` [`FlatColumn`] using `Encoding::ShreddedMap` (compact key-dict).
+/// Encodes a residual `MapUtf8` [`DecodedFlatColumn`] using `Encoding::ShreddedMap` (compact key-dict).
 pub fn encode_shredded_residual_block(
-    col: &FlatColumn,
+    col: &DecodedFlatColumn,
     profile: WriteProfile,
 ) -> Result<EncodedMiniBlock, FormatError> {
     encode_shredded_residual_block_with_zm(col, profile, None)
 }
 
 fn encode_shredded_residual_block_with_zm(
-    col: &FlatColumn,
+    col: &DecodedFlatColumn,
     profile: WriteProfile,
     precomputed_zm: Option<&ZoneMapSummary>,
 ) -> Result<EncodedMiniBlock, FormatError> {
@@ -1483,18 +1475,20 @@ fn encode_shredded_residual_block_with_zm(
     let zm = match precomputed_zm {
         Some(z) => z,
         None => {
-            let as_col = Column::Flat(col.clone());
+            let as_col = DecodedColumn::Flat(col.clone());
             owned_zm = compute_zone_map(&as_col);
-            if let Some(inline) = try_encode_const_or_null(&as_col, &DataType::MapUtf8, &owned_zm) {
+            if let Some(inline) =
+                try_encode_const_or_null(&as_col, &PhysicalType::MapUtf8, &owned_zm)
+            {
                 return Ok(inline);
             }
             &owned_zm
         }
     };
 
-    let FlatData::MapUtf8(map) = col.data() else {
+    let DecodedFlat::MapUtf8(map) = col.data() else {
         return Err(FormatError::SchemaMismatch {
-            reason: "expected FlatData::MapUtf8",
+            reason: "expected DecodedFlat::MapUtf8",
         });
     };
 
@@ -1520,7 +1514,7 @@ fn encode_shredded_residual_block_with_zm(
         let mut key_codes = Vec::with_capacity(entry_count);
         let map_keys = map.keys();
         for idx in 0..entry_count {
-            let k = utf8_bytes_at(map_keys, idx).unwrap_or(&[]);
+            let k = utf8_bytes_at(map_keys.offsets(), map_keys.bytes(), idx).unwrap_or(&[]);
             if let Some(&code) = key_map.get(k) {
                 key_codes.push(code);
             } else {
@@ -1597,7 +1591,7 @@ pub fn decode_shredded_residual_block_keys_only(
     raw_body: &[u8],
     entry: &BlockEntry,
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED forbidden on MapUtf8 residual",
@@ -1609,7 +1603,7 @@ pub fn decode_shredded_residual_block_keys_only(
         });
     }
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        return Ok(decode_const_block(entry, &DataType::MapUtf8)?.materialize(None)?);
+        return decode_const_block(entry, &PhysicalType::MapUtf8)?.materialize();
     }
     let row_count = entry.row_count as usize;
     if row_count == 0 {
@@ -1618,12 +1612,12 @@ pub fn decode_shredded_residual_block_keys_only(
                 reason: "trailing bytes in empty shredded residual",
             });
         }
-        return Ok(FlatColumn::empty(&DataType::MapUtf8));
+        return Ok(DecodedFlatColumn::empty(&PhysicalType::MapUtf8));
     }
     if entry.encoding == Encoding::Plain {
         let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
         let data = decode_plain_map_keys_only(body, row_count, mask)?;
-        return Ok(FlatColumn::try_new(data, nulls)?);
+        return DecodedFlatColumn::try_new(data, nulls);
     }
     if entry.encoding != Encoding::ShreddedMap {
         return Err(FormatError::Corrupt {
@@ -1635,10 +1629,10 @@ pub fn decode_shredded_residual_block_keys_only(
     let parsed =
         parse_shredded_residual_parts_lazy(raw_body, row_count, entry.block_flags, &mut budget)?;
     if parsed.entry_count == 0 {
-        return Ok(FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
+        return DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
             parsed.row_nulls,
-        )?);
+        );
     }
 
     if mask.all_ones() || mask.count_ones().saturating_mul(16) >= row_count {
@@ -1656,7 +1650,7 @@ pub fn decode_shredded_residual_block_keys_only(
                 });
             }
         }
-        let key_dict = Utf8Data::try_new(parsed.key_offsets, parsed.keys_blob.to_vec())?;
+        let key_dict = RawUtf8Buffer::try_new(parsed.key_offsets, parsed.keys_blob.to_vec())?;
         let keys_mat_bytes = sum_varlen_take_bytes(key_dict.offsets(), &key_codes, None, budget)?;
         let keys_offs_bytes = parsed
             .entry_count
@@ -1675,12 +1669,9 @@ pub fn decode_shredded_residual_block_keys_only(
             "shredded residual keys exceed MAX_BLOCK_RAW_BYTES",
         )?;
         let keys_data = key_dict.take(&key_codes, None)?;
-        let vals_data = Utf8Data::try_new(vec![0u32; parsed.entry_count + 1], Vec::new())?;
-        let map = MapData::try_new(parsed.offsets, keys_data, vals_data, None)?;
-        return Ok(FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(map)),
-            parsed.row_nulls,
-        )?);
+        let vals_data = RawUtf8Buffer::try_new(vec![0u32; parsed.entry_count + 1], Vec::new())?;
+        let map = MapUtf8Buffer::try_new(parsed.offsets, keys_data, vals_data, None)?;
+        return DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), parsed.row_nulls);
     }
 
     let mut selected_entries = 0usize;
@@ -1756,45 +1747,42 @@ pub fn decode_shredded_residual_block_keys_only(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys_data = Utf8Data::try_new(out_key_offsets, out_key_bytes)?;
-    let vals_data = Utf8Data::try_new(vec![0u32; out_entry_count + 1], Vec::new())?;
-    let map = MapData::try_new(out_offsets, keys_data, vals_data, None)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(map)),
-        parsed.row_nulls,
-    )?)
+    let keys_data = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
+    let vals_data = RawUtf8Buffer::try_new(vec![0u32; out_entry_count + 1], Vec::new())?;
+    let map = MapUtf8Buffer::try_new(out_offsets, keys_data, vals_data, None)?;
+    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), parsed.row_nulls)
 }
 
-/// Replaces all values in a decoded `MapUtf8` [`FlatColumn`] with empty `""` placeholder
+/// Replaces all values in a decoded `MapUtf8` [`DecodedFlatColumn`] with empty `""` placeholder
 /// strings while preserving exact keys, offsets, and row validity (`NULL` map vs `{}`).
 pub(crate) fn strip_map_values_to_keys_only(
-    map_col: &FlatColumn,
-) -> Result<FlatColumn, FormatError> {
-    let FlatData::MapUtf8(map) = map_col.data() else {
+    map_col: &DecodedFlatColumn,
+) -> Result<DecodedFlatColumn, FormatError> {
+    let DecodedFlat::MapUtf8(map) = map_col.data() else {
         return Err(FormatError::SchemaMismatch {
             reason: "strip_map_values_to_keys_only expects MapUtf8",
         });
     };
     let entry_count = map.entry_count();
-    let vals = Utf8Data::try_new(vec![0u32; entry_count + 1], Vec::new())?;
-    let stripped = MapData::try_new(map.offsets().to_vec(), map.keys().clone(), vals, None)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(stripped)),
+    let vals = RawUtf8Buffer::try_new(vec![0u32; entry_count + 1], Vec::new())?;
+    let stripped = MapUtf8Buffer::try_new(map.offsets().to_vec(), map.keys().clone(), vals, None)?;
+    DecodedFlatColumn::try_new(
+        DecodedFlat::MapUtf8(Box::new(stripped)),
         map_col.nulls().cloned(),
-    )?)
+    )
 }
 
-/// Reconstructs a keys-only `MapUtf8` [`FlatColumn`] (with empty `""` placeholder values)
+/// Reconstructs a keys-only `MapUtf8` [`DecodedFlatColumn`] (with empty `""` placeholder values)
 /// from an optional residual map and promoted key `in_map` presence bitmaps, preserving
 /// exact `row_nulls` (`NULL` map vs `{}` empty map) and merging sorted promoted keys with
 /// residual keys.
 pub fn unshred_map_keys_only_selected(
     row_count: usize,
     row_nulls: Option<&Bitmap>,
-    residual: Option<&FlatColumn>,
+    residual: Option<&DecodedFlatColumn>,
     sub_in_maps: &[(&str, &Bitmap)],
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -1822,14 +1810,14 @@ pub fn unshred_map_keys_only_selected(
                     reason: "shredded residual row count mismatch",
                 });
             }
-            let FlatData::MapUtf8(m) = fc.data() else {
+            let DecodedFlat::MapUtf8(m) = fc.data() else {
                 return Err(FormatError::SchemaMismatch {
                     reason: "shredded residual is not MapUtf8",
                 });
             };
             Some((
                 m.offsets(),
-                FastUtf8Ref::new(m.keys())?,
+                FastUtf8Ref::from_raw(m.keys()),
                 fc.nulls(),
                 m.entry_count(),
                 m.keys().bytes().len(),
@@ -1863,11 +1851,11 @@ pub fn unshred_map_keys_only_selected(
     let mut out_key_bytes = Vec::new();
     let mut out_nulls: Option<Bitmap> = None;
 
-    let push_key = |k: &str,
+    let push_key = |k: &[u8],
                     out_key_offs: &mut Vec<u32>,
                     out_key_bytes: &mut Vec<u8>|
      -> Result<(), FormatError> {
-        out_key_bytes.extend_from_slice(k.as_bytes());
+        out_key_bytes.extend_from_slice(k);
         let end = u32::try_from(out_key_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
             reason: "unshred_map_keys_only key bytes exceed u32::MAX",
         })?;
@@ -1886,7 +1874,7 @@ pub fn unshred_map_keys_only_selected(
         if res_start == res_end {
             for kv in &key_views {
                 if kv.all_ones || kv.in_map.get(row) {
-                    push_key(kv.key, out_key_offs, out_key_bytes)?;
+                    push_key(kv.key.as_bytes(), out_key_offs, out_key_bytes)?;
                 }
             }
             return Ok(());
@@ -1902,8 +1890,8 @@ pub fn unshred_map_keys_only_selected(
                 p_idx += 1;
                 continue;
             }
-            let pk = kv.key;
-            let rk = res_keys.get(r_idx).unwrap_or("");
+            let pk = kv.key.as_bytes();
+            let rk = res_keys.get(r_idx).unwrap_or(b"");
             if pk <= rk {
                 push_key(pk, out_key_offs, out_key_bytes)?;
                 p_idx += 1;
@@ -1915,12 +1903,12 @@ pub fn unshred_map_keys_only_selected(
         while p_idx < key_views.len() {
             let kv = &key_views[p_idx];
             if kv.all_ones || kv.in_map.get(row) {
-                push_key(kv.key, out_key_offs, out_key_bytes)?;
+                push_key(kv.key.as_bytes(), out_key_offs, out_key_bytes)?;
             }
             p_idx += 1;
         }
         while r_idx < res_end {
-            let rk = res_keys.get(r_idx).unwrap_or("");
+            let rk = res_keys.get(r_idx).unwrap_or(b"");
             push_key(rk, out_key_offs, out_key_bytes)?;
             r_idx += 1;
         }
@@ -1981,27 +1969,24 @@ pub fn unshred_map_keys_only_selected(
     }
 
     let entry_count = out_key_offs.len() - 1;
-    let keys_data = Utf8Data::try_new(out_key_offs, out_key_bytes)?;
-    let vals_data = Utf8Data::try_new(vec![0u32; entry_count + 1], Vec::new())?;
-    let map = MapData::try_new(out_offsets, keys_data, vals_data, None)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(map)),
-        out_nulls,
-    )?)
+    let keys_data = RawUtf8Buffer::try_new(out_key_offs, out_key_bytes)?;
+    let vals_data = RawUtf8Buffer::try_new(vec![0u32; entry_count + 1], Vec::new())?;
+    let map = MapUtf8Buffer::try_new(out_offsets, keys_data, vals_data, None)?;
+    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), out_nulls)
 }
 
-/// Decodes a `ShreddedMap` residual block into a `MapUtf8` [`FlatColumn`].
+/// Decodes a `ShreddedMap` residual block into a `MapUtf8` [`DecodedFlatColumn`].
 pub fn decode_shredded_residual_block(
     raw_body: &[u8],
     entry: &BlockEntry,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED forbidden on MapUtf8 residual",
         });
     }
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        return Ok(decode_const_block(entry, &DataType::MapUtf8)?.materialize(None)?);
+        return decode_const_block(entry, &PhysicalType::MapUtf8)?.materialize();
     }
     let row_count = entry.row_count as usize;
     if row_count == 0 {
@@ -2010,7 +1995,7 @@ pub fn decode_shredded_residual_block(
                 reason: "trailing bytes in empty shredded residual",
             });
         }
-        return Ok(FlatColumn::empty(&DataType::MapUtf8));
+        return Ok(DecodedFlatColumn::empty(&PhysicalType::MapUtf8));
     }
     if entry.encoding == Encoding::Plain {
         let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
@@ -2018,10 +2003,10 @@ pub fn decode_shredded_residual_block(
             body,
             Encoding::Plain,
             row_count,
-            &DataType::MapUtf8,
+            &PhysicalType::MapUtf8,
             nulls.as_ref(),
         )?;
-        return Ok(FlatColumn::try_new(data, nulls)?);
+        return DecodedFlatColumn::try_new(data, nulls);
     }
     if entry.encoding != Encoding::ShreddedMap {
         return Err(FormatError::Corrupt {
@@ -2038,7 +2023,7 @@ pub fn decode_shredded_residual_block_selected(
     raw_body: &[u8],
     entry: &BlockEntry,
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED forbidden on MapUtf8 residual",
@@ -2050,7 +2035,7 @@ pub fn decode_shredded_residual_block_selected(
         });
     }
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        return Ok(decode_const_block(entry, &DataType::MapUtf8)?.materialize(None)?);
+        return decode_const_block(entry, &PhysicalType::MapUtf8)?.materialize();
     }
     let row_count = entry.row_count as usize;
     if row_count == 0 || mask.all_ones() || mask.count_ones().saturating_mul(16) >= row_count {
@@ -2059,7 +2044,7 @@ pub fn decode_shredded_residual_block_selected(
     if entry.encoding == Encoding::Plain {
         let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
         let data = decode_plain_map_selected(body, row_count, mask)?;
-        return Ok(FlatColumn::try_new(data, nulls)?);
+        return DecodedFlatColumn::try_new(data, nulls);
     }
     if entry.encoding != Encoding::ShreddedMap {
         return Err(FormatError::Corrupt {
@@ -2088,13 +2073,13 @@ fn debit_budget(budget: &mut usize, bytes: usize, reason: &'static str) -> Resul
     Ok(())
 }
 
-fn empty_map_with_rows(rows: usize) -> Result<MapData, FormatError> {
-    Ok(MapData::try_new(
+fn empty_map_with_rows(rows: usize) -> Result<MapUtf8Buffer, FormatError> {
+    MapUtf8Buffer::try_new(
         vec![0u32; rows + 1],
-        Utf8Data::empty(),
-        Utf8Data::empty(),
+        RawUtf8Buffer::empty(),
+        RawUtf8Buffer::empty(),
         None,
-    )?)
+    )
 }
 
 fn parse_shredded_residual_parts<'a>(
@@ -2294,7 +2279,7 @@ fn decode_shredded_residual_with_count(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let mut budget = MAX_BLOCK_RAW_BYTES;
     decode_shredded_residual_with_count_budgeted(raw_body, row_count, block_flags, &mut budget)
 }
@@ -2304,19 +2289,19 @@ fn decode_shredded_residual_with_count_budgeted(
     row_count: usize,
     block_flags: u8,
     budget: &mut usize,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if row_count == 0 {
-        return Ok(FlatColumn::empty(&DataType::MapUtf8));
+        return Ok(DecodedFlatColumn::empty(&PhysicalType::MapUtf8));
     }
     let parsed = parse_shredded_residual_parts(raw_body, row_count, block_flags, budget)?;
     if parsed.entry_count == 0 {
-        return Ok(FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
+        return DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
             parsed.row_nulls,
-        )?);
+        );
     }
 
-    let key_dict = Utf8Data::try_new(parsed.key_offsets, parsed.keys_blob.to_vec())?;
+    let key_dict = RawUtf8Buffer::try_new(parsed.key_offsets, parsed.keys_blob.to_vec())?;
     let keys_mat_bytes =
         sum_varlen_take_bytes(key_dict.offsets(), &parsed.key_codes, None, *budget)?;
     let keys_offs_bytes = parsed
@@ -2343,11 +2328,8 @@ fn decode_shredded_residual_with_count_budgeted(
         "shredded residual values exceed MAX_BLOCK_RAW_BYTES",
     )?;
 
-    let map = MapData::try_new(parsed.offsets, keys_data, vals_data, parsed.val_nulls)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(map)),
-        parsed.row_nulls,
-    )?)
+    let map = MapUtf8Buffer::try_new(parsed.offsets, keys_data, vals_data, parsed.val_nulls)?;
+    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), parsed.row_nulls)
 }
 
 struct ParsedShreddedResidualLazy<'a> {
@@ -2571,17 +2553,17 @@ fn decode_shredded_residual_with_count_selected(
     row_count: usize,
     block_flags: u8,
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if row_count == 0 {
-        return Ok(FlatColumn::empty(&DataType::MapUtf8));
+        return Ok(DecodedFlatColumn::empty(&PhysicalType::MapUtf8));
     }
     let mut budget = MAX_BLOCK_RAW_BYTES;
     let parsed = parse_shredded_residual_parts_lazy(raw_body, row_count, block_flags, &mut budget)?;
     if parsed.entry_count == 0 {
-        return Ok(FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
+        return DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(empty_map_with_rows(row_count)?)),
             parsed.row_nulls,
-        )?);
+        );
     }
 
     if parsed.val_src.len() < 5 {
@@ -2769,24 +2751,21 @@ fn decode_shredded_residual_with_count_selected(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys_data = Utf8Data::try_new(out_key_offsets, out_key_bytes)?;
-    let vals_data = Utf8Data::try_new(out_val_offsets, out_val_bytes)?;
+    let keys_data = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
+    let vals_data = RawUtf8Buffer::try_new(out_val_offsets, out_val_bytes)?;
     let out_val_nulls = if out_val_valid.iter().all(|&b| b) {
         None
     } else {
         Some(Bitmap::from_bools(&out_val_valid))
     };
-    let map = MapData::try_new(out_offsets, keys_data, vals_data, out_val_nulls)?;
-    Ok(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(map)),
-        parsed.row_nulls,
-    )?)
+    let map = MapUtf8Buffer::try_new(out_offsets, keys_data, vals_data, out_val_nulls)?;
+    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), parsed.row_nulls)
 }
 
 /// Encodes `List(T)`, `Events`, or `Links` into [`EncodedMiniBlock`].
 pub(crate) fn encode_nested_column(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     remaining_depth: usize,
     precomputed_zm: Option<&ZoneMapSummary>,
@@ -2796,21 +2775,21 @@ pub(crate) fn encode_nested_column(
 }
 
 fn encode_nested_column_inner(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     remaining_depth: usize,
     precomputed_zm: Option<&ZoneMapSummary>,
 ) -> Result<(EncodedMiniBlock, bool), FormatError> {
     if col.is_empty() {
         let enc = match dt {
-            DataType::List(_) => Encoding::ListEncoded,
-            DataType::MapUtf8 => Encoding::ShreddedMap,
-            DataType::Events => Encoding::EventsStruct,
-            DataType::Links => Encoding::LinksStruct,
+            PhysicalType::List(_) => Encoding::ListEncoded,
+            PhysicalType::MapUtf8 => Encoding::ShreddedMap,
+            PhysicalType::Events => Encoding::EventsStruct,
+            PhysicalType::Links => Encoding::LinksStruct,
             _ => {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "unexpected DataType in encode_nested_column",
+                    reason: "unexpected PhysicalType in encode_nested_column",
                 });
             }
         };
@@ -2844,26 +2823,26 @@ fn encode_nested_column_inner(
 
     let owned_flat;
     let flat = match col {
-        Column::Flat(f) => f,
+        DecodedColumn::Flat(f) => f,
         other => {
-            owned_flat = other.materialize(None)?;
+            owned_flat = other.materialize()?;
             &owned_flat
         }
     };
 
     match dt {
-        DataType::List(inner) => {
+        PhysicalType::List(inner) => {
             if remaining_depth == 0 {
                 return Err(FormatError::BoundsExceeded {
-                    reason: "DataType::List nesting exceeds MAX_NESTING_DEPTH",
+                    reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            let FlatData::List {
+            let DecodedFlat::List {
                 offsets, values, ..
             } = flat.data()
             else {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "expected FlatData::List",
+                    reason: "expected DecodedFlat::List",
                 });
             };
             let row_count = flat.len();
@@ -2925,7 +2904,7 @@ fn encode_nested_column_inner(
                 has_subchunked,
             ))
         }
-        DataType::MapUtf8 => {
+        PhysicalType::MapUtf8 => {
             if profile == WriteProfile::L0Fast {
                 let raw = if let Some(bm) = flat.nulls() {
                     let bm_bytes = bm.to_bytes();
@@ -2959,10 +2938,10 @@ fn encode_nested_column_inner(
                 ))
             }
         }
-        DataType::Events => {
-            let FlatData::Events(ev) = flat.data() else {
+        PhysicalType::Events => {
+            let DecodedFlat::Events(ev) = flat.data() else {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "expected FlatData::Events",
+                    reason: "expected DecodedFlat::Events",
                 });
             };
             let row_count = flat.len();
@@ -2980,7 +2959,8 @@ fn encode_nested_column_inner(
 
             let event_count = ev.event_count();
             if event_count > 0 {
-                let times_flat = FlatColumn::try_new(FlatData::I64(ev.times().to_vec()), None)?;
+                let times_flat =
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ev.times().to_vec()), None)?;
                 let (t_enc, t_bytes) = if let Some(db) = encode_delta_bitpack_body(&times_flat)? {
                     if let Some(fb) = encode_for_bitpack_body(&times_flat)?
                         && fb.len() < db.len()
@@ -2996,7 +2976,8 @@ fn encode_nested_column_inner(
                 raw.extend_from_slice(&(t_bytes.len() as u32).to_le_bytes());
                 raw.extend_from_slice(&t_bytes);
 
-                let names_flat = FlatColumn::try_new(FlatData::Utf8(ev.names().clone()), None)?;
+                let names_flat =
+                    DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(ev.names().clone()), None)?;
                 let builder = match profile {
                     WriteProfile::L0Fast => None,
                     WriteProfile::L1Compact => Some(DictBuilder::l1_compact()),
@@ -3049,10 +3030,10 @@ fn encode_nested_column_inner(
                 false,
             ))
         }
-        DataType::Links => {
-            let FlatData::Links(lk) = flat.data() else {
+        PhysicalType::Links => {
+            let DecodedFlat::Links(lk) = flat.data() else {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "expected FlatData::Links",
+                    reason: "expected DecodedFlat::Links",
                 });
             };
             let row_count = flat.len();
@@ -3070,12 +3051,8 @@ fn encode_nested_column_inner(
 
             let link_count = lk.link_count();
             if link_count > 0 {
-                for tid in lk.trace_ids() {
-                    raw.extend_from_slice(tid);
-                }
-                for sid in lk.span_ids() {
-                    raw.extend_from_slice(sid);
-                }
+                raw.extend_from_slice(lk.trace_ids().bytes());
+                raw.extend_from_slice(lk.span_ids().bytes());
                 if let Some(an) = lk.attribute_nulls() {
                     raw.push(1);
                     raw.extend_from_slice(&an.to_bytes());
@@ -3105,7 +3082,7 @@ fn encode_nested_column_inner(
             ))
         }
         _ => Err(FormatError::SchemaMismatch {
-            reason: "narrow DataType passed to encode_nested_column",
+            reason: "narrow PhysicalType passed to encode_nested_column",
         }),
     }
 }
@@ -3116,10 +3093,10 @@ fn encode_nested_column_inner(
 pub fn decode_nested_column_selected(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     max_depth: usize,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if mask.len() != entry.row_count as usize {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -3135,7 +3112,7 @@ pub fn decode_nested_column_selected(
     }
 
     match (entry.encoding, dt) {
-        (Encoding::ListEncoded, DataType::List(inner)) => decode_list_body_selected(
+        (Encoding::ListEncoded, PhysicalType::List(inner)) => decode_list_body_selected(
             raw_body,
             row_count,
             entry.block_flags,
@@ -3143,17 +3120,19 @@ pub fn decode_nested_column_selected(
             max_depth,
             mask,
         ),
-        (Encoding::ShreddedMap | Encoding::Plain, DataType::MapUtf8) => Ok(Column::Flat(
-            decode_shredded_residual_block_selected(raw_body, entry, mask)?,
-        )),
-        (Encoding::EventsStruct, DataType::Events) => {
+        (Encoding::ShreddedMap | Encoding::Plain, PhysicalType::MapUtf8) => {
+            Ok(DecodedColumn::Flat(
+                decode_shredded_residual_block_selected(raw_body, entry, mask)?,
+            ))
+        }
+        (Encoding::EventsStruct, PhysicalType::Events) => {
             decode_events_body_selected(raw_body, row_count, entry.block_flags, mask)
         }
-        (Encoding::LinksStruct, DataType::Links) => {
+        (Encoding::LinksStruct, PhysicalType::Links) => {
             decode_links_body_selected(raw_body, row_count, entry.block_flags, mask)
         }
         _ => Err(FormatError::Corrupt {
-            reason: "incompatible nested encoding for DataType",
+            reason: "incompatible nested encoding for PhysicalType",
         }),
     }
 }
@@ -3345,11 +3324,12 @@ fn validate_list_child_header(
     child_enc: Encoding,
     child_flags: u8,
     child_len: usize,
-    inner: &DataType,
+    inner: &PhysicalType,
     dict: Option<&FileDict>,
 ) -> Result<(), FormatError> {
     if (child_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && !(child_enc == Encoding::Plain && matches!(inner, DataType::Utf8 | DataType::Binary))
+        && !(child_enc == Encoding::Plain
+            && matches!(inner, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary ListEncoded child",
@@ -3366,7 +3346,7 @@ fn validate_list_child_header(
         };
         if d.values().data_type() != *inner {
             return Err(FormatError::SchemaMismatch {
-                reason: "child FileDict DataType mismatch",
+                reason: "child FileDict PhysicalType mismatch",
             });
         }
         return Ok(());
@@ -3374,41 +3354,44 @@ fn validate_list_child_header(
     let valid = matches!(
         (child_enc, inner),
         (Encoding::ConstNull | Encoding::Const, _)
-            | (Encoding::ListEncoded, DataType::List(_))
-            | (Encoding::ShreddedMap | Encoding::Plain, DataType::MapUtf8)
-            | (Encoding::EventsStruct, DataType::Events)
-            | (Encoding::LinksStruct, DataType::Links)
+            | (Encoding::ListEncoded, PhysicalType::List(_))
+            | (
+                Encoding::ShreddedMap | Encoding::Plain,
+                PhysicalType::MapUtf8
+            )
+            | (Encoding::EventsStruct, PhysicalType::Events)
+            | (Encoding::LinksStruct, PhysicalType::Links)
             | (
                 Encoding::BitpackBool | Encoding::Plain | Encoding::Rle,
-                DataType::Bool
+                PhysicalType::Bool
             )
             | (
                 Encoding::Plain | Encoding::ForBitpack | Encoding::DeltaBitpack | Encoding::Rle,
-                DataType::I64 | DataType::TimestampNs { .. } | DataType::Date,
+                PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
             )
             | (
                 Encoding::Plain | Encoding::ForBitpack | Encoding::Rle,
-                DataType::Decimal128 { .. },
+                PhysicalType::Decimal128 { .. },
             )
             | (
                 Encoding::Plain | Encoding::Alp | Encoding::Rle,
-                DataType::F64
+                PhysicalType::Float64
             )
             | (
                 Encoding::Plain | Encoding::Fsst | Encoding::Rle,
-                DataType::Utf8 | DataType::Binary,
+                PhysicalType::Utf8 | PhysicalType::Binary,
             )
             | (
                 Encoding::Plain | Encoding::Rle,
-                DataType::Null
-                    | DataType::Interval
-                    | DataType::FixedBytes8
-                    | DataType::FixedBytes16,
+                PhysicalType::Null
+                    | PhysicalType::Interval
+                    | PhysicalType::FixedBytes8
+                    | PhysicalType::FixedBytes16,
             )
     );
     if !valid {
         return Err(FormatError::Corrupt {
-            reason: "incompatible child encoding for ListEncoded DataType",
+            reason: "incompatible child encoding for ListEncoded PhysicalType",
         });
     }
     Ok(())
@@ -3428,7 +3411,7 @@ struct ParsedListChildHeader<'a> {
 fn parse_list_child_header<'a>(
     rest: &'a [u8],
     total_child: usize,
-    child_dt: &DataType,
+    child_dt: &PhysicalType,
 ) -> Result<ParsedListChildHeader<'a>, FormatError> {
     if rest.len() < 28 {
         return Err(FormatError::Corrupt {
@@ -3443,7 +3426,8 @@ fn parse_list_child_header<'a>(
         });
     }
     if (child_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && (child_enc != Encoding::Plain || !matches!(child_dt, DataType::Utf8 | DataType::Binary))
+        && (child_enc != Encoding::Plain
+            || !matches!(child_dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED only valid for Plain Utf8/Binary ListEncoded child",
@@ -3560,51 +3544,54 @@ fn debit_list_level_budget(
     )
 }
 
-fn logical_const_null_bytes(dt: &DataType, len: usize) -> Option<usize> {
+fn logical_const_null_bytes(dt: &PhysicalType, len: usize) -> Option<usize> {
     let nulls_bytes = len.div_ceil(8);
     let data_bytes = match dt {
-        DataType::Null => 0,
-        DataType::Bool => len.div_ceil(8),
-        DataType::Date => len.checked_mul(4)?,
-        DataType::I64 | DataType::TimestampNs { .. } | DataType::F64 | DataType::FixedBytes8 => {
-            len.checked_mul(8)?
-        }
-        DataType::Decimal128 { .. } | DataType::Interval | DataType::FixedBytes16 => {
+        PhysicalType::Null => 0,
+        PhysicalType::Bool => len.div_ceil(8),
+        PhysicalType::Date32 => len.checked_mul(4)?,
+        PhysicalType::Int64
+        | PhysicalType::TimestampNs { .. }
+        | PhysicalType::Float64
+        | PhysicalType::FixedBytes8 => len.checked_mul(8)?,
+        PhysicalType::Decimal128 { .. } | PhysicalType::Interval | PhysicalType::FixedBytes16 => {
             len.checked_mul(16)?
         }
-        DataType::Utf8
-        | DataType::Binary
-        | DataType::List(_)
-        | DataType::MapUtf8
-        | DataType::Events
-        | DataType::Links => len.checked_add(1)?.checked_mul(4)?,
+        PhysicalType::Utf8
+        | PhysicalType::Binary
+        | PhysicalType::List(_)
+        | PhysicalType::MapUtf8
+        | PhysicalType::Events
+        | PhysicalType::Links => len.checked_add(1)?.checked_mul(4)?,
     };
     data_bytes.checked_add(nulls_bytes)
 }
 
-fn logical_const_value_bytes(dt: &DataType, inline_len: usize, len: usize) -> Option<usize> {
+fn logical_const_value_bytes(dt: &PhysicalType, inline_len: usize, len: usize) -> Option<usize> {
     match dt {
-        DataType::Null => Some(0),
-        DataType::Bool => Some(len.div_ceil(8)),
-        DataType::Date => len.checked_mul(4),
-        DataType::I64 | DataType::TimestampNs { .. } | DataType::F64 | DataType::FixedBytes8 => {
-            len.checked_mul(8)
-        }
-        DataType::Decimal128 { .. } | DataType::Interval | DataType::FixedBytes16 => {
+        PhysicalType::Null => Some(0),
+        PhysicalType::Bool => Some(len.div_ceil(8)),
+        PhysicalType::Date32 => len.checked_mul(4),
+        PhysicalType::Int64
+        | PhysicalType::TimestampNs { .. }
+        | PhysicalType::Float64
+        | PhysicalType::FixedBytes8 => len.checked_mul(8),
+        PhysicalType::Decimal128 { .. } | PhysicalType::Interval | PhysicalType::FixedBytes16 => {
             len.checked_mul(16)
         }
-        DataType::Utf8 | DataType::Binary => {
+        PhysicalType::Utf8 | PhysicalType::Binary => {
             let offs = len.checked_add(1)?.checked_mul(4)?;
             let data = len.checked_mul(inline_len)?;
             offs.checked_add(data)
         }
-        DataType::List(_) | DataType::MapUtf8 | DataType::Events | DataType::Links => {
-            len.checked_add(1)?.checked_mul(4)
-        }
+        PhysicalType::List(_)
+        | PhysicalType::MapUtf8
+        | PhysicalType::Events
+        | PhysicalType::Links => len.checked_add(1)?.checked_mul(4),
     }
 }
 
-fn logical_rle_bytes(rle: &RleColumn, dt: &DataType) -> Option<usize> {
+fn logical_rle_bytes(rle: &DecodedRleColumn, dt: &PhysicalType) -> Option<usize> {
     let total_len = rle.len();
     let nulls_bytes = if rle.has_nulls() {
         total_len.div_ceil(8)
@@ -3612,7 +3599,8 @@ fn logical_rle_bytes(rle: &RleColumn, dt: &DataType) -> Option<usize> {
         0
     };
     let data_bytes = match rle.values().data() {
-        FlatData::Utf8(u) => {
+        d if d.as_utf8_raw_parts().is_some() => {
+            let (offs, _) = d.as_utf8_raw_parts()?;
             let mut sum = 4usize;
             let mut prev = 0u32;
             let run_nulls = rle.values().nulls();
@@ -3621,7 +3609,7 @@ fn logical_rle_bytes(rle: &RleColumn, dt: &DataType) -> Option<usize> {
                 let val_len = if run_nulls.is_some_and(|bm| !bm.get(i)) {
                     0usize
                 } else {
-                    utf8_len_at(u, i)
+                    utf8_len_at(offs, i)
                 };
                 let per_row = val_len.checked_add(4)?;
                 sum = sum.checked_add(run_len.checked_mul(per_row)?)?;
@@ -3629,7 +3617,7 @@ fn logical_rle_bytes(rle: &RleColumn, dt: &DataType) -> Option<usize> {
             }
             sum
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let mut sum = 4usize;
             let mut prev = 0u32;
             let run_nulls = rle.values().nulls();
@@ -3655,13 +3643,13 @@ fn decode_list_body_selected(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-    inner: &DataType,
+    inner: &PhysicalType,
     remaining_depth: usize,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if remaining_depth == 0 {
         return Err(FormatError::BoundsExceeded {
-            reason: "DataType::List nesting exceeds MAX_NESTING_DEPTH",
+            reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
         });
     }
 
@@ -3699,18 +3687,18 @@ fn decode_list_body_selected(
 
     let (out_offsets, active_child_count) = build_active_nested_offsets(&offsets, row_count, mask);
     if active_child_count == 0 {
-        let list_flat = FlatColumn::try_new(
-            FlatData::List {
+        let list_flat = DecodedFlatColumn::try_new(
+            DecodedFlat::List {
                 item_type: inner.clone(),
                 offsets: out_offsets,
-                values: Box::new(Column::Flat(FlatColumn::empty(inner))),
+                values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(inner))),
             },
             row_nulls,
         )?;
-        return Ok(Column::Flat(list_flat));
+        return Ok(DecodedColumn::Flat(list_flat));
     }
 
-    let compact_child: Option<Column> = match (child_enc, inner) {
+    let compact_child: Option<DecodedColumn> = match (child_enc, inner) {
         (Encoding::ConstNull, _) => {
             let logical = logical_const_null_bytes(inner, active_child_count).ok_or(
                 FormatError::BoundsExceeded {
@@ -3722,7 +3710,7 @@ fn decode_list_body_selected(
                 logical,
                 "ListEncoded ConstNull child exceeds MAX_BLOCK_RAW_BYTES",
             )?;
-            Some(Column::Const {
+            Some(DecodedColumn::Const {
                 value: ScalarValue::Null(inner.clone()),
                 len: active_child_count,
             })
@@ -3741,7 +3729,7 @@ fn decode_list_body_selected(
                 remaining_depth - 1,
                 &mut budget,
             )?;
-            if let Column::Const { len, .. } = &mut c {
+            if let DecodedColumn::Const { len, .. } = &mut c {
                 *len = active_child_count;
             }
             Some(c)
@@ -3754,7 +3742,7 @@ fn decode_list_body_selected(
             };
             if d.values().data_type() != *inner {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "child FileDict DataType mismatch",
+                    reason: "child FileDict PhysicalType mismatch",
                 });
             }
             debit_budget(
@@ -3803,17 +3791,21 @@ fn decode_list_body_selected(
                 "ListEncoded Dict child exceeds MAX_BLOCK_RAW_BYTES",
             )?;
             if d.memory_bytes() <= DICT_PASSTHROUGH_MAX_BYTES {
-                let dc = DictColumn::try_new(d.values().clone(), active_codes, active_nulls)?;
-                Some(Column::Dict(dc))
+                let dc = DecodedDictColumn::try_new(
+                    Arc::new(d.values().clone()),
+                    active_codes,
+                    active_nulls,
+                )?;
+                Some(DecodedColumn::Dict(dc))
             } else {
-                Some(Column::Flat(materialize_from_dict(
+                Some(DecodedColumn::Flat(materialize_from_dict(
                     d.values(),
                     &active_codes,
                     active_nulls,
                 )?))
             }
         }
-        (Encoding::Plain | Encoding::Fsst, DataType::Utf8) => {
+        (Encoding::Plain | Encoding::Fsst, PhysicalType::Utf8) => {
             let (c_nulls, after_nulls) = read_optional_nulls(child_body, child_len, child_flags)?;
             let (co, cb, cn) = decode_selected_utf8_or_binary(
                 after_nulls,
@@ -3826,12 +3818,12 @@ fn decode_list_body_selected(
                 c_nulls.as_ref(),
                 &mut budget,
             )?;
-            Some(Column::Flat(FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_new(co, cb)?),
+            Some(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(co, cb)?),
                 cn,
             )?))
         }
-        (Encoding::Plain | Encoding::Fsst, DataType::Binary) => {
+        (Encoding::Plain | Encoding::Fsst, PhysicalType::Binary) => {
             let (c_nulls, after_nulls) = read_optional_nulls(child_body, child_len, child_flags)?;
             let (co, cb, cn) = decode_selected_utf8_or_binary(
                 after_nulls,
@@ -3844,34 +3836,36 @@ fn decode_list_body_selected(
                 c_nulls.as_ref(),
                 &mut budget,
             )?;
-            Some(Column::Flat(FlatColumn::try_new(
-                FlatData::Binary(BinaryData::try_new(co, cb)?),
+            Some(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(BinaryBuffer::try_new(co, cb)?),
                 cn,
             )?))
         }
         (Encoding::Plain, dt)
             if matches!(
                 dt,
-                DataType::I64
-                    | DataType::TimestampNs { .. }
-                    | DataType::F64
-                    | DataType::Decimal128 { .. }
-                    | DataType::Date
-                    | DataType::Interval
-                    | DataType::FixedBytes8
-                    | DataType::FixedBytes16
-                    | DataType::Null
+                PhysicalType::Int64
+                    | PhysicalType::TimestampNs { .. }
+                    | PhysicalType::Float64
+                    | PhysicalType::Decimal128 { .. }
+                    | PhysicalType::Date32
+                    | PhysicalType::Interval
+                    | PhysicalType::FixedBytes8
+                    | PhysicalType::FixedBytes16
+                    | PhysicalType::Null
             ) =>
         {
             let (c_nulls, after_nulls) = read_optional_nulls(child_body, child_len, child_flags)?;
             let elem_bytes = match dt {
-                DataType::Null => 0usize,
-                DataType::Date => 4,
-                DataType::I64
-                | DataType::TimestampNs { .. }
-                | DataType::F64
-                | DataType::FixedBytes8 => 8,
-                DataType::Decimal128 { .. } | DataType::Interval | DataType::FixedBytes16 => 16,
+                PhysicalType::Null => 0usize,
+                PhysicalType::Date32 => 4,
+                PhysicalType::Int64
+                | PhysicalType::TimestampNs { .. }
+                | PhysicalType::Float64
+                | PhysicalType::FixedBytes8 => 8,
+                PhysicalType::Decimal128 { .. }
+                | PhysicalType::Interval
+                | PhysicalType::FixedBytes16 => 16,
                 _ => unreachable!(),
             };
             let expected =
@@ -3915,9 +3909,12 @@ fn decode_list_body_selected(
                 dt,
                 active_nulls.as_ref(),
             )?;
-            Some(Column::Flat(FlatColumn::try_new(data, active_nulls)?))
+            Some(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                data,
+                active_nulls,
+            )?))
         }
-        (Encoding::BitpackBool | Encoding::Plain, DataType::Bool) => {
+        (Encoding::BitpackBool | Encoding::Plain, PhysicalType::Bool) => {
             let (c_nulls, after_nulls) = read_optional_nulls(child_body, child_len, child_flags)?;
             let expected = child_len.div_ceil(8);
             if after_nulls.len() != expected {
@@ -3947,8 +3944,8 @@ fn decode_list_body_selected(
                     aidx += 1;
                 }
             }
-            Some(Column::Flat(FlatColumn::try_new(
-                FlatData::Bool(active_bm),
+            Some(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Bool(active_bm),
                 active_nulls,
             )?))
         }
@@ -3974,15 +3971,15 @@ fn decode_list_body_selected(
         (offsets, full_child)
     };
 
-    let list_flat = FlatColumn::try_new(
-        FlatData::List {
+    let list_flat = DecodedFlatColumn::try_new(
+        DecodedFlat::List {
             item_type: inner.clone(),
             offsets: final_offsets,
             values: Box::new(child_col),
         },
         row_nulls,
     )?;
-    Ok(Column::Flat(list_flat))
+    Ok(DecodedColumn::Flat(list_flat))
 }
 
 fn decode_events_body_selected(
@@ -3990,7 +3987,7 @@ fn decode_events_body_selected(
     row_count: usize,
     block_flags: u8,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let (row_nulls, rest) = read_optional_nulls(raw_body, row_count, block_flags)?;
     let (counts, mut rest) = read_packed_counts(rest, row_count)?;
     let (offsets, event_count) = counts_to_offsets(&counts)?;
@@ -4001,15 +3998,15 @@ fn decode_events_body_selected(
                 reason: "trailing bytes in empty EventsStruct",
             });
         }
-        let ev = EventsData::try_new(
+        let ev = EventsBuffer::try_new(
             offsets,
             Vec::new(),
-            Utf8Data::empty(),
-            Utf8Data::empty(),
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Events(Box::new(ev)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Events(Box::new(ev)),
             row_nulls,
         )?));
     }
@@ -4121,7 +4118,7 @@ fn decode_events_body_selected(
     }
     match &names_sec {
         NamesSection::Dict { dict, .. } => {
-            if dict.values().data_type() != DataType::Utf8 {
+            if dict.values().data_type() != PhysicalType::Utf8 {
                 return Err(FormatError::Corrupt {
                     reason: "EventsStruct names dict is not Utf8",
                 });
@@ -4138,15 +4135,15 @@ fn decode_events_body_selected(
 
     let (out_offsets, active_event_count) = build_active_nested_offsets(&offsets, row_count, mask);
     if active_event_count == 0 {
-        let ev = EventsData::try_new(
+        let ev = EventsBuffer::try_new(
             out_offsets,
             Vec::new(),
-            Utf8Data::empty(),
-            Utf8Data::empty(),
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Events(Box::new(ev)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Events(Box::new(ev)),
             row_nulls,
         )?));
     }
@@ -4183,8 +4180,8 @@ fn decode_events_body_selected(
         }
         out
     } else {
-        let times_data = decode_inner_data(t_body, t_enc, event_count, &DataType::I64, None)?;
-        let FlatData::I64(all_times) = times_data else {
+        let times_data = decode_inner_data(t_body, t_enc, event_count, &PhysicalType::Int64, None)?;
+        let DecodedFlat::Int64(all_times) = times_data else {
             unreachable!();
         };
         let mut out = Vec::with_capacity(active_event_count);
@@ -4200,7 +4197,7 @@ fn decode_events_body_selected(
     let active_names = match names_sec {
         NamesSection::Dict { dict, codes_raw } => {
             let codes = decode_dict_codes_body(codes_raw, event_count, dict.len(), None)?;
-            let FlatData::Utf8(dict_u) = dict.values().data() else {
+            let Some((dict_offs, dict_bytes)) = dict.values().data().as_utf8_raw_parts() else {
                 return Err(FormatError::Corrupt {
                     reason: "EventsStruct names dict is not Utf8",
                 });
@@ -4214,7 +4211,7 @@ fn decode_events_body_selected(
                 let rs = offsets[row] as usize;
                 let re = offsets[row + 1] as usize;
                 for &code in &codes[rs..re] {
-                    let b = utf8_bytes_at(dict_u, code as usize).unwrap_or(&[]);
+                    let b = utf8_bytes_at(dict_offs, dict_bytes, code as usize).unwrap_or(&[]);
                     if n_bytes.len().saturating_add(b.len()) > MAX_BLOCK_RAW_BYTES {
                         return Err(FormatError::BoundsExceeded {
                             reason: "EventsStruct active names exceed MAX_BLOCK_RAW_BYTES",
@@ -4224,7 +4221,7 @@ fn decode_events_body_selected(
                     n_offs.push(n_bytes.len() as u32);
                 }
             }
-            Utf8Data::try_new(n_offs, n_bytes)?
+            RawUtf8Buffer::try_new(n_offs, n_bytes)?
         }
         NamesSection::Varlen { enc, body } => {
             let mut budget = MAX_BLOCK_RAW_BYTES;
@@ -4239,7 +4236,7 @@ fn decode_events_body_selected(
                 None,
                 &mut budget,
             )?;
-            Utf8Data::try_new(no, nb)?
+            RawUtf8Buffer::try_new(no, nb)?
         }
     };
 
@@ -4255,7 +4252,7 @@ fn decode_events_body_selected(
         None,
         &mut attr_budget,
     )?;
-    let active_attrs = Utf8Data::try_new(ao, ab)?;
+    let active_attrs = RawUtf8Buffer::try_new(ao, ab)?;
     let active_attr_nulls = if let Some(an) = attr_nulls {
         let mut out_an = Bitmap::new_ones(active_event_count);
         let mut any_null = false;
@@ -4277,15 +4274,15 @@ fn decode_events_body_selected(
         None
     };
 
-    let ev = EventsData::try_new(
+    let ev = EventsBuffer::try_new(
         out_offsets,
         active_times,
         active_names,
         active_attrs,
         active_attr_nulls,
     )?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Events(Box::new(ev)),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Events(Box::new(ev)),
         row_nulls,
     )?))
 }
@@ -4295,7 +4292,7 @@ fn decode_links_body_selected(
     row_count: usize,
     block_flags: u8,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let (row_nulls, rest) = read_optional_nulls(raw_body, row_count, block_flags)?;
     let (counts, mut rest) = read_packed_counts(rest, row_count)?;
     let (offsets, link_count) = counts_to_offsets(&counts)?;
@@ -4306,15 +4303,15 @@ fn decode_links_body_selected(
                 reason: "trailing bytes in empty LinksStruct",
             });
         }
-        let lk = LinksData::try_new(
+        let lk = LinksBuffer::try_new(
             offsets,
-            FixedBytes::new(),
-            FixedBytes::new(),
-            Utf8Data::empty(),
+            FixedBinaryBuffer::try_empty(16)?,
+            FixedBinaryBuffer::try_empty(8)?,
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Links(Box::new(lk)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Links(Box::new(lk)),
             row_nulls,
         )?));
     }
@@ -4340,9 +4337,9 @@ fn decode_links_body_selected(
         });
     }
 
-    let tids_slice = rest[..tid_bytes].as_chunks::<16>().0;
+    let tids_slice = &rest[..tid_bytes];
     rest = &rest[tid_bytes..];
-    let sids_slice = rest[..sid_bytes].as_chunks::<8>().0;
+    let sids_slice = &rest[..sid_bytes];
     rest = &rest[sid_bytes..];
 
     let (attr_nulls, rest) = read_flag_bitmap(rest, link_count)?;
@@ -4367,30 +4364,32 @@ fn decode_links_body_selected(
                 reason: "unsupported LinksStruct attrs encoding",
             });
         }
-        let lk = LinksData::try_new(
+        let lk = LinksBuffer::try_new(
             out_offsets,
-            FixedBytes::new(),
-            FixedBytes::new(),
-            Utf8Data::empty(),
+            FixedBinaryBuffer::try_empty(16)?,
+            FixedBinaryBuffer::try_empty(8)?,
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Links(Box::new(lk)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Links(Box::new(lk)),
             row_nulls,
         )?));
     }
 
-    let mut active_tids = FixedBytes::<16>::with_capacity(active_link_count);
-    let mut active_sids = FixedBytes::<8>::with_capacity(active_link_count);
+    let mut active_tids = Vec::with_capacity(active_link_count * 16);
+    let mut active_sids = Vec::with_capacity(active_link_count * 8);
     for row in mask.iter_ones() {
         if row >= row_count {
             break;
         }
         let rs = offsets[row] as usize;
         let re = offsets[row + 1] as usize;
-        active_tids.extend_from_chunks(&tids_slice[rs..re]);
-        active_sids.extend_from_chunks(&sids_slice[rs..re]);
+        active_tids.extend_from_slice(&tids_slice[rs * 16..re * 16]);
+        active_sids.extend_from_slice(&sids_slice[rs * 8..re * 8]);
     }
+    let active_tids = FixedBinaryBuffer::try_new(16, active_tids)?;
+    let active_sids = FixedBinaryBuffer::try_new(8, active_sids)?;
 
     let mut attr_budget = MAX_BLOCK_RAW_BYTES;
     let (ao, ab, _) = decode_selected_utf8_or_binary(
@@ -4404,7 +4403,7 @@ fn decode_links_body_selected(
         None,
         &mut attr_budget,
     )?;
-    let active_attrs = Utf8Data::try_new(ao, ab)?;
+    let active_attrs = RawUtf8Buffer::try_new(ao, ab)?;
     let active_attr_nulls = if let Some(an) = attr_nulls {
         let mut out_an = Bitmap::new_ones(active_link_count);
         let mut any_null = false;
@@ -4426,15 +4425,15 @@ fn decode_links_body_selected(
         None
     };
 
-    let lk = LinksData::try_new(
+    let lk = LinksBuffer::try_new(
         out_offsets,
         active_tids,
         active_sids,
         active_attrs,
         active_attr_nulls,
     )?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Links(Box::new(lk)),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Links(Box::new(lk)),
         row_nulls,
     )?))
 }
@@ -4443,9 +4442,9 @@ fn decode_links_body_selected(
 pub(crate) fn decode_nested_column(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     remaining_depth: usize,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
         return decode_const_block(entry, dt);
     }
@@ -4457,11 +4456,11 @@ pub(crate) fn decode_nested_column(
                 reason: "trailing bytes in empty nested block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
 
     match (entry.encoding, dt) {
-        (Encoding::ListEncoded, DataType::List(inner)) => {
+        (Encoding::ListEncoded, PhysicalType::List(inner)) => {
             let mut budget = MAX_BLOCK_RAW_BYTES;
             decode_list_body(
                 raw_body,
@@ -4472,17 +4471,17 @@ pub(crate) fn decode_nested_column(
                 &mut budget,
             )
         }
-        (Encoding::ShreddedMap | Encoding::Plain, DataType::MapUtf8) => Ok(Column::Flat(
-            decode_shredded_residual_block(raw_body, entry)?,
-        )),
-        (Encoding::EventsStruct, DataType::Events) => {
+        (Encoding::ShreddedMap | Encoding::Plain, PhysicalType::MapUtf8) => Ok(
+            DecodedColumn::Flat(decode_shredded_residual_block(raw_body, entry)?),
+        ),
+        (Encoding::EventsStruct, PhysicalType::Events) => {
             decode_events_body(raw_body, row_count, entry.block_flags)
         }
-        (Encoding::LinksStruct, DataType::Links) => {
+        (Encoding::LinksStruct, PhysicalType::Links) => {
             decode_links_body(raw_body, row_count, entry.block_flags)
         }
         _ => Err(FormatError::Corrupt {
-            reason: "incompatible nested encoding for DataType",
+            reason: "incompatible nested encoding for PhysicalType",
         }),
     }
 }
@@ -4491,13 +4490,13 @@ fn decode_list_body(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-    inner: &DataType,
+    inner: &PhysicalType,
     remaining_depth: usize,
     budget: &mut usize,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if remaining_depth == 0 {
         return Err(FormatError::BoundsExceeded {
-            reason: "DataType::List nesting exceeds MAX_NESTING_DEPTH",
+            reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
         });
     }
 
@@ -4521,15 +4520,15 @@ fn decode_list_body(
         budget,
     )?;
 
-    let list_flat = FlatColumn::try_new(
-        FlatData::List {
+    let list_flat = DecodedFlatColumn::try_new(
+        DecodedFlat::List {
             item_type: inner.clone(),
             offsets,
             values: Box::new(child_col),
         },
         row_nulls,
     )?;
-    Ok(Column::Flat(list_flat))
+    Ok(DecodedColumn::Flat(list_flat))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4541,13 +4540,13 @@ fn decode_child_column(
     null_count: Option<u32>,
     min_inline_len: u8,
     min_inline: [u8; 16],
-    dt: &DataType,
+    dt: &PhysicalType,
     dict: Option<&FileDict>,
     remaining_depth: usize,
     budget: &mut usize,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if (flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && !(enc == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(enc == Encoding::Plain && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED only valid for Plain Utf8/Binary child",
@@ -4559,7 +4558,7 @@ fn decode_child_column(
                 reason: "trailing bytes in empty child column",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
     if enc == Encoding::ConstNull {
         if !body.is_empty() {
@@ -4575,7 +4574,7 @@ fn decode_child_column(
             logical,
             "ConstNull child exceeds MAX_BLOCK_RAW_BYTES",
         )?;
-        return Ok(Column::Const {
+        return Ok(DecodedColumn::Const {
             value: ScalarValue::Null(dt.clone()),
             len,
         });
@@ -4614,7 +4613,7 @@ fn decode_child_column(
             max_inline: min_inline,
         };
         let mut c = decode_const_block(&fake, dt)?;
-        if let Column::Const { len: l, .. } = &mut c {
+        if let DecodedColumn::Const { len: l, .. } = &mut c {
             *l = len;
         }
         return Ok(c);
@@ -4628,7 +4627,7 @@ fn decode_child_column(
         };
         if d.values().data_type() != *dt {
             return Err(FormatError::SchemaMismatch {
-                reason: "child FileDict DataType mismatch",
+                reason: "child FileDict PhysicalType mismatch",
             });
         }
         // Debit dictionary heap bytes before decoding codes, then debit logical materialized
@@ -4649,7 +4648,7 @@ fn decode_child_column(
         let (nulls, after_nulls) = read_optional_nulls(body, len, flags)?;
         let col = decode_dict_column(after_nulls, len, nulls, d)?;
         let logical = match &col {
-            Column::Dict(dc) => {
+            DecodedColumn::Dict(dc) => {
                 dict_logical_materialized_bytes(dc.values(), dc.codes(), dc.nulls(), *budget)?
             }
             other => other.memory_bytes(),
@@ -4663,24 +4662,24 @@ fn decode_child_column(
     }
 
     match dt {
-        DataType::List(inner) if enc == Encoding::ListEncoded => {
+        PhysicalType::List(inner) if enc == Encoding::ListEncoded => {
             decode_list_body(body, len, flags, inner, remaining_depth, budget)
         }
-        DataType::MapUtf8 if enc == Encoding::ShreddedMap => Ok(Column::Flat(
+        PhysicalType::MapUtf8 if enc == Encoding::ShreddedMap => Ok(DecodedColumn::Flat(
             decode_shredded_residual_with_count_budgeted(body, len, flags, budget)?,
         )),
-        DataType::MapUtf8 if enc == Encoding::Plain => {
+        PhysicalType::MapUtf8 if enc == Encoding::Plain => {
             let (nulls, after_nulls) = read_optional_nulls(body, len, flags)?;
             let data = decode_inner_data(after_nulls, Encoding::Plain, len, dt, nulls.as_ref())?;
-            let flat = FlatColumn::try_new(data, nulls)?;
+            let flat = DecodedFlatColumn::try_new(data, nulls)?;
             debit_budget(
                 budget,
                 flat.memory_bytes(),
                 "nested child exceeds MAX_BLOCK_RAW_BYTES",
             )?;
-            Ok(Column::Flat(flat))
+            Ok(DecodedColumn::Flat(flat))
         }
-        DataType::Events if enc == Encoding::EventsStruct => {
+        PhysicalType::Events if enc == Encoding::EventsStruct => {
             let col = decode_events_body(body, len, flags)?;
             debit_budget(
                 budget,
@@ -4689,7 +4688,7 @@ fn decode_child_column(
             )?;
             Ok(col)
         }
-        DataType::Links if enc == Encoding::LinksStruct => {
+        PhysicalType::Links if enc == Encoding::LinksStruct => {
             let col = decode_links_body(body, len, flags)?;
             debit_budget(
                 budget,
@@ -4698,14 +4697,16 @@ fn decode_child_column(
             )?;
             Ok(col)
         }
-        DataType::MapUtf8 | DataType::Events | DataType::Links => Err(FormatError::Corrupt {
-            reason: "incompatible nested encoding for DataType",
-        }),
+        PhysicalType::MapUtf8 | PhysicalType::Events | PhysicalType::Links => {
+            Err(FormatError::Corrupt {
+                reason: "incompatible nested encoding for PhysicalType",
+            })
+        }
         _ => {
             if enc == Encoding::Rle {
                 let col = decode_rle_block(body, len, flags, dt)?;
                 let logical = match &col {
-                    Column::Rle(r) => {
+                    DecodedColumn::Rle(r) => {
                         logical_rle_bytes(r, dt).ok_or(FormatError::BoundsExceeded {
                             reason: "Rle child logical size exceeds MAX_BLOCK_RAW_BYTES",
                         })?
@@ -4728,7 +4729,9 @@ fn decode_child_column(
             }
             let (nulls, after_nulls) = read_optional_nulls(body, len, flags)?;
             if (flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
-                if enc != Encoding::Plain || !matches!(dt, DataType::Utf8 | DataType::Binary) {
+                if enc != Encoding::Plain
+                    || !matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary)
+                {
                     return Err(FormatError::Corrupt {
                         reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
                     });
@@ -4754,12 +4757,18 @@ fn decode_child_column(
                     PlainSubchunkedView::parse(after_nulls, len)?.decode_all(*budget)?;
                 let n = data_bytes.len();
                 let data = match dt {
-                    DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, data_bytes)?),
-                    DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?),
+                    PhysicalType::Utf8 => {
+                        DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?)
+                    }
+                    PhysicalType::Binary => {
+                        DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?)
+                    }
                     _ => unreachable!(),
                 };
                 debit_budget(budget, n, "nested child exceeds MAX_BLOCK_RAW_BYTES")?;
-                return Ok(Column::Flat(FlatColumn::try_new(data, nulls)?));
+                return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                    data, nulls,
+                )?));
             }
             if enc == Encoding::Fsst && (flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 {
                 let nulls_bytes = if nulls.is_some() { len.div_ceil(8) } else { 0 };
@@ -4780,19 +4789,19 @@ fn decode_child_column(
                     "nested child exceeds MAX_BLOCK_RAW_BYTES",
                 )?;
                 let (data, data_bytes) = match dt {
-                    DataType::Utf8 => {
+                    PhysicalType::Utf8 => {
                         let u = decode_fsst_utf8_subchunked(after_nulls, len, *budget)?;
                         let n = u.bytes().len();
-                        (FlatData::Utf8(u), n)
+                        (DecodedFlat::Utf8Raw(u), n)
                     }
-                    DataType::Binary => {
+                    PhysicalType::Binary => {
                         let b = decode_fsst_binary_subchunked(after_nulls, len, *budget)?;
                         let n = b.bytes().len();
-                        (FlatData::Binary(b), n)
+                        (DecodedFlat::Binary(b), n)
                     }
                     _ => {
                         return Err(FormatError::Corrupt {
-                            reason: "incompatible encoding for DataType",
+                            reason: "incompatible encoding for PhysicalType",
                         });
                     }
                 };
@@ -4801,16 +4810,18 @@ fn decode_child_column(
                     data_bytes,
                     "nested child exceeds MAX_BLOCK_RAW_BYTES",
                 )?;
-                return Ok(Column::Flat(FlatColumn::try_new(data, nulls)?));
+                return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                    data, nulls,
+                )?));
             }
             let data = decode_inner_data(after_nulls, enc, len, dt, nulls.as_ref())?;
-            let flat = FlatColumn::try_new(data, nulls)?;
+            let flat = DecodedFlatColumn::try_new(data, nulls)?;
             debit_budget(
                 budget,
                 flat.memory_bytes(),
                 "nested child exceeds MAX_BLOCK_RAW_BYTES",
             )?;
-            Ok(Column::Flat(flat))
+            Ok(DecodedColumn::Flat(flat))
         }
     }
 }
@@ -4826,8 +4837,8 @@ struct ChildEncodedPayload {
 }
 
 fn encode_child_column_payload(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     remaining_depth: usize,
 ) -> Result<ChildEncodedPayload, FormatError> {
@@ -4844,10 +4855,10 @@ fn encode_child_column_payload(
     }
 
     // Try Dict encoding for Dict column or Utf8/Binary/FixedBytes leaf inside List/SubCol.
-    if let Column::Dict(d) = col
+    if let DecodedColumn::Dict(d) = col
         && DictValueKind::from_data_type(&d.values().data_type()).is_some()
         && !d.values().has_nulls()
-        && let Ok(dict) = FileDict::from_flat(d.values().clone(), false)
+        && let Ok(dict) = FileDict::from_flat(d.values().as_ref().clone(), false)
         && let Ok(dict_bytes) = dict.encode(Codec::None, 0)
     {
         let mut body = Vec::new();
@@ -4872,9 +4883,12 @@ fn encode_child_column_payload(
     if profile == WriteProfile::L1Compact
         && matches!(
             dt,
-            DataType::Utf8 | DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16
+            PhysicalType::Utf8
+                | PhysicalType::Binary
+                | PhysicalType::FixedBytes8
+                | PhysicalType::FixedBytes16
         )
-        && let Column::Flat(f) = col
+        && let DecodedColumn::Flat(f) = col
         && f.len() >= 4
         && !f.nulls().is_some_and(Bitmap::all_zeros)
     {
@@ -4905,7 +4919,7 @@ fn encode_child_column_payload(
 
     let (enc_block, has_subchunked) = if matches!(
         dt,
-        DataType::List(_) | DataType::MapUtf8 | DataType::Events | DataType::Links
+        PhysicalType::List(_) | PhysicalType::MapUtf8 | PhysicalType::Events | PhysicalType::Links
     ) {
         encode_nested_column_inner(col, dt, profile, remaining_depth, None)?
     } else {
@@ -4929,7 +4943,7 @@ fn decode_events_body(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let (row_nulls, rest) = read_optional_nulls(raw_body, row_count, block_flags)?;
     let (counts, mut rest) = read_packed_counts(rest, row_count)?;
     let (offsets, event_count) = counts_to_offsets(&counts)?;
@@ -4940,15 +4954,15 @@ fn decode_events_body(
                 reason: "trailing bytes in empty EventsStruct",
             });
         }
-        let ev = EventsData::try_new(
+        let ev = EventsBuffer::try_new(
             offsets,
             Vec::new(),
-            Utf8Data::empty(),
-            Utf8Data::empty(),
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Events(Box::new(ev)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Events(Box::new(ev)),
             row_nulls,
         )?));
     }
@@ -4967,8 +4981,14 @@ fn decode_events_body(
             reason: "truncated EventsStruct times payload",
         });
     }
-    let times_data = decode_inner_data(&rest[..t_len], t_enc, event_count, &DataType::I64, None)?;
-    let FlatData::I64(times) = times_data else {
+    let times_data = decode_inner_data(
+        &rest[..t_len],
+        t_enc,
+        event_count,
+        &PhysicalType::Int64,
+        None,
+    )?;
+    let DecodedFlat::Int64(times) = times_data else {
         unreachable!();
     };
     rest = &rest[t_len..];
@@ -5006,13 +5026,21 @@ fn decode_events_body(
         }
         let codes = decode_dict_codes_body(&rest[..c_len], event_count, dict.len(), None)?;
         rest = &rest[c_len..];
-        let FlatData::Utf8(dict_u) = dict.values().data() else {
-            return Err(FormatError::Corrupt {
-                reason: "EventsStruct names dict is not Utf8",
-            });
-        };
-        let _ = sum_varlen_take_bytes(dict_u.offsets(), &codes, None, MAX_BLOCK_RAW_BYTES)?;
-        dict_u.take(&codes, None)?
+        match dict.values().data() {
+            DecodedFlat::Utf8(dict_u) => {
+                let _ = sum_varlen_take_bytes(dict_u.offsets(), &codes, None, MAX_BLOCK_RAW_BYTES)?;
+                dict_u.take(&codes, None)?.into_raw()
+            }
+            DecodedFlat::Utf8Raw(dict_u) => {
+                let _ = sum_varlen_take_bytes(dict_u.offsets(), &codes, None, MAX_BLOCK_RAW_BYTES)?;
+                dict_u.take(&codes, None)?
+            }
+            _ => {
+                return Err(FormatError::Corrupt {
+                    reason: "EventsStruct names dict is not Utf8",
+                });
+            }
+        }
     } else {
         if rest.len() < 4 {
             return Err(FormatError::Corrupt {
@@ -5026,12 +5054,19 @@ fn decode_events_body(
                 reason: "truncated EventsStruct names payload",
             });
         }
-        let n_data = decode_inner_data(&rest[..n_len], n_enc, event_count, &DataType::Utf8, None)?;
+        let n_data = decode_inner_data(
+            &rest[..n_len],
+            n_enc,
+            event_count,
+            &PhysicalType::Utf8,
+            None,
+        )?;
         rest = &rest[n_len..];
-        let FlatData::Utf8(u) = n_data else {
-            unreachable!();
-        };
-        u
+        match n_data {
+            DecodedFlat::Utf8Raw(u) => u,
+            DecodedFlat::Utf8(u) => u.into_raw(),
+            _ => unreachable!(),
+        }
     };
 
     // 3. attr_nulls & attributes
@@ -5049,14 +5084,16 @@ fn decode_events_body(
             reason: "EventsStruct attrs length mismatch",
         });
     }
-    let a_data = decode_inner_data(rest, a_enc, event_count, &DataType::Utf8, None)?;
-    let FlatData::Utf8(attributes) = a_data else {
-        unreachable!();
+    let a_data = decode_inner_data(rest, a_enc, event_count, &PhysicalType::Utf8, None)?;
+    let attributes = match a_data {
+        DecodedFlat::Utf8Raw(u) => u,
+        DecodedFlat::Utf8(u) => u.into_raw(),
+        _ => unreachable!(),
     };
 
-    let ev = EventsData::try_new(offsets, times, names, attributes, attr_nulls)?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Events(Box::new(ev)),
+    let ev = EventsBuffer::try_new(offsets, times, names, attributes, attr_nulls)?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Events(Box::new(ev)),
         row_nulls,
     )?))
 }
@@ -5065,7 +5102,7 @@ fn decode_links_body(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let (row_nulls, rest) = read_optional_nulls(raw_body, row_count, block_flags)?;
     let (counts, mut rest) = read_packed_counts(rest, row_count)?;
     let (offsets, link_count) = counts_to_offsets(&counts)?;
@@ -5076,15 +5113,15 @@ fn decode_links_body(
                 reason: "trailing bytes in empty LinksStruct",
             });
         }
-        let lk = LinksData::try_new(
+        let lk = LinksBuffer::try_new(
             offsets,
-            FixedBytes::new(),
-            FixedBytes::new(),
-            Utf8Data::empty(),
+            FixedBinaryBuffer::try_empty(16)?,
+            FixedBinaryBuffer::try_empty(8)?,
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(Column::Flat(FlatColumn::try_new(
-            FlatData::Links(Box::new(lk)),
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Links(Box::new(lk)),
             row_nulls,
         )?));
     }
@@ -5110,10 +5147,10 @@ fn decode_links_body(
         });
     }
 
-    let trace_ids = FixedBytes::<16>::try_from_bytes(rest[..tid_bytes].to_vec())?;
+    let trace_ids = FixedBinaryBuffer::try_new(16, rest[..tid_bytes].to_vec())?;
     rest = &rest[tid_bytes..];
 
-    let span_ids = FixedBytes::<8>::try_from_bytes(rest[..sid_bytes].to_vec())?;
+    let span_ids = FixedBinaryBuffer::try_new(8, rest[..sid_bytes].to_vec())?;
     rest = &rest[sid_bytes..];
 
     let (attr_nulls, rest) = read_flag_bitmap(rest, link_count)?;
@@ -5130,14 +5167,16 @@ fn decode_links_body(
             reason: "LinksStruct attrs length mismatch",
         });
     }
-    let a_data = decode_inner_data(rest, a_enc, link_count, &DataType::Utf8, None)?;
-    let FlatData::Utf8(attributes) = a_data else {
-        unreachable!();
+    let a_data = decode_inner_data(rest, a_enc, link_count, &PhysicalType::Utf8, None)?;
+    let attributes = match a_data {
+        DecodedFlat::Utf8Raw(u) => u,
+        DecodedFlat::Utf8(u) => u.into_raw(),
+        _ => unreachable!(),
     };
 
-    let lk = LinksData::try_new(offsets, trace_ids, span_ids, attributes, attr_nulls)?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Links(Box::new(lk)),
+    let lk = LinksBuffer::try_new(offsets, trace_ids, span_ids, attributes, attr_nulls)?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Links(Box::new(lk)),
         row_nulls,
     )?))
 }
@@ -5235,22 +5274,22 @@ fn read_flag_bitmap(src: &[u8], len: usize) -> Result<(Option<Bitmap>, &[u8]), F
 }
 
 fn encode_utf8_fsst_or_plain(
-    u: &Utf8Data,
+    u: &RawUtf8Buffer,
     profile: WriteProfile,
 ) -> Result<(Encoding, Vec<u8>), FormatError> {
     if profile == WriteProfile::L1Compact && u.bytes().len() <= 16 * 1024 {
         let mut slices = Vec::with_capacity(u.len());
         for i in 0..u.len() {
-            slices.push(utf8_bytes_at(u, i).unwrap_or(&[]));
+            slices.push(utf8_bytes_at(u.offsets(), u.bytes(), i).unwrap_or(&[]));
         }
         if let Some(fsst) = encode_fsst_body(&slices)? {
             return Ok((Encoding::Fsst, fsst));
         }
     }
-    Ok((Encoding::Plain, encode_plain_utf8(u)))
+    Ok((Encoding::Plain, encode_plain_utf8(u.offsets(), u.bytes())))
 }
 
-fn decode_utf8_fsst_or_plain(src: &[u8], row_count: usize) -> Result<Utf8Data, FormatError> {
+fn decode_utf8_fsst_or_plain(src: &[u8], row_count: usize) -> Result<RawUtf8Buffer, FormatError> {
     if src.len() < 5 {
         return Err(FormatError::Corrupt {
             reason: "truncated nested utf8 header",
@@ -5267,11 +5306,13 @@ fn decode_utf8_fsst_or_plain(src: &[u8], row_count: usize) -> Result<Utf8Data, F
     match enc {
         Encoding::Fsst => decode_fsst_utf8(body, row_count),
         Encoding::Plain => {
-            let data = decode_inner_data(body, Encoding::Plain, row_count, &DataType::Utf8, None)?;
-            let FlatData::Utf8(u) = data else {
-                unreachable!();
-            };
-            Ok(u)
+            let data =
+                decode_inner_data(body, Encoding::Plain, row_count, &PhysicalType::Utf8, None)?;
+            match data {
+                DecodedFlat::Utf8Raw(u) => Ok(u),
+                DecodedFlat::Utf8(u) => Ok(u.into_raw()),
+                _ => unreachable!(),
+            }
         }
         _ => Err(FormatError::Corrupt {
             reason: "unsupported nested utf8 encoding",
@@ -5282,6 +5323,7 @@ fn decode_utf8_fsst_or_plain(src: &[u8], row_count: usize) -> Result<Utf8Data, F
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column::Utf8Buffer;
 
     #[test]
     fn selected_nested_zero_active_validates_headers() {
@@ -5303,14 +5345,14 @@ mod tests {
         crafted.push(0); // has_dict = 0 (missing inline dict!)
         crafted.extend_from_slice(&0u32.to_le_bytes()); // child_body_len = 0
         assert!(matches!(
-            decode_list_body_selected(&crafted, 2, 0, &DataType::Utf8, 4, &mask),
+            decode_list_body_selected(&crafted, 2, 0, &PhysicalType::Utf8, 4, &mask),
             Err(FormatError::Corrupt { .. })
         ));
 
         // Incompatible child_enc (ForBitpack for Utf8) with 0 active children.
         crafted[3] = Encoding::ForBitpack as u8;
         assert!(matches!(
-            decode_list_body_selected(&crafted, 2, 0, &DataType::Utf8, 4, &mask),
+            decode_list_body_selected(&crafted, 2, 0, &PhysicalType::Utf8, 4, &mask),
             Err(FormatError::Corrupt { .. })
         ));
 
@@ -5331,8 +5373,10 @@ mod tests {
 
         // Non-Utf8 NamesSection::Dict with 0 active events:
         let fixed8_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::FixedBytes8(FixedBytes::from(vec![[42u8; 8]])),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes8(
+                    FixedBinaryBuffer::try_new(8, [42u8; 8].to_vec()).unwrap(),
+                ),
                 None,
             )
             .unwrap(),
@@ -5391,7 +5435,7 @@ mod tests {
         ));
 
         // 2. 8-level List<List<...<I64>>> bomb where each level claims millions of elements via bw=0 / small counts.
-        let mut dt = DataType::I64;
+        let mut dt = PhysicalType::Int64;
         // Innermost leaf: ConstNull of 4,000,000 I64s (32 MiB) inside 7 outer list levels each with 4,000,000 offsets (32 MiB/level).
         let level_n = 4_000_000u32;
         let mut child_body = Vec::new();
@@ -5413,9 +5457,9 @@ mod tests {
 
             child_body = body;
             child_enc = Encoding::ListEncoded;
-            dt = DataType::List(Box::new(dt));
+            dt = PhysicalType::List(Box::new(dt));
         }
-        let DataType::List(outer_inner) = &dt else {
+        let PhysicalType::List(outer_inner) = &dt else {
             unreachable!();
         };
         let mut budget = MAX_BLOCK_RAW_BYTES;
@@ -5452,7 +5496,7 @@ mod tests {
         list_rle.extend_from_slice(&rle_body);
         let mut budget = MAX_BLOCK_RAW_BYTES;
         assert!(matches!(
-            decode_list_body(&list_rle, 1, 0, &DataType::Utf8, 4, &mut budget),
+            decode_list_body(&list_rle, 1, 0, &PhysicalType::Utf8, 4, &mut budget),
             Err(FormatError::BoundsExceeded { .. } | FormatError::Corrupt { .. })
         ));
 
@@ -5460,8 +5504,8 @@ mod tests {
         //    with 16,000,000 zero codes (bw=0).
         let big_entry = "z".repeat(200 * 1024);
         let small_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices([big_entry.as_str()]).unwrap()),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices([big_entry.as_str()]).unwrap()),
                 None,
             )
             .unwrap(),
@@ -5490,7 +5534,7 @@ mod tests {
         list_dict.extend_from_slice(&dict_codes_body);
         let mut budget = MAX_BLOCK_RAW_BYTES;
         assert!(matches!(
-            decode_list_body(&list_dict, 1, 0, &DataType::Utf8, 4, &mut budget),
+            decode_list_body(&list_dict, 1, 0, &PhysicalType::Utf8, 4, &mut budget),
             Err(FormatError::BoundsExceeded { .. } | FormatError::Corrupt { .. })
         ));
 
@@ -5508,21 +5552,30 @@ mod tests {
         list_cnull.extend_from_slice(&0u32.to_le_bytes());
         let mut budget = MAX_BLOCK_RAW_BYTES;
         assert!(matches!(
-            decode_list_body(&list_cnull, 1, 0, &DataType::FixedBytes16, 4, &mut budget),
+            decode_list_body(
+                &list_cnull,
+                1,
+                0,
+                &PhysicalType::FixedBytes16,
+                4,
+                &mut budget
+            ),
             Err(FormatError::BoundsExceeded { .. })
         ));
     }
 
     #[test]
     fn list_with_non_byte_and_nullable_dict_children_falls_back_cleanly() {
-        // 1. List<I64> whose child is Column::Dict<I64> (unsupported DictValueKind):
-        let i64_vals = FlatColumn::try_new(FlatData::I64(vec![10, 20, 30]), None).unwrap();
-        let i64_dict =
-            Column::Dict(DictColumn::try_new(i64_vals, vec![0, 1, 2, 1, 0], None).unwrap());
-        let list_i64 = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::List {
-                    item_type: DataType::I64,
+        // 1. List<I64> whose child is DecodedColumn::Dict<I64> (unsupported DictValueKind):
+        let i64_vals =
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30]), None).unwrap();
+        let i64_dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(Arc::new(i64_vals), vec![0, 1, 2, 1, 0], None).unwrap(),
+        );
+        let list_i64 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Int64,
                     offsets: vec![0, 2, 5],
                     values: Box::new(i64_dict),
                 },
@@ -5530,7 +5583,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let dt_i64 = DataType::List(Box::new(DataType::I64));
+        let dt_i64 = PhysicalType::List(Box::new(PhysicalType::Int64));
         let enc_i64 =
             encode_nested_column(&list_i64, &dt_i64, WriteProfile::L1Compact, 4, None).unwrap();
         let entry_i64 = BlockEntry {
@@ -5552,18 +5605,19 @@ mod tests {
         let dec_i64 = decode_nested_column(&enc_i64.raw_body, &entry_i64, &dt_i64, 4).unwrap();
         assert!(dec_i64.semantic_eq(&list_i64));
 
-        // 2. List<Utf8> whose child is Column::Dict<Utf8> with nulls inside dict.values():
-        let dict_vals_null = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["ok", "", "done"]).unwrap()),
+        // 2. List<Utf8> whose child is DecodedColumn::Dict<Utf8> with nulls inside dict.values():
+        let dict_vals_null = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["ok", "", "done"]).unwrap()),
             Some(Bitmap::from_bools(&[true, false, true])),
         )
         .unwrap();
-        let utf8_dict =
-            Column::Dict(DictColumn::try_new(dict_vals_null, vec![0, 1, 2, 0], None).unwrap());
-        let list_u = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::List {
-                    item_type: DataType::Utf8,
+        let utf8_dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(Arc::new(dict_vals_null), vec![0, 1, 2, 0], None).unwrap(),
+        );
+        let list_u = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Utf8,
                     offsets: vec![0, 2, 4],
                     values: Box::new(utf8_dict),
                 },
@@ -5571,7 +5625,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let dt_u = DataType::List(Box::new(DataType::Utf8));
+        let dt_u = PhysicalType::List(Box::new(PhysicalType::Utf8));
         let enc_u = encode_nested_column(&list_u, &dt_u, WriteProfile::L1Compact, 4, None).unwrap();
         let entry_u = BlockEntry {
             first_row: 0,
@@ -5596,18 +5650,24 @@ mod tests {
     #[test]
     fn nested_minors_plain_map_large_dict_subcol_and_const_child_validation() {
         // m15: L0Fast Plain MapUtf8 routes cleanly through decode_nested_column & decode_nested_column_selected.
-        let map = MapData::try_new(
+        let map = MapUtf8Buffer::try_new(
             vec![0, 1, 2, 2, 3],
-            Utf8Data::try_from_slices(["a", "b", "c"]).unwrap(),
-            Utf8Data::try_from_slices(["1", "2", "3"]).unwrap(),
+            RawUtf8Buffer::try_from_slices(["a", "b", "c"]).unwrap(),
+            RawUtf8Buffer::try_from_slices(["1", "2", "3"]).unwrap(),
             None,
         )
         .unwrap();
-        let map_col =
-            Column::Flat(FlatColumn::try_new(FlatData::MapUtf8(Box::new(map)), None).unwrap());
-        let enc_map =
-            encode_nested_column(&map_col, &DataType::MapUtf8, WriteProfile::L0Fast, 4, None)
-                .unwrap();
+        let map_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), None).unwrap(),
+        );
+        let enc_map = encode_nested_column(
+            &map_col,
+            &PhysicalType::MapUtf8,
+            WriteProfile::L0Fast,
+            4,
+            None,
+        )
+        .unwrap();
         assert_eq!(enc_map.encoding, Encoding::Plain);
         let entry_map = BlockEntry {
             first_row: 0,
@@ -5626,14 +5686,14 @@ mod tests {
             max_inline: [0; 16],
         };
         let dec_full =
-            decode_nested_column(&enc_map.raw_body, &entry_map, &DataType::MapUtf8, 4).unwrap();
+            decode_nested_column(&enc_map.raw_body, &entry_map, &PhysicalType::MapUtf8, 4).unwrap();
         assert!(dec_full.semantic_eq(&map_col));
         let mut mask = Bitmap::new_zeroed(4);
         let _ = mask.set(0, true);
         let dec_sel = decode_nested_column_selected(
             &enc_map.raw_body,
             &entry_map,
-            &DataType::MapUtf8,
+            &PhysicalType::MapUtf8,
             4,
             &mask,
         )
@@ -5651,9 +5711,11 @@ mod tests {
         let sub = ShreddedSubCol {
             in_map: Bitmap::new_ones(row_count),
             value_null: Bitmap::new_ones(row_count),
-            values: Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(row_strs.iter().copied()).unwrap()),
+            values: DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(row_strs.iter().copied()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
@@ -5685,7 +5747,7 @@ mod tests {
                 Some(0),
                 1,
                 [1u8; 16],
-                &DataType::Bool,
+                &PhysicalType::Bool,
                 None,
                 2,
                 &mut budget,
@@ -5701,7 +5763,7 @@ mod tests {
                 Some(1),
                 1,
                 [1u8; 16],
-                &DataType::Bool,
+                &PhysicalType::Bool,
                 None,
                 2,
                 &mut budget,
@@ -5724,10 +5786,10 @@ mod tests {
                 )
             })
             .collect();
-        let child_col = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(items.iter().map(String::as_str)).unwrap(),
+        let child_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(items.iter().map(String::as_str)).unwrap(),
                 ),
                 None,
             )
@@ -5736,10 +5798,10 @@ mod tests {
         let mut offsets = Vec::with_capacity(row_count + 1);
         offsets.push(0u32);
         offsets.resize(row_count + 1, item_count as u32);
-        let list_col = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::List {
-                    item_type: DataType::Utf8,
+        let list_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Utf8,
                     offsets,
                     values: Box::new(child_col),
                 },
@@ -5747,7 +5809,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let dt = DataType::List(Box::new(DataType::Utf8));
+        let dt = PhysicalType::List(Box::new(PhysicalType::Utf8));
         let enc = encode_nested_column(&list_col, &dt, WriteProfile::L1Compact, 4, None).unwrap();
         let entry = BlockEntry {
             first_row: 0,
@@ -5768,28 +5830,31 @@ mod tests {
         let mut mask = Bitmap::new_zeroed(row_count);
         let _ = mask.set(0, true);
         let dec = decode_nested_column_selected(&enc.raw_body, &entry, &dt, 4, &mask).unwrap();
-        let Column::Flat(fc) = &dec else {
+        let DecodedColumn::Flat(fc) = &dec else {
             panic!("expected Flat List");
         };
-        let FlatData::List {
+        let DecodedFlat::List {
             offsets: dec_offs,
             values: dec_vals,
             ..
         } = fc.data()
         else {
-            panic!("expected FlatData::List");
+            panic!("expected DecodedFlat::List");
         };
         assert_eq!(dec_offs[0], 0);
         assert_eq!(dec_offs[1] as usize, item_count);
-        let Column::Flat(vf) = dec_vals.as_ref() else {
+        let DecodedColumn::Flat(vf) = dec_vals.as_ref() else {
             panic!("expected Flat child");
         };
-        let FlatData::Utf8(u) = vf.data() else {
-            panic!("expected Utf8 child");
+        let DecodedFlat::Utf8Raw(u) = vf.data() else {
+            panic!("expected Utf8Raw child");
         };
         assert_eq!(u.len(), item_count);
-        assert_eq!(u.get(0), Some(items[0].as_str()));
-        assert_eq!(u.get(item_count - 1), Some(items[item_count - 1].as_str()));
+        assert_eq!(u.get_bytes(0), Some(items[0].as_bytes()));
+        assert_eq!(
+            u.get_bytes(item_count - 1),
+            Some(items[item_count - 1].as_bytes())
+        );
     }
 
     #[test]
@@ -5797,27 +5862,35 @@ mod tests {
         let row_count = 32usize;
 
         // Build an RLE subcolumn ("env") with 4 runs: [0..8]="prod", [8..16]="staging", [16..24]="dev", [24..32]="prod".
-        let env_rle_vals = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["prod", "staging", "dev", "prod"]).unwrap()),
+        let env_rle_vals = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(["prod", "staging", "dev", "prod"]).unwrap(),
+            ),
             None,
         )
         .unwrap();
-        let env_rle = Column::Rle(RleColumn::try_new(env_rle_vals, vec![8, 16, 24, 32]).unwrap());
+        let env_rle = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(Arc::new(env_rle_vals), vec![8, 16, 24, 32]).unwrap(),
+        );
 
         // Build a Dict subcolumn ("region") and a Const subcolumn ("svc").
-        let region_dict = Column::Dict(
-            DictColumn::try_new(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(["us-east", "eu-west"]).unwrap()),
-                    None,
-                )
-                .unwrap(),
+        let region_dict = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["us-east", "eu-west"]).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 (0..row_count).map(|r| (r % 2) as u32).collect(),
                 None,
             )
             .unwrap(),
         );
-        let svc_const = Column::Const {
+        let svc_const = DecodedColumn::Const {
             value: ScalarValue::Utf8("api".to_owned()),
             len: row_count,
         };
@@ -5865,12 +5938,12 @@ mod tests {
             }
             exp_offs.push(exp_keys.len() as u32);
         }
-        let expected_clean = FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(
-                MapData::try_new(
+        let expected_clean = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
                     exp_offs,
-                    Utf8Data::try_from_slices(exp_keys).unwrap(),
-                    Utf8Data::try_from_slices(exp_vals).unwrap(),
+                    RawUtf8Buffer::try_from_slices(exp_keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(exp_vals).unwrap(),
                     None,
                 )
                 .unwrap(),
@@ -5879,12 +5952,12 @@ mod tests {
         )
         .unwrap();
 
-        let empty_res = FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(
-                MapData::try_new(
+        let empty_res = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
                     vec![0u32; row_count + 1],
-                    Utf8Data::try_from_slices(std::iter::empty::<&str>()).unwrap(),
-                    Utf8Data::try_from_slices(std::iter::empty::<&str>()).unwrap(),
+                    RawUtf8Buffer::try_from_slices(std::iter::empty::<&str>()).unwrap(),
+                    RawUtf8Buffer::try_from_slices(std::iter::empty::<&str>()).unwrap(),
                     None,
                 )
                 .unwrap(),
@@ -5901,7 +5974,7 @@ mod tests {
         for res in [None, Some(&empty_res)] {
             let got = unshred_map(row_count, None, res, &subcols_clean).unwrap();
             assert!(got.nulls().is_none());
-            let FlatData::MapUtf8(m) = got.data() else {
+            let DecodedFlat::MapUtf8(m) = got.data() else {
                 panic!("expected MapUtf8");
             };
             assert!(m.value_nulls().is_none());
@@ -5943,12 +6016,12 @@ mod tests {
             }
             res_offs.push(res_keys.len() as u32);
         }
-        let mixed_res = FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(
-                MapData::try_new(
+        let mixed_res = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
                     res_offs,
-                    Utf8Data::try_from_slices(res_keys).unwrap(),
-                    Utf8Data::try_from_slices(res_vals).unwrap(),
+                    RawUtf8Buffer::try_from_slices(res_keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(res_vals).unwrap(),
                     Some(Bitmap::from_bools(&res_vvalid)),
                 )
                 .unwrap(),
@@ -6006,12 +6079,12 @@ mod tests {
             }
             m_offs.push(m_keys.len() as u32);
         }
-        let expected_mixed = FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(
-                MapData::try_new(
+        let expected_mixed = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(
+                MapUtf8Buffer::try_new(
                     m_offs,
-                    Utf8Data::try_from_slices(m_keys).unwrap(),
-                    Utf8Data::try_from_slices(m_vals).unwrap(),
+                    RawUtf8Buffer::try_from_slices(m_keys).unwrap(),
+                    RawUtf8Buffer::try_from_slices(m_vals).unwrap(),
                     Some(Bitmap::from_bools(&m_vvalid)),
                 )
                 .unwrap(),
@@ -6047,19 +6120,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            Column::Flat(got_sparse.clone()).get_scalar(17).unwrap(),
-            Column::Flat(expected_mixed.clone()).get_scalar(17).unwrap()
+            DecodedColumn::Flat(got_sparse.clone())
+                .get_scalar(17)
+                .unwrap(),
+            DecodedColumn::Flat(expected_mixed.clone())
+                .get_scalar(17)
+                .unwrap()
         );
         assert_eq!(
-            Column::Flat(got_sparse).get_scalar(31).unwrap(),
-            Column::Flat(expected_mixed).get_scalar(31).unwrap()
+            DecodedColumn::Flat(got_sparse).get_scalar(31).unwrap(),
+            DecodedColumn::Flat(expected_mixed).get_scalar(31).unwrap()
         );
     }
 
     #[test]
     fn pass17c_shred_and_unshred_map_direct_buffer_and_subcol_view_parity() {
         // 1. Empty column (row_count == 0).
-        let empty_col = FlatColumn::empty(&DataType::MapUtf8);
+        let empty_col = DecodedFlatColumn::empty(&PhysicalType::MapUtf8);
         let empty_shred = shred_map(&empty_col, &["a".to_owned(), "b".to_owned()]).unwrap();
         assert_eq!(empty_shred.sub_cols.len(), 2);
         assert_eq!(empty_shred.residual.len(), 0);
@@ -6093,7 +6170,7 @@ mod tests {
                 Some(entries)
             })
             .collect();
-        let build_map_col = |rows: &[MapRow<'_>]| -> FlatColumn {
+        let build_map_col = |rows: &[MapRow<'_>]| -> DecodedFlatColumn {
             let mut offs = Vec::with_capacity(rows.len() + 1);
             offs.push(0u32);
             let mut keys = Vec::new();
@@ -6135,14 +6212,14 @@ mod tests {
             } else {
                 Some(Bitmap::from_bools(&rvalid))
             };
-            let map = MapData::try_new(
+            let map = MapUtf8Buffer::try_new(
                 offs,
-                Utf8Data::try_from_slices(keys).unwrap(),
-                Utf8Data::try_from_slices(vals).unwrap(),
+                RawUtf8Buffer::try_from_slices(keys).unwrap(),
+                RawUtf8Buffer::try_from_slices(vals).unwrap(),
                 vnulls,
             )
             .unwrap();
-            FlatColumn::try_new(FlatData::MapUtf8(Box::new(map)), rnulls).unwrap()
+            DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map)), rnulls).unwrap()
         };
 
         let col_all_prom = build_map_col(&rows_all_prom);
@@ -6154,24 +6231,26 @@ mod tests {
         ];
         let mut shredded = shred_map(&col_all_prom, &prom_keys).unwrap();
         assert_eq!(shredded.residual_counts, vec![0, 0, 0, 0]);
-        let FlatData::MapUtf8(res_m) = shredded.residual.data() else {
+        let DecodedFlat::MapUtf8(res_m) = shredded.residual.data() else {
             panic!("expected MapUtf8 residual");
         };
         assert_eq!(res_m.entry_count(), 0);
         assert!(res_m.value_nulls().is_none());
 
         // Replace subcols with Const, Dict, Flat, Rle representations to exercise all SubColUtf8Ref arms.
-        shredded.sub_cols[0].values = Column::Const {
+        shredded.sub_cols[0].values = DecodedColumn::Const {
             value: ScalarValue::Utf8("fixed".to_owned()),
             len: 24,
         };
-        shredded.sub_cols[1].values = Column::Dict(
-            DictColumn::try_new(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(["", "d0", "d1"]).unwrap()),
-                    None,
-                )
-                .unwrap(),
+        shredded.sub_cols[1].values = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["", "d0", "d1"]).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 (0..24usize)
                     .map(|r| {
                         if r % 2 != 0 {
@@ -6187,13 +6266,17 @@ mod tests {
             )
             .unwrap(),
         );
-        shredded.sub_cols[3].values = Column::Rle(
-            RleColumn::try_new(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(["", "run1", "run2", ""]).unwrap()),
-                    None,
-                )
-                .unwrap(),
+        shredded.sub_cols[3].values = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["", "run1", "run2", ""]).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
                 vec![8, 14, 20, 24],
             )
             .unwrap(),
@@ -6247,7 +6330,7 @@ mod tests {
         assert!(!complex_shred.sub_cols[0].in_map.get(2)); // row null
 
         // Check residual value_nulls preserved exact validity across back-filled entries.
-        let FlatData::MapUtf8(cres) = complex_shred.residual.data() else {
+        let DecodedFlat::MapUtf8(cres) = complex_shred.residual.data() else {
             panic!("expected MapUtf8");
         };
         let cres_vn = cres.value_nulls().expect("residual must track null values");
@@ -6293,8 +6376,12 @@ mod tests {
         .unwrap();
         for r in [3usize, 4, 6] {
             assert_eq!(
-                Column::Flat(rebuilt_sel.clone()).get_scalar(r).unwrap(),
-                Column::Flat(complex_col.clone()).get_scalar(r).unwrap(),
+                DecodedColumn::Flat(rebuilt_sel.clone())
+                    .get_scalar(r)
+                    .unwrap(),
+                DecodedColumn::Flat(complex_col.clone())
+                    .get_scalar(r)
+                    .unwrap(),
                 "unshred_map_selected mismatch on row {r}"
             );
         }
@@ -6347,15 +6434,15 @@ mod tests {
             offsets.push(keys_vec.len() as u32);
         }
 
-        let map_data = MapData::try_new(
+        let map_data = MapUtf8Buffer::try_new(
             offsets.clone(),
-            Utf8Data::try_from_slices(keys_vec.iter().map(String::as_str)).unwrap(),
-            Utf8Data::try_from_slices(vals_vec.iter().map(String::as_str)).unwrap(),
+            RawUtf8Buffer::try_from_slices(keys_vec.iter().map(String::as_str)).unwrap(),
+            RawUtf8Buffer::try_from_slices(vals_vec.iter().map(String::as_str)).unwrap(),
             Some(Bitmap::from_bools(&val_valid)),
         )
         .unwrap();
-        let col = FlatColumn::try_new(
-            FlatData::MapUtf8(Box::new(map_data)),
+        let col = DecodedFlatColumn::try_new(
+            DecodedFlat::MapUtf8(Box::new(map_data)),
             Some(Bitmap::from_bools(&row_valid)),
         )
         .unwrap();
@@ -6417,8 +6504,9 @@ mod tests {
             pack_u32(&key_codes, kcode_bw, &mut raw).unwrap();
             raw.push(1);
             raw.extend_from_slice(&Bitmap::from_bools(&val_valid).to_bytes());
-            let vals_utf8 = Utf8Data::try_from_slices(vals_vec.iter().map(String::as_str)).unwrap();
-            let plain_vals = encode_plain_utf8(&vals_utf8);
+            let vals_utf8 =
+                RawUtf8Buffer::try_from_slices(vals_vec.iter().map(String::as_str)).unwrap();
+            let plain_vals = encode_plain_utf8(vals_utf8.offsets(), vals_utf8.bytes());
             raw.push(Encoding::Plain as u8);
             raw.extend_from_slice(&(plain_vals.len() as u32).to_le_bytes());
             raw.extend_from_slice(&plain_vals);
@@ -6472,24 +6560,28 @@ mod tests {
             )
             .unwrap();
             for &r in rows {
-                let expected = Column::Flat(col.clone()).get_scalar(r).unwrap();
+                let expected = DecodedColumn::Flat(col.clone()).get_scalar(r).unwrap();
                 assert_eq!(
-                    Column::Flat(sel_fsst.clone()).get_scalar(r).unwrap(),
+                    DecodedColumn::Flat(sel_fsst.clone()).get_scalar(r).unwrap(),
                     expected,
                     "FSST lazy selected mismatch on row {r}"
                 );
                 assert_eq!(
-                    Column::Flat(sel_plain.clone()).get_scalar(r).unwrap(),
+                    DecodedColumn::Flat(sel_plain.clone())
+                        .get_scalar(r)
+                        .unwrap(),
                     expected,
                     "Plain lazy selected mismatch on row {r}"
                 );
                 assert_eq!(
-                    Column::Flat(sel_fsst_direct.clone()).get_scalar(r).unwrap(),
+                    DecodedColumn::Flat(sel_fsst_direct.clone())
+                        .get_scalar(r)
+                        .unwrap(),
                     expected,
                     "FSST direct selected mismatch on row {r}"
                 );
                 assert_eq!(
-                    Column::Flat(sel_plain_direct.clone())
+                    DecodedColumn::Flat(sel_plain_direct.clone())
                         .get_scalar(r)
                         .unwrap(),
                     expected,
@@ -6537,11 +6629,16 @@ mod tests {
             Err(FormatError::Corrupt { .. })
         ));
 
-        // 2b. Invalid UTF-8 in active key -> Column(InvalidUtf8).
+        // 2b. Invalid UTF-8 in active key decodes cleanly, then fails validate_utf8().
         let bad_utf8 = build_custom_plain_residual(&[0xff, 0xfe], 0, 0, [0, 2], b"hi");
+        let flat_bad =
+            decode_shredded_residual_with_count_selected(&bad_utf8, 32, 0, &mask_row7).unwrap();
+        let DecodedFlat::MapUtf8(bad_map) = flat_bad.data() else {
+            panic!("expected MapUtf8");
+        };
         assert!(matches!(
-            decode_shredded_residual_with_count_selected(&bad_utf8, 32, 0, &mask_row7),
-            Err(FormatError::Column(cetra_column::ColumnError::InvalidUtf8))
+            bad_map.keys().clone().validate_utf8(),
+            Err(FormatError::InvalidUtf8)
         ));
 
         // 2c. Invalid active plain value offsets: vs > ve -> Corrupt.

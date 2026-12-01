@@ -4,7 +4,7 @@ description = "Cetra open columnar storage format (.cetra), content-addressed ch
 version = "0.1.0"
 edition.workspace = true
 rust-version = "1.88"
-publish = false # flipped to `true` in Phase 1.4b when `cetra-column` is removed
+publish = true
 license = "Apache-2.0"
 repository.workspace = true
 readme = "README.md"
@@ -32,7 +32,6 @@ semicolon_if_nothing_returned = "warn"
 inefficient_to_string = "warn"
 
 [dependencies]
-cetra-column.workspace = true
 crc32c.workspace = true
 lz4_flex.workspace = true
 zstd = { workspace = true, features = ["zdict_builder"] }

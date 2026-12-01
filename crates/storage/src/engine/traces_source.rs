@@ -397,7 +397,9 @@ impl TracesSource {
             if exclude_eval
                 && let Some(env_idx) = meta.schema_meta.schema.index_of(traces::ENVIRONMENT)
             {
-                if meta.schema_meta.schema.fields()[env_idx].data_type != DataType::Utf8 {
+                if meta.schema_meta.schema.fields()[env_idx].data_type
+                    != cetra_format::PhysicalType::Utf8
+                {
                     return Ok(true);
                 }
                 let Some(cd) = meta.col_dir.get(env_idx) else {
@@ -415,7 +417,7 @@ impl TracesSource {
                     for blk in blocks {
                         if zone_map_may_match(
                             blk,
-                            &DataType::Utf8,
+                            &cetra_format::PhysicalType::Utf8,
                             cd.col_flags,
                             &env_pred,
                             dict.as_ref(),
@@ -429,7 +431,9 @@ impl TracesSource {
             if exclude_experiments
                 && let Some(meta_idx) = meta.schema_meta.schema.index_of(traces::METADATA)
             {
-                if meta.schema_meta.schema.fields()[meta_idx].data_type != DataType::MapUtf8 {
+                if meta.schema_meta.schema.fields()[meta_idx].data_type
+                    != cetra_format::PhysicalType::MapUtf8
+                {
                     return Ok(true);
                 }
                 if let Some(sm) = meta

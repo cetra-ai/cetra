@@ -117,8 +117,7 @@ impl EngineError {
             EngineErrorKind::ResourcesExhausted
         } else if matches!(
             err,
-            cetra_format::FormatError::Column(_)
-                | cetra_format::FormatError::InvalidBatch { .. }
+            cetra_format::FormatError::InvalidBatch { .. }
                 | cetra_format::FormatError::Overflow { .. }
         ) {
             EngineErrorKind::Column
@@ -1183,8 +1182,22 @@ mod tests {
             "missing_pack"
         );
         assert_eq!(
-            FileWriteError::format(FormatError::Column(ColumnError::InvalidUtf8)).source_label(),
-            "column"
+            FileWriteError::format(FormatError::InvalidUtf8).source_label(),
+            "invalid_utf8"
+        );
+        assert_eq!(
+            FileWriteError::format(FormatError::InvalidBatch {
+                reason: "length mismatch",
+            })
+            .source_label(),
+            "length mismatch"
+        );
+        assert_eq!(
+            FileWriteError::format(FormatError::Overflow {
+                reason: "offset overflow",
+            })
+            .source_label(),
+            "offset overflow"
         );
         assert_eq!(
             FileWriteError::format(FormatError::Cancelled).source_label(),
@@ -1375,7 +1388,6 @@ impl FileWriteError {
                 cetra_format::FormatError::EncryptionRequired => "encryption_required",
                 cetra_format::FormatError::MissingPack { .. } => "missing_pack",
                 cetra_format::FormatError::Io(_) => "io",
-                cetra_format::FormatError::Column(_) => "column",
                 cetra_format::FormatError::Cancelled => "cancelled",
                 cetra_format::FormatError::MemoryExceeded => "memory_exceeded",
                 cetra_format::FormatError::InvalidUtf8 => "invalid_utf8",

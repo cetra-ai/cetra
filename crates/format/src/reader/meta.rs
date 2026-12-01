@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
+use crate::types::{FormatField, FormatSchema, PhysicalType};
 use bytes::Bytes;
-use cetra_column::{DataType, Schema};
 
 use crate::FormatError;
 use crate::codec::dict::FileDict;
@@ -220,7 +220,7 @@ pub struct CetraFileMeta {
     pub file_len: u64,
     /// Decoded 112-byte Postscript.
     pub postscript: Postscript,
-    /// Decoded Schema, sort key, pack IDs, locality groups, and shredded map metadata.
+    /// Decoded FormatSchema, sort key, pack IDs, locality groups, and shredded map metadata.
     pub schema_meta: FileSchemaMeta,
     /// Physical column directory (`num_phys_cols` entries).
     pub col_dir: Vec<ColumnDirEntry>,
@@ -334,7 +334,7 @@ impl CetraFileMeta {
         );
         for field in self.schema_meta.schema.fields() {
             total = total
-                .saturating_add(size_of::<cetra_column::Field>())
+                .saturating_add(size_of::<FormatField>())
                 .saturating_add(field.name.len());
         }
         for sm in &self.schema_meta.shredded_maps {
@@ -524,7 +524,7 @@ impl CetraFileMeta {
                 });
             }
             if schema_meta.schema.fields()[sm.logical_col_idx as usize].data_type
-                != DataType::MapUtf8
+                != PhysicalType::MapUtf8
             {
                 return Err(FormatError::Corrupt {
                     reason: "shredded map logical_col_idx is not MapUtf8",
@@ -782,8 +782,8 @@ impl CetraFileMeta {
         ))
     }
 
-    /// Returns the logical [`Schema`].
-    pub fn schema(&self) -> &Arc<Schema> {
+    /// Returns the logical [`FormatSchema`].
+    pub fn schema(&self) -> &Arc<FormatSchema> {
         &self.schema_meta.schema
     }
 
@@ -818,12 +818,12 @@ impl CetraFileMeta {
         Ok(Some(bloom))
     }
 
-    fn expected_dict_data_type(&self, pidx: usize) -> Result<DataType, FormatError> {
+    fn expected_dict_data_type(&self, pidx: usize) -> Result<PhysicalType, FormatError> {
         let cd = self.col_dir.get(pidx).ok_or(FormatError::Corrupt {
             reason: "physical column index out of bounds",
         })?;
         if (cd.col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) != 0 {
-            Ok(DataType::Utf8)
+            Ok(PhysicalType::Utf8)
         } else {
             self.schema_meta
                 .schema
@@ -1450,7 +1450,8 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
+    use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+    use crate::types::{FormatField, FormatSchema, PhysicalType};
 
     use crate::FormatError;
     use crate::format::LazyIndexKind;
@@ -1460,9 +1461,9 @@ mod tests {
     #[test]
     fn cr01_header_total_rows_mismatch_is_rejected() {
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("input", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         );
@@ -1470,15 +1471,16 @@ mod tests {
         let pad = "x".repeat(350);
         let inputs: Vec<String> = (0..n).map(|i| format!("{pad}_{i}")).collect();
         let refs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::I64((0..n as i64).collect()), None).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                        .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(refs).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(refs).unwrap()),
                         None,
                     )
                     .unwrap(),

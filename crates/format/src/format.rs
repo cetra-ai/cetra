@@ -5,9 +5,8 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
-use cetra_column::{DataType, Field, Schema};
-
 use crate::FormatError;
+use crate::types::{FormatField, FormatSchema, PhysicalType};
 
 /// Magic bytes at offset 0 of a `.cetra` data file.
 pub const FILE_MAGIC: [u8; 4] = *b"CTR1";
@@ -186,8 +185,8 @@ pub const MAX_ROWS_PER_FILE: u64 = u32::MAX as u64;
 pub const MAX_HOT_TAIL_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum logical or physical columns per file.
 pub const MAX_COLUMNS: usize = 1_024;
-/// Maximum `DataType::List` nesting depth.
-pub const MAX_NESTING_DEPTH: usize = cetra_column::MAX_NESTING_DEPTH;
+/// Maximum `PhysicalType::List` nesting depth.
+pub use crate::types::MAX_NESTING_DEPTH;
 /// Maximum Row Groups per file.
 pub const MAX_ROW_GROUPS: usize = 262_144;
 /// Maximum Mini-Blocks across all columns in a file.
@@ -283,7 +282,7 @@ pub(crate) const MAX_CR01_HEADER_BYTES: usize = 280;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TableKind {
-    /// Generic `cetra_column::Schema`.
+    /// Generic [`FormatSchema`].
     Generic = 0,
     /// OpenTelemetry spans table.
     Spans = 1,
@@ -1885,8 +1884,8 @@ pub struct FileSchemaMeta {
     pub sort_cols: Vec<u16>,
     /// External `.ctpk` pack IDs referenced by this file.
     pub pack_ids: Vec<[u8; 16]>,
-    /// Logical `cetra-column` schema.
-    pub schema: Arc<Schema>,
+    /// Logical schema.
+    pub schema: Arc<FormatSchema>,
     /// Locality group for each logical field (same length as `schema.fields()`).
     pub locality_groups: Vec<LocalityGroup>,
     /// Shredded map metadata for promoted `MapUtf8` columns.
@@ -1987,7 +1986,7 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
                 reason: "duplicate shredded map logical_col_idx",
             });
         }
-        if field.data_type != DataType::MapUtf8 {
+        if field.data_type != PhysicalType::MapUtf8 {
             return Err(FormatError::SchemaMismatch {
                 reason: "shredded map logical column is not MapUtf8",
             });
@@ -2092,7 +2091,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
             }
         };
         let lg = LocalityGroup::from_u8(cur.read_u8()?)?;
-        fields.push(Field::new(name, data_type, nullable));
+        fields.push(FormatField::new(name, data_type, nullable));
         locality_groups.push(lg);
     }
 
@@ -2110,7 +2109,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
         }
     }
 
-    let schema = Schema::try_new_arc(fields)?;
+    let schema = FormatSchema::try_new_arc(fields)?;
 
     let shredded_map_count = cur.read_u16()? as usize;
     if shredded_map_count > MAX_COLUMNS {
@@ -2147,7 +2146,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
                 reason: "duplicate shredded map logical_col_idx in schema",
             });
         }
-        if field.data_type != DataType::MapUtf8 {
+        if field.data_type != PhysicalType::MapUtf8 {
             return Err(FormatError::SchemaMismatch {
                 reason: "shredded map logical column is not MapUtf8",
             });
@@ -2211,57 +2210,60 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
 }
 
 fn encode_data_type(
-    dt: &DataType,
+    dt: &PhysicalType,
     out: &mut Vec<u8>,
     remaining_depth: usize,
 ) -> Result<(), FormatError> {
     match dt {
-        DataType::Null => out.push(0),
-        DataType::Bool => out.push(1),
-        DataType::I64 => out.push(2),
-        DataType::F64 => out.push(3),
-        DataType::Decimal128 { precision, scale } => {
+        PhysicalType::Null => out.push(0),
+        PhysicalType::Bool => out.push(1),
+        PhysicalType::Int64 => out.push(2),
+        PhysicalType::Float64 => out.push(3),
+        PhysicalType::Decimal128 { precision, scale } => {
             out.push(4);
             out.push(*precision);
             out.push(*scale as u8);
         }
-        DataType::TimestampNs { utc } => {
+        PhysicalType::TimestampNs { utc } => {
             out.push(5);
             out.push(u8::from(*utc));
         }
-        DataType::Date => out.push(6),
-        DataType::Interval => out.push(7),
-        DataType::Utf8 => out.push(8),
-        DataType::Binary => out.push(9),
-        DataType::FixedBytes8 => out.push(10),
-        DataType::FixedBytes16 => out.push(11),
-        DataType::List(inner) => {
+        PhysicalType::Date32 => out.push(6),
+        PhysicalType::Interval => out.push(7),
+        PhysicalType::Utf8 => out.push(8),
+        PhysicalType::Binary => out.push(9),
+        PhysicalType::FixedBytes8 => out.push(10),
+        PhysicalType::FixedBytes16 => out.push(11),
+        PhysicalType::List(inner) => {
             if remaining_depth == 0 {
                 return Err(FormatError::BoundsExceeded {
-                    reason: "DataType::List nesting exceeds MAX_NESTING_DEPTH",
+                    reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
             out.push(12);
             encode_data_type(inner, out, remaining_depth - 1)?;
         }
-        DataType::MapUtf8 => out.push(13),
-        DataType::Events => out.push(14),
-        DataType::Links => out.push(15),
+        PhysicalType::MapUtf8 => out.push(13),
+        PhysicalType::Events => out.push(14),
+        PhysicalType::Links => out.push(15),
     }
     Ok(())
 }
 
-fn decode_data_type(cur: &mut Cursor<'_>, remaining_depth: usize) -> Result<DataType, FormatError> {
+fn decode_data_type(
+    cur: &mut Cursor<'_>,
+    remaining_depth: usize,
+) -> Result<PhysicalType, FormatError> {
     let tag = cur.read_u8()?;
     match tag {
-        0 => Ok(DataType::Null),
-        1 => Ok(DataType::Bool),
-        2 => Ok(DataType::I64),
-        3 => Ok(DataType::F64),
+        0 => Ok(PhysicalType::Null),
+        1 => Ok(PhysicalType::Bool),
+        2 => Ok(PhysicalType::Int64),
+        3 => Ok(PhysicalType::Float64),
         4 => {
             let precision = cur.read_u8()?;
             let scale = cur.read_u8()? as i8;
-            Ok(DataType::Decimal128 { precision, scale })
+            Ok(PhysicalType::Decimal128 { precision, scale })
         }
         5 => {
             let utc = match cur.read_u8()? {
@@ -2273,28 +2275,28 @@ fn decode_data_type(cur: &mut Cursor<'_>, remaining_depth: usize) -> Result<Data
                     });
                 }
             };
-            Ok(DataType::TimestampNs { utc })
+            Ok(PhysicalType::TimestampNs { utc })
         }
-        6 => Ok(DataType::Date),
-        7 => Ok(DataType::Interval),
-        8 => Ok(DataType::Utf8),
-        9 => Ok(DataType::Binary),
-        10 => Ok(DataType::FixedBytes8),
-        11 => Ok(DataType::FixedBytes16),
+        6 => Ok(PhysicalType::Date32),
+        7 => Ok(PhysicalType::Interval),
+        8 => Ok(PhysicalType::Utf8),
+        9 => Ok(PhysicalType::Binary),
+        10 => Ok(PhysicalType::FixedBytes8),
+        11 => Ok(PhysicalType::FixedBytes16),
         12 => {
             if remaining_depth == 0 {
                 return Err(FormatError::BoundsExceeded {
-                    reason: "DataType::List nesting exceeds MAX_NESTING_DEPTH",
+                    reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
             let inner = decode_data_type(cur, remaining_depth - 1)?;
-            Ok(DataType::List(Box::new(inner)))
+            Ok(PhysicalType::List(Box::new(inner)))
         }
-        13 => Ok(DataType::MapUtf8),
-        14 => Ok(DataType::Events),
-        15 => Ok(DataType::Links),
+        13 => Ok(PhysicalType::MapUtf8),
+        14 => Ok(PhysicalType::Events),
+        15 => Ok(PhysicalType::Links),
         _ => Err(FormatError::Corrupt {
-            reason: "unknown DataType tag in schema",
+            reason: "unknown PhysicalType tag in schema",
         }),
     }
 }
@@ -3194,8 +3196,8 @@ pub fn write_framed_pack_frame(
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
 }
 
-/// Acceleration level for `cetra_column::lz4` raw-block compression (`1` = default LZ4 ratio).
-pub(crate) const LZ4_FAST_ACCEL: i32 = cetra_column::lz4::ACCEL_DEFAULT;
+/// Acceleration level for `crate::codec::lz4` raw-block compression (`1` = default LZ4 ratio).
+pub(crate) const LZ4_FAST_ACCEL: i32 = crate::codec::lz4::ACCEL_DEFAULT;
 
 /// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`],
 /// resizing `buf` as needed and returning the compressed prefix slice.
@@ -3206,7 +3208,7 @@ pub(crate) fn compress_lz4_block_into<'a>(
     if raw.is_empty() {
         return Ok(&[]);
     }
-    let max_dst = cetra_column::lz4::max_compressed_size(raw.len());
+    let max_dst = crate::codec::lz4::max_compressed_size(raw.len());
     if max_dst == 0 {
         return Err(FormatError::BoundsExceeded {
             reason: "lz4 input exceeds max compressed size",
@@ -3215,7 +3217,7 @@ pub(crate) fn compress_lz4_block_into<'a>(
     if buf.len() < max_dst {
         buf.resize(max_dst, 0);
     }
-    let comp_len = cetra_column::lz4::compress_fast(raw, &mut buf[..max_dst], LZ4_FAST_ACCEL)
+    let comp_len = crate::codec::lz4::compress_fast(raw, &mut buf[..max_dst], LZ4_FAST_ACCEL)
         .map_err(|_| FormatError::Corrupt {
             reason: "lz4 compression failed",
         })?;
@@ -3227,14 +3229,14 @@ pub(crate) fn compress_lz4_block(raw: &[u8]) -> Result<Vec<u8>, FormatError> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
-    let max_dst = cetra_column::lz4::max_compressed_size(raw.len());
+    let max_dst = crate::codec::lz4::max_compressed_size(raw.len());
     if max_dst == 0 {
         return Err(FormatError::BoundsExceeded {
             reason: "lz4 input exceeds max compressed size",
         });
     }
     let mut out = Vec::with_capacity(max_dst);
-    cetra_column::lz4::compress_fast_to_vec(raw, &mut out, LZ4_FAST_ACCEL).map_err(|_| {
+    crate::codec::lz4::compress_fast_to_vec(raw, &mut out, LZ4_FAST_ACCEL).map_err(|_| {
         FormatError::Corrupt {
             reason: "lz4 compression failed",
         }
@@ -3937,29 +3939,36 @@ mod tests {
     #[test]
     fn schema_roundtrip_all_16_data_types_and_shredded_maps() {
         let fields = vec![
-            Field::new("c_null", DataType::Null, true),
-            Field::new("c_bool", DataType::Bool, false),
-            Field::new("c_i64", DataType::I64, false),
-            Field::new("c_f64", DataType::F64, true),
-            Field::new("c_dec", DataType::cost_decimal(), true),
-            Field::new("c_ts_utc", DataType::TimestampNs { utc: true }, false),
-            Field::new("c_ts_naive", DataType::TimestampNs { utc: false }, true),
-            Field::new("c_date", DataType::Date, false),
-            Field::new("c_interval", DataType::Interval, true),
-            Field::new("c_utf8", DataType::Utf8, true),
-            Field::new("c_bin", DataType::Binary, true),
-            Field::new("c_f8", DataType::FixedBytes8, false),
-            Field::new("c_f16", DataType::FixedBytes16, false),
-            Field::new(
-                "c_list",
-                DataType::List(Box::new(DataType::List(Box::new(DataType::Utf8)))),
+            FormatField::new("c_null", PhysicalType::Null, true),
+            FormatField::new("c_bool", PhysicalType::Bool, false),
+            FormatField::new("c_i64", PhysicalType::Int64, false),
+            FormatField::new("c_f64", PhysicalType::Float64, true),
+            FormatField::new(
+                "c_dec",
+                PhysicalType::Decimal128 {
+                    precision: 38,
+                    scale: 18,
+                },
                 true,
             ),
-            Field::new("c_map", DataType::MapUtf8, true),
-            Field::new("c_events", DataType::Events, true),
-            Field::new("c_links", DataType::Links, true),
+            FormatField::new("c_ts_utc", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("c_ts_naive", PhysicalType::TimestampNs { utc: false }, true),
+            FormatField::new("c_date", PhysicalType::Date32, false),
+            FormatField::new("c_interval", PhysicalType::Interval, true),
+            FormatField::new("c_utf8", PhysicalType::Utf8, true),
+            FormatField::new("c_bin", PhysicalType::Binary, true),
+            FormatField::new("c_f8", PhysicalType::FixedBytes8, false),
+            FormatField::new("c_f16", PhysicalType::FixedBytes16, false),
+            FormatField::new(
+                "c_list",
+                PhysicalType::List(Box::new(PhysicalType::List(Box::new(PhysicalType::Utf8)))),
+                true,
+            ),
+            FormatField::new("c_map", PhysicalType::MapUtf8, true),
+            FormatField::new("c_events", PhysicalType::Events, true),
+            FormatField::new("c_links", PhysicalType::Links, true),
         ];
-        let schema = Schema::try_new_arc(fields).unwrap();
+        let schema = FormatSchema::try_new_arc(fields).unwrap();
         let locality_groups = vec![
             LocalityGroup::Core,
             LocalityGroup::Core,
@@ -4694,9 +4703,9 @@ mod tests {
         assert!(!dir_dbg.contains(secret_key));
 
         let schema = Arc::new(
-            Schema::try_new(vec![
-                Field::new("id", DataType::I64, false),
-                Field::new("attrs", DataType::MapUtf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("id", PhysicalType::Int64, false),
+                FormatField::new("attrs", PhysicalType::MapUtf8, true),
             ])
             .unwrap(),
         );
@@ -4999,10 +5008,10 @@ mod tests {
         ));
 
         // 4. Schema uniqueness checks in both encode_schema and decode_schema.
-        let schema = Schema::try_new_arc(vec![
-            Field::new("ts", DataType::I64, false),
-            Field::new("m1", DataType::MapUtf8, true),
-            Field::new("m2", DataType::MapUtf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("m1", PhysicalType::MapUtf8, true),
+            FormatField::new("m2", PhysicalType::MapUtf8, true),
         ])
         .unwrap();
         let valid_meta = FileSchemaMeta {

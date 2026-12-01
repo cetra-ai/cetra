@@ -4,8 +4,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
+use crate::column::{DecodedBatch, Selection};
+use crate::types::{FormatSchema, PhysicalType};
 use bytes::Bytes;
-use cetra_column::{Batch, DataType, Schema, Selection};
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -70,13 +71,13 @@ struct ActiveRgCursor {
 
 /// Stateful streaming scan iterator over a [`CetraReader`].
 ///
-/// Decodes and yields one mini-block [`Batch`] at a time (never buffering all batches of a
+/// Decodes and yields one mini-block [`DecodedBatch`] at a time (never buffering all batches of a
 /// Row Group unreserved), checks [`CancelFlag`] cooperatively before I/O waves and mini-block
 /// decodes, and enforces exact [`MemoryBudget`] accounting per yielded batch.
 pub struct CetraScanIter {
     reader: Arc<CetraReader>,
     proj_indices: Vec<usize>,
-    proj_schema: Arc<Schema>,
+    proj_schema: Arc<FormatSchema>,
     proj_payload_cols: Vec<usize>,
     has_payload_proj: bool,
     map_proj_by_col: Arc<HashMap<usize, MapReadMode>>,
@@ -183,7 +184,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_key predicate on non-MapUtf8 column",
                 });
@@ -222,7 +223,7 @@ impl CetraReader {
                     .ok_or(FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
                     })?;
-                if schema.fields()[cidx].data_type != DataType::Utf8 {
+                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
@@ -239,7 +240,7 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != DataType::MapUtf8 {
+            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
                 return Err(FormatError::SchemaMismatch {
                     reason: "map_projections specified for non-MapUtf8 column",
                 });
@@ -392,7 +393,7 @@ impl CetraReader {
 }
 
 impl CetraScanIter {
-    /// Decodes and returns the next mini-block [`Batch`], or `Ok(None)` when exhausted.
+    /// Decodes and returns the next mini-block [`DecodedBatch`], or `Ok(None)` when exhausted.
     ///
     /// Enforces cooperative cancellation via `cancel` (`Err(FormatError::Cancelled)`) and
     /// exact `MemoryBudget` accounting: on `Ok(Some(batch))`, `res.size() == before + batch.memory_bytes()`;
@@ -401,11 +402,11 @@ impl CetraScanIter {
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
         res: Option<&mut dyn MemoryBudget>,
-    ) -> Result<Option<Batch>, FormatError> {
+    ) -> Result<Option<DecodedBatch>, FormatError> {
         Ok(self.next_batch_inner(cancel, res, false)?.map(|(b, _)| b))
     }
 
-    /// Decodes and returns the next mini-block [`Batch`] paired with exact file-global 0-based
+    /// Decodes and returns the next mini-block [`DecodedBatch`] paired with exact file-global 0-based
     /// `u64` row indices matching every active row of `batch` (computed before `Selection` compaction).
     ///
     /// Enforces the same cooperative cancellation and exact `MemoryBudget` postconditions as
@@ -414,7 +415,7 @@ impl CetraScanIter {
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
         res: Option<&mut dyn MemoryBudget>,
-    ) -> Result<Option<(Batch, Vec<u64>)>, FormatError> {
+    ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
         self.next_batch_inner(cancel, res, true)
     }
 
@@ -423,7 +424,7 @@ impl CetraScanIter {
         cancel: Option<&Arc<dyn CancelFlag>>,
         mut res: Option<&mut (dyn MemoryBudget + 'b)>,
         want_row_ids: bool,
-    ) -> Result<Option<(Batch, Vec<u64>)>, FormatError> {
+    ) -> Result<Option<(DecodedBatch, Vec<u64>)>, FormatError> {
         let _exec_guard = enter_executor_scope(self.executor.as_ref());
         let res_before = res.as_ref().map(|r| r.size());
         check_cancel(cancel)?;
@@ -707,7 +708,7 @@ impl CetraScanIter {
                 .schema
                 .fields()
                 .get(pidx)
-                .is_some_and(|f| f.data_type == DataType::MapUtf8);
+                .is_some_and(|f| f.data_type == PhysicalType::MapUtf8);
             let in_phase1 = plan.phase1_phys_cols.contains(&pidx);
             for &mb_idx in &surviving_mbs {
                 if !in_phase1 && plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
@@ -878,7 +879,7 @@ impl CetraScanIter {
                     .schema
                     .fields()
                     .get(pidx)
-                    .is_some_and(|f| f.data_type == DataType::MapUtf8)
+                    .is_some_and(|f| f.data_type == PhysicalType::MapUtf8)
                     && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
                 {
                     continue;
@@ -1290,7 +1291,7 @@ impl CetraScanIter {
     fn next_mb_from_active_rg(
         &mut self,
         cancel: Option<&Arc<dyn CancelFlag>>,
-    ) -> Result<Option<(Batch, u64)>, FormatError> {
+    ) -> Result<Option<(DecodedBatch, u64)>, FormatError> {
         let lookup_refs: Vec<(usize, &IdLookup)> = self
             .resolved_lookups
             .iter()
@@ -1487,10 +1488,12 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{
-        Batch, Column, DataType, Field, FlatColumn, FlatData, MapData, ScalarValue, Schema,
-        Utf8Data,
+    use crate::column::{
+        DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, FixedBinaryBuffer,
+        MapUtf8Buffer, RawUtf8Buffer, Utf8Buffer,
     };
+    use crate::types::ScalarValue;
+    use crate::types::{FormatField, FormatSchema, PhysicalType};
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
@@ -1504,14 +1507,14 @@ mod tests {
     };
     use crate::writer::{CetraWriter, WriteOptions};
 
-    fn test_schema() -> Arc<Schema> {
-        Schema::try_new_arc(vec![
-            Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("status", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("metadata", DataType::MapUtf8, true),
-            Field::new("input", DataType::Utf8, true),
+    fn test_schema() -> Arc<FormatSchema> {
+        FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("status", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("metadata", PhysicalType::MapUtf8, true),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap()
     }
@@ -1549,20 +1552,20 @@ mod tests {
             }
         }
 
-        let map_data = MapData::try_new(
+        let map_data = MapUtf8Buffer::try_new(
             map_offsets,
-            Utf8Data::try_from_slices(map_keys).unwrap(),
-            Utf8Data::try_from_slices(map_vals).unwrap(),
+            RawUtf8Buffer::try_from_slices(map_keys).unwrap(),
+            RawUtf8Buffer::try_from_slices(map_vals).unwrap(),
             None,
         )
         .unwrap();
 
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: ts,
                             utc: true,
                         },
@@ -1570,36 +1573,39 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
-                        None,
-                    )
-                    .unwrap(),
-                ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
-                        None,
-                    )
-                    .unwrap(),
-                ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(names.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::MapUtf8(Box::new(map_data)), None).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(names.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map_data)), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -1646,10 +1652,10 @@ mod tests {
         }
     }
 
-    fn flatten_rows(batches: &[Batch]) -> Vec<Vec<ScalarValue>> {
+    fn flatten_rows(batches: &[DecodedBatch]) -> Vec<Vec<ScalarValue>> {
         let mut rows = Vec::new();
         for b in batches {
-            let c = b.compact(None).unwrap();
+            let c = b.compact().unwrap();
             for r in 0..c.num_rows() {
                 let mut vals = Vec::with_capacity(c.columns().len());
                 for col in c.columns() {
@@ -1749,8 +1755,8 @@ mod tests {
                     flatten_rows(&expected),
                     "parity mismatch for profile={profile:?} req_idx={idx}"
                 );
-                let exp_rows: usize = expected.iter().map(Batch::num_rows).sum();
-                let act_rows: usize = actual.iter().map(Batch::num_rows).sum();
+                let exp_rows: usize = expected.iter().map(DecodedBatch::num_rows).sum();
+                let act_rows: usize = actual.iter().map(DecodedBatch::num_rows).sum();
                 assert_eq!(act_rows, exp_rows);
             }
         }
@@ -2025,9 +2031,9 @@ mod tests {
     #[test]
     fn m35_scan_iter_rg_wide_stpk_frame_dedup_limit_and_cancel() {
         // 1 RG with 6 mini-blocks (192 rows total), all sharing a small number of `.ctpk` frames.
-        let schema = Schema::try_new_arc(vec![
-            Field::new("id", DataType::I64, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
         let n = 192usize;
@@ -2041,14 +2047,16 @@ mod tests {
                 }
             })
             .collect();
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -2113,7 +2121,7 @@ mod tests {
         while let Some(b) = iter.next_batch(None, None).unwrap() {
             got_all.push(b);
         }
-        assert_eq!(got_all.iter().map(Batch::num_rows).sum::<usize>(), 6);
+        assert_eq!(got_all.iter().map(DecodedBatch::num_rows).sum::<usize>(), 6);
         let unbounded_gets = pack_s3.counters().gets;
         assert!(
             unbounded_gets <= 3,
@@ -2133,7 +2141,7 @@ mod tests {
         while let Some(b) = iter_lim.next_batch(None, None).unwrap() {
             got_lim.push(b);
         }
-        assert_eq!(got_lim.iter().map(Batch::num_rows).sum::<usize>(), 1);
+        assert_eq!(got_lim.iter().map(DecodedBatch::num_rows).sum::<usize>(), 1);
         assert!(
             pack_s3.counters().bytes_requested <= crate::RangeReader::file_len(pack_s3.as_ref()),
             "LIMIT 1 must exit early without redundant reads"

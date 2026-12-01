@@ -9,12 +9,12 @@ use arrow::array::{
 };
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use cetra_column::{Batch, Column, FlatData, Selection};
 use cetra_format::{
-    CetraReader, CetraWriter, ChunkPackBuilder, ChunkPackReader, CoalesceMode, FormatError,
-    IdLookup, InMemoryPackResolver, PackResolver, PackWriteOptions, Predicate, RangeReader,
-    S3_CACHE_BLOCK_BYTES, ScanRequest, SimulatedS3Config, SimulatedS3Reader, SliceReader,
-    SubstringQuery, TableKind, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+    Bitmap, CetraReader, CetraWriter, ChunkPackBuilder, ChunkPackReader, CoalesceMode,
+    DecodedBatch, DecodedColumn, DecodedFlat, FormatError, IdLookup, InMemoryPackResolver,
+    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScalarValue,
+    ScanRequest, Selection, SimulatedS3Config, SimulatedS3Reader, SliceReader, SubstringQuery,
+    TableKind, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -151,7 +151,7 @@ fn write_parquet_files(
 fn write_cetra_files(
     profile: WriteProfile,
     table: TableKindBench,
-    batches: &[Batch],
+    batches: &[DecodedBatch],
     use_pack: bool,
 ) -> BenchResult<(Vec<Bytes>, Option<Bytes>, f64)> {
     let t0 = Instant::now();
@@ -1247,7 +1247,7 @@ fn run_statam_query(
                 topk_statam_batch(b, &mut topk);
             }
         } else {
-            total += batches.iter().map(Batch::num_rows).sum::<usize>();
+            total += batches.iter().map(DecodedBatch::num_rows).sum::<usize>();
         }
     }
 
@@ -1263,21 +1263,23 @@ fn run_statam_query(
 enum I64ColView<'a> {
     Const(Option<i64>),
     FlatNonNull(&'a [i64]),
-    FlatNull(&'a [i64], &'a cetra_column::Bitmap),
-    Other(&'a Column),
+    FlatNull(&'a [i64], &'a Bitmap),
+    Other(&'a DecodedColumn),
 }
 
 impl<'a> I64ColView<'a> {
-    fn from_col(col: &'a Column) -> Self {
+    fn from_col(col: &'a DecodedColumn) -> Self {
         match col {
-            Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::I64(v) => Self::Const(Some(*v)),
-                cetra_column::ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
+            DecodedColumn::Const { value, .. } => match value {
+                ScalarValue::Int64(v) => Self::Const(Some(*v)),
+                ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
                 _ => Self::Const(None),
             },
-            Column::Flat(f) => {
+            DecodedColumn::Flat(f) => {
                 let vals = match f.data() {
-                    FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => v.as_slice(),
+                    DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+                        v.as_slice()
+                    }
                     _ => return Self::Other(col),
                 };
                 match f.nulls() {
@@ -1309,19 +1311,19 @@ impl<'a> I64ColView<'a> {
 enum F64ColView<'a> {
     Const(f64),
     FlatNonNull(&'a [f64]),
-    FlatNull(&'a [f64], &'a cetra_column::Bitmap),
-    Other(&'a Column),
+    FlatNull(&'a [f64], &'a Bitmap),
+    Other(&'a DecodedColumn),
 }
 
 impl<'a> F64ColView<'a> {
-    fn from_col(col: &'a Column) -> Self {
+    fn from_col(col: &'a DecodedColumn) -> Self {
         match col {
-            Column::Const { value, .. } => match value {
-                cetra_column::ScalarValue::F64(v) if !v.is_nan() => Self::Const(*v),
+            DecodedColumn::Const { value, .. } => match value {
+                ScalarValue::Float64(v) if !v.is_nan() => Self::Const(*v),
                 _ => Self::Const(0.0),
             },
-            Column::Flat(f) => {
-                let FlatData::F64(vals) = f.data() else {
+            DecodedColumn::Flat(f) => {
+                let DecodedFlat::Float64(vals) = f.data() else {
                     return Self::Other(col);
                 };
                 match f.nulls() {
@@ -1354,15 +1356,16 @@ impl<'a> F64ColView<'a> {
     }
 }
 
-fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i64)>) {
+fn agg_statam_batch(b: &DecodedBatch, agg: &mut BTreeMap<(i64, String), (usize, f64, i64)>) {
     let ts_view = I64ColView::from_col(&b.columns()[0]);
-    let model_col: &Column = &b.columns()[1];
+    let model_col: &DecodedColumn = &b.columns()[1];
     let tok_view = I64ColView::from_col(&b.columns()[2]);
     let cost_view = F64ColView::from_col(&b.columns()[3]);
 
     match model_col {
-        Column::Dict(d) => {
-            if let FlatData::Utf8(dict_utf8) = d.values().data() {
+        DecodedColumn::Dict(d) => {
+            if let Some((dict_offs, dict_bytes)) = d.values().data().as_utf8_raw_parts() {
+                let dict_len = dict_offs.len().saturating_sub(1);
                 let codes = d.codes();
                 let nulls = d.nulls();
                 let mut local: HashMap<(i64, u32), (usize, f64, i64)> = HashMap::new();
@@ -1381,7 +1384,7 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                     entry.2 += tok;
                 });
 
-                let mut resolved_names: Vec<Option<String>> = vec![None; dict_utf8.len()];
+                let mut resolved_names: Vec<Option<String>> = vec![None; dict_len];
                 for ((bucket, code), (cnt, cost_sum, tok_sum)) in local {
                     let model_name = if code == u32::MAX {
                         "unknown".to_owned()
@@ -1391,7 +1394,13 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                             if let Some(cached) = slot {
                                 cached.clone()
                             } else {
-                                let s = dict_utf8.get(idx).unwrap_or("unknown").to_owned();
+                                let s = dict_offs
+                                    .get(idx)
+                                    .zip(dict_offs.get(idx + 1))
+                                    .and_then(|(&a, &b)| dict_bytes.get(a as usize..b as usize))
+                                    .and_then(|sl| std::str::from_utf8(sl).ok())
+                                    .unwrap_or("unknown")
+                                    .to_owned();
                                 *slot = Some(s.clone());
                                 s
                             }
@@ -1407,9 +1416,9 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
                 return;
             }
         }
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             let model_str = match value {
-                cetra_column::ScalarValue::Utf8(s) => s.as_str(),
+                ScalarValue::Utf8(s) => s.as_str(),
                 _ => "unknown",
             };
             let mut local: HashMap<i64, (usize, f64, i64)> = HashMap::new();
@@ -1454,7 +1463,7 @@ fn agg_statam_batch(b: &Batch, agg: &mut BTreeMap<(i64, String), (usize, f64, i6
     }
 }
 
-fn topk_statam_batch(b: &Batch, topk: &mut BinaryHeap<Reverse<(i64, usize)>>) {
+fn topk_statam_batch(b: &DecodedBatch, topk: &mut BinaryHeap<Reverse<(i64, usize)>>) {
     let ts_col = &b.columns()[3];
     for_each_active_row(b.selection(), b.raw_len(), |row| {
         if let Some(ts) = read_i64_at(ts_col, row) {
@@ -1483,118 +1492,127 @@ fn for_each_active_row<F: FnMut(usize)>(sel: &Selection, raw_len: usize, mut f: 
     }
 }
 
-fn read_i64_at(col: &Column, row: usize) -> Option<i64> {
+fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::I64(v) => Some(*v),
-            cetra_column::ScalarValue::TimestampNs { value, .. } => Some(*value),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Int64(v) => Some(*v),
+            ScalarValue::TimestampNs { value, .. } => Some(*value),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::I64(v) => Some(v[row]),
-                FlatData::TimestampNs { values, .. } => Some(values[row]),
+                DecodedFlat::Int64(v) => Some(v[row]),
+                DecodedFlat::TimestampNs { values, .. } => Some(values[row]),
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::I64(v) => Some(v[code]),
-                FlatData::TimestampNs { values, .. } => Some(values[code]),
+                DecodedFlat::Int64(v) => Some(v[code]),
+                DecodedFlat::TimestampNs { values, .. } => Some(values[code]),
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::I64(v) => Some(v[run_idx]),
-                FlatData::TimestampNs { values, .. } => Some(values[run_idx]),
+                DecodedFlat::Int64(v) => Some(v[run_idx]),
+                DecodedFlat::TimestampNs { values, .. } => Some(values[run_idx]),
                 _ => None,
             }
         }
     }
 }
 
-fn read_f64_at(col: &Column, row: usize) -> Option<f64> {
+fn read_f64_at(col: &DecodedColumn, row: usize) -> Option<f64> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::F64(v) => Some(*v),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Float64(v) => Some(*v),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::F64(v) => Some(v[row]),
+                DecodedFlat::Float64(v) => Some(v[row]),
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::F64(v) => Some(v[code]),
+                DecodedFlat::Float64(v) => Some(v[code]),
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::F64(v) => Some(v[run_idx]),
+                DecodedFlat::Float64(v) => Some(v[run_idx]),
                 _ => None,
             }
         }
     }
 }
 
-fn read_str_at(col: &Column, row: usize) -> Option<&str> {
+fn read_str_at(col: &DecodedColumn, row: usize) -> Option<&str> {
     match col {
-        Column::Const { value, .. } => match value {
-            cetra_column::ScalarValue::Utf8(s) => Some(s.as_str()),
+        DecodedColumn::Const { value, .. } => match value {
+            ScalarValue::Utf8(s) => Some(s.as_str()),
             _ => None,
         },
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if f.is_null(row) {
                 return None;
             }
             match f.data() {
-                FlatData::Utf8(u) => u.get(row),
+                DecodedFlat::Utf8(u) => u.get(row),
+                DecodedFlat::Utf8Raw(u) => {
+                    u.get_bytes(row).and_then(|b| std::str::from_utf8(b).ok())
+                }
                 _ => None,
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             if d.is_null(row) {
                 return None;
             }
             let code = d.codes()[row] as usize;
             match d.values().data() {
-                FlatData::Utf8(u) => u.get(code),
+                DecodedFlat::Utf8(u) => u.get(code),
+                DecodedFlat::Utf8Raw(u) => {
+                    u.get_bytes(code).and_then(|b| std::str::from_utf8(b).ok())
+                }
                 _ => None,
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
             if r.values().is_null(run_idx) {
                 return None;
             }
             match r.values().data() {
-                FlatData::Utf8(u) => u.get(run_idx),
+                DecodedFlat::Utf8(u) => u.get(run_idx),
+                DecodedFlat::Utf8Raw(u) => u
+                    .get_bytes(run_idx)
+                    .and_then(|b| std::str::from_utf8(b).ok()),
                 _ => None,
             }
         }

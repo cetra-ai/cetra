@@ -274,27 +274,28 @@ mod tests {
     use std::io::Cursor;
     use std::sync::Arc;
 
-    use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema};
     use cetra_format::{
-        CetraFileMeta, CetraWriter, ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions,
-        SliceReader, TableKind, WriteOptions, WriteProfile,
+        CetraFileMeta, CetraWriter, ChunkPackBuilder, ChunkPackReader, DecodedBatch, DecodedColumn,
+        DecodedFlat, DecodedFlatColumn, FormatField, FormatSchema, PackToc, PackWriteOptions,
+        PhysicalType, SliceReader, TableKind, WriteOptions, WriteProfile,
     };
     use uuid::Uuid;
 
     use super::*;
 
     fn sample_statam_meta_with_col(num_rows: usize, col_name: &str) -> Arc<CetraFileMeta> {
-        let schema = Schema::try_new_arc(vec![Field::new(
+        let schema = FormatSchema::try_new_arc(vec![FormatField::new(
             col_name,
-            DataType::TimestampNs { utc: true },
+            PhysicalType::TimestampNs { utc: true },
             false,
         )])
         .unwrap();
         let values: Vec<i64> = (0..num_rows as i64).collect();
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
-            vec![Column::Flat(
-                FlatColumn::try_new(FlatData::TimestampNs { values, utc: true }, None).unwrap(),
+            vec![DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::TimestampNs { values, utc: true }, None)
+                    .unwrap(),
             )],
             num_rows,
         )

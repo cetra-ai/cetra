@@ -2,12 +2,13 @@
 //!
 //! Supports `L0Fast` insertion-order dictionaries (bounded `<= 4096` entries,
 //! bailing out cleanly if exceeded) and `L1Compact` lexicographically sorted
-//! dictionaries, plus zero-expansion `Column::Dict` pass-through up to 256 KiB.
+//! dictionaries, plus zero-expansion `DecodedColumn::Dict` pass-through up to 256 KiB.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::BuildHasherDefault;
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct FastSliceHasher(u64);
@@ -44,19 +45,20 @@ impl std::hash::Hasher for FastSliceHasher {
     }
 }
 
-use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, DictColumn, FixedBytes, FlatColumn, FlatData,
-    ScalarValue, Utf8Data,
+use crate::bitmap::Bitmap;
+use crate::column::{
+    BinaryBuffer, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
+    FixedBinaryBuffer, RawUtf8Buffer,
 };
-
 use crate::format::{Codec, DICT_MAGIC, compress_guarded, decompress_checked};
 use crate::simd::bitpack::{min_bits_u32, pack_u32, packed_bytes_len, unpack_u32, unpack_u32_at};
+use crate::types::{PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES, MAX_DICT_BYTES};
 
 /// Header length of a `DT01` dictionary section (20 bytes).
 pub const DICT_HEADER_LEN: usize = 20;
 
-/// Maximum dictionary `memory_bytes()` for zero-expansion `Column::Dict` pass-through (256 KiB).
+/// Maximum dictionary `memory_bytes()` for zero-expansion `DecodedColumn::Dict` pass-through (256 KiB).
 pub const DICT_PASSTHROUGH_MAX_BYTES: usize = 256 * 1024;
 
 /// Maximum distinct entries permitted in an `L0Fast` dictionary.
@@ -90,13 +92,13 @@ impl DictValueKind {
         }
     }
 
-    /// Maps a [`DataType`] to its [`DictValueKind`], if dictionary-encodable.
-    pub fn from_data_type(dt: &DataType) -> Option<Self> {
+    /// Maps a [`PhysicalType`] to its [`DictValueKind`], if dictionary-encodable.
+    pub fn from_data_type(dt: &PhysicalType) -> Option<Self> {
         match dt {
-            DataType::Utf8 => Some(Self::Utf8),
-            DataType::Binary => Some(Self::Binary),
-            DataType::FixedBytes8 => Some(Self::Fixed8),
-            DataType::FixedBytes16 => Some(Self::Fixed16),
+            PhysicalType::Utf8 => Some(Self::Utf8),
+            PhysicalType::Binary => Some(Self::Binary),
+            PhysicalType::FixedBytes8 => Some(Self::Fixed8),
+            PhysicalType::FixedBytes16 => Some(Self::Fixed16),
             _ => None,
         }
     }
@@ -105,7 +107,7 @@ impl DictValueKind {
 /// File-level (or inline-list) dictionary storing distinct non-null entries.
 #[derive(Clone, PartialEq)]
 pub struct FileDict {
-    values: FlatColumn,
+    values: Arc<DecodedFlatColumn>,
     sorted: bool,
     max_entry_len: usize,
 }
@@ -123,11 +125,11 @@ impl fmt::Debug for FileDict {
 }
 
 impl FileDict {
-    /// Constructs a [`FileDict`] from a validated non-null `FlatColumn`.
+    /// Constructs a [`FileDict`] from a validated non-null [`DecodedFlatColumn`].
     ///
     /// Enforces strict ascending order (`prev < cur`) when `sorted == true`, and
     /// entry uniqueness (via HashDoS-safe `HashSet`) when `sorted == false`.
-    pub fn from_flat(values: FlatColumn, sorted: bool) -> Result<Self, FormatError> {
+    pub fn from_flat(values: DecodedFlatColumn, sorted: bool) -> Result<Self, FormatError> {
         if values.has_nulls() {
             return Err(FormatError::SchemaMismatch {
                 reason: "dictionary values cannot contain nulls",
@@ -141,7 +143,7 @@ impl FileDict {
         validate_dict_entries(&values, sorted)?;
         let max_entry_len = compute_dict_max_entry_len(&values);
         Ok(Self {
-            values,
+            values: Arc::new(values),
             sorted,
             max_entry_len,
         })
@@ -153,8 +155,8 @@ impl FileDict {
         self.max_entry_len
     }
 
-    /// Underlying `FlatColumn` holding the dictionary entries (`nulls == None`).
-    pub fn values(&self) -> &FlatColumn {
+    /// Underlying [`DecodedFlatColumn`] holding the dictionary entries (`nulls == None`).
+    pub fn values(&self) -> &DecodedFlatColumn {
         &self.values
     }
 
@@ -181,10 +183,10 @@ impl FileDict {
     /// [`DictValueKind`] of this dictionary.
     pub fn value_kind(&self) -> DictValueKind {
         match self.values.data() {
-            FlatData::Utf8(_) => DictValueKind::Utf8,
-            FlatData::Binary(_) => DictValueKind::Binary,
-            FlatData::FixedBytes8(_) => DictValueKind::Fixed8,
-            FlatData::FixedBytes16(_) => DictValueKind::Fixed16,
+            DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => DictValueKind::Utf8,
+            DecodedFlat::Binary(_) => DictValueKind::Binary,
+            DecodedFlat::FixedBytes8(_) => DictValueKind::Fixed8,
+            DecodedFlat::FixedBytes16(_) => DictValueKind::Fixed16,
             _ => unreachable!("validated on construction"),
         }
     }
@@ -193,10 +195,14 @@ impl FileDict {
     pub fn entry_bytes(&self, code: u32) -> Option<&[u8]> {
         let idx = code as usize;
         match self.values.data() {
-            FlatData::Utf8(u) => crate::codec::utf8_bytes_at(u, idx),
-            FlatData::Binary(b) => b.get(idx),
-            FlatData::FixedBytes8(v) => v.get(idx).map(|a| a.as_slice()),
-            FlatData::FixedBytes16(v) => v.get(idx).map(|a| a.as_slice()),
+            DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => self
+                .values
+                .data()
+                .as_utf8_raw_parts()
+                .and_then(|(offs, bytes)| crate::codec::utf8_bytes_at(offs, bytes, idx)),
+            DecodedFlat::Binary(b) => b.get(idx),
+            DecodedFlat::FixedBytes8(v) => v.get(idx),
+            DecodedFlat::FixedBytes16(v) => v.get(idx),
             _ => None,
         }
     }
@@ -234,7 +240,7 @@ impl FileDict {
     ///
     /// Returns `Ok(None)` if any non-null value is absent from `self` or if `col`
     /// does not match `self.values().data_type()`.
-    pub fn try_map_column(&self, col: &FlatColumn) -> Result<Option<Vec<u32>>, FormatError> {
+    pub fn try_map_column(&self, col: &DecodedFlatColumn) -> Result<Option<Vec<u32>>, FormatError> {
         if col.data_type() != self.values.data_type() {
             return Ok(None);
         }
@@ -291,25 +297,24 @@ impl FileDict {
 
         let mut raw_body = Vec::new();
         match self.values.data() {
-            FlatData::Utf8(u) => {
-                raw_body.reserve((u.len() + 1) * 4 + u.bytes().len());
-                for &off in u.offsets() {
-                    raw_body.extend_from_slice(&off.to_le_bytes());
+            DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                if let Some((offs, bytes)) = self.values.data().as_utf8_raw_parts() {
+                    raw_body.reserve(offs.len() * 4 + bytes.len());
+                    for &off in offs {
+                        raw_body.extend_from_slice(&off.to_le_bytes());
+                    }
+                    raw_body.extend_from_slice(bytes);
                 }
-                raw_body.extend_from_slice(u.bytes());
             }
-            FlatData::Binary(b) => {
+            DecodedFlat::Binary(b) => {
                 raw_body.reserve((b.len() + 1) * 4 + b.bytes().len());
                 for &off in b.offsets() {
                     raw_body.extend_from_slice(&off.to_le_bytes());
                 }
                 raw_body.extend_from_slice(b.bytes());
             }
-            FlatData::FixedBytes8(v) => {
-                raw_body.extend_from_slice(v.as_bytes());
-            }
-            FlatData::FixedBytes16(v) => {
-                raw_body.extend_from_slice(v.as_bytes());
+            DecodedFlat::FixedBytes8(v) | DecodedFlat::FixedBytes16(v) => {
+                raw_body.extend_from_slice(v.bytes());
             }
             _ => unreachable!("validated on construction"),
         }
@@ -396,9 +401,9 @@ impl FileDict {
                 }
                 let data_bytes = raw_body[offsets_bytes..].to_vec();
                 if kind == DictValueKind::Utf8 {
-                    FlatData::Utf8(Utf8Data::try_new(offsets, data_bytes)?)
+                    DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, data_bytes)?.validate_utf8()?)
                 } else {
-                    FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?)
+                    DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?)
                 }
             }
             DictValueKind::Fixed8 => {
@@ -413,7 +418,7 @@ impl FileDict {
                         reason: "dictionary Fixed8 length mismatch",
                     });
                 }
-                FlatData::FixedBytes8(FixedBytes::try_from_bytes(raw_body)?)
+                DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, raw_body)?)
             }
             DictValueKind::Fixed16 => {
                 let expected_bytes =
@@ -427,33 +432,34 @@ impl FileDict {
                         reason: "dictionary Fixed16 length mismatch",
                     });
                 }
-                FlatData::FixedBytes16(FixedBytes::try_from_bytes(raw_body)?)
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, raw_body)?)
             }
         };
 
-        let flat = FlatColumn::try_new(data, None)?;
+        let flat = DecodedFlatColumn::try_new(data, None)?;
         Self::from_flat(flat, sorted)
     }
 }
 
-fn compute_dict_max_entry_len(values: &FlatColumn) -> usize {
+fn compute_dict_max_entry_len(values: &DecodedFlatColumn) -> usize {
     let n = values.len();
     if n == 0 {
         return 0;
     }
     match values.data() {
-        FlatData::Utf8(u) => {
-            let offs = u.offsets();
-            let mut max_len = 0usize;
-            for i in 0..n {
-                let len = (offs[i + 1] - offs[i]) as usize;
-                if len > max_len {
-                    max_len = len;
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            values.data().as_utf8_raw_parts().map_or(0, |(offs, _)| {
+                let mut max_len = 0usize;
+                for i in 0..n {
+                    let len = (offs[i + 1] - offs[i]) as usize;
+                    if len > max_len {
+                        max_len = len;
+                    }
                 }
-            }
-            max_len
+                max_len
+            })
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let offs = b.offsets();
             let mut max_len = 0usize;
             for i in 0..n {
@@ -464,13 +470,13 @@ fn compute_dict_max_entry_len(values: &FlatColumn) -> usize {
             }
             max_len
         }
-        FlatData::FixedBytes8(_) => 8,
-        FlatData::FixedBytes16(_) => 16,
+        DecodedFlat::FixedBytes8(_) => 8,
+        DecodedFlat::FixedBytes16(_) => 16,
         _ => 0,
     }
 }
 
-fn validate_dict_entries(values: &FlatColumn, sorted: bool) -> Result<(), FormatError> {
+fn validate_dict_entries(values: &DecodedFlatColumn, sorted: bool) -> Result<(), FormatError> {
     let n = values.len();
     if n <= 1 {
         return Ok(());
@@ -523,7 +529,7 @@ pub enum DictBuildMode {
     },
 }
 
-/// Builds a [`FileDict`] and row codes from a [`FlatColumn`].
+/// Builds a [`FileDict`] and row codes from a [`DecodedFlatColumn`].
 #[derive(Debug, Clone)]
 pub struct DictBuilder {
     mode: DictBuildMode,
@@ -566,7 +572,10 @@ impl DictBuilder {
     ///
     /// Returns `Ok(None)` if `col` is not dictionary-encodable, has zero non-null rows,
     /// or exceeds the `L0Fast` entry cap.
-    pub fn build(&self, col: &FlatColumn) -> Result<Option<(FileDict, Vec<u32>)>, FormatError> {
+    pub fn build(
+        &self,
+        col: &DecodedFlatColumn,
+    ) -> Result<Option<(FileDict, Vec<u32>)>, FormatError> {
         let Some(kind) = DictValueKind::from_data_type(&col.data_type()) else {
             return Ok(None);
         };
@@ -640,12 +649,15 @@ impl DictBuilder {
     }
 }
 
-fn flat_row_bytes(col: &FlatColumn, row: usize) -> Option<&[u8]> {
+fn flat_row_bytes(col: &DecodedFlatColumn, row: usize) -> Option<&[u8]> {
     match col.data() {
-        FlatData::Utf8(u) => crate::codec::utf8_bytes_at(u, row),
-        FlatData::Binary(b) => b.get(row),
-        FlatData::FixedBytes8(v) => v.get(row).map(|a| a.as_slice()),
-        FlatData::FixedBytes16(v) => v.get(row).map(|a| a.as_slice()),
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => col
+            .data()
+            .as_utf8_raw_parts()
+            .and_then(|(offs, bytes)| crate::codec::utf8_bytes_at(offs, bytes, row)),
+        DecodedFlat::Binary(b) => b.get(row),
+        DecodedFlat::FixedBytes8(v) => v.get(row),
+        DecodedFlat::FixedBytes16(v) => v.get(row),
         _ => None,
     }
 }
@@ -653,7 +665,7 @@ fn flat_row_bytes(col: &FlatColumn, row: usize) -> Option<&[u8]> {
 fn build_flat_from_slices(
     kind: DictValueKind,
     slices: &[&[u8]],
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let data = match kind {
         DictValueKind::Utf8 => {
             let mut offsets = Vec::with_capacity(slices.len() + 1);
@@ -674,7 +686,7 @@ fn build_flat_from_slices(
                 bytes.extend_from_slice(s);
                 offsets.push(bytes.len() as u32);
             }
-            FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?)
+            DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, bytes)?.validate_utf8()?)
         }
         DictValueKind::Binary => {
             let mut offsets = Vec::with_capacity(slices.len() + 1);
@@ -695,38 +707,34 @@ fn build_flat_from_slices(
                 bytes.extend_from_slice(s);
                 offsets.push(bytes.len() as u32);
             }
-            FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
         }
         DictValueKind::Fixed8 => {
-            let mut items = FixedBytes::<8>::with_capacity(slices.len());
+            let mut bytes = Vec::with_capacity(slices.len() * 8);
             for &s in slices {
                 if s.len() != 8 {
                     return Err(FormatError::Corrupt {
                         reason: "dictionary Fixed8 entry length mismatch",
                     });
                 }
-                let mut arr = [0u8; 8];
-                arr.copy_from_slice(s);
-                items.push(arr);
+                bytes.extend_from_slice(s);
             }
-            FlatData::FixedBytes8(items)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, bytes)?)
         }
         DictValueKind::Fixed16 => {
-            let mut items = FixedBytes::<16>::with_capacity(slices.len());
+            let mut bytes = Vec::with_capacity(slices.len() * 16);
             for &s in slices {
                 if s.len() != 16 {
                     return Err(FormatError::Corrupt {
                         reason: "dictionary Fixed16 entry length mismatch",
                     });
                 }
-                let mut arr = [0u8; 16];
-                arr.copy_from_slice(s);
-                items.push(arr);
+                bytes.extend_from_slice(s);
             }
-            FlatData::FixedBytes16(items)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, bytes)?)
         }
     };
-    Ok(FlatColumn::try_new(data, None)?)
+    DecodedFlatColumn::try_new(data, None)
 }
 
 /// Encodes `u32` dictionary codes (without leading row null bitmap) using `ForBitpack` or `Rle`.
@@ -1071,7 +1079,7 @@ pub fn decode_dict_codes_body(
 /// Computes an accurate logical materialized byte estimate for a dictionary column,
 /// returning `Err(BoundsExceeded)` if it exceeds `limit`.
 pub(crate) fn dict_logical_materialized_bytes(
-    dict_values: &FlatColumn,
+    dict_values: &DecodedFlatColumn,
     codes: &[u32],
     nulls: Option<&Bitmap>,
     limit: usize,
@@ -1082,7 +1090,14 @@ pub(crate) fn dict_logical_materialized_bytes(
         0
     };
     let data_bytes = match dict_values.data() {
-        FlatData::Utf8(u) => {
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let (offs, _) =
+                dict_values
+                    .data()
+                    .as_utf8_raw_parts()
+                    .ok_or(FormatError::SchemaMismatch {
+                        reason: "unsupported dictionary value data type",
+                    })?;
             let offsets_bytes = codes
                 .len()
                 .checked_add(1)
@@ -1090,14 +1105,14 @@ pub(crate) fn dict_logical_materialized_bytes(
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "materialized dict offsets overflow",
                 })?;
-            let payload = sum_varlen_take_bytes(u.offsets(), codes, nulls, limit)?;
+            let payload = sum_varlen_take_bytes(offs, codes, nulls, limit)?;
             offsets_bytes
                 .checked_add(payload)
                 .ok_or(FormatError::BoundsExceeded {
                     reason: "materialized dict byte length overflow",
                 })?
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let offsets_bytes = codes
                 .len()
                 .checked_add(1)
@@ -1112,7 +1127,7 @@ pub(crate) fn dict_logical_materialized_bytes(
                     reason: "materialized dict byte length overflow",
                 })?
         }
-        FlatData::FixedBytes8(_) => {
+        DecodedFlat::FixedBytes8(_) => {
             codes
                 .len()
                 .checked_mul(8)
@@ -1120,7 +1135,7 @@ pub(crate) fn dict_logical_materialized_bytes(
                     reason: "materialized Fixed8 dict overflow",
                 })?
         }
-        FlatData::FixedBytes16(_) => {
+        DecodedFlat::FixedBytes16(_) => {
             codes
                 .len()
                 .checked_mul(16)
@@ -1155,14 +1170,14 @@ pub(crate) fn dict_logical_materialized_bytes(
 /// `<= limit` rather than the exact byte count; callers that debit a cumulative budget (such as
 /// `codec/nested.rs`) must call exact [`dict_logical_materialized_bytes`] instead.
 pub(crate) fn dict_logical_materialized_bytes_with_max(
-    dict_values: &FlatColumn,
+    dict_values: &DecodedFlatColumn,
     max_entry_len: usize,
     codes: &[u32],
     nulls: Option<&Bitmap>,
     limit: usize,
 ) -> Result<usize, FormatError> {
     match dict_values.data() {
-        FlatData::Utf8(_) | FlatData::Binary(_) => {
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) | DecodedFlat::Binary(_) => {
             let nulls_bytes = if nulls.is_some() {
                 codes.len().div_ceil(8)
             } else {
@@ -1187,14 +1202,14 @@ pub(crate) fn dict_logical_materialized_bytes_with_max(
     }
 }
 
-/// Decodes a `Dict` mini-block body into either `Column::Dict` (zero-expansion pass-through
-/// when `dict.memory_bytes() <= DICT_PASSTHROUGH_MAX_BYTES`) or a materialized `Column::Flat`.
+/// Decodes a `Dict` mini-block body into either `DecodedColumn::Dict` (zero-expansion pass-through
+/// when `dict.memory_bytes() <= DICT_PASSTHROUGH_MAX_BYTES`) or a materialized `DecodedColumn::Flat`.
 pub fn decode_dict_column(
     src: &[u8],
     row_count: usize,
     nulls: Option<Bitmap>,
     dict: &FileDict,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let mut codes = decode_dict_codes_body(src, row_count, dict.len(), nulls.as_ref())?;
     if let Some(bm) = &nulls {
         for (i, c) in codes.iter_mut().enumerate() {
@@ -1212,13 +1227,13 @@ pub fn decode_dict_column(
             nulls.as_ref(),
             MAX_BLOCK_RAW_BYTES,
         )?;
-        let dc = DictColumn::try_new(dict.values().clone(), codes, nulls)?;
-        return Ok(Column::Dict(dc));
+        let dc = DecodedDictColumn::try_new(Arc::clone(&dict.values), codes, nulls)?;
+        return Ok(DecodedColumn::Dict(dc));
     }
 
     // Large dictionary (> 256 KiB): materialize directly without cloning the whole dict.
     let flat = materialize_from_dict(dict.values(), &codes, nulls)?;
-    Ok(Column::Flat(flat))
+    Ok(DecodedColumn::Flat(flat))
 }
 
 /// Sparsely decodes only `mask`-selected rows of a `Dict` mini-block body without
@@ -1229,7 +1244,7 @@ pub fn decode_dict_selected(
     nulls: Option<Bitmap>,
     dict: &FileDict,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -1254,7 +1269,9 @@ pub fn decode_dict_selected(
                 reason: "trailing bytes in empty dict block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(&dict.values().data_type())));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(
+            &dict.values().data_type(),
+        )));
     }
     if mask.all_ones() {
         return decode_dict_column(src, row_count, nulls, dict);
@@ -1316,7 +1333,7 @@ pub fn decode_dict_selected(
             }
         }
         if !any_valid {
-            return Ok(Column::Const {
+            return Ok(DecodedColumn::Const {
                 value: ScalarValue::Null(dict.values().data_type()),
                 len: row_count,
             });
@@ -1333,8 +1350,8 @@ pub fn decode_dict_selected(
             nulls_opt.as_ref(),
             MAX_BLOCK_RAW_BYTES,
         )?;
-        let dc = DictColumn::try_new(dict.values().clone(), codes, nulls_opt)?;
-        return Ok(Column::Dict(dc));
+        let dc = DecodedDictColumn::try_new(Arc::clone(&dict.values), codes, nulls_opt)?;
+        return Ok(DecodedColumn::Dict(dc));
     }
 
     let mut selected_pairs: Vec<(usize, u32)> = Vec::with_capacity(selected_count);
@@ -1469,7 +1486,7 @@ pub fn decode_dict_selected(
     }
 
     if selected_pairs.is_empty() {
-        return Ok(Column::Const {
+        return Ok(DecodedColumn::Const {
             value: ScalarValue::Null(dict.values().data_type()),
             len: row_count,
         });
@@ -1496,12 +1513,12 @@ pub fn decode_dict_selected(
             nulls_opt.as_ref(),
             MAX_BLOCK_RAW_BYTES,
         )?;
-        let dc = DictColumn::try_new(dict.values().clone(), codes, nulls_opt)?;
-        return Ok(Column::Dict(dc));
+        let dc = DecodedDictColumn::try_new(Arc::clone(&dict.values), codes, nulls_opt)?;
+        return Ok(DecodedColumn::Dict(dc));
     }
 
     let flat = materialize_selected_from_dict(dict.values(), row_count, &selected_pairs)?;
-    Ok(Column::Flat(flat))
+    Ok(DecodedColumn::Flat(flat))
 }
 
 #[inline]
@@ -1510,14 +1527,14 @@ fn null_bytes_is_valid(null_bytes: Option<&[u8]>, row: usize) -> bool {
 }
 
 /// Decodes only `indices` of a `Dict` mini-block body into a compact `indices.len()`-row
-/// [`Column`] without allocating `row_count`-sized outputs or cloning the dictionary.
+/// [`DecodedColumn`] without allocating `row_count`-sized outputs or cloning the dictionary.
 pub(crate) fn decode_dict_take(
     after_nulls: &[u8],
     row_count: usize,
     null_bytes: Option<&[u8]>,
     dict: &FileDict,
     indices: &[usize],
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if null_bytes.is_some_and(|nb| nb.len() != row_count.div_ceil(8)) {
         return Err(FormatError::Corrupt {
             reason: "null bitmap length mismatch",
@@ -1553,12 +1570,16 @@ pub(crate) fn decode_dict_take(
                 reason: "trailing bytes in empty dict block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(&dict.values().data_type())));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(
+            &dict.values().data_type(),
+        )));
     }
 
     if indices.is_empty() {
         validate_dict_codes_header(after_nulls, row_count)?;
-        return Ok(Column::Flat(FlatColumn::empty(&dict.values().data_type())));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(
+            &dict.values().data_type(),
+        )));
     }
 
     let (all_null, any_null) = if let Some(nb) = null_bytes {
@@ -1581,7 +1602,7 @@ pub(crate) fn decode_dict_take(
 
     if all_null {
         validate_dict_codes_header(after_nulls, row_count)?;
-        return Ok(Column::Const {
+        return Ok(DecodedColumn::Const {
             value: ScalarValue::Null(dict.values().data_type()),
             len: indices.len(),
         });
@@ -1712,27 +1733,34 @@ pub(crate) fn decode_dict_take(
     }
 
     let flat = materialize_from_dict(dict.values(), &codes, out_nulls)?;
-    Ok(Column::Flat(flat))
+    Ok(DecodedColumn::Flat(flat))
 }
 
 fn materialize_selected_from_dict(
-    dict_values: &FlatColumn,
+    dict_values: &DecodedFlatColumn,
     row_count: usize,
     selected_pairs: &[(usize, u32)],
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let mut out_nulls = Bitmap::new_zeroed(row_count);
     let data = match dict_values.data() {
-        FlatData::Utf8(u) => {
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let (dict_offs, dict_bytes) =
+                dict_values
+                    .data()
+                    .as_utf8_raw_parts()
+                    .ok_or(FormatError::SchemaMismatch {
+                        reason: "unsupported dictionary value data type",
+                    })?;
             let (offsets, bytes) = materialize_varlen_selected(
-                u.offsets(),
-                u.bytes(),
+                dict_offs,
+                dict_bytes,
                 row_count,
                 selected_pairs,
                 &mut out_nulls,
             )?;
-            FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?)
+            DecodedFlat::Utf8(RawUtf8Buffer::try_new(offsets, bytes)?.validate_utf8()?)
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let (offsets, bytes) = materialize_varlen_selected(
                 b.offsets(),
                 b.bytes(),
@@ -1740,9 +1768,9 @@ fn materialize_selected_from_dict(
                 selected_pairs,
                 &mut out_nulls,
             )?;
-            FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
         }
-        FlatData::FixedBytes8(v) => {
+        DecodedFlat::FixedBytes8(v) => {
             let Some(bytes) = row_count.checked_mul(8) else {
                 return Err(FormatError::BoundsExceeded {
                     reason: "materialized Fixed8 dict exceeds MAX_BLOCK_RAW_BYTES",
@@ -1761,9 +1789,9 @@ fn materialize_selected_from_dict(
                 out[row * 8..(row + 1) * 8].copy_from_slice(entry);
                 let _ = out_nulls.set(row, true);
             }
-            FlatData::FixedBytes8(FixedBytes::try_from_bytes(out)?)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, out)?)
         }
-        FlatData::FixedBytes16(v) => {
+        DecodedFlat::FixedBytes16(v) => {
             let Some(bytes) = row_count.checked_mul(16) else {
                 return Err(FormatError::BoundsExceeded {
                     reason: "materialized Fixed16 dict exceeds MAX_BLOCK_RAW_BYTES",
@@ -1782,7 +1810,7 @@ fn materialize_selected_from_dict(
                 out[row * 16..(row + 1) * 16].copy_from_slice(entry);
                 let _ = out_nulls.set(row, true);
             }
-            FlatData::FixedBytes16(FixedBytes::try_from_bytes(out)?)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, out)?)
         }
         _ => {
             return Err(FormatError::SchemaMismatch {
@@ -1795,7 +1823,7 @@ fn materialize_selected_from_dict(
     } else {
         Some(out_nulls)
     };
-    Ok(FlatColumn::try_new(data, nulls_opt)?)
+    DecodedFlatColumn::try_new(data, nulls_opt)
 }
 
 fn materialize_varlen_selected(
@@ -1889,20 +1917,24 @@ pub(crate) fn check_varlen_take_bytes(
 }
 
 pub(crate) fn materialize_from_dict(
-    dict_values: &FlatColumn,
+    dict_values: &DecodedFlatColumn,
     codes: &[u32],
     nulls: Option<Bitmap>,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let data = match dict_values.data() {
-        FlatData::Utf8(u) => {
+        DecodedFlat::Utf8(u) => {
             check_varlen_take_bytes(u.offsets(), codes, nulls.as_ref())?;
-            FlatData::Utf8(u.take(codes, nulls.as_ref())?)
+            DecodedFlat::Utf8(u.take(codes, nulls.as_ref())?)
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Utf8Raw(u) => {
+            check_varlen_take_bytes(u.offsets(), codes, nulls.as_ref())?;
+            DecodedFlat::Utf8Raw(u.take(codes, nulls.as_ref())?)
+        }
+        DecodedFlat::Binary(b) => {
             check_varlen_take_bytes(b.offsets(), codes, nulls.as_ref())?;
-            FlatData::Binary(b.take(codes, nulls.as_ref())?)
+            DecodedFlat::Binary(b.take(codes, nulls.as_ref())?)
         }
-        FlatData::FixedBytes8(v) => {
+        DecodedFlat::FixedBytes8(v) => {
             if codes
                 .len()
                 .checked_mul(8)
@@ -1912,20 +1944,20 @@ pub(crate) fn materialize_from_dict(
                     reason: "materialized Fixed8 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = FixedBytes::<8>::with_capacity(codes.len());
+            let mut out = Vec::with_capacity(codes.len() * 8);
             for (i, &c) in codes.iter().enumerate() {
                 if nulls.as_ref().is_some_and(|bm| !bm.get(i)) {
-                    out.push([0u8; 8]);
+                    out.extend_from_slice(&[0u8; 8]);
                 } else {
                     let entry = v.get(c as usize).ok_or(FormatError::Corrupt {
                         reason: "dict code out of bounds",
                     })?;
-                    out.push(*entry);
+                    out.extend_from_slice(entry);
                 }
             }
-            FlatData::FixedBytes8(out)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, out)?)
         }
-        FlatData::FixedBytes16(v) => {
+        DecodedFlat::FixedBytes16(v) => {
             if codes
                 .len()
                 .checked_mul(16)
@@ -1935,18 +1967,18 @@ pub(crate) fn materialize_from_dict(
                     reason: "materialized Fixed16 dict exceeds MAX_BLOCK_RAW_BYTES",
                 });
             }
-            let mut out = FixedBytes::<16>::with_capacity(codes.len());
+            let mut out = Vec::with_capacity(codes.len() * 16);
             for (i, &c) in codes.iter().enumerate() {
                 if nulls.as_ref().is_some_and(|bm| !bm.get(i)) {
-                    out.push([0u8; 16]);
+                    out.extend_from_slice(&[0u8; 16]);
                 } else {
                     let entry = v.get(c as usize).ok_or(FormatError::Corrupt {
                         reason: "dict code out of bounds",
                     })?;
-                    out.push(*entry);
+                    out.extend_from_slice(entry);
                 }
             }
-            FlatData::FixedBytes16(out)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, out)?)
         }
         _ => {
             return Err(FormatError::SchemaMismatch {
@@ -1954,12 +1986,13 @@ pub(crate) fn materialize_from_dict(
             });
         }
     };
-    Ok(FlatColumn::try_new(data, nulls)?)
+    DecodedFlatColumn::try_new(data, nulls)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column::Utf8Buffer;
 
     fn assert_dict_selected_parity(
         body: &[u8],
@@ -1969,7 +2002,7 @@ mod tests {
     ) {
         let full = decode_dict_column(body, row_count, nulls.cloned(), dict)
             .unwrap()
-            .materialize(None)
+            .materialize()
             .unwrap();
 
         let empty_mask = Bitmap::new_zeroed(row_count);
@@ -1991,7 +2024,7 @@ mod tests {
         ] {
             let sel = decode_dict_selected(body, row_count, nulls.cloned(), dict, mask)
                 .unwrap()
-                .materialize(None)
+                .materialize()
                 .unwrap();
             assert_eq!(sel.len(), row_count, "{name}");
             for r in 0..row_count {
@@ -2024,9 +2057,10 @@ mod tests {
         // 1. Small Utf8 FileDict with ForBitpack (non-repeating codes) and Rle (repeating runs).
         let small_dict_vals: Vec<String> = (0..16).map(|k| format!("small-entry-{k:02}")).collect();
         let small_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(small_dict_vals.iter().map(String::as_str)).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(small_dict_vals.iter().map(String::as_str))
+                        .unwrap(),
                 ),
                 None,
             )
@@ -2051,9 +2085,9 @@ mod tests {
         let big_pad = "x".repeat(4096);
         let big_dict_vals: Vec<String> = (0..80).map(|k| format!("big-{k:03}-{big_pad}")).collect();
         let big_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(big_dict_vals.iter().map(String::as_str)).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(big_dict_vals.iter().map(String::as_str)).unwrap(),
                 ),
                 None,
             )
@@ -2071,9 +2105,9 @@ mod tests {
             .map(|k| vec![k as u8, 0xFF, 0x00, (k * 3) as u8])
             .collect();
         let bin_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Binary(
-                    BinaryData::try_from_slices(bin_vals.iter().map(Vec::as_slice)).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(
+                    BinaryBuffer::try_from_slices(bin_vals.iter().map(Vec::as_slice)).unwrap(),
                 ),
                 None,
             )
@@ -2085,9 +2119,13 @@ mod tests {
         let bin_body = encode_dict_codes_body(&bin_codes, None).unwrap();
         assert_dict_selected_parity(&bin_body, row_count, None, &bin_dict);
 
-        let f16_vals: Vec<[u8; 16]> = (0..8).map(|k| [k as u8; 16]).collect();
+        let f16_bytes: Vec<u8> = (0..8).flat_map(|k| [k as u8; 16]).collect();
         let f16_dict = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::from(f16_vals)), None).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, f16_bytes).unwrap()),
+                None,
+            )
+            .unwrap(),
             false,
         )
         .unwrap();
@@ -2097,8 +2135,8 @@ mod tests {
     #[test]
     fn decode_dict_selected_empty_mask_rejects_out_of_bounds_codes() {
         let dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices(["a", "b"]).unwrap()),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["a", "b"]).unwrap()),
                 None,
             )
             .unwrap(),
@@ -2133,8 +2171,8 @@ mod tests {
     #[test]
     fn file_dict_rejects_unsorted_and_duplicate_entries_in_from_flat_and_decode() {
         // 1. Unsorted when sorted == true -> Corrupt.
-        let unsorted_flat = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["zebra", "apple"]).unwrap()),
+        let unsorted_flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["zebra", "apple"]).unwrap()),
             None,
         )
         .unwrap();
@@ -2155,8 +2193,8 @@ mod tests {
         ));
 
         // 2. Duplicate entries rejected for both sorted == true and sorted == false.
-        let dup_flat = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["a", "b", "b"]).unwrap()),
+        let dup_flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["a", "b", "b"]).unwrap()),
             None,
         )
         .unwrap();
@@ -2207,8 +2245,8 @@ mod tests {
 
         // 5. M2 regression: corrupt Dict RLE run_ends must be rejected by decode_dict_take
         // even when `indices` is empty or all selected rows are null.
-        let dict_flat = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(["alpha", "beta"]).unwrap()),
+        let dict_flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["alpha", "beta"]).unwrap()),
             None,
         )
         .unwrap();
@@ -2264,9 +2302,9 @@ mod tests {
         let row_count = 256usize;
         let dict_vals: Vec<String> = (0..12).map(|k| format!("dense-dict-{k:02}")).collect();
         let dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(dict_vals.iter().map(String::as_str)).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(dict_vals.iter().map(String::as_str)).unwrap(),
                 ),
                 None,
             )
@@ -2292,17 +2330,17 @@ mod tests {
         for row_nulls in [None, Some(&nulls), Some(&all_nulls)] {
             let full = decode_dict_column(&body, row_count, row_nulls.cloned(), &dict)
                 .unwrap()
-                .materialize(None)
+                .materialize()
                 .unwrap();
             let sel_col =
                 decode_dict_selected(&body, row_count, row_nulls.cloned(), &dict, &dense_mask)
                     .unwrap();
             if row_nulls == Some(&all_nulls) {
-                assert!(matches!(sel_col, Column::Const { .. }));
+                assert!(matches!(sel_col, DecodedColumn::Const { .. }));
             } else {
-                assert!(matches!(sel_col, Column::Dict(_)));
+                assert!(matches!(sel_col, DecodedColumn::Dict(_)));
             }
-            let sel = sel_col.materialize(None).unwrap();
+            let sel = sel_col.materialize().unwrap();
             for r in 0..row_count {
                 if dense_mask.get(r) {
                     assert_eq!(sel.is_null(r), full.is_null(r), "row {r}");
@@ -2332,33 +2370,36 @@ mod tests {
     fn pass22_dict_max_entry_len_fast_path_and_exact_fallback() {
         // 1. Empty dicts -> max_entry_len == 0 across all 4 DictValueKinds.
         let empty_utf8 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::Utf8(Utf8Data::try_from_slices([]).unwrap()), None)
-                .unwrap(),
+            DecodedFlatColumn::try_new(DecodedFlat::Utf8(Utf8Buffer::empty()), None).unwrap(),
             true,
         )
         .unwrap();
         assert_eq!(empty_utf8.max_entry_len(), 0);
 
         let empty_bin = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Binary(BinaryData::try_from_slices([]).unwrap()),
-                None,
-            )
-            .unwrap(),
+            DecodedFlatColumn::try_new(DecodedFlat::Binary(BinaryBuffer::empty()), None).unwrap(),
             false,
         )
         .unwrap();
         assert_eq!(empty_bin.max_entry_len(), 0);
 
         let empty_f8 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes8(FixedBytes::new()), None).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_empty(8).unwrap()),
+                None,
+            )
+            .unwrap(),
             true,
         )
         .unwrap();
         assert_eq!(empty_f8.max_entry_len(), 0);
 
         let empty_f16 = FileDict::from_flat(
-            FlatColumn::try_new(FlatData::FixedBytes16(FixedBytes::new()), None).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_empty(16).unwrap()),
+                None,
+            )
+            .unwrap(),
             false,
         )
         .unwrap();
@@ -2368,8 +2409,8 @@ mod tests {
         //    and reject 8,192 repetitions (8 GiB logical) with BoundsExceeded.
         let one_mib = "A".repeat(1024 * 1024);
         let single_huge_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices([one_mib.as_str()]).unwrap()),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices([one_mib.as_str()]).unwrap()),
                 None,
             )
             .unwrap(),
@@ -2397,9 +2438,9 @@ mod tests {
 
         // 3. Multi-entry Utf8/Binary and Fixed8/Fixed16 max_entry_len values.
         let multi_utf8 = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(["a", "medium", "longest-entry"]).unwrap(),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(["a", "medium", "longest-entry"]).unwrap(),
                 ),
                 None,
             )
@@ -2410,9 +2451,9 @@ mod tests {
         assert_eq!(multi_utf8.max_entry_len(), "longest-entry".len());
 
         let multi_bin = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Binary(
-                    BinaryData::try_from_slices([&b"x"[..], &b"0123456789"[..], &b"yz"[..]])
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(
+                    BinaryBuffer::try_from_slices([&b"x"[..], &b"0123456789"[..], &b"yz"[..]])
                         .unwrap(),
                 ),
                 None,
@@ -2424,8 +2465,10 @@ mod tests {
         assert_eq!(multi_bin.max_entry_len(), 10);
 
         let f8 = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::FixedBytes8(FixedBytes::from(vec![[1u8; 8], [2u8; 8]])),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes8(
+                    FixedBinaryBuffer::try_new(8, [vec![1u8; 8], vec![2u8; 8]].concat()).unwrap(),
+                ),
                 None,
             )
             .unwrap(),
@@ -2435,8 +2478,8 @@ mod tests {
         assert_eq!(f8.max_entry_len(), 8);
 
         let f16 = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::FixedBytes16(FixedBytes::from(vec![[3u8; 16]])),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, vec![3u8; 16]).unwrap()),
                 None,
             )
             .unwrap(),
@@ -2448,8 +2491,10 @@ mod tests {
         // 4. O(1) fast path when upper <= limit, exact fallback when upper > limit or overflows.
         let huge_entry = "Z".repeat(64 * 1024);
         let mixed_dict = FileDict::from_flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices(["tiny", huge_entry.as_str()]).unwrap()),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(["tiny", huge_entry.as_str()]).unwrap(),
+                ),
                 None,
             )
             .unwrap(),
@@ -2507,6 +2552,29 @@ mod tests {
                 64 * 1024,
             ),
             Err(FormatError::BoundsExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn file_dict_decode_rejects_invalid_utf8() {
+        let mut raw_body = Vec::new();
+        for off in [0u32, 2] {
+            raw_body.extend_from_slice(&off.to_le_bytes());
+        }
+        raw_body.extend_from_slice(&[0xFF, 0xFE]);
+        let crc = crc32c::crc32c(&raw_body);
+        let mut dt01 = Vec::new();
+        dt01.extend_from_slice(&DICT_MAGIC);
+        dt01.extend_from_slice(&1u32.to_le_bytes());
+        dt01.push(Codec::None as u8);
+        dt01.push(DictValueKind::Utf8 as u8);
+        dt01.extend_from_slice(&0u16.to_le_bytes());
+        dt01.extend_from_slice(&(raw_body.len() as u32).to_le_bytes());
+        dt01.extend_from_slice(&crc.to_le_bytes());
+        dt01.extend_from_slice(&raw_body);
+        assert!(matches!(
+            FileDict::decode(&dt01, false),
+            Err(FormatError::InvalidUtf8)
         ));
     }
 }

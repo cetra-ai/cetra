@@ -83,18 +83,3 @@ pub use types::{
     EventItem, FormatField, FormatSchema, Interval, LinkItem, PhysicalType, ScalarValue,
 };
 pub use writer::{CetraWriter, L0_LOCAL_PACK_IDX, WriteOptions, WriteStats};
-
-/// Temporary Phase 1.4a bridge converting `&cetra_column::Bitmap` to `crate::bitmap::Bitmap`
-/// (removed in Phase 1.4b when `cetra-column` is dropped).
-pub(crate) fn col_to_fmt_bitmap(b: &cetra_column::Bitmap) -> Result<Bitmap, FormatError> {
-    Bitmap::from_words(b.words().to_vec(), b.len())
-}
-
-/// Temporary Phase 1.4a bridge converting `&crate::bitmap::Bitmap` to `cetra_column::Bitmap`
-/// (removed in Phase 1.4b when `cetra-column` is dropped).
-pub(crate) fn fmt_to_col_bitmap(b: &Bitmap) -> Result<cetra_column::Bitmap, FormatError> {
-    Ok(cetra_column::Bitmap::from_words(
-        b.words().to_vec(),
-        b.len(),
-    )?)
-}

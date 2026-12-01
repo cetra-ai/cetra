@@ -1,4 +1,7 @@
-use cetra_column::{Field, Utf8Data};
+use crate::column::{
+    DecodedDictColumn, DecodedRleColumn, FixedBinaryBuffer, RawUtf8Buffer, Utf8Buffer,
+};
+use crate::types::FormatField;
 
 use super::rg_encode::MIN_PARALLEL_RG_ROWS;
 use super::*;
@@ -12,12 +15,12 @@ use crate::reader::{CetraReader, InMemoryPackResolver, PackResolver, ScanRequest
 
 #[test]
 fn l0fast_skips_widerow_dict_probing_and_narrow_trigram_skips_dict() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("name", DataType::Utf8, false),
-        Field::new("input_preview", DataType::Utf8, false),
-        Field::new("output_preview", DataType::Utf8, false),
-        Field::new("request_params", DataType::Utf8, false),
-        Field::new("status_message", DataType::Utf8, false),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("name", PhysicalType::Utf8, false),
+        FormatField::new("input_preview", PhysicalType::Utf8, false),
+        FormatField::new("output_preview", PhysicalType::Utf8, false),
+        FormatField::new("request_params", PhysicalType::Utf8, false),
+        FormatField::new("status_message", PhysicalType::Utf8, false),
     ])
     .unwrap();
 
@@ -26,15 +29,15 @@ fn l0fast_skips_widerow_dict_probing_and_narrow_trigram_skips_dict() {
     let vals: Vec<String> = (0..n).map(|i| format!("val_{}", i % 3)).collect();
     let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
     let make_col = || {
-        Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices(refs.iter().copied()).unwrap()),
+        DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(refs.iter().copied()).unwrap()),
                 None,
             )
             .unwrap(),
         )
     };
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![make_col(), make_col(), make_col(), make_col(), make_col()],
         n,
@@ -93,9 +96,9 @@ fn l0fast_skips_widerow_dict_probing_and_narrow_trigram_skips_dict() {
 
 #[test]
 fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -120,13 +123,13 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
         payloads.push(s);
     }
     let p_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(p_refs).unwrap()),
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(p_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -217,10 +220,10 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
 #[test]
 fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
     // Test with small RG/MB sizes producing thousands of blocks + primary/secondary blooms + small dict.
-    let schema = Schema::try_new_arc(vec![
-        Field::new("trace_id", DataType::FixedBytes16, false),
-        Field::new("span_id", DataType::FixedBytes8, false),
-        Field::new("status_code", DataType::Utf8, false),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("span_id", PhysicalType::FixedBytes8, false),
+        FormatField::new("status_code", PhysicalType::Utf8, false),
     ])
     .unwrap();
 
@@ -243,26 +246,30 @@ fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
         .map(|i| if i % 2 == 0 { "OK" } else { "ERR" })
         .collect();
 
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes16(
+                        FixedBinaryBuffer::try_new(16, (tids).into_flattened()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(sids)),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes8(
+                        FixedBinaryBuffer::try_new(8, sids.into_flattened()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -306,21 +313,23 @@ fn write_batch_with_empty_prechunked_after_partial_rg_preserves_external_payload
     use crate::payload::pack::PackWriteOptions;
     use crate::reader::{InMemoryPackResolver, PackResolver};
 
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
     let make_batch = |ids: &[i64], payloads: &[&str]| {
-        Batch::try_new_all(
+        DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(FlatColumn::try_new(FlatData::I64(ids.to_vec()), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(payloads.iter().copied()).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids.to_vec()), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(payloads.iter().copied()).unwrap(),
                         ),
                         None,
                     )
@@ -430,10 +439,10 @@ fn write_batch_with_empty_prechunked_after_partial_rg_preserves_external_payload
 fn wide_row_file_dict_caps_entries_and_memory_bytes() {
     use crate::format::COL_FLAG_HAS_FILE_DICT;
 
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input_preview", DataType::Utf8, true),
-        Field::new("output_preview", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input_preview", PhysicalType::Utf8, true),
+        FormatField::new("output_preview", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -448,20 +457,20 @@ fn wide_row_file_dict_caps_entries_and_memory_bytes() {
 
     let large_refs: Vec<&str> = large_previews.iter().map(String::as_str).collect();
     let small_refs: Vec<&str> = small_previews.iter().map(String::as_str).collect();
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(large_refs).unwrap()),
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(large_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(small_refs).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(small_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -499,30 +508,30 @@ fn wide_row_file_dict_caps_entries_and_memory_bytes() {
     );
 }
 
-fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
-    use cetra_column::MapData;
+fn make_mt_spans_batch(n: usize) -> (Arc<FormatSchema>, DecodedBatch) {
+    use crate::column::MapUtf8Buffer;
 
-    let schema = Schema::try_new_arc(vec![
-        Field::new("status", DataType::Utf8, false),
-        Field::new("model", DataType::Utf8, true),
-        Field::new("name", DataType::Utf8, false),
-        Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-        Field::new("metadata", DataType::MapUtf8, true),
-        Field::new("trace_id", DataType::FixedBytes16, false),
-        Field::new("cost_total", DataType::F64, false),
-        Field::new("total_tokens", DataType::I64, false),
-        Field::new("span_id", DataType::FixedBytes8, false),
-        Field::new("user_id", DataType::Utf8, true),
-        Field::new("session_id", DataType::Utf8, true),
-        Field::new("duration_ns", DataType::I64, false),
-        Field::new("provider", DataType::Utf8, false),
-        Field::new("attributes", DataType::MapUtf8, true),
-        Field::new("prompt_tokens", DataType::I64, false),
-        Field::new("input_preview", DataType::Utf8, true),
-        Field::new("all_null_col", DataType::Utf8, true),
-        Field::new("const_str_col", DataType::Utf8, false),
-        Field::new("input", DataType::Utf8, true),
-        Field::new("output", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("status", PhysicalType::Utf8, false),
+        FormatField::new("model", PhysicalType::Utf8, true),
+        FormatField::new("name", PhysicalType::Utf8, false),
+        FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("metadata", PhysicalType::MapUtf8, true),
+        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("cost_total", PhysicalType::Float64, false),
+        FormatField::new("total_tokens", PhysicalType::Int64, false),
+        FormatField::new("span_id", PhysicalType::FixedBytes8, false),
+        FormatField::new("user_id", PhysicalType::Utf8, true),
+        FormatField::new("session_id", PhysicalType::Utf8, true),
+        FormatField::new("duration_ns", PhysicalType::Int64, false),
+        FormatField::new("provider", PhysicalType::Utf8, false),
+        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("prompt_tokens", PhysicalType::Int64, false),
+        FormatField::new("input_preview", PhysicalType::Utf8, true),
+        FormatField::new("all_null_col", PhysicalType::Utf8, true),
+        FormatField::new("const_str_col", PhysicalType::Utf8, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
+        FormatField::new("output", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -538,7 +547,7 @@ fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
         .map(|i| 1_700_000_000_000_000_000 + (i as i64) * 1_000)
         .collect();
 
-    let build_map = |prefix: &str| -> Column {
+    let build_map = |prefix: &str| -> DecodedColumn {
         let mut offsets = Vec::with_capacity(n + 1);
         offsets.push(0u32);
         let mut keys = Vec::new();
@@ -558,11 +567,13 @@ fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
             }
             offsets.push(keys.len() as u32);
         }
-        let kd = Utf8Data::try_from_slices(keys.iter().map(String::as_str)).unwrap();
-        let vd = Utf8Data::try_from_slices(vals.iter().map(String::as_str)).unwrap();
-        Column::Flat(
-            FlatColumn::try_new(
-                FlatData::MapUtf8(Box::new(MapData::try_new(offsets, kd, vd, None).unwrap())),
+        let kd = RawUtf8Buffer::try_from_slices(keys.iter().map(String::as_str)).unwrap();
+        let vd = RawUtf8Buffer::try_from_slices(vals.iter().map(String::as_str)).unwrap();
+        DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::MapUtf8(Box::new(
+                    MapUtf8Buffer::try_new(offsets, kd, vd, None).unwrap(),
+                )),
                 None,
             )
             .unwrap(),
@@ -599,35 +610,35 @@ fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
         .map(|i| format!("reply-{i:04}-{}", "W".repeat(400)))
         .collect();
 
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(models).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(models).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(names.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(names.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::TimestampNs {
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::TimestampNs {
                         values: start_times,
                         utc: true,
                     },
@@ -636,74 +647,86 @@ fn make_mt_spans_batch(n: usize) -> (Arc<Schema>, Batch) {
                 .unwrap(),
             ),
             build_map("m"),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(trace_ids)),
-                    None,
-                )
-                .unwrap(),
-            ),
-            Column::Flat(FlatColumn::try_new(FlatData::F64(costs), None).unwrap()),
-            Column::Flat(FlatColumn::try_new(FlatData::I64(tokens), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes8(cetra_column::FixedBytes::from(span_ids)),
-                    None,
-                )
-                .unwrap(),
-            ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes16(
+                        FixedBinaryBuffer::try_new(16, (trace_ids).into_flattened()).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(sessions.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Float64(costs), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(tokens), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes8(
+                        FixedBinaryBuffer::try_new(8, span_ids.into_flattened()).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(FlatColumn::try_new(FlatData::I64(durations), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(providers).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(sessions.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(durations), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(providers).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
             build_map("a"),
-            Column::Flat(FlatColumn::try_new(FlatData::I64(prompt_tokens), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(prompt_tokens), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::try_new_const(ScalarValue::Null(DataType::Utf8), n).unwrap(),
-            Column::try_new_const(ScalarValue::Utf8("constant_tag".to_owned()), n).unwrap(),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::try_new_const(ScalarValue::Null(PhysicalType::Utf8), n).unwrap(),
+            DecodedColumn::try_new_const(ScalarValue::Utf8("constant_tag".to_owned()), n).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(outputs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(outputs.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
@@ -722,42 +745,44 @@ fn writer_l1_multithreaded_is_bit_exact_with_single_threaded() {
     let (schema, batch) = make_mt_spans_batch(total_n);
     let pack_id = [0xC1u8; 16];
 
-    let run =
-        |threads: usize, src: &Batch, split_at: Option<usize>| -> (Vec<u8>, Vec<u8>, WriteStats) {
-            let pack_opts = PackWriteOptions {
-                write_threads: threads,
-                target_frame_raw_bytes: 32 * 1024,
-                ..PackWriteOptions::default()
-            };
-            let mut pb = ChunkPackBuilder::new(pack_id, pack_opts);
-            let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
-            opts.row_group_size = 1_024;
-            opts.mini_block_size = 128;
-            opts.pack_id = Some(pack_id);
-            opts.write_threads = threads;
-
-            let mut statam_bytes = Vec::new();
-            let stats = {
-                let mut w = CetraWriter::new(
-                    std::io::Cursor::new(&mut statam_bytes),
-                    Arc::clone(&schema),
-                    opts,
-                    Some(&mut pb),
-                )
-                .unwrap();
-                if let Some(mid) = split_at {
-                    w.write_batch(&src.slice(0, mid, None).unwrap()).unwrap();
-                    w.write_batch(&src.slice(mid, src.num_rows() - mid, None).unwrap())
-                        .unwrap();
-                } else {
-                    w.write_batch(src).unwrap();
-                }
-                w.finish().unwrap()
-            };
-            let mut pack_bytes = Vec::new();
-            pb.finish(&mut pack_bytes).unwrap();
-            (statam_bytes, pack_bytes, stats)
+    let run = |threads: usize,
+               src: &DecodedBatch,
+               split_at: Option<usize>|
+     -> (Vec<u8>, Vec<u8>, WriteStats) {
+        let pack_opts = PackWriteOptions {
+            write_threads: threads,
+            target_frame_raw_bytes: 32 * 1024,
+            ..PackWriteOptions::default()
         };
+        let mut pb = ChunkPackBuilder::new(pack_id, pack_opts);
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts.row_group_size = 1_024;
+        opts.mini_block_size = 128;
+        opts.pack_id = Some(pack_id);
+        opts.write_threads = threads;
+
+        let mut statam_bytes = Vec::new();
+        let stats = {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut statam_bytes),
+                Arc::clone(&schema),
+                opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            if let Some(mid) = split_at {
+                w.write_batch(&src.slice(0, mid).unwrap()).unwrap();
+                w.write_batch(&src.slice(mid, src.num_rows() - mid).unwrap())
+                    .unwrap();
+            } else {
+                w.write_batch(src).unwrap();
+            }
+            w.finish().unwrap()
+        };
+        let mut pack_bytes = Vec::new();
+        pb.finish(&mut pack_bytes).unwrap();
+        (statam_bytes, pack_bytes, stats)
+    };
 
     let (s_0t, p_0t, st_0t) = run(0, &batch, Some(300));
     let (s_1t, p_1t, st_1t) = run(1, &batch, Some(300));
@@ -770,7 +795,7 @@ fn writer_l1_multithreaded_is_bit_exact_with_single_threaded() {
     assert_eq!(p_1t, p_4t, ".ctpk output must be bit-exact 1T vs 4T");
 
     // 1-row tiny-flush parity check with write_threads = 8 (gated to 1T RG path).
-    let one_row = batch.slice(0, 1, None).unwrap();
+    let one_row = batch.slice(0, 1).unwrap();
     let (one_s1, one_p1, one_st1) = run(1, &one_row, None);
     let (one_s8, one_p8, one_st8) = run(8, &one_row, None);
     assert_eq!(one_st1, one_st8);
@@ -787,18 +812,18 @@ fn writer_l1_multithreaded_is_bit_exact_with_single_threaded() {
     assert!(reader.meta().rg_dir[0].row_count >= MIN_PARALLEL_RG_ROWS as u32);
     assert!(!reader.meta().schema_meta.shredded_maps.is_empty());
     let scanned = reader.scan(&ScanRequest::default()).unwrap();
-    let total_rows: usize = scanned.iter().map(Batch::num_rows).sum();
+    let total_rows: usize = scanned.iter().map(DecodedBatch::num_rows).sum();
     assert_eq!(total_rows, total_n);
 }
 
 #[test]
 fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("trace_id", DataType::FixedBytes16, false),
-        Field::new("status", DataType::Utf8, false),
-        Field::new("duration_ns", DataType::I64, false),
-        Field::new("input_preview", DataType::Utf8, true),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("status", PhysicalType::Utf8, false),
+        FormatField::new("duration_ns", PhysicalType::Int64, false),
+        FormatField::new("input_preview", PhysicalType::Utf8, true),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -826,37 +851,41 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
         })
         .collect();
 
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
-                    None,
-                )
-                .unwrap(),
-            ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
-                    None,
-                )
-                .unwrap(),
-            ),
-            Column::Flat(FlatColumn::try_new(FlatData::I64(durs), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes16(
+                        FixedBinaryBuffer::try_new(16, (tids).into_flattened()).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(durs), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
@@ -867,29 +896,30 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
     )
     .unwrap();
 
-    let run = |threads: usize, src: &Batch, split_at: Option<usize>| -> (Vec<u8>, WriteStats) {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
-        opts.row_group_size = 1_024;
-        opts.mini_block_size = 128;
-        opts.write_threads = threads;
-        let mut out = Vec::new();
-        let mut w = CetraWriter::new(
-            std::io::Cursor::new(&mut out),
-            Arc::clone(&schema),
-            opts,
-            None,
-        )
-        .unwrap();
-        if let Some(mid) = split_at {
-            w.write_batch(&src.slice(0, mid, None).unwrap()).unwrap();
-            w.write_batch(&src.slice(mid, src.num_rows() - mid, None).unwrap())
-                .unwrap();
-        } else {
-            w.write_batch(src).unwrap();
-        }
-        let stats = w.finish().unwrap();
-        (out, stats)
-    };
+    let run =
+        |threads: usize, src: &DecodedBatch, split_at: Option<usize>| -> (Vec<u8>, WriteStats) {
+            let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+            opts.row_group_size = 1_024;
+            opts.mini_block_size = 128;
+            opts.write_threads = threads;
+            let mut out = Vec::new();
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut out),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            if let Some(mid) = split_at {
+                w.write_batch(&src.slice(0, mid).unwrap()).unwrap();
+                w.write_batch(&src.slice(mid, src.num_rows() - mid).unwrap())
+                    .unwrap();
+            } else {
+                w.write_batch(src).unwrap();
+            }
+            let stats = w.finish().unwrap();
+            (out, stats)
+        };
 
     let (bytes_0t, stats_0t) = run(0, &batch, Some(300));
     let (bytes_1t, stats_1t) = run(1, &batch, Some(300));
@@ -907,7 +937,7 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
     );
 
     // 1-row tiny-flush parity check with write_threads = 8 (gated to 1T RG path).
-    let one_row = batch.slice(0, 1, None).unwrap();
+    let one_row = batch.slice(0, 1).unwrap();
     let (one_1t, one_s1) = run(1, &one_row, None);
     let (one_8t, one_s8) = run(8, &one_row, None);
     assert_eq!(one_s1, one_s8);
@@ -918,7 +948,7 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
     assert!(reader.meta().rg_dir.len() >= 2);
     assert!(reader.meta().rg_dir[0].row_count >= MIN_PARALLEL_RG_ROWS as u32);
     let scanned = reader.scan(&ScanRequest::default()).unwrap();
-    let total_rows: usize = scanned.iter().map(Batch::num_rows).sum();
+    let total_rows: usize = scanned.iter().map(DecodedBatch::num_rows).sum();
     assert_eq!(total_rows, n);
     assert_eq!(
         scanned[0].column(4).unwrap().get_scalar(0).unwrap(),
@@ -928,9 +958,9 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
 
 #[test]
 fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -950,13 +980,13 @@ fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
         })
         .collect();
     let p_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(p_refs).unwrap()),
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(p_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -1012,7 +1042,7 @@ fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
             ..ScanRequest::default()
         })
         .unwrap();
-    let like_rows: usize = like_hits.iter().map(Batch::num_rows).sum();
+    let like_rows: usize = like_hits.iter().map(DecodedBatch::num_rows).sum();
     assert_eq!(like_rows, 4);
 
     let ilike_hits = reader
@@ -1025,7 +1055,7 @@ fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
             ..ScanRequest::default()
         })
         .unwrap();
-    let ilike_rows: usize = ilike_hits.iter().map(Batch::num_rows).sum();
+    let ilike_rows: usize = ilike_hits.iter().map(DecodedBatch::num_rows).sum();
     assert_eq!(ilike_rows, 4);
 
     let miss_hits = reader
@@ -1038,14 +1068,17 @@ fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
             ..ScanRequest::default()
         })
         .unwrap();
-    assert_eq!(miss_hits.iter().map(Batch::num_rows).sum::<usize>(), 0);
+    assert_eq!(
+        miss_hits.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+        0
+    );
 }
 
 #[test]
 fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seams() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -1083,13 +1116,13 @@ fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seam
     ));
 
     let p_refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(p_refs).unwrap()),
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(p_refs).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -1181,7 +1214,10 @@ fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seam
             ..ScanRequest::default()
         })
         .unwrap();
-    assert_eq!(seam_like.iter().map(Batch::num_rows).sum::<usize>(), 2);
+    assert_eq!(
+        seam_like.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+        2
+    );
 
     let seam_ilike_needle = b"seam_left\"},{\"ROLE\":\"ASSISTANT\",\"txt\":\"seam_right";
     let seam_ilike = reader
@@ -1194,7 +1230,10 @@ fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seam
             ..ScanRequest::default()
         })
         .unwrap();
-    assert_eq!(seam_ilike.iter().map(Batch::num_rows).sum::<usize>(), 2);
+    assert_eq!(
+        seam_ilike.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+        2
+    );
 
     // Large multi-chunk row (row 98) must match at both interior and across any CDC boundary.
     let big_like = reader
@@ -1207,23 +1246,28 @@ fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seam
             ..ScanRequest::default()
         })
         .unwrap();
-    assert_eq!(big_like.iter().map(Batch::num_rows).sum::<usize>(), 1);
+    assert_eq!(
+        big_like.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+        1
+    );
 }
 
 #[test]
 fn b5_streaming_writer_nonzero_cursor_offset_patches_header_and_leaves_eof() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("msg", DataType::Utf8, false),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("msg", PhysicalType::Utf8, false),
     ])
     .unwrap();
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(vec![10, 20, 30, 40]), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(["a", "b", "c", "d"]).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30, 40]), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["a", "b", "c", "d"]).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -1261,15 +1305,15 @@ fn b5_streaming_writer_nonzero_cursor_offset_patches_header_and_leaves_eof() {
     let reader = CetraReader::open(Arc::new(SliceReader::new(statam_slice)), None).unwrap();
     reader.verify_full().unwrap();
     let batches = reader.scan(&ScanRequest::default()).unwrap();
-    let total_rows: usize = batches.iter().map(Batch::num_rows).sum();
+    let total_rows: usize = batches.iter().map(DecodedBatch::num_rows).sum();
     assert_eq!(total_rows, 4);
 }
 
 #[test]
 fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates_bounds() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, false),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, false),
     ])
     .unwrap();
 
@@ -1308,16 +1352,20 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
     let uniform_payloads: Vec<String> = (0..n_uniform)
         .map(|i| make_random_ascii(100 + i as u64, 32 * 1024)) // 32 * 32 KiB = 1 MiB incompressible
         .collect();
-    let uniform_batch = Batch::try_new_all(
+    let uniform_batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(FlatData::I64((0..n_uniform as i64).collect()), None).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..n_uniform as i64).collect()),
+                    None,
+                )
+                .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(
                             uniform_payloads
                                 .iter()
                                 .map(String::as_str)
@@ -1359,13 +1407,21 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
         let batches = reader.scan(&ScanRequest::default()).unwrap();
         let mut read_back = Vec::new();
         for b in &batches {
-            let c = b.compact(None).unwrap();
-            let fc = c.column(1).unwrap().materialize(None).unwrap();
-            let FlatData::Utf8(u) = fc.data() else {
-                panic!("expected Utf8");
-            };
-            for r in 0..u.len() {
-                read_back.push(u.get(r).unwrap().to_owned());
+            let c = b.compact().unwrap();
+            let fc = c.column(1).unwrap().materialize().unwrap();
+            match fc.data() {
+                DecodedFlat::Utf8(u) => {
+                    for r in 0..u.len() {
+                        read_back.push(u.get(r).unwrap().to_owned());
+                    }
+                }
+                DecodedFlat::Utf8Raw(raw) => {
+                    let u = raw.clone().validate_utf8().unwrap();
+                    for r in 0..u.len() {
+                        read_back.push(u.get(r).unwrap().to_owned());
+                    }
+                }
+                _ => panic!("expected Utf8"),
             }
         }
         assert_eq!(read_back, uniform_payloads);
@@ -1380,20 +1436,20 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
             skewed_payloads.push(make_random_ascii(500 + i as u64, 512));
         }
     }
-    let skewed_batch = Batch::try_new_all(
+    let skewed_batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::I64((0..skewed_payloads.len() as i64).collect()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..skewed_payloads.len() as i64).collect()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(
                             skewed_payloads
                                 .iter()
                                 .map(String::as_str)
@@ -1427,13 +1483,21 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
     skew_reader.verify_full().unwrap();
     let mut skew_read_back = Vec::new();
     for b in &skew_reader.scan(&ScanRequest::default()).unwrap() {
-        let c = b.compact(None).unwrap();
-        let fc = c.column(1).unwrap().materialize(None).unwrap();
-        let FlatData::Utf8(u) = fc.data() else {
-            panic!("expected Utf8");
-        };
-        for r in 0..u.len() {
-            skew_read_back.push(u.get(r).unwrap().to_owned());
+        let c = b.compact().unwrap();
+        let fc = c.column(1).unwrap().materialize().unwrap();
+        match fc.data() {
+            DecodedFlat::Utf8(u) => {
+                for r in 0..u.len() {
+                    skew_read_back.push(u.get(r).unwrap().to_owned());
+                }
+            }
+            DecodedFlat::Utf8Raw(raw) => {
+                let u = raw.clone().validate_utf8().unwrap();
+                for r in 0..u.len() {
+                    skew_read_back.push(u.get(r).unwrap().to_owned());
+                }
+            }
+            _ => panic!("expected Utf8"),
         }
     }
     assert_eq!(skew_read_back, skewed_payloads);
@@ -1448,16 +1512,17 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
             )
         })
         .collect();
-    let comp_batch = Batch::try_new_all(
+    let comp_batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(FlatData::I64((0..n_comp as i64).collect()), None).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n_comp as i64).collect()), None)
+                    .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(
                             comp_payloads.iter().map(String::as_str).collect::<Vec<_>>(),
                         )
                         .unwrap(),
@@ -1492,7 +1557,7 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
 #[test]
 fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec() {
     // 1. Empty schema rejected eagerly in CetraWriter::new.
-    let empty_schema = Schema::try_new_arc(vec![]).unwrap();
+    let empty_schema = FormatSchema::try_new_arc(vec![]).unwrap();
     let mut buf = Vec::new();
     assert!(matches!(
         CetraWriter::new(
@@ -1506,9 +1571,9 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
     assert!(buf.is_empty());
 
     // 2. Duplicate sort_cols rejected eagerly in CetraWriter::new.
-    let schema = Schema::try_new_arc(vec![
-        Field::new("ts", DataType::I64, false),
-        Field::new("input", DataType::Utf8, false),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("ts", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, false),
     ])
     .unwrap();
     let dup_opts = WriteOptions {
@@ -1529,16 +1594,17 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
     // 3. m23: L1Compact PayloadRefs codec selection matches between direct (single full RG)
     //    and buffered (multi-batch) paths.
     let n = 16usize;
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(FlatData::I64((0..n as i64).collect()), None).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                    .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(
                             (0..n)
                                 .map(|i| format!("short-inline-payload-value-{i:04}-repeat-repeat"))
                                 .collect::<Vec<_>>()
@@ -1588,22 +1654,22 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
             Some(&mut pb_buf),
         )
         .unwrap();
-        let b0 = Batch::try_new_all(
+        let b0 = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             batch
                 .columns()
                 .iter()
-                .map(|c| c.slice(0, 8, None).unwrap())
+                .map(|c| c.slice(0, 8).unwrap())
                 .collect(),
             8,
         )
         .unwrap();
-        let b1 = Batch::try_new_all(
+        let b1 = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             batch
                 .columns()
                 .iter()
-                .map(|c| c.slice(8, 8, None).unwrap())
+                .map(|c| c.slice(8, 8).unwrap())
                 .collect(),
             8,
         )
@@ -1670,7 +1736,10 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
 
 #[test]
 fn pass21_non_payload_compressed_rg_sizing() {
-    use cetra_column::{Bitmap, DictColumn, EventsData, LinksData, MapData, RleColumn};
+    use crate::bitmap::Bitmap;
+    use crate::column::{
+        EventsBuffer, FixedBinaryBuffer, LinksBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    };
 
     let make_random_ascii = |seed: u64, len: usize| -> String {
         let mut s = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -1684,30 +1753,32 @@ fn pass21_non_payload_compressed_rg_sizing() {
         out
     };
 
-    let write_and_verify =
-        |schema: &Arc<Schema>, batches: &[Batch], opts: WriteOptions| -> (WriteStats, Vec<Batch>) {
-            let mut out = Vec::new();
-            let mut w = CetraWriter::new(
-                std::io::Cursor::new(&mut out),
-                Arc::clone(schema),
-                opts,
-                None,
-            )
-            .unwrap();
-            for b in batches {
-                w.write_batch(b).unwrap();
-            }
-            let stats = w.finish().unwrap();
-            let reader = CetraReader::open(Arc::new(SliceReader::new(out)), None).unwrap();
-            reader.verify_full().unwrap();
-            let scanned = reader.scan(&ScanRequest::default()).unwrap();
-            (stats, scanned)
-        };
+    let write_and_verify = |schema: &Arc<FormatSchema>,
+                            batches: &[DecodedBatch],
+                            opts: WriteOptions|
+     -> (WriteStats, Vec<DecodedBatch>) {
+        let mut out = Vec::new();
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut out),
+            Arc::clone(schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        for b in batches {
+            w.write_batch(b).unwrap();
+        }
+        let stats = w.finish().unwrap();
+        let reader = CetraReader::open(Arc::new(SliceReader::new(out)), None).unwrap();
+        reader.verify_full().unwrap();
+        let scanned = reader.scan(&ScanRequest::default()).unwrap();
+        (stats, scanned)
+    };
 
-    let collect_all_scalars = |batches: &[Batch], col_idx: usize| -> Vec<ScalarValue> {
+    let collect_all_scalars = |batches: &[DecodedBatch], col_idx: usize| -> Vec<ScalarValue> {
         let mut out = Vec::new();
         for b in batches {
-            let c = b.compact(None).unwrap();
+            let c = b.compact().unwrap();
             let col = c.column(col_idx).unwrap();
             for r in 0..c.num_rows() {
                 out.push(col.get_scalar(r).unwrap());
@@ -1718,9 +1789,9 @@ fn pass21_non_payload_compressed_rg_sizing() {
 
     // 1. Compressible non-payload single batch (1.6 MiB raw repetitive Utf8 + 95%-NULL I64)
     //    under max_row_group_bytes = 256 KiB stays 1 RG (L0Fast & L1Compact) and round-trips bit-exact.
-    let comp_schema = Schema::try_new_arc(vec![
-        Field::new("text", DataType::Utf8, false),
-        Field::new("sparse_num", DataType::I64, true),
+    let comp_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("text", PhysicalType::Utf8, false),
+        FormatField::new("sparse_num", PhysicalType::Int64, true),
     ])
     .unwrap();
     let n_comp = 200usize;
@@ -1738,19 +1809,22 @@ fn pass21_non_payload_compressed_rg_sizing() {
         sparse_vals[i] = (i as i64) * 17 + 3;
         let _ = sparse_bm.set(i, true);
     }
-    let comp_batch = Batch::try_new_all(
+    let comp_batch = DecodedBatch::try_new_all(
         Arc::clone(&comp_schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(comp_texts.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(comp_texts.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(FlatColumn::try_new(FlatData::I64(sparse_vals), Some(sparse_bm)).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(sparse_vals), Some(sparse_bm))
+                    .unwrap(),
+            ),
         ],
         n_comp,
     )
@@ -1777,8 +1851,8 @@ fn pass21_non_payload_compressed_rg_sizing() {
     }
 
     // 2. Compressible non-payload streamed small batches (20 x 80 KiB) stays 1 RG.
-    let small_batches: Vec<Batch> = (0..20)
-        .map(|chunk| comp_batch.slice(chunk * 10, 10, None).unwrap())
+    let small_batches: Vec<DecodedBatch> = (0..20)
+        .map(|chunk| comp_batch.slice(chunk * 10, 10).unwrap())
         .collect();
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
         let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
@@ -1795,9 +1869,9 @@ fn pass21_non_payload_compressed_rg_sizing() {
     // 3. Sparse 95%-NULL wide micro-batches (B3 + M2): 50 nullable I64 columns at 95% NULL
     //    streamed in 250 x 100-row micro-batches (< 1024 B/col/batch, ~10 MiB raw) stays 1 RG!
     let wide_cols = 50usize;
-    let wide_schema = Schema::try_new_arc(
+    let wide_schema = FormatSchema::try_new_arc(
         (0..wide_cols)
-            .map(|c| Field::new(format!("c_{c:02}"), DataType::I64, true))
+            .map(|c| FormatField::new(format!("c_{c:02}"), PhysicalType::Int64, true))
             .collect(),
     )
     .unwrap();
@@ -1816,12 +1890,13 @@ fn pass21_non_payload_compressed_rg_sizing() {
                     let _ = bm.set(r, true);
                 }
             }
-            cols.push(Column::Flat(
-                FlatColumn::try_new(FlatData::I64(vals), Some(bm)).unwrap(),
+            cols.push(DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vals), Some(bm)).unwrap(),
             ));
         }
-        micro_batches
-            .push(Batch::try_new_all(Arc::clone(&wide_schema), cols, rows_per_micro).unwrap());
+        micro_batches.push(
+            DecodedBatch::try_new_all(Arc::clone(&wide_schema), cols, rows_per_micro).unwrap(),
+        );
     }
     assert!(
         estimate_column_bytes(micro_batches[0].column(0).unwrap()) < 1024,
@@ -1835,7 +1910,10 @@ fn pass21_non_payload_compressed_rg_sizing() {
         "250 x 100-row 95%-NULL wide micro-batches (~10 MiB raw) must stay 1 RG"
     );
     assert_eq!(
-        wide_scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        wide_scanned
+            .iter()
+            .map(DecodedBatch::num_rows)
+            .sum::<usize>(),
         num_micro_batches * rows_per_micro
     );
     assert_eq!(
@@ -1849,9 +1927,9 @@ fn pass21_non_payload_compressed_rg_sizing() {
 
     // 4. Incompressible non-payload uniform (1 MiB pseudo-random Utf8 + I64 under 256 KiB cap)
     //    splits into >= 3 RGs and round-trips bit-exact.
-    let incomp_schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("blob", DataType::Utf8, false),
+    let incomp_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("blob", PhysicalType::Utf8, false),
     ])
     .unwrap();
     let n_incomp = 32usize;
@@ -1861,14 +1939,16 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let incomp_ids: Vec<i64> = (0..n_incomp)
         .map(|i| ((i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)) as i64)
         .collect();
-    let incomp_batch = Batch::try_new_all(
+    let incomp_batch = DecodedBatch::try_new_all(
         Arc::clone(&incomp_schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(incomp_ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(incomp_strings.iter().map(String::as_str))
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(incomp_ids), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(incomp_strings.iter().map(String::as_str))
                             .unwrap(),
                     ),
                     None,
@@ -1903,17 +1983,21 @@ fn pass21_non_payload_compressed_rg_sizing() {
             skewed_strs.push(format!("tiny_{i:011}"));
         }
     }
-    let skewed_batch = Batch::try_new_all(
+    let skewed_batch = DecodedBatch::try_new_all(
         Arc::clone(&incomp_schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(FlatData::I64((0..skewed_strs.len() as i64).collect()), None)
-                    .unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Int64((0..skewed_strs.len() as i64).collect()),
+                    None,
+                )
+                .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(skewed_strs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(skewed_strs.iter().map(String::as_str))
+                            .unwrap(),
                     ),
                     None,
                 )
@@ -1941,7 +2025,8 @@ fn pass21_non_payload_compressed_rg_sizing() {
     // 6. M1: Incompressible Links (random trace_ids/span_ids, empty attributes) & Events (random times)
     //    split into >= 3 RGs under 256 KiB cap; compressible List<I64> + MapUtf8 stays 1 RG.
     let links_schema =
-        Schema::try_new_arc(vec![Field::new("links", DataType::Links, false)]).unwrap();
+        FormatSchema::try_new_arc(vec![FormatField::new("links", PhysicalType::Links, false)])
+            .unwrap();
     let link_rows = 4_200usize;
     let links_per_row = 10usize;
     let total_links = link_rows * links_per_row;
@@ -1967,16 +2052,16 @@ fn pass21_non_payload_compressed_rg_sizing() {
         l_tids.push(tid);
         l_sids.push(rng.to_le_bytes());
     }
-    let l_attrs = Utf8Data::try_from_slices(std::iter::repeat_n("", total_links)).unwrap();
-    let links_batch = Batch::try_new_all(
+    let l_attrs = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("", total_links)).unwrap();
+    let links_batch = DecodedBatch::try_new_all(
         Arc::clone(&links_schema),
-        vec![Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Links(Box::new(
-                    LinksData::try_new(
+        vec![DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Links(Box::new(
+                    LinksBuffer::try_new(
                         l_offs,
-                        cetra_column::FixedBytes::from(l_tids),
-                        cetra_column::FixedBytes::from(l_sids),
+                        FixedBinaryBuffer::try_new(16, (l_tids).into_flattened()).unwrap(),
+                        FixedBinaryBuffer::try_new(8, l_sids.into_flattened()).unwrap(),
                         l_attrs,
                         None,
                     )
@@ -2002,7 +2087,10 @@ fn pass21_non_payload_compressed_rg_sizing() {
         links_stats.num_row_groups
     );
     assert_eq!(
-        links_scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        links_scanned
+            .iter()
+            .map(DecodedBatch::num_rows)
+            .sum::<usize>(),
         link_rows
     );
     assert_eq!(
@@ -2010,8 +2098,12 @@ fn pass21_non_payload_compressed_rg_sizing() {
         collect_all_scalars(std::slice::from_ref(&links_batch), 0)
     );
 
-    let events_schema =
-        Schema::try_new_arc(vec![Field::new("events", DataType::Events, false)]).unwrap();
+    let events_schema = FormatSchema::try_new_arc(vec![FormatField::new(
+        "events",
+        PhysicalType::Events,
+        false,
+    )])
+    .unwrap();
     let ev_rows = 4_000usize;
     let ev_per_row = 32usize;
     let total_events = ev_rows * ev_per_row; // 128,000 * 8 B = 1 MiB random times
@@ -2027,14 +2119,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
         rng ^= rng << 17;
         e_times.push(rng as i64);
     }
-    let e_names = Utf8Data::try_from_slices(std::iter::repeat_n("ev", total_events)).unwrap();
-    let e_attrs = Utf8Data::try_from_slices(std::iter::repeat_n("", total_events)).unwrap();
-    let events_batch = Batch::try_new_all(
+    let e_names = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("ev", total_events)).unwrap();
+    let e_attrs = RawUtf8Buffer::try_from_slices(std::iter::repeat_n("", total_events)).unwrap();
+    let events_batch = DecodedBatch::try_new_all(
         Arc::clone(&events_schema),
-        vec![Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Events(Box::new(
-                    EventsData::try_new(e_offs, e_times, e_names, e_attrs, None).unwrap(),
+        vec![DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Events(Box::new(
+                    EventsBuffer::try_new(e_offs, e_times, e_names, e_attrs, None).unwrap(),
                 )),
                 None,
             )
@@ -2056,13 +2148,20 @@ fn pass21_non_payload_compressed_rg_sizing() {
         events_stats.num_row_groups
     );
     assert_eq!(
-        events_scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        events_scanned
+            .iter()
+            .map(DecodedBatch::num_rows)
+            .sum::<usize>(),
         ev_rows
     );
 
-    let nested_comp_schema = Schema::try_new_arc(vec![
-        Field::new("nums", DataType::List(Box::new(DataType::I64)), false),
-        Field::new("attrs", DataType::MapUtf8, false),
+    let nested_comp_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new(
+            "nums",
+            PhysicalType::List(Box::new(PhysicalType::Int64)),
+            false,
+        ),
+        FormatField::new("attrs", PhysicalType::MapUtf8, false),
     ])
     .unwrap();
     let nc_rows = 2_000usize;
@@ -2085,29 +2184,30 @@ fn pass21_non_payload_compressed_rg_sizing() {
         m_vals.push(if r % 2 == 0 { "us-east-1" } else { "eu-west-1" });
         map_offs.push(m_keys.len() as u32);
     }
-    let nested_batch = Batch::try_new_all(
+    let nested_batch = DecodedBatch::try_new_all(
         Arc::clone(&nested_comp_schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::List {
-                        item_type: DataType::I64,
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: PhysicalType::Int64,
                         offsets: list_offs,
-                        values: Box::new(Column::Flat(
-                            FlatColumn::try_new(FlatData::I64(list_vals), None).unwrap(),
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Int64(list_vals), None)
+                                .unwrap(),
                         )),
                     },
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::MapUtf8(Box::new(
-                        MapData::try_new(
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::MapUtf8(Box::new(
+                        MapUtf8Buffer::try_new(
                             map_offs,
-                            Utf8Data::try_from_slices(m_keys).unwrap(),
-                            Utf8Data::try_from_slices(m_vals).unwrap(),
+                            RawUtf8Buffer::try_from_slices(m_keys).unwrap(),
+                            RawUtf8Buffer::try_from_slices(m_vals).unwrap(),
                             None,
                         )
                         .unwrap(),
@@ -2144,17 +2244,21 @@ fn pass21_non_payload_compressed_rg_sizing() {
     //    repetitive Utf8 (80 MiB raw > 64 MiB MAX_BLOCK_RAW_BYTES, < 4 MiB stored) written
     //    with BOTH L0Fast and L1Compact (max_row_group_bytes = 64 MiB) must auto-split into
     //    >= 2 RGs and succeed through verify_full() + scan().
-    let mb_guard_schema =
-        Schema::try_new_arc(vec![Field::new("big_text", DataType::Utf8, false)]).unwrap();
+    let mb_guard_schema = FormatSchema::try_new_arc(vec![FormatField::new(
+        "big_text",
+        PhysicalType::Utf8,
+        false,
+    )])
+    .unwrap();
     let mb_rows = 8_192usize;
     let pattern_10k = "B1_REPETITIVE_10KIB_BLOCK_GUARD_".repeat(320); // 10,240 B
     assert_eq!(pattern_10k.len(), 10 * 1024);
-    let mb_batch = Batch::try_new_all(
+    let mb_batch = DecodedBatch::try_new_all(
         Arc::clone(&mb_guard_schema),
-        vec![Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(std::iter::repeat_n(pattern_10k.as_str(), mb_rows))
+        vec![DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(std::iter::repeat_n(pattern_10k.as_str(), mb_rows))
                         .unwrap(),
                 ),
                 None,
@@ -2176,7 +2280,10 @@ fn pass21_non_payload_compressed_rg_sizing() {
             "8,192 x 10 KiB (80 MiB raw) single MB must auto-split into >= 2 RGs ({profile:?}), got {}",
             stats.num_row_groups
         );
-        assert_eq!(scanned.iter().map(Batch::num_rows).sum::<usize>(), mb_rows);
+        assert_eq!(
+            scanned.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+            mb_rows
+        );
         assert_eq!(
             scanned[0].column(0).unwrap().get_scalar(0).unwrap(),
             ScalarValue::Utf8(pattern_10k.clone())
@@ -2194,13 +2301,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
 
     // 8. B4: MAX_RG_RAW_BUFFER_BYTES (252 MiB) & Dict/Const/Rle (and List<Dict>/<Const>/<Rle>)
     //    materialized cap prevents OOM / MAX_BATCH_DECODED_BYTES overflow.
-    let dict_vals = FlatColumn::try_new(
-        FlatData::Utf8(Utf8Data::try_from_slices([pattern_10k.as_str()]).unwrap()),
+    let dict_vals = DecodedFlatColumn::try_new(
+        DecodedFlat::Utf8(Utf8Buffer::try_from_slices([pattern_10k.as_str()]).unwrap()),
         None,
     )
     .unwrap();
-    let dict_col_8k =
-        Column::Dict(DictColumn::try_new(dict_vals.clone(), vec![0u32; mb_rows], None).unwrap());
+    let dict_col_8k = DecodedColumn::Dict(
+        DecodedDictColumn::try_new(Arc::new(dict_vals.clone()), vec![0u32; mb_rows], None).unwrap(),
+    );
     assert_eq!(
         estimate_column_slice_materialized_bytes(&dict_col_8k, 0, mb_rows),
         estimate_column_bytes(&dict_col_8k),
@@ -2211,13 +2319,15 @@ fn pass21_non_payload_compressed_rg_sizing() {
     );
 
     let const_col_8k =
-        Column::try_new_const(ScalarValue::Utf8(pattern_10k.clone()), mb_rows).unwrap();
+        DecodedColumn::try_new_const(ScalarValue::Utf8(pattern_10k.clone()), mb_rows).unwrap();
     assert_eq!(
         estimate_column_slice_materialized_bytes(&const_col_8k, 0, mb_rows),
         estimate_column_bytes(&const_col_8k)
     );
 
-    let rle_col_4k = Column::Rle(RleColumn::try_new(dict_vals.clone(), vec![4_096u32]).unwrap());
+    let rle_col_4k = DecodedColumn::Rle(
+        DecodedRleColumn::try_new(Arc::new(dict_vals.clone()), vec![4_096u32]).unwrap(),
+    );
     assert_eq!(
         estimate_column_slice_materialized_bytes(&rle_col_4k, 0, 4_096),
         estimate_column_bytes(&rle_col_4k)
@@ -2228,13 +2338,14 @@ fn pass21_non_payload_compressed_rg_sizing() {
 
     // Cold-review List<Dict> / List<Const> / List<Rle> materialized recursion check:
     let list_offsets: Vec<u32> = (0..=4_096u32).collect();
-    let list_of_dict = Column::Flat(
-        FlatColumn::try_new(
-            FlatData::List {
-                item_type: DataType::Utf8,
+    let list_of_dict = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: PhysicalType::Utf8,
                 offsets: list_offsets,
-                values: Box::new(Column::Dict(
-                    DictColumn::try_new(dict_vals, vec![0u32; 4_096], None).unwrap(),
+                values: Box::new(DecodedColumn::Dict(
+                    DecodedDictColumn::try_new(Arc::new(dict_vals), vec![0u32; 4_096], None)
+                        .unwrap(),
                 )),
             },
             None,
@@ -2248,7 +2359,8 @@ fn pass21_non_payload_compressed_rg_sizing() {
 
     // 8a. Single Dict column exceeding MAX_COL_MB_RAW_BYTES (80 MiB materialized) splits cleanly!
     let dict_batch =
-        Batch::try_new_all(Arc::clone(&mb_guard_schema), vec![dict_col_8k], mb_rows).unwrap();
+        DecodedBatch::try_new_all(Arc::clone(&mb_guard_schema), vec![dict_col_8k], mb_rows)
+            .unwrap();
     let mut dict_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
     dict_opts.max_row_group_bytes = 64 * 1024 * 1024;
     let (dict_stats, dict_scanned) = write_and_verify(
@@ -2262,7 +2374,10 @@ fn pass21_non_payload_compressed_rg_sizing() {
         dict_stats.num_row_groups
     );
     assert_eq!(
-        dict_scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        dict_scanned
+            .iter()
+            .map(DecodedBatch::num_rows)
+            .sum::<usize>(),
         mb_rows
     );
 
@@ -2270,14 +2385,15 @@ fn pass21_non_payload_compressed_rg_sizing() {
     //     splits cleanly without hitting MAX_BATCH_DECODED_BYTES!
     let b4_cols = 7usize;
     let b4_rows = 4_096usize;
-    let b4_schema = Schema::try_new_arc(
+    let b4_schema = FormatSchema::try_new_arc(
         (0..b4_cols)
-            .map(|c| Field::new(format!("rle_{c}"), DataType::Utf8, false))
+            .map(|c| FormatField::new(format!("rle_{c}"), PhysicalType::Utf8, false))
             .collect(),
     )
     .unwrap();
     let b4_batch =
-        Batch::try_new_all(Arc::clone(&b4_schema), vec![rle_col_4k; b4_cols], b4_rows).unwrap();
+        DecodedBatch::try_new_all(Arc::clone(&b4_schema), vec![rle_col_4k; b4_cols], b4_rows)
+            .unwrap();
     let mut b4_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
     b4_opts.max_row_group_bytes = 64 * 1024 * 1024;
     let (b4_stats, b4_scanned) =
@@ -2288,7 +2404,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         b4_stats.num_row_groups
     );
     assert_eq!(
-        b4_scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        b4_scanned.iter().map(DecodedBatch::num_rows).sum::<usize>(),
         b4_rows
     );
     assert_eq!(
@@ -2366,19 +2482,19 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     pr.verify_full(pack_id).unwrap();
 
     // 2. CetraWriter::new_with_owned_pack auto-derives pack_id when options.pack_id is None.
-    let schema = Schema::try_new_arc(vec![
-        Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
     let payload_a = "OWNED_PACK_PAYLOAD_A_".repeat(250);
     let payload_b = "OWNED_PACK_PAYLOAD_B_".repeat(250);
-    let big_batch = Batch::try_new_all(
+    let big_batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::TimestampNs {
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::TimestampNs {
                         values: vec![10, 20],
                         utc: true,
                     },
@@ -2386,10 +2502,10 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices([payload_a.as_str(), payload_b.as_str()])
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices([payload_a.as_str(), payload_b.as_str()])
                             .unwrap(),
                     ),
                     None,
@@ -2437,12 +2553,12 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
         .unwrap();
 
     // 3. 0-chunk pack case (all payloads inline) -> owned_pb.chunk_count() == 0, pack_ids empty.
-    let inline_batch = Batch::try_new_all(
+    let inline_batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::TimestampNs {
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::TimestampNs {
                         values: vec![10, 20],
                         utc: true,
                     },
@@ -2450,9 +2566,9 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(["short1", "short2"]).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["short1", "short2"]).unwrap()),
                     None,
                 )
                 .unwrap(),
@@ -2484,13 +2600,13 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
 
 #[test]
 fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preserved() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("comment", DataType::Utf8, false), // col 0: high-card > 128 B, >= 256 KiB -> promoted WideRow!
-        Field::new("amount", DataType::I64, false),   // col 1: Core (schema order)
-        Field::new("attrs", DataType::MapUtf8, false), // col 2: ShreddedMap (must be preserved!)
-        Field::new("status", DataType::Utf8, false),  // col 3: low-card Dict -> Core (schema order)
-        Field::new("ship_date", DataType::Date, false), // col 4: Core (schema order)
-        Field::new("medium_url", DataType::Utf8, false), // col 5: non-dict ~60 B (<= 128 B) -> stays Core!
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("comment", PhysicalType::Utf8, false), // col 0: high-card > 128 B, >= 256 KiB -> promoted WideRow!
+        FormatField::new("amount", PhysicalType::Int64, false), // col 1: Core (schema order)
+        FormatField::new("attrs", PhysicalType::MapUtf8, false), // col 2: ShreddedMap (must be preserved!)
+        FormatField::new("status", PhysicalType::Utf8, false), // col 3: low-card Dict -> Core (schema order)
+        FormatField::new("ship_date", PhysicalType::Date32, false), // col 4: Core (schema order)
+        FormatField::new("medium_url", PhysicalType::Utf8, false), // col 5: non-dict ~60 B (<= 128 B) -> stays Core!
     ])
     .unwrap();
 
@@ -2539,42 +2655,48 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
             map_vals.push("gold");
             map_offsets.push(map_keys.len() as u32);
         }
-        let map_data = cetra_column::MapData::try_new(
+        let map_data = crate::column::MapUtf8Buffer::try_new(
             map_offsets,
-            Utf8Data::try_from_slices(map_keys).unwrap(),
-            Utf8Data::try_from_slices(map_vals).unwrap(),
+            RawUtf8Buffer::try_from_slices(map_keys).unwrap(),
+            RawUtf8Buffer::try_from_slices(map_vals).unwrap(),
             None,
         )
         .unwrap();
 
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(comments.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(comments.iter().map(String::as_str))
+                                .unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::I64(amounts), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(FlatData::MapUtf8(Box::new(map_data)), None).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(amounts), None).unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::MapUtf8(Box::new(map_data)), None)
+                        .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(FlatColumn::try_new(FlatData::Date(dates), None).unwrap()),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(medium_urls.iter().map(String::as_str))
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Date32(dates), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(medium_urls.iter().map(String::as_str))
                                 .unwrap(),
                         ),
                         None,
@@ -2633,7 +2755,7 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
         })
         .unwrap();
     assert_eq!(
-        scanned.iter().map(Batch::num_rows).sum::<usize>(),
+        scanned.iter().map(DecodedBatch::num_rows).sum::<usize>(),
         rows_per_rg * n_rgs
     );
 }
@@ -2663,10 +2785,10 @@ fn inspect_l0_payload_frame_codecs(file_bytes: &[u8], rg: &RowGroupEntry) -> Vec
 
 #[test]
 fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("trace_id", DataType::FixedBytes16, false),
-        Field::new("status", DataType::Utf8, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("status", PhysicalType::Utf8, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -2697,27 +2819,29 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
         })
         .collect();
 
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedBytes16(
+                        FixedBinaryBuffer::try_new(16, (tids).into_flattened()).unwrap(),
+                    ),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(Utf8Data::try_from_slices(statuses).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(statuses).unwrap()),
                     None,
                 )
                 .unwrap(),
             ),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )
@@ -2800,7 +2924,7 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
             })
             .unwrap();
         assert_eq!(
-            ilike_hits.iter().map(Batch::num_rows).sum::<usize>(),
+            ilike_hits.iter().map(DecodedBatch::num_rows).sum::<usize>(),
             n / 100,
             "{label}: expected {} ILIKE hits",
             n / 100
@@ -2810,9 +2934,9 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
 
 #[test]
 fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
-    let schema = Schema::try_new_arc(vec![
-        Field::new("id", DataType::I64, false),
-        Field::new("input", DataType::Utf8, true),
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
 
@@ -2823,14 +2947,14 @@ fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
         .map(|i| format!("l1_local_row_{i:02}_{}", "compressible_text_".repeat(40)))
         .collect();
 
-    let batch = Batch::try_new_all(
+    let batch = DecodedBatch::try_new_all(
         Arc::clone(&schema),
         vec![
-            Column::Flat(FlatColumn::try_new(FlatData::I64(ids), None).unwrap()),
-            Column::Flat(
-                FlatColumn::try_new(
-                    FlatData::Utf8(
-                        Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(
+                        Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                     ),
                     None,
                 )

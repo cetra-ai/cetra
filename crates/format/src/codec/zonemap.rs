@@ -14,13 +14,14 @@
 
 use std::fmt;
 
-use cetra_column::{Bitmap, Column, DataType, FlatColumn, FlatData, ScalarValue};
-
+use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
+use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_MIN_MAX_VALID,
     BlockEntry, COL_FLAG_DICT_SORTED, Encoding,
 };
+use crate::types::{PhysicalType, ScalarValue};
 
 /// Zone-map metadata computed for one mini-block.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -177,20 +178,20 @@ fn next_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-pub(crate) fn count_col_nulls(col: &Column) -> usize {
+pub(crate) fn count_col_nulls(col: &DecodedColumn) -> usize {
     match col {
-        Column::Flat(f) => f.nulls().map_or_else(
-            || usize::from(matches!(f.data(), FlatData::Null(_))) * f.len(),
+        DecodedColumn::Flat(f) => f.nulls().map_or_else(
+            || usize::from(matches!(f.data(), DecodedFlat::Null(_))) * f.len(),
             |bm| bm.count_zeros(),
         ),
-        Column::Const { value, len } => {
+        DecodedColumn::Const { value, len } => {
             if value.is_null() {
                 *len
             } else {
                 0
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             let mut n = 0usize;
             for i in 0..d.len() {
                 if d.is_null(i) {
@@ -199,7 +200,7 @@ pub(crate) fn count_col_nulls(col: &Column) -> usize {
             }
             n
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             if !r.has_nulls() {
                 return 0;
             }
@@ -217,7 +218,7 @@ pub(crate) fn count_col_nulls(col: &Column) -> usize {
 }
 
 /// Computes a sound value-space [`ZoneMapSummary`] for `col` (at most `u16::MAX` rows per mini-block).
-pub fn compute_zone_map(col: &Column) -> ZoneMapSummary {
+pub fn compute_zone_map(col: &DecodedColumn) -> ZoneMapSummary {
     let len = col.len();
     if len == 0 {
         return ZoneMapSummary::empty();
@@ -238,7 +239,7 @@ pub fn compute_zone_map(col: &Column) -> ZoneMapSummary {
         return s;
     }
 
-    if let Column::Dict(d) = col {
+    if let DecodedColumn::Dict(d) = col {
         let dict_len = d.values().len();
         let mut present = Bitmap::new_zeroed(dict_len);
         let mut any = false;
@@ -257,15 +258,15 @@ pub fn compute_zone_map(col: &Column) -> ZoneMapSummary {
         return zone_map_from_flat_masked(d.values(), null_count, flags, Some(&present));
     }
 
-    if let Column::Const { value, .. } = col {
+    if let DecodedColumn::Const { value, .. } = col {
         return zone_map_from_scalar(value, null_count, flags);
     }
 
-    if let Column::Rle(r) = col {
+    if let DecodedColumn::Rle(r) = col {
         return zone_map_from_flat_masked(r.values(), null_count, flags, None);
     }
 
-    if let Column::Flat(f) = col {
+    if let DecodedColumn::Flat(f) = col {
         return zone_map_from_flat_masked(f, null_count, flags, None);
     }
 
@@ -287,14 +288,14 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
             s.min_inline[0] = u8::from(*b);
             s.max_inline[0] = u8::from(*b);
         }
-        ScalarValue::I64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
             s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
             s.min_inline_len = 8;
             s.max_inline_len = 8;
             s.min_inline[0..8].copy_from_slice(&v.to_le_bytes());
             s.max_inline[0..8].copy_from_slice(&v.to_le_bytes());
         }
-        ScalarValue::F64(v) => {
+        ScalarValue::Float64(v) => {
             if v.is_nan() {
                 s.block_flags |= BLOCK_FLAG_HAS_NAN;
                 // Keep exact NaN bits in min_inline for Const decode, but MIN_MAX_VALID = 0.
@@ -318,7 +319,7 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
             s.min_inline.copy_from_slice(&v.to_le_bytes());
             s.max_inline.copy_from_slice(&v.to_le_bytes());
         }
-        ScalarValue::Date(v) => {
+        ScalarValue::Date32(v) => {
             s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
             s.min_inline_len = 4;
             s.max_inline_len = 4;
@@ -402,7 +403,7 @@ fn for_each_included_row(
 }
 
 fn zone_map_from_flat_masked(
-    flat: &FlatColumn,
+    flat: &DecodedFlatColumn,
     null_count: u16,
     base_flags: u8,
     active: Option<&Bitmap>,
@@ -415,10 +416,10 @@ fn zone_map_from_flat_masked(
     let unmasked = active.is_none() && nulls.is_none();
 
     match flat.data() {
-        FlatData::Null(_) => {
+        DecodedFlat::Null(_) => {
             s.block_flags |= BLOCK_FLAG_ALL_NULL;
         }
-        FlatData::Bool(bm) => {
+        DecodedFlat::Bool(bm) => {
             let mut min_v = true;
             let mut max_v = false;
             let mut any = false;
@@ -444,7 +445,7 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0] = u8::from(max_v);
             }
         }
-        FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
             let mut min_v = i64::MAX;
             let mut max_v = i64::MIN;
             let mut any = false;
@@ -474,7 +475,7 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0..8].copy_from_slice(&max_v.to_le_bytes());
             }
         }
-        FlatData::F64(vals) => {
+        DecodedFlat::Float64(vals) => {
             let mut has_nan = false;
             let mut min_v = f64::INFINITY;
             let mut max_v = f64::NEG_INFINITY;
@@ -518,7 +519,7 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0..8].copy_from_slice(&max_v.to_bits().to_le_bytes());
             }
         }
-        FlatData::Decimal128 { values, .. } => {
+        DecodedFlat::Decimal128 { values, .. } => {
             let mut min_v = i128::MAX;
             let mut max_v = i128::MIN;
             let mut any = false;
@@ -548,7 +549,7 @@ fn zone_map_from_flat_masked(
                 s.max_inline.copy_from_slice(&max_v.to_le_bytes());
             }
         }
-        FlatData::Date(vals) => {
+        DecodedFlat::Date32(vals) => {
             let mut min_v = i32::MAX;
             let mut max_v = i32::MIN;
             let mut any = false;
@@ -578,7 +579,8 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0..4].copy_from_slice(&max_v.to_le_bytes());
             }
         }
-        FlatData::FixedBytes8(vals) => {
+        DecodedFlat::FixedBytes8(fb) => {
+            let vals = fb.bytes().as_chunks::<8>().0;
             let mut min_v = [0xFFu8; 8];
             let mut max_v = [0x00u8; 8];
             let mut any = false;
@@ -621,7 +623,8 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0..8].copy_from_slice(&max_v);
             }
         }
-        FlatData::FixedBytes16(vals) => {
+        DecodedFlat::FixedBytes16(fb) => {
+            let vals = fb.bytes().as_chunks::<16>().0;
             let mut min_v = [0xFFu8; 16];
             let mut max_v = [0x00u8; 16];
             let mut any = false;
@@ -664,26 +667,28 @@ fn zone_map_from_flat_masked(
                 s.max_inline.copy_from_slice(&max_v);
             }
         }
-        FlatData::Utf8(u) => {
-            let mut min_s: Option<&[u8]> = None;
-            let mut max_s: Option<&[u8]> = None;
-            for_each_included_row(n, null_count, nulls, active, |i| {
-                if let Some(b) = crate::codec::utf8_bytes_at(u, i) {
-                    min_s = Some(match min_s {
-                        Some(m) if m <= b => m,
-                        _ => b,
-                    });
-                    max_s = Some(match max_s {
-                        Some(m) if m >= b => m,
-                        _ => b,
-                    });
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            if let Some((offs, bytes)) = flat.data().as_utf8_raw_parts() {
+                let mut min_s: Option<&[u8]> = None;
+                let mut max_s: Option<&[u8]> = None;
+                for_each_included_row(n, null_count, nulls, active, |i| {
+                    if let Some(b) = crate::codec::utf8_bytes_at(offs, bytes, i) {
+                        min_s = Some(match min_s {
+                            Some(m) if m <= b => m,
+                            _ => b,
+                        });
+                        max_s = Some(match max_s {
+                            Some(m) if m >= b => m,
+                            _ => b,
+                        });
+                    }
+                });
+                if let (Some(mn), Some(mx)) = (min_s, max_s) {
+                    set_varbytes_bounds(mn, mx, &mut s);
                 }
-            });
-            if let (Some(mn), Some(mx)) = (min_s, max_s) {
-                set_varbytes_bounds(mn, mx, &mut s);
             }
         }
-        FlatData::Binary(bdata) => {
+        DecodedFlat::Binary(bdata) => {
             let mut min_s: Option<&[u8]> = None;
             let mut max_s: Option<&[u8]> = None;
             for_each_included_row(n, null_count, nulls, active, |i| {
@@ -702,11 +707,11 @@ fn zone_map_from_flat_masked(
                 set_varbytes_bounds(mn, mx, &mut s);
             }
         }
-        FlatData::Interval(_)
-        | FlatData::List { .. }
-        | FlatData::MapUtf8(_)
-        | FlatData::Events(_)
-        | FlatData::Links(_) => {
+        DecodedFlat::Interval(_)
+        | DecodedFlat::List { .. }
+        | DecodedFlat::MapUtf8(_)
+        | DecodedFlat::Events(_)
+        | DecodedFlat::Links(_) => {
             // MIN_MAX_VALID stays 0.
         }
     }
@@ -745,7 +750,7 @@ fn set_varbytes_bounds(min_bytes: &[u8], max_bytes: &[u8], s: &mut ZoneMapSummar
 /// guaranteed to have zero matching rows and may be skipped.
 pub fn zone_map_may_match(
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     col_flags: u8,
     pred: &ZonePred,
     dict: Option<&FileDict>,
@@ -759,7 +764,7 @@ pub fn zone_map_may_match(
     match pred {
         ZonePred::IsNull => return entry.null_count > 0,
         ZonePred::IsNotNull => {
-            if matches!(dt, DataType::F64) && has_nan {
+            if matches!(dt, PhysicalType::Float64) && has_nan {
                 return true;
             }
             return entry.null_count < entry.row_count;
@@ -781,13 +786,13 @@ pub fn zone_map_may_match(
     }
 
     match dt {
-        DataType::Null
-        | DataType::Interval
-        | DataType::List(_)
-        | DataType::MapUtf8
-        | DataType::Events
-        | DataType::Links => true,
-        DataType::Bool => {
+        PhysicalType::Null
+        | PhysicalType::Interval
+        | PhysicalType::List(_)
+        | PhysicalType::MapUtf8
+        | PhysicalType::Events
+        | PhysicalType::Links => true,
+        PhysicalType::Bool => {
             if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
                 return true;
             }
@@ -798,7 +803,7 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
-        DataType::I64 | DataType::TimestampNs { .. } => {
+        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return true;
             }
@@ -809,7 +814,7 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
-        DataType::Date => {
+        PhysicalType::Date32 => {
             if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
                 return true;
             }
@@ -820,7 +825,7 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
-        DataType::Decimal128 { .. } => {
+        PhysicalType::Decimal128 { .. } => {
             if entry.min_inline_len < 16 || entry.max_inline_len < 16 {
                 return true;
             }
@@ -831,7 +836,7 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return true;
             }
@@ -839,7 +844,10 @@ pub fn zone_map_may_match(
             let max_f = canonicalize_f64(f64::from_bits(read_u64_le(&entry.max_inline)));
             eval_f64_pred(min_f, max_f, has_nan, pred)
         }
-        DataType::Utf8 | DataType::Binary | DataType::FixedBytes8 | DataType::FixedBytes16 => {
+        PhysicalType::Utf8
+        | PhysicalType::Binary
+        | PhysicalType::FixedBytes8
+        | PhysicalType::FixedBytes16 => {
             if entry.min_inline_len > 16 || entry.max_inline_len > 16 {
                 return true;
             }
@@ -1089,7 +1097,7 @@ fn read_u64_le(buf: &[u8; 16]) -> u64 {
 ///
 /// Returning `false` is always safe; returning `true` allows callers to skip
 /// reading, decoding, and evaluating `entry` for `pred`.
-pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePred) -> bool {
+pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &ZonePred) -> bool {
     if entry.row_count == 0
         || entry.null_count > 0
         || (entry.block_flags & (BLOCK_FLAG_HAS_NULLS | BLOCK_FLAG_ALL_NULL)) != 0
@@ -1100,18 +1108,18 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
     }
 
     let has_nan = (entry.block_flags & BLOCK_FLAG_HAS_NAN) != 0;
-    if matches!(dt, DataType::F64) && has_nan {
+    if matches!(dt, PhysicalType::Float64) && has_nan {
         return false;
     }
 
     match dt {
-        DataType::Null
-        | DataType::Interval
-        | DataType::List(_)
-        | DataType::MapUtf8
-        | DataType::Events
-        | DataType::Links => false,
-        DataType::Bool => {
+        PhysicalType::Null
+        | PhysicalType::Interval
+        | PhysicalType::List(_)
+        | PhysicalType::MapUtf8
+        | PhysicalType::Events
+        | PhysicalType::Links => false,
+        PhysicalType::Bool => {
             if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
                 return false;
             }
@@ -1122,7 +1130,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
                 _ => None,
             })
         }
-        DataType::I64 | DataType::TimestampNs { .. } => {
+        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return false;
             }
@@ -1133,7 +1141,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
                 _ => None,
             })
         }
-        DataType::Date => {
+        PhysicalType::Date32 => {
             if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
                 return false;
             }
@@ -1144,7 +1152,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
                 _ => None,
             })
         }
-        DataType::Decimal128 { .. } => {
+        PhysicalType::Decimal128 { .. } => {
             if entry.min_inline_len < 16 || entry.max_inline_len < 16 {
                 return false;
             }
@@ -1155,7 +1163,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
                 _ => None,
             })
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return false;
             }
@@ -1166,7 +1174,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
             }
             eval_f64_always_matches(min_f, max_f, pred)
         }
-        DataType::FixedBytes8 => {
+        PhysicalType::FixedBytes8 => {
             if entry.min_inline_len != 8 || entry.max_inline_len != 8 {
                 return false;
             }
@@ -1174,7 +1182,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
             let max_b = &entry.max_inline[..8];
             eval_exact_bytes_always_matches(min_b, max_b, pred)
         }
-        DataType::FixedBytes16 => {
+        PhysicalType::FixedBytes16 => {
             if entry.min_inline_len != 16 || entry.max_inline_len != 16 {
                 return false;
             }
@@ -1182,7 +1190,7 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &DataType, pred: &ZonePre
             let max_b = &entry.max_inline[..16];
             eval_exact_bytes_always_matches(min_b, max_b, pred)
         }
-        DataType::Utf8 | DataType::Binary => {
+        PhysicalType::Utf8 | PhysicalType::Binary => {
             if entry.min_inline_len > 16 || entry.max_inline_len > 16 {
                 return false;
             }
@@ -1305,8 +1313,9 @@ fn eval_exact_bytes_always_matches(min_b: &[u8], max_b: &[u8], pred: &ZonePred) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bitmap::Bitmap;
+    use crate::column::{BinaryBuffer, FixedBinaryBuffer, Utf8Buffer};
     use crate::format::{Codec, Encoding};
-    use cetra_column::{Bitmap, Utf8Data};
 
     fn make_entry(encoding: Encoding, zm: ZoneMapSummary, row_count: u16) -> BlockEntry {
         BlockEntry {
@@ -1330,10 +1339,10 @@ mod tests {
     #[test]
     fn zone_map_always_matches_soundness_numeric_f64_nan_and_utf8_non_empty() {
         // 1. Utf8 non-empty (`col <> ''`)
-        let non_empty_col = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices([
+        let non_empty_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices([
                         "https://a.com",
                         "https://example.com/very/long/url/exceeding/16/bytes",
                     ])
@@ -1347,12 +1356,12 @@ mod tests {
         let blk_non_empty = make_entry(Encoding::Fsst, zm_non_empty, 2);
         assert!(zone_map_always_matches(
             &blk_non_empty,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
         ));
         assert!(zone_map_always_matches(
             &blk_non_empty,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::IsNotNull,
         ));
 
@@ -1360,17 +1369,17 @@ mod tests {
         let blk_dict = make_entry(Encoding::Dict, zm_non_empty, 2);
         assert!(!zone_map_always_matches(
             &blk_dict,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
         ));
 
         // With null_count > 0: returns false.
         let mut null_bm = Bitmap::new_zeroed(2);
         let _ = null_bm.set(0, true);
-        let with_null = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(
-                    Utf8Data::try_from_slices(["https://a.com", "https://b.com"]).unwrap(),
+        let with_null = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(
+                    Utf8Buffer::try_from_slices(["https://a.com", "https://b.com"]).unwrap(),
                 ),
                 Some(null_bm),
             )
@@ -1379,14 +1388,14 @@ mod tests {
         let blk_with_null = make_entry(Encoding::Plain, compute_zone_map(&with_null), 2);
         assert!(!zone_map_always_matches(
             &blk_with_null,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
         ));
 
         // With empty string present: min_inline_len == 0 -> returns false.
-        let with_empty = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_from_slices(["", "https://a.com"]).unwrap()),
+        let with_empty = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["", "https://a.com"]).unwrap()),
                 None,
             )
             .unwrap(),
@@ -1394,32 +1403,33 @@ mod tests {
         let blk_with_empty = make_entry(Encoding::Plain, compute_zone_map(&with_empty), 2);
         assert!(!zone_map_always_matches(
             &blk_with_empty,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Ne(ZoneValue::Bytes(Vec::new())),
         ));
 
         // Short (< 16 B) constant Utf8 supports Eq; >= 16 B prefix-truncated Utf8 does NOT.
-        let short_const = Column::try_new_const(ScalarValue::Utf8("ok".to_string()), 4).unwrap();
+        let short_const =
+            DecodedColumn::try_new_const(ScalarValue::Utf8("ok".to_string()), 4).unwrap();
         let blk_short_const = make_entry(Encoding::Const, compute_zone_map(&short_const), 4);
         assert!(zone_map_always_matches(
             &blk_short_const,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Eq(ZoneValue::Bytes(b"ok".to_vec())),
         ));
         let long_const =
-            Column::try_new_const(ScalarValue::Utf8("0123456789abcdef_long".to_string()), 4)
+            DecodedColumn::try_new_const(ScalarValue::Utf8("0123456789abcdef_long".to_string()), 4)
                 .unwrap();
         let blk_long_const = make_entry(Encoding::Const, compute_zone_map(&long_const), 4);
         assert!(!zone_map_always_matches(
             &blk_long_const,
-            &DataType::Utf8,
+            &PhysicalType::Utf8,
             &ZonePred::Eq(ZoneValue::Bytes(b"0123456789abcdef_long".to_vec())),
         ));
 
         // 2. Numeric I64 / TimestampNs bounds
-        let ts_col = Column::Flat(
-            FlatColumn::try_new(
-                FlatData::TimestampNs {
+        let ts_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::TimestampNs {
                     values: vec![100, 150, 200],
                     utc: true,
                 },
@@ -1427,7 +1437,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let ts_dt = DataType::TimestampNs { utc: true };
+        let ts_dt = PhysicalType::TimestampNs { utc: true };
         let blk_ts = make_entry(Encoding::DeltaBitpack, compute_zone_map(&ts_col), 3);
         assert!(zone_map_always_matches(
             &blk_ts,
@@ -1476,42 +1486,44 @@ mod tests {
         ));
 
         // 3. F64 without NaN vs with NaN
-        let f64_clean =
-            Column::Flat(FlatColumn::try_new(FlatData::F64(vec![1.5, 2.5, 3.5]), None).unwrap());
+        let f64_clean = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![1.5, 2.5, 3.5]), None).unwrap(),
+        );
         let blk_f64_clean = make_entry(Encoding::Alp, compute_zone_map(&f64_clean), 3);
         assert!(zone_map_always_matches(
             &blk_f64_clean,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::Between(ZoneValue::F64(1.0), ZoneValue::F64(4.0)),
         ));
         assert!(zone_map_always_matches(
             &blk_f64_clean,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::Ne(ZoneValue::F64(5.0)),
         ));
         assert!(!zone_map_always_matches(
             &blk_f64_clean,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::Ne(ZoneValue::F64(f64::NAN)),
         ));
 
-        let f64_nan = Column::Flat(
-            FlatColumn::try_new(FlatData::F64(vec![1.5, f64::NAN, 3.5]), None).unwrap(),
+        let f64_nan = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![1.5, f64::NAN, 3.5]), None)
+                .unwrap(),
         );
         let blk_f64_nan = make_entry(Encoding::Plain, compute_zone_map(&f64_nan), 3);
         assert!(!zone_map_always_matches(
             &blk_f64_nan,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::Between(ZoneValue::F64(0.0), ZoneValue::F64(10.0)),
         ));
         assert!(!zone_map_always_matches(
             &blk_f64_nan,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::Ne(ZoneValue::F64(5.0)),
         ));
         assert!(!zone_map_always_matches(
             &blk_f64_nan,
-            &DataType::F64,
+            &PhysicalType::Float64,
             &ZonePred::IsNotNull,
         ));
     }
@@ -1523,10 +1535,10 @@ mod tests {
         entry.min_inline_len = 25;
         entry.max_inline_len = 25;
         for dt in [
-            DataType::Utf8,
-            DataType::Binary,
-            DataType::FixedBytes8,
-            DataType::FixedBytes16,
+            PhysicalType::Utf8,
+            PhysicalType::Binary,
+            PhysicalType::FixedBytes8,
+            PhysicalType::FixedBytes16,
         ] {
             assert!(zone_map_may_match(
                 &entry,
@@ -1545,10 +1557,8 @@ mod tests {
 
     #[test]
     fn pass17d_zone_map_from_flat_masked_dense_sparse_mixed_and_active_parity() {
-        use cetra_column::BinaryData;
-
         // Simple scalar reference matching pre-Pass-17 behavior line-for-line.
-        let ref_zone_map = |flat: &FlatColumn,
+        let ref_zone_map = |flat: &DecodedFlatColumn,
                             null_count: u16,
                             base_flags: u8,
                             active: Option<&Bitmap>|
@@ -1561,8 +1571,8 @@ mod tests {
             let is_inc =
                 |i: usize| active.is_none_or(|a| a.get(i)) && nulls.is_none_or(|nbm| nbm.get(i));
             match flat.data() {
-                FlatData::Null(_) => s.block_flags |= BLOCK_FLAG_ALL_NULL,
-                FlatData::Bool(bm) => {
+                DecodedFlat::Null(_) => s.block_flags |= BLOCK_FLAG_ALL_NULL,
+                DecodedFlat::Bool(bm) => {
                     let (mut mn, mut mx, mut any) = (true, false, false);
                     for i in 0..n {
                         if is_inc(i) {
@@ -1580,7 +1590,7 @@ mod tests {
                         s.max_inline[0] = u8::from(mx);
                     }
                 }
-                FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+                DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
                     let (mut mn, mut mx, mut any) = (i64::MAX, i64::MIN, false);
                     for (i, &v) in vals.iter().enumerate() {
                         if is_inc(i) {
@@ -1597,7 +1607,7 @@ mod tests {
                         s.max_inline[0..8].copy_from_slice(&mx.to_le_bytes());
                     }
                 }
-                FlatData::F64(vals) => {
+                DecodedFlat::Float64(vals) => {
                     let (mut has_nan, mut mn, mut mx, mut any) =
                         (false, f64::INFINITY, f64::NEG_INFINITY, false);
                     for (i, &v) in vals.iter().enumerate() {
@@ -1633,7 +1643,7 @@ mod tests {
                         s.max_inline[0..8].copy_from_slice(&mx.to_bits().to_le_bytes());
                     }
                 }
-                FlatData::Decimal128 { values, .. } => {
+                DecodedFlat::Decimal128 { values, .. } => {
                     let (mut mn, mut mx, mut any) = (i128::MAX, i128::MIN, false);
                     for (i, &v) in values.iter().enumerate() {
                         if is_inc(i) {
@@ -1650,7 +1660,7 @@ mod tests {
                         s.max_inline.copy_from_slice(&mx.to_le_bytes());
                     }
                 }
-                FlatData::Date(vals) => {
+                DecodedFlat::Date32(vals) => {
                     let (mut mn, mut mx, mut any) = (i32::MAX, i32::MIN, false);
                     for (i, &v) in vals.iter().enumerate() {
                         if is_inc(i) {
@@ -1667,7 +1677,8 @@ mod tests {
                         s.max_inline[0..4].copy_from_slice(&mx.to_le_bytes());
                     }
                 }
-                FlatData::FixedBytes8(vals) => {
+                DecodedFlat::FixedBytes8(fb) => {
+                    let vals = fb.bytes().as_chunks::<8>().0;
                     let (mut mn, mut mx, mut any) = ([0xFFu8; 8], [0x00u8; 8], false);
                     for (i, v) in vals.iter().enumerate() {
                         if is_inc(i) {
@@ -1693,7 +1704,8 @@ mod tests {
                         s.max_inline[0..8].copy_from_slice(&mx);
                     }
                 }
-                FlatData::FixedBytes16(vals) => {
+                DecodedFlat::FixedBytes16(fb) => {
+                    let vals = fb.bytes().as_chunks::<16>().0;
                     let (mut mn, mut mx, mut any) = ([0xFFu8; 16], [0x00u8; 16], false);
                     for (i, v) in vals.iter().enumerate() {
                         if is_inc(i) {
@@ -1719,27 +1731,29 @@ mod tests {
                         s.max_inline.copy_from_slice(&mx);
                     }
                 }
-                FlatData::Utf8(u) => {
-                    let (mut mn, mut mx): (Option<&[u8]>, Option<&[u8]>) = (None, None);
-                    for i in 0..n {
-                        if is_inc(i)
-                            && let Some(b) = crate::codec::utf8_bytes_at(u, i)
-                        {
-                            mn = Some(match mn {
-                                Some(m) if m <= b => m,
-                                _ => b,
-                            });
-                            mx = Some(match mx {
-                                Some(m) if m >= b => m,
-                                _ => b,
-                            });
+                DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                    if let Some((offs, bytes)) = flat.data().as_utf8_raw_parts() {
+                        let (mut mn, mut mx): (Option<&[u8]>, Option<&[u8]>) = (None, None);
+                        for i in 0..n {
+                            if is_inc(i)
+                                && let Some(b) = crate::codec::utf8_bytes_at(offs, bytes, i)
+                            {
+                                mn = Some(match mn {
+                                    Some(m) if m <= b => m,
+                                    _ => b,
+                                });
+                                mx = Some(match mx {
+                                    Some(m) if m >= b => m,
+                                    _ => b,
+                                });
+                            }
+                        }
+                        if let (Some(a), Some(b)) = (mn, mx) {
+                            set_varbytes_bounds(a, b, &mut s);
                         }
                     }
-                    if let (Some(a), Some(b)) = (mn, mx) {
-                        set_varbytes_bounds(a, b, &mut s);
-                    }
                 }
-                FlatData::Binary(bd) => {
+                DecodedFlat::Binary(bd) => {
                     let (mut mn, mut mx): (Option<&[u8]>, Option<&[u8]>) = (None, None);
                     for i in 0..n {
                         if is_inc(i)
@@ -1784,7 +1798,7 @@ mod tests {
             let _ = active_bm.set(idx, true);
         }
 
-        let check_all_modes = |name: &str, data: FlatData| {
+        let check_all_modes = |name: &str, data: DecodedFlat| {
             let configs: [(&str, Option<Bitmap>, Option<&Bitmap>); 5] = [
                 ("dense", None, None),
                 ("sparse_nulls", Some(sparse_nulls.clone()), None),
@@ -1799,7 +1813,7 @@ mod tests {
             for (mode, nulls, active) in configs {
                 let nc = nulls.as_ref().map_or(0u16, |bm| bm.count_zeros() as u16);
                 let flags = if nc > 0 { BLOCK_FLAG_HAS_NULLS } else { 0 };
-                let flat = FlatColumn::try_new(data.clone(), nulls).unwrap();
+                let flat = DecodedFlatColumn::try_new(data.clone(), nulls).unwrap();
                 let got = zone_map_from_flat_masked(&flat, nc, flags, active);
                 let exp = ref_zone_map(&flat, nc, flags, active);
                 assert_eq!(got, exp, "zonemap mismatch for {name} in mode {mode}");
@@ -1807,11 +1821,11 @@ mod tests {
         };
 
         // Bool: all-true, all-false, mixed
-        check_all_modes("bool_all_true", FlatData::Bool(Bitmap::new_ones(n)));
-        check_all_modes("bool_all_false", FlatData::Bool(Bitmap::new_zeroed(n)));
+        check_all_modes("bool_all_true", DecodedFlat::Bool(Bitmap::new_ones(n)));
+        check_all_modes("bool_all_false", DecodedFlat::Bool(Bitmap::new_zeroed(n)));
         check_all_modes(
             "bool_mixed",
-            FlatData::Bool(Bitmap::from_bools(
+            DecodedFlat::Bool(Bitmap::from_bools(
                 &(0..n).map(|i| i % 7 == 0).collect::<Vec<_>>(),
             )),
         );
@@ -1820,10 +1834,10 @@ mod tests {
         let i64_vals: Vec<i64> = (0..n)
             .map(|i| ((i as i64) * 37 - 2000) * if i % 3 == 0 { -1 } else { 1 })
             .collect();
-        check_all_modes("i64", FlatData::I64(i64_vals.clone()));
+        check_all_modes("i64", DecodedFlat::Int64(i64_vals.clone()));
         check_all_modes(
             "timestamp_ns",
-            FlatData::TimestampNs {
+            DecodedFlat::TimestampNs {
                 values: i64_vals,
                 utc: true,
             },
@@ -1835,9 +1849,9 @@ mod tests {
         f64_mix[13] = 0.0;
         f64_mix[64] = f64::NAN;
         f64_mix[134] = f64::INFINITY;
-        check_all_modes("f64_mixed_nan_negzero", FlatData::F64(f64_mix));
-        check_all_modes("f64_only_negzero", FlatData::F64(vec![-0.0; n]));
-        check_all_modes("f64_all_nan", FlatData::F64(vec![f64::NAN; n]));
+        check_all_modes("f64_mixed_nan_negzero", DecodedFlat::Float64(f64_mix));
+        check_all_modes("f64_only_negzero", DecodedFlat::Float64(vec![-0.0; n]));
+        check_all_modes("f64_all_nan", DecodedFlat::Float64(vec![f64::NAN; n]));
 
         // Decimal128 & Date
         let dec_vals: Vec<i128> = (0..n)
@@ -1845,23 +1859,28 @@ mod tests {
             .collect();
         check_all_modes(
             "decimal128",
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: dec_vals,
                 precision: 38,
                 scale: 6,
             },
         );
         let date_vals: Vec<i32> = (0..n).map(|i| (i as i32) * 11 - 500).collect();
-        check_all_modes("date", FlatData::Date(date_vals));
+        check_all_modes("date", DecodedFlat::Date32(date_vals));
 
         // FixedBytes8 & FixedBytes16
-        let fb8: cetra_column::FixedBytes<8> = (0..n)
-            .map(|i| [((i * 19) & 0xFF) as u8, (i & 0xFF) as u8, 1, 2, 3, 4, 5, 6])
+        let fb8_bytes: Vec<u8> = (0..n)
+            .flat_map(|i| [((i * 19) & 0xFF) as u8, (i & 0xFF) as u8, 1, 2, 3, 4, 5, 6])
             .collect();
-        check_all_modes("fixed_bytes8", FlatData::FixedBytes8(fb8));
-        let fb16: cetra_column::FixedBytes<16> =
-            (0..n).map(|i| [((i * 23) & 0xFF) as u8; 16]).collect();
-        check_all_modes("fixed_bytes16", FlatData::FixedBytes16(fb16));
+        check_all_modes(
+            "fixed_bytes8",
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, fb8_bytes).unwrap()),
+        );
+        let fb16_bytes: Vec<u8> = (0..n).flat_map(|i| [((i * 23) & 0xFF) as u8; 16]).collect();
+        check_all_modes(
+            "fixed_bytes16",
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, fb16_bytes).unwrap()),
+        );
 
         // Utf8 (short <= 16B and long > 16B)
         let utf8_strs: Vec<String> = (0..n)
@@ -1875,8 +1894,8 @@ mod tests {
             .collect();
         check_all_modes(
             "utf8",
-            FlatData::Utf8(
-                Utf8Data::try_from_slices(utf8_strs.iter().map(String::as_str)).unwrap(),
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(utf8_strs.iter().map(String::as_str)).unwrap(),
             ),
         );
 
@@ -1897,8 +1916,8 @@ mod tests {
             .collect();
         check_all_modes(
             "binary",
-            FlatData::Binary(
-                BinaryData::try_from_slices(bin_rows.iter().map(Vec::as_slice)).unwrap(),
+            DecodedFlat::Binary(
+                BinaryBuffer::try_from_slices(bin_rows.iter().map(Vec::as_slice)).unwrap(),
             ),
         );
     }

@@ -5,11 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
-use cetra_column::{
-    BinaryData, Bitmap, Column, DataType, FixedBytes, FlatColumn, FlatData, Interval, MapData,
-    RleColumn, ScalarValue, Utf8Data,
-};
 
+use crate::bitmap::Bitmap;
 use crate::codec::alp::{
     decode_alp_body, decode_alp_selected, decode_alp_take, encode_alp_body, validate_alp_body,
 };
@@ -22,6 +19,10 @@ use crate::codec::fsst::{
 };
 use crate::codec::zonemap::{ZoneMapSummary, compute_zone_map};
 use crate::codec::{EncodedMiniBlock, WriteProfile, preferred_block_codec};
+use crate::column::{
+    BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedRleColumn,
+    FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
+};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
     BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BlockEntry, Codec, Encoding,
@@ -33,6 +34,7 @@ use crate::simd::bitpack::{
     min_bits_u64, pack_u32, pack_u64, packed_bytes_len, unpack_u32, unpack_u32_at, unpack_u64,
     unpack_u64_at, zigzag_decode_i64, zigzag_encode_i64,
 };
+use crate::types::{Interval, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
 
 /// Target row count per adaptive `LZ4`/`Zstd-1`/`None` sub-chunk inside `Encoding::Plain`
@@ -87,8 +89,8 @@ pub(crate) fn read_optional_nulls(
 
 /// Attempts to encode `col` as `ConstNull` or `Const` (0 data bytes).
 pub(crate) fn try_encode_const_or_null(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     zm: &ZoneMapSummary,
 ) -> Option<EncodedMiniBlock> {
     let row_count = col.len();
@@ -96,7 +98,7 @@ pub(crate) fn try_encode_const_or_null(
         return None;
     }
 
-    if zm.block_flags & BLOCK_FLAG_ALL_NULL != 0 || matches!(dt, DataType::Null) {
+    if zm.block_flags & BLOCK_FLAG_ALL_NULL != 0 || matches!(dt, PhysicalType::Null) {
         return Some(EncodedMiniBlock {
             encoding: Encoding::ConstNull,
             block_flags: zm.block_flags | BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
@@ -116,11 +118,11 @@ pub(crate) fn try_encode_const_or_null(
 
     // Check if the entire column is a constant scalar (<= 16 B) or empty collection.
     let const_scalar: Option<ScalarValue> = match col {
-        Column::Const { value, .. } => Some(value.clone()),
-        Column::Rle(r) if r.run_ends().len() == 1 => r.values().get_scalar(0).ok(),
-        Column::Rle(_) => None,
-        Column::Flat(f) => flat_all_equal_scalar(f),
-        Column::Dict(d) => {
+        DecodedColumn::Const { value, .. } => Some(value.clone()),
+        DecodedColumn::Rle(r) if r.run_ends().len() == 1 => r.values().get_scalar(0).ok(),
+        DecodedColumn::Rle(_) => None,
+        DecodedColumn::Flat(f) => flat_all_equal_scalar(f),
+        DecodedColumn::Dict(d) => {
             let first = d.codes()[0];
             if d.codes().iter().all(|&c| c == first) {
                 d.values().get_scalar(first as usize).ok()
@@ -142,11 +144,11 @@ pub(crate) fn try_encode_const_or_null(
             min_inline[0] = u8::from(*b);
             min_inline_len = 1;
         }
-        ScalarValue::I64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
             min_inline[0..8].copy_from_slice(&v.to_le_bytes());
             min_inline_len = 8;
         }
-        ScalarValue::F64(v) => {
+        ScalarValue::Float64(v) => {
             min_inline[0..8].copy_from_slice(&v.to_bits().to_le_bytes());
             min_inline_len = 8;
         }
@@ -154,7 +156,7 @@ pub(crate) fn try_encode_const_or_null(
             min_inline.copy_from_slice(&v.to_le_bytes());
             min_inline_len = 16;
         }
-        ScalarValue::Date(v) => {
+        ScalarValue::Date32(v) => {
             min_inline[0..4].copy_from_slice(&v.to_le_bytes());
             min_inline_len = 4;
         }
@@ -222,13 +224,13 @@ pub(crate) fn try_encode_const_or_null(
     })
 }
 
-fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
+fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
     let n = flat.len();
     if n == 0 || flat.has_nulls() {
         return None;
     }
     match flat.data() {
-        FlatData::Bool(bm) => {
+        DecodedFlat::Bool(bm) => {
             let first = bm.get(0);
             if (1..n).all(|i| bm.get(i) == first) {
                 Some(ScalarValue::Bool(first))
@@ -236,21 +238,21 @@ fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
                 None
             }
         }
-        FlatData::I64(v) => {
+        DecodedFlat::Int64(v) => {
             let first = v[0];
             v[1..]
                 .iter()
                 .all(|&x| x == first)
-                .then_some(ScalarValue::I64(first))
+                .then_some(ScalarValue::Int64(first))
         }
-        FlatData::F64(v) => {
+        DecodedFlat::Float64(v) => {
             let first_bits = v[0].to_bits();
             v[1..]
                 .iter()
                 .all(|x| x.to_bits() == first_bits)
-                .then_some(ScalarValue::F64(v[0]))
+                .then_some(ScalarValue::Float64(v[0]))
         }
-        FlatData::Decimal128 {
+        DecodedFlat::Decimal128 {
             values,
             precision,
             scale,
@@ -265,7 +267,7 @@ fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
                     scale: *scale,
                 })
         }
-        FlatData::TimestampNs { values, utc } => {
+        DecodedFlat::TimestampNs { values, utc } => {
             let first = values[0];
             values[1..]
                 .iter()
@@ -275,37 +277,41 @@ fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
                     utc: *utc,
                 })
         }
-        FlatData::Date(v) => {
+        DecodedFlat::Date32(v) => {
             let first = v[0];
             v[1..]
                 .iter()
                 .all(|&x| x == first)
-                .then_some(ScalarValue::Date(first))
+                .then_some(ScalarValue::Date32(first))
         }
-        FlatData::Interval(v) => {
+        DecodedFlat::Interval(v) => {
             let first = v[0];
             v[1..]
                 .iter()
                 .all(|&x| x == first)
                 .then_some(ScalarValue::Interval(first))
         }
-        FlatData::FixedBytes8(v) => {
-            let first = v[0];
-            v[1..]
+        DecodedFlat::FixedBytes8(v) => {
+            let chunks = v.bytes().as_chunks::<8>().0;
+            let first = chunks[0];
+            chunks[1..]
                 .iter()
                 .all(|&x| x == first)
                 .then_some(ScalarValue::FixedBytes8(first))
         }
-        FlatData::FixedBytes16(v) => {
-            let first = v[0];
-            v[1..]
+        DecodedFlat::FixedBytes16(v) => {
+            let chunks = v.bytes().as_chunks::<16>().0;
+            let first = chunks[0];
+            chunks[1..]
                 .iter()
                 .all(|&x| x == first)
                 .then_some(ScalarValue::FixedBytes16(first))
         }
-        FlatData::Utf8(u) => {
-            let first = crate::codec::utf8_bytes_at(u, 0)?;
-            if first.len() <= 16 && (1..n).all(|i| crate::codec::utf8_bytes_at(u, i) == Some(first))
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let (offs, bytes) = flat.data().as_utf8_raw_parts()?;
+            let first = crate::codec::utf8_bytes_at(offs, bytes, 0)?;
+            if first.len() <= 16
+                && (1..n).all(|i| crate::codec::utf8_bytes_at(offs, bytes, i) == Some(first))
             {
                 let s = std::str::from_utf8(first).ok()?;
                 Some(ScalarValue::Utf8(s.to_owned()))
@@ -313,7 +319,7 @@ fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
                 None
             }
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let first = b.get(0)?;
             if first.len() <= 16 && (1..n).all(|i| b.get(i) == Some(first)) {
                 Some(ScalarValue::Binary(first.to_vec()))
@@ -321,25 +327,30 @@ fn flat_all_equal_scalar(flat: &FlatColumn) -> Option<ScalarValue> {
                 None
             }
         }
-        FlatData::List { offsets, .. } => (offsets.last() == Some(&0)).then(|| ScalarValue::List {
-            item_type: match flat.data_type() {
-                DataType::List(inner) => *inner,
-                _ => unreachable!(),
-            },
-            values: Vec::new(),
-        }),
-        FlatData::MapUtf8(m) => (m.entry_count() == 0).then(|| ScalarValue::MapUtf8(Vec::new())),
-        FlatData::Events(e) => (e.event_count() == 0).then(|| ScalarValue::Events(Vec::new())),
-        FlatData::Links(l) => (l.link_count() == 0).then(|| ScalarValue::Links(Vec::new())),
-        FlatData::Null(_) => None,
+        DecodedFlat::List { offsets, .. } => {
+            (offsets.last() == Some(&0)).then(|| ScalarValue::List {
+                item_type: match flat.data_type() {
+                    PhysicalType::List(inner) => *inner,
+                    _ => unreachable!(),
+                },
+                values: Vec::new(),
+            })
+        }
+        DecodedFlat::MapUtf8(m) => (m.entry_count() == 0).then(|| ScalarValue::MapUtf8(Vec::new())),
+        DecodedFlat::Events(e) => (e.event_count() == 0).then(|| ScalarValue::Events(Vec::new())),
+        DecodedFlat::Links(l) => (l.link_count() == 0).then(|| ScalarValue::Links(Vec::new())),
+        DecodedFlat::Null(_) => None,
     }
 }
 
 /// Decodes a `ConstNull` or `Const` mini-block purely from its [`BlockEntry`].
-pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Column, FormatError> {
+pub(crate) fn decode_const_block(
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let row_count = entry.row_count as usize;
     if entry.encoding == Encoding::ConstNull {
-        return Ok(Column::Const {
+        return Ok(DecodedColumn::Const {
             value: ScalarValue::Null(dt.clone()),
             len: row_count,
         });
@@ -352,20 +363,20 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
 
     if entry.block_flags & BLOCK_FLAG_CONST_EMPTY_COLLECTION != 0 {
         let val = match dt {
-            DataType::List(inner) => ScalarValue::List {
+            PhysicalType::List(inner) => ScalarValue::List {
                 item_type: (**inner).clone(),
                 values: Vec::new(),
             },
-            DataType::MapUtf8 => ScalarValue::MapUtf8(Vec::new()),
-            DataType::Events => ScalarValue::Events(Vec::new()),
-            DataType::Links => ScalarValue::Links(Vec::new()),
+            PhysicalType::MapUtf8 => ScalarValue::MapUtf8(Vec::new()),
+            PhysicalType::Events => ScalarValue::Events(Vec::new()),
+            PhysicalType::Links => ScalarValue::Links(Vec::new()),
             _ => {
                 return Err(FormatError::Corrupt {
-                    reason: "CONST_EMPTY_COLLECTION set on non-collection DataType",
+                    reason: "CONST_EMPTY_COLLECTION set on non-collection PhysicalType",
                 });
             }
         };
-        return Ok(Column::Const {
+        return Ok(DecodedColumn::Const {
             value: val,
             len: row_count,
         });
@@ -379,7 +390,7 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
     }
     let bytes = &entry.min_inline[..inline_len];
     let val = match dt {
-        DataType::Bool => {
+        PhysicalType::Bool => {
             if inline_len != 1 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const Bool inline length",
@@ -387,19 +398,19 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             }
             ScalarValue::Bool(bytes[0] != 0)
         }
-        DataType::I64 => {
+        PhysicalType::Int64 => {
             if inline_len != 8 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const I64 inline length",
                 });
             }
-            ScalarValue::I64(i64::from_le_bytes(bytes.try_into().map_err(|_| {
+            ScalarValue::Int64(i64::from_le_bytes(bytes.try_into().map_err(|_| {
                 FormatError::Corrupt {
                     reason: "invalid Const I64 slice",
                 }
             })?))
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             if inline_len != 8 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const F64 inline length",
@@ -408,9 +419,9 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             let bits = u64::from_le_bytes(bytes.try_into().map_err(|_| FormatError::Corrupt {
                 reason: "invalid Const F64 slice",
             })?);
-            ScalarValue::F64(f64::from_bits(bits))
+            ScalarValue::Float64(f64::from_bits(bits))
         }
-        DataType::Decimal128 { precision, scale } => {
+        PhysicalType::Decimal128 { precision, scale } => {
             if inline_len != 16 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const Decimal128 inline length",
@@ -422,7 +433,7 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
                 scale: *scale,
             }
         }
-        DataType::TimestampNs { utc } => {
+        PhysicalType::TimestampNs { utc } => {
             if inline_len != 8 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const TimestampNs inline length",
@@ -433,7 +444,7 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             })?);
             ScalarValue::TimestampNs { value, utc: *utc }
         }
-        DataType::Date => {
+        PhysicalType::Date32 => {
             if inline_len != 4 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const Date inline length",
@@ -442,9 +453,9 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             let value = i32::from_le_bytes(bytes.try_into().map_err(|_| FormatError::Corrupt {
                 reason: "invalid Const Date slice",
             })?);
-            ScalarValue::Date(value)
+            ScalarValue::Date32(value)
         }
-        DataType::Interval => {
+        PhysicalType::Interval => {
             if inline_len != 16 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const Interval inline length",
@@ -462,7 +473,7 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
                 nanos,
             })
         }
-        DataType::FixedBytes8 => {
+        PhysicalType::FixedBytes8 => {
             if inline_len != 8 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const FixedBytes8 inline length",
@@ -472,7 +483,7 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             arr.copy_from_slice(bytes);
             ScalarValue::FixedBytes8(arr)
         }
-        DataType::FixedBytes16 => {
+        PhysicalType::FixedBytes16 => {
             if inline_len != 16 {
                 return Err(FormatError::Corrupt {
                     reason: "invalid Const FixedBytes16 inline length",
@@ -480,40 +491,40 @@ pub(crate) fn decode_const_block(entry: &BlockEntry, dt: &DataType) -> Result<Co
             }
             ScalarValue::FixedBytes16(entry.min_inline)
         }
-        DataType::Utf8 => {
+        PhysicalType::Utf8 => {
             let s = std::str::from_utf8(bytes).map_err(|_| FormatError::Corrupt {
                 reason: "invalid UTF-8 in Const Utf8 inline",
             })?;
             ScalarValue::Utf8(s.to_owned())
         }
-        DataType::Binary => ScalarValue::Binary(bytes.to_vec()),
+        PhysicalType::Binary => ScalarValue::Binary(bytes.to_vec()),
         _ => {
             return Err(FormatError::Corrupt {
-                reason: "unsupported DataType for Const encoding",
+                reason: "unsupported PhysicalType for Const encoding",
             });
         }
     };
 
-    Ok(Column::Const {
+    Ok(DecodedColumn::Const {
         value: val,
         len: row_count,
     })
 }
 
-/// Encodes a narrow scalar [`Column`] (not `Dict`, not nested) into [`EncodedMiniBlock`].
+/// Encodes a narrow scalar [`DecodedColumn`] (not `Dict`, not nested) into [`EncodedMiniBlock`].
 pub(crate) fn encode_narrow_column(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     precomputed_zm: Option<&ZoneMapSummary>,
 ) -> Result<EncodedMiniBlock, FormatError> {
     encode_narrow_column_with_locality(col, dt, profile, precomputed_zm, false)
 }
 
-/// Encodes a narrow scalar [`Column`] with `is_wide_row` hint to skip FSST on `WideRow` strings.
+/// Encodes a narrow scalar [`DecodedColumn`] with `is_wide_row` hint to skip FSST on `WideRow` strings.
 pub(crate) fn encode_narrow_column_with_locality(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     precomputed_zm: Option<&ZoneMapSummary>,
     is_wide_row: bool,
@@ -551,18 +562,18 @@ pub(crate) fn encode_narrow_column_with_locality(
 
     let owned_flat;
     let flat = match col {
-        Column::Flat(f) => f,
+        DecodedColumn::Flat(f) => f,
         other => {
-            owned_flat = other.materialize(None)?;
+            owned_flat = other.materialize()?;
             &owned_flat
         }
     };
 
     match dt {
-        DataType::Bool => {
+        PhysicalType::Bool => {
             let mut raw = Vec::new();
             write_optional_nulls(flat.nulls(), &mut raw);
-            if let FlatData::Bool(bm) = flat.data() {
+            if let DecodedFlat::Bool(bm) = flat.data() {
                 raw.extend_from_slice(&bm.to_bytes());
             }
             let preferred_codec = preferred_block_codec(profile, raw.len(), false);
@@ -578,7 +589,7 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec,
             })
         }
-        DataType::I64 | DataType::TimestampNs { .. } | DataType::Date => {
+        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32 => {
             let (enc, inner_body) = if is_monotonic_sample_32(flat) {
                 if let Some(db) = encode_delta_bitpack_body(flat)? {
                     (Encoding::DeltaBitpack, db)
@@ -606,7 +617,7 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec: block_codec,
             })
         }
-        DataType::Decimal128 { .. } => {
+        PhysicalType::Decimal128 { .. } => {
             let (enc, inner_body) = if let Some(fb) = encode_for_bitpack_body(flat)? {
                 (Encoding::ForBitpack, fb)
             } else {
@@ -626,11 +637,11 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec: block_codec,
             })
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             let (enc, inner_body) = if profile == WriteProfile::L1Compact {
-                let FlatData::F64(vals) = flat.data() else {
+                let DecodedFlat::Float64(vals) = flat.data() else {
                     return Err(FormatError::SchemaMismatch {
-                        reason: "expected F64 FlatData",
+                        reason: "expected F64 DecodedFlat",
                     });
                 };
                 if let Some(alp) = encode_alp_body(vals, flat.nulls())? {
@@ -655,10 +666,12 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec: block_codec,
             })
         }
-        DataType::Utf8 | DataType::Binary => {
+        PhysicalType::Utf8 | PhysicalType::Binary => {
             let raw_varlen_bytes = match flat.data() {
-                FlatData::Utf8(u) => u.bytes().len(),
-                FlatData::Binary(b) => b.bytes().len(),
+                DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                    flat.data().as_utf8_raw_parts().map_or(0, |(_, b)| b.len())
+                }
+                DecodedFlat::Binary(b) => b.bytes().len(),
                 _ => 0,
             };
             let nulls_prefix_len = flat.nulls().map_or(0, |bm| bm.len().div_ceil(8));
@@ -697,7 +710,7 @@ pub(crate) fn encode_narrow_column_with_locality(
                 }
             } else if profile == WriteProfile::L1Compact
                 && is_wide_row
-                && matches!(dt, DataType::Utf8)
+                && matches!(dt, PhysicalType::Utf8)
                 && flat.len() > FSST_SUBCHUNK_MIN_ROWS
                 && (64 * 1024..=8 * 1024 * 1024).contains(&raw_varlen_bytes)
             {
@@ -724,7 +737,7 @@ pub(crate) fn encode_narrow_column_with_locality(
                 }
             } else if profile == WriteProfile::L1Compact
                 && is_wide_row
-                && matches!(dt, DataType::Utf8)
+                && matches!(dt, PhysicalType::Utf8)
                 && (256..64 * 1024).contains(&raw_varlen_bytes)
             {
                 let slices = extract_varlen_slices(flat)?;
@@ -786,7 +799,10 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec: block_codec,
             })
         }
-        DataType::Interval | DataType::FixedBytes8 | DataType::FixedBytes16 | DataType::Null => {
+        PhysicalType::Interval
+        | PhysicalType::FixedBytes8
+        | PhysicalType::FixedBytes16
+        | PhysicalType::Null => {
             let raw = prepend_optional_nulls(flat.nulls(), encode_plain_body(flat)?);
             let preferred_codec = preferred_block_codec(profile, raw.len(), false);
             Ok(EncodedMiniBlock {
@@ -801,11 +817,12 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec,
             })
         }
-        DataType::List(_) | DataType::MapUtf8 | DataType::Events | DataType::Links => {
-            Err(FormatError::SchemaMismatch {
-                reason: "nested DataType passed to narrow encoder",
-            })
-        }
+        PhysicalType::List(_)
+        | PhysicalType::MapUtf8
+        | PhysicalType::Events
+        | PhysicalType::Links => Err(FormatError::SchemaMismatch {
+            reason: "nested PhysicalType passed to narrow encoder",
+        }),
     }
 }
 
@@ -821,7 +838,7 @@ pub(crate) fn prepend_optional_nulls(nulls: Option<&Bitmap>, inner_body: Vec<u8>
     raw
 }
 
-fn is_monotonic_sample_32(flat: &FlatColumn) -> bool {
+fn is_monotonic_sample_32(flat: &DecodedFlatColumn) -> bool {
     let nulls = flat.nulls();
     let mut prev: Option<i64> = None;
     let mut dir: i8 = 0;
@@ -847,7 +864,7 @@ fn is_monotonic_sample_32(flat: &FlatColumn) -> bool {
     };
 
     match flat.data() {
-        FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
             for (i, &v) in vals.iter().enumerate() {
                 if nulls.is_none_or(|bm| bm.get(i)) {
                     let Some(count) = step(v) else {
@@ -859,7 +876,7 @@ fn is_monotonic_sample_32(flat: &FlatColumn) -> bool {
                 }
             }
         }
-        FlatData::Date(vals) => {
+        DecodedFlat::Date32(vals) => {
             for (i, &v) in vals.iter().enumerate() {
                 if nulls.is_none_or(|bm| bm.get(i)) {
                     let Some(count) = step(i64::from(v)) else {
@@ -876,21 +893,23 @@ fn is_monotonic_sample_32(flat: &FlatColumn) -> bool {
     sampled >= 2
 }
 
-fn extract_varlen_slices(flat: &FlatColumn) -> Result<Vec<&[u8]>, FormatError> {
+fn extract_varlen_slices(flat: &DecodedFlatColumn) -> Result<Vec<&[u8]>, FormatError> {
     let n = flat.len();
     let nulls = flat.nulls();
     let mut out: Vec<&[u8]> = Vec::with_capacity(n);
     match flat.data() {
-        FlatData::Utf8(u) => {
-            for i in 0..n {
-                if nulls.is_some_and(|bm| !bm.get(i)) {
-                    out.push(&[]);
-                } else {
-                    out.push(crate::codec::utf8_bytes_at(u, i).unwrap_or(&[]));
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            if let Some((offs, bytes)) = flat.data().as_utf8_raw_parts() {
+                for i in 0..n {
+                    if nulls.is_some_and(|bm| !bm.get(i)) {
+                        out.push(&[]);
+                    } else {
+                        out.push(crate::codec::utf8_bytes_at(offs, bytes, i).unwrap_or(&[]));
+                    }
                 }
             }
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             for i in 0..n {
                 if nulls.is_some_and(|bm| !bm.get(i)) {
                     out.push(&[]);
@@ -901,7 +920,7 @@ fn extract_varlen_slices(flat: &FlatColumn) -> Result<Vec<&[u8]>, FormatError> {
         }
         _ => {
             return Err(FormatError::SchemaMismatch {
-                reason: "expected Utf8 or Binary FlatData",
+                reason: "expected Utf8 or Binary DecodedFlat",
             });
         }
     }
@@ -909,24 +928,24 @@ fn extract_varlen_slices(flat: &FlatColumn) -> Result<Vec<&[u8]>, FormatError> {
 }
 
 fn try_encode_rle(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     zm: &ZoneMapSummary,
 ) -> Result<Option<EncodedMiniBlock>, FormatError> {
     if !matches!(
         dt,
-        DataType::Bool
-            | DataType::I64
-            | DataType::F64
-            | DataType::Decimal128 { .. }
-            | DataType::TimestampNs { .. }
-            | DataType::Date
-            | DataType::Interval
-            | DataType::FixedBytes8
-            | DataType::FixedBytes16
-            | DataType::Utf8
-            | DataType::Binary
+        PhysicalType::Bool
+            | PhysicalType::Int64
+            | PhysicalType::Float64
+            | PhysicalType::Decimal128 { .. }
+            | PhysicalType::TimestampNs { .. }
+            | PhysicalType::Date32
+            | PhysicalType::Interval
+            | PhysicalType::FixedBytes8
+            | PhysicalType::FixedBytes16
+            | PhysicalType::Utf8
+            | PhysicalType::Binary
     ) {
         return Ok(None);
     }
@@ -937,17 +956,17 @@ fn try_encode_rle(
     }
 
     let (run_values, run_ends) = match col {
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             if r.run_ends().is_empty() {
                 return Ok(None);
             }
-            (r.values().clone(), r.run_ends().to_vec())
+            (r.values().as_ref().clone(), r.run_ends().to_vec())
         }
-        Column::Const { value, len } if *len >= 4 && !value.is_null() => {
-            let single = col.slice(0, 1, None)?.materialize(None)?;
+        DecodedColumn::Const { value, len } if *len >= 4 && !value.is_null() => {
+            let single = col.slice(0, 1)?.materialize()?;
             (single, vec![*len as u32])
         }
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             if !has_runs_sample_64(f) {
                 return Ok(None);
             }
@@ -999,40 +1018,43 @@ fn try_encode_rle(
 }
 
 fn encode_rle_inner(
-    run_values: &FlatColumn,
-    dt: &DataType,
+    run_values: &DecodedFlatColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
 ) -> Result<(Encoding, Vec<u8>), FormatError> {
     match dt {
-        DataType::Bool => Ok((Encoding::BitpackBool, encode_plain_body(run_values)?)),
-        DataType::I64 | DataType::TimestampNs { .. } | DataType::Date => {
+        PhysicalType::Bool => Ok((Encoding::BitpackBool, encode_plain_body(run_values)?)),
+        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32 => {
             if let Some(fb) = encode_for_bitpack_body(run_values)? {
                 Ok((Encoding::ForBitpack, fb))
             } else {
                 Ok((Encoding::Plain, encode_plain_body(run_values)?))
             }
         }
-        DataType::Decimal128 { .. } => {
+        PhysicalType::Decimal128 { .. } => {
             if let Some(fb) = encode_for_bitpack_body(run_values)? {
                 Ok((Encoding::ForBitpack, fb))
             } else {
                 Ok((Encoding::Plain, encode_plain_body(run_values)?))
             }
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             if profile == WriteProfile::L1Compact
-                && let FlatData::F64(vals) = run_values.data()
+                && let DecodedFlat::Float64(vals) = run_values.data()
                 && let Some(alp) = encode_alp_body(vals, run_values.nulls())?
             {
                 return Ok((Encoding::Alp, alp));
             }
             Ok((Encoding::Plain, encode_plain_body(run_values)?))
         }
-        DataType::Utf8 | DataType::Binary => {
+        PhysicalType::Utf8 | PhysicalType::Binary => {
             if profile == WriteProfile::L1Compact && !run_values.is_empty() {
                 let raw_bytes = match run_values.data() {
-                    FlatData::Utf8(u) => u.bytes().len(),
-                    FlatData::Binary(b) => b.bytes().len(),
+                    DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => run_values
+                        .data()
+                        .as_utf8_raw_parts()
+                        .map_or(0, |(_, b)| b.len()),
+                    DecodedFlat::Binary(b) => b.bytes().len(),
                     _ => 0,
                 };
                 if raw_bytes <= 16 * 1024 {
@@ -1130,33 +1152,43 @@ fn collect_runs_with<F: FnMut(usize, usize) -> bool>(
     Some((rep_indices, run_ends))
 }
 
-fn has_runs_sample_64(flat: &FlatColumn) -> bool {
+fn has_runs_sample_64(flat: &DecodedFlatColumn) -> bool {
     let sample_n = flat.len().min(64);
     if sample_n < 4 {
         return true;
     }
     let nulls = flat.nulls();
     let transitions = match flat.data() {
-        FlatData::Bool(bm) => {
+        DecodedFlat::Bool(bm) => {
             count_transitions_with(sample_n, nulls, |a, b| bm.get(a) == bm.get(b))
         }
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
             count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b])
         }
-        FlatData::F64(v) => {
+        DecodedFlat::Float64(v) => {
             count_transitions_with(sample_n, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
         }
-        FlatData::Decimal128 { values, .. } => {
+        DecodedFlat::Decimal128 { values, .. } => {
             count_transitions_with(sample_n, nulls, |a, b| values[a] == values[b])
         }
-        FlatData::Date(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
-        FlatData::Interval(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
-        FlatData::FixedBytes8(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
-        FlatData::FixedBytes16(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
-        FlatData::Utf8(u) => count_transitions_with(sample_n, nulls, |a, b| {
-            crate::codec::utf8_bytes_at(u, a) == crate::codec::utf8_bytes_at(u, b)
-        }),
-        FlatData::Binary(bd) => {
+        DecodedFlat::Date32(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Interval(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::FixedBytes8(v) => {
+            let chunks = v.bytes().as_chunks::<8>().0;
+            count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
+        }
+        DecodedFlat::FixedBytes16(v) => {
+            let chunks = v.bytes().as_chunks::<16>().0;
+            count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
+        }
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let (offs, bytes) = flat.data().as_utf8_raw_parts().unwrap_or((&[], &[]));
+            count_transitions_with(sample_n, nulls, |a, b| {
+                crate::codec::utf8_bytes_at(offs, bytes, a)
+                    == crate::codec::utf8_bytes_at(offs, bytes, b)
+            })
+        }
+        DecodedFlat::Binary(bd) => {
             count_transitions_with(sample_n, nulls, |a, b| bd.get(a) == bd.get(b))
         }
         _ => count_transitions_with(sample_n, nulls, |_, _| false),
@@ -1164,7 +1196,9 @@ fn has_runs_sample_64(flat: &FlatColumn) -> bool {
     transitions * 4 <= sample_n
 }
 
-fn compute_flat_runs(flat: &FlatColumn) -> Result<Option<(FlatColumn, Vec<u32>)>, FormatError> {
+fn compute_flat_runs(
+    flat: &DecodedFlatColumn,
+) -> Result<Option<(DecodedFlatColumn, Vec<u32>)>, FormatError> {
     let n = flat.len();
     if n < 2 {
         return Ok(None);
@@ -1178,24 +1212,36 @@ fn compute_flat_runs(flat: &FlatColumn) -> Result<Option<(FlatColumn, Vec<u32>)>
 
     let nulls = flat.nulls();
     let collected = match flat.data() {
-        FlatData::Bool(bm) => collect_runs_with(n, max_runs, nulls, |a, b| bm.get(a) == bm.get(b)),
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => {
+        DecodedFlat::Bool(bm) => {
+            collect_runs_with(n, max_runs, nulls, |a, b| bm.get(a) == bm.get(b))
+        }
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
             collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b])
         }
-        FlatData::F64(v) => {
+        DecodedFlat::Float64(v) => {
             collect_runs_with(n, max_runs, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
         }
-        FlatData::Decimal128 { values, .. } => {
+        DecodedFlat::Decimal128 { values, .. } => {
             collect_runs_with(n, max_runs, nulls, |a, b| values[a] == values[b])
         }
-        FlatData::Date(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
-        FlatData::Interval(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
-        FlatData::FixedBytes8(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
-        FlatData::FixedBytes16(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
-        FlatData::Utf8(u) => collect_runs_with(n, max_runs, nulls, |a, b| {
-            crate::codec::utf8_bytes_at(u, a) == crate::codec::utf8_bytes_at(u, b)
-        }),
-        FlatData::Binary(bd) => {
+        DecodedFlat::Date32(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Interval(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::FixedBytes8(v) => {
+            let chunks = v.bytes().as_chunks::<8>().0;
+            collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
+        }
+        DecodedFlat::FixedBytes16(v) => {
+            let chunks = v.bytes().as_chunks::<16>().0;
+            collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
+        }
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let (offs, bytes) = flat.data().as_utf8_raw_parts().unwrap_or((&[], &[]));
+            collect_runs_with(n, max_runs, nulls, |a, b| {
+                crate::codec::utf8_bytes_at(offs, bytes, a)
+                    == crate::codec::utf8_bytes_at(offs, bytes, b)
+            })
+        }
+        DecodedFlat::Binary(bd) => {
             collect_runs_with(n, max_runs, nulls, |a, b| bd.get(a) == bd.get(b))
         }
         _ => collect_runs_with(n, max_runs, nulls, |_, _| false),
@@ -1209,11 +1255,13 @@ fn compute_flat_runs(flat: &FlatColumn) -> Result<Option<(FlatColumn, Vec<u32>)>
 }
 
 /// Encodes `ForBitpack` body (without leading row null bitmap).
-pub(crate) fn encode_for_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<u8>>, FormatError> {
+pub(crate) fn encode_for_bitpack_body(
+    flat: &DecodedFlatColumn,
+) -> Result<Option<Vec<u8>>, FormatError> {
     let n = flat.len();
     let nulls = flat.nulls();
     match flat.data() {
-        FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
             let mut min_v = i64::MAX;
             let mut any = false;
             for (i, &v) in vals.iter().enumerate() {
@@ -1240,7 +1288,7 @@ pub(crate) fn encode_for_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<u8
             pack_u64(&deltas, bw, &mut out)?;
             Ok(Some(out))
         }
-        FlatData::Date(vals) => {
+        DecodedFlat::Date32(vals) => {
             let mut min_v = i32::MAX;
             let mut any = false;
             for (i, &v) in vals.iter().enumerate() {
@@ -1267,7 +1315,7 @@ pub(crate) fn encode_for_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<u8
             pack_u32(&deltas, bw, &mut out)?;
             Ok(Some(out))
         }
-        FlatData::Decimal128 { values, .. } => {
+        DecodedFlat::Decimal128 { values, .. } => {
             let mut min_v = i128::MAX;
             let mut max_v = i128::MIN;
             let mut any = false;
@@ -1307,8 +1355,10 @@ pub(crate) fn encode_for_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<u8
     }
 }
 
-/// Encodes `DeltaBitpack` body (without leading row null bitmap) for `I64`/`TimestampNs`/`Date`.
-pub(crate) fn encode_delta_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<u8>>, FormatError> {
+/// Encodes `DeltaBitpack` body (without leading row null bitmap) for `Int64`/`TimestampNs`/`Date32`.
+pub(crate) fn encode_delta_bitpack_body(
+    flat: &DecodedFlatColumn,
+) -> Result<Option<Vec<u8>>, FormatError> {
     let n = flat.len();
     if n == 0 {
         return Ok(None);
@@ -1319,7 +1369,7 @@ pub(crate) fn encode_delta_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<
     let mut last_valid: Option<i64> = None;
 
     match flat.data() {
-        FlatData::I64(vals) | FlatData::TimestampNs { values: vals, .. } => {
+        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
             let first_valid = (0..n)
                 .find(|&i| nulls.is_none_or(|bm| bm.get(i)))
                 .map_or(0, |i| vals[i]);
@@ -1332,7 +1382,7 @@ pub(crate) fn encode_delta_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<
                 }
             }
         }
-        FlatData::Date(vals) => {
+        DecodedFlat::Date32(vals) => {
             let first_valid = (0..n)
                 .find(|&i| nulls.is_none_or(|bm| bm.get(i)))
                 .map_or(0, |i| i64::from(vals[i]));
@@ -1378,38 +1428,38 @@ pub(crate) fn encode_delta_bitpack_body(flat: &FlatColumn) -> Result<Option<Vec<
 }
 
 /// Encodes `Plain` body (without leading row null bitmap).
-pub(crate) fn encode_plain_body(flat: &FlatColumn) -> Result<Vec<u8>, FormatError> {
+pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, FormatError> {
     let mut out = Vec::new();
     match flat.data() {
-        FlatData::Null(_) => {}
-        FlatData::Bool(bm) => {
+        DecodedFlat::Null(_) => {}
+        DecodedFlat::Bool(bm) => {
             out.extend_from_slice(&bm.to_bytes());
         }
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
             out.reserve(v.len() * 8);
             for &x in v {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
-        FlatData::F64(v) => {
+        DecodedFlat::Float64(v) => {
             out.reserve(v.len() * 8);
             for &x in v {
                 out.extend_from_slice(&x.to_bits().to_le_bytes());
             }
         }
-        FlatData::Decimal128 { values, .. } => {
+        DecodedFlat::Decimal128 { values, .. } => {
             out.reserve(values.len() * 16);
             for &x in values {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
-        FlatData::Date(v) => {
+        DecodedFlat::Date32(v) => {
             out.reserve(v.len() * 4);
             for &x in v {
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
-        FlatData::Interval(v) => {
+        DecodedFlat::Interval(v) => {
             out.reserve(v.len() * 16);
             for iv in v {
                 out.extend_from_slice(&iv.months.to_le_bytes());
@@ -1417,21 +1467,22 @@ pub(crate) fn encode_plain_body(flat: &FlatColumn) -> Result<Vec<u8>, FormatErro
                 out.extend_from_slice(&iv.nanos.to_le_bytes());
             }
         }
-        FlatData::FixedBytes8(v) => {
-            out.extend_from_slice(v.as_bytes());
+        DecodedFlat::FixedBytes8(v) => {
+            out.extend_from_slice(v.bytes());
         }
-        FlatData::FixedBytes16(v) => {
-            out.extend_from_slice(v.as_bytes());
+        DecodedFlat::FixedBytes16(v) => {
+            out.extend_from_slice(v.bytes());
         }
-        FlatData::Utf8(u) => return Ok(encode_plain_utf8(u)),
-        FlatData::Binary(b) => {
+        DecodedFlat::Utf8(u) => return Ok(encode_plain_utf8(u.offsets(), u.bytes().as_bytes())),
+        DecodedFlat::Utf8Raw(u) => return Ok(encode_plain_utf8(u.offsets(), u.bytes())),
+        DecodedFlat::Binary(b) => {
             out.reserve(b.offsets().len() * 4 + b.bytes().len());
             for &off in b.offsets() {
                 out.extend_from_slice(&off.to_le_bytes());
             }
             out.extend_from_slice(b.bytes());
         }
-        FlatData::MapUtf8(m) => {
+        DecodedFlat::MapUtf8(m) => {
             let offsets = m.offsets();
             let entry_count = m.entry_count();
             let keys = m.keys();
@@ -1474,20 +1525,20 @@ pub(crate) fn encode_plain_body(flat: &FlatColumn) -> Result<Vec<u8>, FormatErro
         }
         _ => {
             return Err(FormatError::SchemaMismatch {
-                reason: "nested FlatData passed to encode_plain_body",
+                reason: "nested DecodedFlat passed to encode_plain_body",
             });
         }
     }
     Ok(out)
 }
 
-/// Encodes a [`Utf8Data`] buffer directly as `Plain` without cloning into a `FlatColumn`.
-pub(crate) fn encode_plain_utf8(u: &Utf8Data) -> Vec<u8> {
-    let mut out = Vec::with_capacity(u.offsets().len() * 4 + u.bytes().len());
-    for &off in u.offsets() {
+/// Encodes raw UTF-8 offsets and bytes directly as `Plain` without cloning into a `DecodedFlatColumn`.
+pub(crate) fn encode_plain_utf8(offsets: &[u32], bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(offsets.len() * 4 + bytes.len());
+    for &off in offsets {
         out.extend_from_slice(&off.to_le_bytes());
     }
-    out.extend_from_slice(u.bytes());
+    out.extend_from_slice(bytes);
     out
 }
 
@@ -1498,12 +1549,12 @@ pub(crate) fn decode_inner_flat_selected(
     body: &[u8],
     encoding: Encoding,
     row_count: usize,
-    dt: &DataType,
+    dt: &PhysicalType,
     nulls: Option<Bitmap>,
     mask: &Bitmap,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     match (encoding, dt) {
-        (Encoding::BitpackBool | Encoding::Plain, DataType::Bool) => {
+        (Encoding::BitpackBool | Encoding::Plain, PhysicalType::Bool) => {
             let expected = row_count.div_ceil(8);
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1521,9 +1572,9 @@ pub(crate) fn decode_inner_flat_selected(
                     let _ = bm.set(row, true);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::Bool(bm), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Bool(bm), nulls)
         }
-        (Encoding::Plain, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1550,16 +1601,16 @@ pub(crate) fn decode_inner_flat_selected(
                 }
             }
             let data = match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
                 _ => unreachable!(),
             };
-            Ok(FlatColumn::try_new(data, nulls)?)
+            DecodedFlatColumn::try_new(data, nulls)
         }
-        (Encoding::Plain, DataType::F64) => {
+        (Encoding::Plain, PhysicalType::Float64) => {
             let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1586,9 +1637,9 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[row] = f64::from_bits(bits);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::F64(vals), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vals), nulls)
         }
-        (Encoding::Plain, DataType::Date) => {
+        (Encoding::Plain, PhysicalType::Date32) => {
             let expected = check_mul(row_count, 4, "plain date size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1610,9 +1661,9 @@ pub(crate) fn decode_inner_flat_selected(
                     ]);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::Date(vals), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Date32(vals), nulls)
         }
-        (Encoding::Plain, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1635,16 +1686,16 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[row] = i128::from_le_bytes(arr);
                 }
             }
-            Ok(FlatColumn::try_new(
-                FlatData::Decimal128 {
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal128 {
                     values: vals,
                     precision: *precision,
                     scale: *scale,
                 },
                 nulls,
-            )?)
+            )
         }
-        (Encoding::Plain, DataType::Interval) => {
+        (Encoding::Plain, PhysicalType::Interval) => {
             let expected = check_mul(row_count, 16, "plain interval size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1691,9 +1742,9 @@ pub(crate) fn decode_inner_flat_selected(
                     };
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::Interval(vals), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Interval(vals), nulls)
         }
-        (Encoding::Plain, DataType::FixedBytes8) => {
+        (Encoding::Plain, PhysicalType::FixedBytes8) => {
             let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1710,12 +1761,12 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[off..off + 8].copy_from_slice(&body[off..off + 8]);
                 }
             }
-            Ok(FlatColumn::try_new(
-                FlatData::FixedBytes8(FixedBytes::try_from_bytes(vals)?),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, vals)?),
                 nulls,
-            )?)
+            )
         }
-        (Encoding::Plain, DataType::FixedBytes16) => {
+        (Encoding::Plain, PhysicalType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -1732,32 +1783,32 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[off..off + 16].copy_from_slice(&body[off..off + 16]);
                 }
             }
-            Ok(FlatColumn::try_new(
-                FlatData::FixedBytes16(FixedBytes::try_from_bytes(vals)?),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, vals)?),
                 nulls,
-            )?)
+            )
         }
-        (Encoding::Plain, DataType::Utf8) => {
+        (Encoding::Plain, PhysicalType::Utf8) => {
             let (offsets, data_bytes) =
                 decode_plain_varlen_selected(body, row_count, mask, nulls.as_ref())?;
-            Ok(FlatColumn::try_new(
-                FlatData::Utf8(Utf8Data::try_new(offsets, data_bytes)?),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?),
                 nulls,
-            )?)
+            )
         }
-        (Encoding::Plain, DataType::Binary) => {
+        (Encoding::Plain, PhysicalType::Binary) => {
             let (offsets, data_bytes) =
                 decode_plain_varlen_selected(body, row_count, mask, nulls.as_ref())?;
-            Ok(FlatColumn::try_new(
-                FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?),
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?),
                 nulls,
-            )?)
+            )
         }
-        (Encoding::Plain, DataType::MapUtf8) => {
+        (Encoding::Plain, PhysicalType::MapUtf8) => {
             let data = decode_plain_map_selected(body, row_count, mask)?;
-            Ok(FlatColumn::try_new(data, nulls)?)
+            DecodedFlatColumn::try_new(data, nulls)
         }
-        (Encoding::ForBitpack, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let (base, bw, packed) = parse_for_i64_header(body, row_count)?;
             let mut vals = vec![0i64; row_count];
             for row in mask.iter_ones() {
@@ -1770,16 +1821,16 @@ pub(crate) fn decode_inner_flat_selected(
                 }
             }
             let data = match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
                 _ => unreachable!(),
             };
-            Ok(FlatColumn::try_new(data, nulls)?)
+            DecodedFlatColumn::try_new(data, nulls)
         }
-        (Encoding::ForBitpack, DataType::Date) => {
+        (Encoding::ForBitpack, PhysicalType::Date32) => {
             let (base, bw, packed) = parse_for_date_header(body, row_count)?;
             let mut vals = vec![0i32; row_count];
             for row in mask.iter_ones() {
@@ -1791,9 +1842,9 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[row] = base.wrapping_add(d as i32);
                 }
             }
-            Ok(FlatColumn::try_new(FlatData::Date(vals), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Date32(vals), nulls)
         }
-        (Encoding::ForBitpack, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let (base, bw, packed) = parse_for_decimal128_header(body, row_count)?;
             let mut vals = vec![0i128; row_count];
             for row in mask.iter_ones() {
@@ -1805,16 +1856,19 @@ pub(crate) fn decode_inner_flat_selected(
                     vals[row] = base.wrapping_add(i128::from(d));
                 }
             }
-            Ok(FlatColumn::try_new(
-                FlatData::Decimal128 {
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal128 {
                     values: vals,
                     precision: *precision,
                     scale: *scale,
                 },
                 nulls,
-            )?)
+            )
         }
-        (Encoding::DeltaBitpack, DataType::I64 | DataType::TimestampNs { .. } | DataType::Date) => {
+        (
+            Encoding::DeltaBitpack,
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
+        ) => {
             let hdr = parse_delta_i64_header(body, row_count)?;
             let selected_rows: Vec<usize> =
                 mask.iter_ones().take_while(|&r| r < row_count).collect();
@@ -1827,28 +1881,28 @@ pub(crate) fn decode_inner_flat_selected(
                 &selected_rows,
             )?;
             let data = match dt {
-                DataType::I64 => {
+                PhysicalType::Int64 => {
                     let mut vals = vec![0i64; row_count];
                     for (&row, val) in selected_rows.iter().zip(decoded) {
                         if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                             vals[row] = val;
                         }
                     }
-                    FlatData::I64(vals)
+                    DecodedFlat::Int64(vals)
                 }
-                DataType::TimestampNs { utc } => {
+                PhysicalType::TimestampNs { utc } => {
                     let mut vals = vec![0i64; row_count];
                     for (&row, val) in selected_rows.iter().zip(decoded) {
                         if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                             vals[row] = val;
                         }
                     }
-                    FlatData::TimestampNs {
+                    DecodedFlat::TimestampNs {
                         values: vals,
                         utc: *utc,
                     }
                 }
-                DataType::Date => {
+                PhysicalType::Date32 => {
                     let mut vals = vec![0i32; row_count];
                     for (&row, val) in selected_rows.iter().zip(decoded) {
                         if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
@@ -1857,15 +1911,15 @@ pub(crate) fn decode_inner_flat_selected(
                             })?;
                         }
                     }
-                    FlatData::Date(vals)
+                    DecodedFlat::Date32(vals)
                 }
                 _ => unreachable!(),
             };
-            Ok(FlatColumn::try_new(data, nulls)?)
+            DecodedFlatColumn::try_new(data, nulls)
         }
-        (Encoding::Alp, DataType::F64) => {
+        (Encoding::Alp, PhysicalType::Float64) => {
             let vals = decode_alp_selected(body, row_count, nulls.as_ref(), mask)?;
-            Ok(FlatColumn::try_new(FlatData::F64(vals), nulls)?)
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vals), nulls)
         }
         _ => decode_inner_flat(body, encoding, row_count, dt, nulls),
     }
@@ -1877,9 +1931,9 @@ pub(crate) fn decode_inner_flat_selected(
 pub(crate) fn decode_narrow_column_selected(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     mask: &Bitmap,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if mask.len() != entry.row_count as usize {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -1895,11 +1949,12 @@ pub(crate) fn decode_narrow_column_selected(
                 reason: "trailing bytes in empty narrow block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
 
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && !(entry.encoding == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(entry.encoding == Encoding::Plain
+            && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
@@ -1908,9 +1963,9 @@ pub(crate) fn decode_narrow_column_selected(
 
     if !mask.all_ones() {
         let selected_count = mask.count_ones();
-        let is_plain_map = entry.encoding == Encoding::Plain && *dt == DataType::MapUtf8;
+        let is_plain_map = entry.encoding == Encoding::Plain && *dt == PhysicalType::MapUtf8;
 
-        // Zero-allocation all-null & single-row Column::Const short-circuit.
+        // Zero-allocation all-null & single-row DecodedColumn::Const short-circuit.
         if entry.encoding != Encoding::Rle
             && !is_plain_map
             && (selected_count <= 1 || selected_count.saturating_mul(16) < row_count)
@@ -1928,7 +1983,7 @@ pub(crate) fn decode_narrow_column_selected(
             };
             if !any_valid {
                 validate_inner_take_body(body, entry.encoding, entry.block_flags, dt, row_count)?;
-                return Ok(Column::Const {
+                return Ok(DecodedColumn::Const {
                     value: ScalarValue::Null(dt.clone()),
                     len: row_count,
                 });
@@ -1938,7 +1993,7 @@ pub(crate) fn decode_narrow_column_selected(
                 && let Some(col) = decode_narrow_column_take(raw_body, entry, dt, &[only_row])?
             {
                 let scalar = col.get_scalar(0)?;
-                return Ok(Column::Const {
+                return Ok(DecodedColumn::Const {
                     value: scalar,
                     len: row_count,
                 });
@@ -1947,25 +2002,29 @@ pub(crate) fn decode_narrow_column_selected(
 
         if entry.encoding == Encoding::Plain
             && (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-            && matches!(dt, DataType::Utf8 | DataType::Binary)
+            && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary)
         {
             let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
             let view = PlainSubchunkedView::parse(body, row_count)?;
             let (offsets, bytes) =
                 view.decode_selected(mask, nulls.as_ref(), MAX_BLOCK_RAW_BYTES)?;
             let data = match dt {
-                DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?),
-                DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, bytes)?),
+                PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?),
+                PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?),
                 _ => unreachable!(),
             };
-            return Ok(Column::Flat(FlatColumn::try_new(data, nulls)?));
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                data, nulls,
+            )?));
         }
 
-        if entry.encoding == Encoding::Fsst && matches!(dt, DataType::Utf8 | DataType::Binary) {
+        if entry.encoding == Encoding::Fsst
+            && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary)
+        {
             let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
             let subchunked = (entry.block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0;
             let (data, out_nulls) = match dt {
-                DataType::Utf8 => {
+                PhysicalType::Utf8 => {
                     let (u, n) = decode_fsst_utf8_selected_with_flag(
                         body,
                         row_count,
@@ -1974,9 +2033,9 @@ pub(crate) fn decode_narrow_column_selected(
                         subchunked,
                         MAX_BLOCK_RAW_BYTES,
                     )?;
-                    (FlatData::Utf8(u), n)
+                    (DecodedFlat::Utf8Raw(u), n)
                 }
-                DataType::Binary => {
+                PhysicalType::Binary => {
                     let (b, n) = decode_fsst_binary_selected_with_flag(
                         body,
                         row_count,
@@ -1985,16 +2044,18 @@ pub(crate) fn decode_narrow_column_selected(
                         subchunked,
                         MAX_BLOCK_RAW_BYTES,
                     )?;
-                    (FlatData::Binary(b), n)
+                    (DecodedFlat::Binary(b), n)
                 }
                 _ => unreachable!(),
             };
-            return Ok(Column::Flat(FlatColumn::try_new(data, out_nulls)?));
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                data, out_nulls,
+            )?));
         }
 
         if entry.encoding != Encoding::Rle && selected_count.saturating_mul(16) < row_count {
             let (nulls, body) = read_optional_nulls(raw_body, row_count, entry.block_flags)?;
-            return Ok(Column::Flat(decode_inner_flat_selected(
+            return Ok(DecodedColumn::Flat(decode_inner_flat_selected(
                 body,
                 entry.encoding,
                 row_count,
@@ -2101,27 +2162,27 @@ pub(crate) fn validate_inner_take_body(
     body: &[u8],
     encoding: Encoding,
     block_flags: u8,
-    dt: &DataType,
+    dt: &PhysicalType,
     row_count: usize,
 ) -> Result<(), FormatError> {
     let subchunked_fsst = (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0;
     let subchunked_plain = (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0;
     if subchunked_plain
-        && !(encoding == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(encoding == Encoding::Plain && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
         });
     }
     match (encoding, dt) {
-        (Encoding::Plain, DataType::Null) => {
+        (Encoding::Plain, PhysicalType::Null) => {
             if !body.is_empty() {
                 return Err(FormatError::Corrupt {
                     reason: "non-empty Plain Null block",
                 });
             }
         }
-        (Encoding::BitpackBool | Encoding::Plain, DataType::Bool) => {
+        (Encoding::BitpackBool | Encoding::Plain, PhysicalType::Bool) => {
             let expected = row_count.div_ceil(8);
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2129,7 +2190,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2137,7 +2198,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::F64) => {
+        (Encoding::Plain, PhysicalType::Float64) => {
             let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2145,7 +2206,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::Date) => {
+        (Encoding::Plain, PhysicalType::Date32) => {
             let expected = check_mul(row_count, 4, "plain date size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2153,7 +2214,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::Decimal128 { .. }) => {
+        (Encoding::Plain, PhysicalType::Decimal128 { .. }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2161,7 +2222,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::Interval) => {
+        (Encoding::Plain, PhysicalType::Interval) => {
             let expected = check_mul(row_count, 16, "plain interval size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2169,7 +2230,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::FixedBytes8) => {
+        (Encoding::Plain, PhysicalType::FixedBytes8) => {
             let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2177,7 +2238,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::FixedBytes16) => {
+        (Encoding::Plain, PhysicalType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2185,7 +2246,7 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, DataType::Utf8 | DataType::Binary) => {
+        (Encoding::Plain, PhysicalType::Utf8 | PhysicalType::Binary) => {
             if subchunked_plain {
                 let _ = PlainSubchunkedView::parse(body, row_count)?;
             } else {
@@ -2212,31 +2273,34 @@ pub(crate) fn validate_inner_take_body(
                 validate_plain_offsets_raw(off_raw, data_len)?;
             }
         }
-        (Encoding::Fsst, DataType::Utf8 | DataType::Binary) => {
+        (Encoding::Fsst, PhysicalType::Utf8 | PhysicalType::Binary) => {
             if subchunked_fsst {
                 let _ = FsstSubchunkedView::parse(body, row_count)?;
             } else {
                 let _ = FsstBlockView::parse(body, row_count)?;
             }
         }
-        (Encoding::ForBitpack, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let _ = parse_for_i64_header(body, row_count)?;
         }
-        (Encoding::ForBitpack, DataType::Date) => {
+        (Encoding::ForBitpack, PhysicalType::Date32) => {
             let _ = parse_for_date_header(body, row_count)?;
         }
-        (Encoding::ForBitpack, DataType::Decimal128 { .. }) => {
+        (Encoding::ForBitpack, PhysicalType::Decimal128 { .. }) => {
             let _ = parse_for_decimal128_header(body, row_count)?;
         }
-        (Encoding::DeltaBitpack, DataType::I64 | DataType::TimestampNs { .. } | DataType::Date) => {
+        (
+            Encoding::DeltaBitpack,
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
+        ) => {
             let _ = validate_delta_i64_header(body, row_count)?;
         }
-        (Encoding::Alp, DataType::F64) => {
+        (Encoding::Alp, PhysicalType::Float64) => {
             validate_alp_body(body, row_count)?;
         }
         _ => {
             return Err(FormatError::Corrupt {
-                reason: "incompatible encoding for DataType",
+                reason: "incompatible encoding for PhysicalType",
             });
         }
     }
@@ -2249,13 +2313,13 @@ fn decode_inner_body_take(
     block_flags: u8,
     row_count: usize,
     nulls: NullRef<'_>,
-    dt: &DataType,
+    dt: &PhysicalType,
     indices: &[usize],
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let subchunked_fsst = (block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0;
     let subchunked_plain = (block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0;
     if subchunked_plain
-        && !(encoding == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(encoding == Encoding::Plain && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
@@ -2263,13 +2327,13 @@ fn decode_inner_body_take(
     }
     if indices.is_empty() {
         validate_inner_take_body(body, encoding, block_flags, dt, row_count)?;
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
 
     let compact_nulls = match gather_nulls(nulls, indices) {
         GatheredNulls::AllNull => {
             validate_inner_take_body(body, encoding, block_flags, dt, row_count)?;
-            return Ok(Column::Const {
+            return Ok(DecodedColumn::Const {
                 value: ScalarValue::Null(dt.clone()),
                 len: indices.len(),
             });
@@ -2281,15 +2345,15 @@ fn decode_inner_body_take(
     let mut owned_full_nulls: Option<Bitmap> = None;
 
     let data = match (encoding, dt) {
-        (Encoding::Plain, DataType::Null) => {
+        (Encoding::Plain, PhysicalType::Null) => {
             if !body.is_empty() {
                 return Err(FormatError::Corrupt {
                     reason: "non-empty Plain Null block",
                 });
             }
-            FlatData::Null(indices.len())
+            DecodedFlat::Null(indices.len())
         }
-        (Encoding::BitpackBool | Encoding::Plain, DataType::Bool) => {
+        (Encoding::BitpackBool | Encoding::Plain, PhysicalType::Bool) => {
             let expected = row_count.div_ceil(8);
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2304,9 +2368,9 @@ fn decode_inner_body_take(
                     let _ = bm.set(pos, true);
                 }
             }
-            FlatData::Bool(bm)
+            DecodedFlat::Bool(bm)
         }
-        (Encoding::Plain, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2332,15 +2396,15 @@ fn decode_inner_body_take(
                 }
             }
             match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
                 _ => unreachable!(),
             }
         }
-        (Encoding::Plain, DataType::F64) => {
+        (Encoding::Plain, PhysicalType::Float64) => {
             let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2366,9 +2430,9 @@ fn decode_inner_body_take(
                     vals.push(f64::from_bits(bits));
                 }
             }
-            FlatData::F64(vals)
+            DecodedFlat::Float64(vals)
         }
-        (Encoding::Plain, DataType::Date) => {
+        (Encoding::Plain, PhysicalType::Date32) => {
             let expected = check_mul(row_count, 4, "plain date size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2389,9 +2453,9 @@ fn decode_inner_body_take(
                     ]));
                 }
             }
-            FlatData::Date(vals)
+            DecodedFlat::Date32(vals)
         }
-        (Encoding::Plain, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2413,13 +2477,13 @@ fn decode_inner_body_take(
                     vals.push(i128::from_le_bytes(arr));
                 }
             }
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: vals,
                 precision: *precision,
                 scale: *scale,
             }
         }
-        (Encoding::Plain, DataType::Interval) => {
+        (Encoding::Plain, PhysicalType::Interval) => {
             let expected = check_mul(row_count, 16, "plain interval size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -2462,57 +2526,45 @@ fn decode_inner_body_take(
                     });
                 }
             }
-            FlatData::Interval(vals)
+            DecodedFlat::Interval(vals)
         }
-        (Encoding::Plain, DataType::FixedBytes8) => {
+        (Encoding::Plain, PhysicalType::FixedBytes8) => {
             let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
                     reason: "plain FixedBytes8 byte length mismatch",
                 });
             }
-            let mut vals = FixedBytes::<8>::with_capacity(indices.len());
+            let mut vals = Vec::with_capacity(indices.len() * 8);
             for &row in indices {
                 if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.push([0u8; 8]);
+                    vals.extend_from_slice(&[0u8; 8]);
                 } else {
                     let off = row * 8;
-                    let arr: [u8; 8] =
-                        body[off..off + 8]
-                            .try_into()
-                            .map_err(|_| FormatError::Corrupt {
-                                reason: "plain FixedBytes8 slice mismatch",
-                            })?;
-                    vals.push(arr);
+                    vals.extend_from_slice(&body[off..off + 8]);
                 }
             }
-            FlatData::FixedBytes8(vals)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, vals)?)
         }
-        (Encoding::Plain, DataType::FixedBytes16) => {
+        (Encoding::Plain, PhysicalType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
                     reason: "plain FixedBytes16 byte length mismatch",
                 });
             }
-            let mut vals = FixedBytes::<16>::with_capacity(indices.len());
+            let mut vals = Vec::with_capacity(indices.len() * 16);
             for &row in indices {
                 if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.push([0u8; 16]);
+                    vals.extend_from_slice(&[0u8; 16]);
                 } else {
                     let off = row * 16;
-                    let arr: [u8; 16] =
-                        body[off..off + 16]
-                            .try_into()
-                            .map_err(|_| FormatError::Corrupt {
-                                reason: "plain FixedBytes16 slice mismatch",
-                            })?;
-                    vals.push(arr);
+                    vals.extend_from_slice(&body[off..off + 16]);
                 }
             }
-            FlatData::FixedBytes16(vals)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, vals)?)
         }
-        (Encoding::Plain, DataType::Utf8) => {
+        (Encoding::Plain, PhysicalType::Utf8) => {
             let active_nulls = if has_mixed_nulls {
                 nulls
             } else {
@@ -2523,9 +2575,9 @@ fn decode_inner_body_take(
             } else {
                 decode_plain_varlen_take(body, row_count, indices, active_nulls)?
             };
-            FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?)
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?)
         }
-        (Encoding::Plain, DataType::Binary) => {
+        (Encoding::Plain, PhysicalType::Binary) => {
             let active_nulls = if has_mixed_nulls {
                 nulls
             } else {
@@ -2536,35 +2588,35 @@ fn decode_inner_body_take(
             } else {
                 decode_plain_varlen_take(body, row_count, indices, active_nulls)?
             };
-            FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
         }
-        (Encoding::Fsst, DataType::Utf8) => {
+        (Encoding::Fsst, PhysicalType::Utf8) => {
             let full_nulls =
                 nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
             let (u, fsst_nulls) =
                 decode_fsst_utf8_take(body, row_count, indices, full_nulls, subchunked_fsst)?;
-            return Ok(Column::Flat(FlatColumn::try_new(
-                FlatData::Utf8(u),
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8Raw(u),
                 fsst_nulls,
             )?));
         }
-        (Encoding::Fsst, DataType::Binary) => {
+        (Encoding::Fsst, PhysicalType::Binary) => {
             let full_nulls =
                 nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
             let (b, fsst_nulls) =
                 decode_fsst_binary_take(body, row_count, indices, full_nulls, subchunked_fsst)?;
-            return Ok(Column::Flat(FlatColumn::try_new(
-                FlatData::Binary(b),
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Binary(b),
                 fsst_nulls,
             )?));
         }
-        (Encoding::Alp, DataType::F64) => {
+        (Encoding::Alp, PhysicalType::Float64) => {
             let full_nulls =
                 nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
             let vals = decode_alp_take(body, row_count, full_nulls, indices)?;
-            FlatData::F64(vals)
+            DecodedFlat::Float64(vals)
         }
-        (Encoding::ForBitpack, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
                 let (base, bw, packed) = parse_for_i64_header(body, row_count)?;
                 let mut out = Vec::with_capacity(indices.len());
@@ -2584,15 +2636,15 @@ fn decode_inner_body_take(
                 indices.iter().map(|&r| all[r]).collect()
             };
             match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
                 _ => unreachable!(),
             }
         }
-        (Encoding::ForBitpack, DataType::Date) => {
+        (Encoding::ForBitpack, PhysicalType::Date32) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
                 let (base, bw, packed) = parse_for_date_header(body, row_count)?;
                 let mut out = Vec::with_capacity(indices.len());
@@ -2611,9 +2663,9 @@ fn decode_inner_body_take(
                 let all = decode_for_date_body(body, row_count, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            FlatData::Date(vals)
+            DecodedFlat::Date32(vals)
         }
-        (Encoding::ForBitpack, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
                 let (base, bw, packed) = parse_for_decimal128_header(body, row_count)?;
                 let mut out = Vec::with_capacity(indices.len());
@@ -2632,13 +2684,16 @@ fn decode_inner_body_take(
                 let all = decode_for_decimal128_body(body, row_count, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: vals,
                 precision: *precision,
                 scale: *scale,
             }
         }
-        (Encoding::DeltaBitpack, DataType::I64 | DataType::TimestampNs { .. } | DataType::Date) => {
+        (
+            Encoding::DeltaBitpack,
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
+        ) => {
             let decoded_i64 = if indices.len().saturating_mul(16) < row_count {
                 let hdr = parse_delta_i64_header(body, row_count)?;
                 let mut vals = delta_decode_i64_indices(
@@ -2664,12 +2719,12 @@ fn decode_inner_body_take(
                 indices.iter().map(|&r| all[r]).collect()
             };
             match dt {
-                DataType::I64 => FlatData::I64(decoded_i64),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(decoded_i64),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: decoded_i64,
                     utc: *utc,
                 },
-                DataType::Date => {
+                PhysicalType::Date32 => {
                     let mut dates = Vec::with_capacity(indices.len());
                     for (&row, &v) in indices.iter().zip(decoded_i64.iter()) {
                         if has_mixed_nulls && !nulls.is_valid(row) {
@@ -2681,19 +2736,22 @@ fn decode_inner_body_take(
                             dates.push(d);
                         }
                     }
-                    FlatData::Date(dates)
+                    DecodedFlat::Date32(dates)
                 }
                 _ => unreachable!(),
             }
         }
         _ => {
             return Err(FormatError::Corrupt {
-                reason: "incompatible encoding for DataType",
+                reason: "incompatible encoding for PhysicalType",
             });
         }
     };
 
-    Ok(Column::Flat(FlatColumn::try_new(data, compact_nulls)?))
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        data,
+        compact_nulls,
+    )?))
 }
 
 /// Decodes only `run_indices` from an RLE inner value payload without unpacking untouched runs.
@@ -2702,9 +2760,9 @@ pub(crate) fn decode_inner_take(
     inner_enc: Encoding,
     num_runs: usize,
     run_nulls: Option<&Bitmap>,
-    dt: &DataType,
+    dt: &PhysicalType,
     run_indices: &[usize],
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let null_ref = match run_nulls {
         Some(bm) => NullRef::Bitmap(bm),
         None => NullRef::None,
@@ -2713,13 +2771,13 @@ pub(crate) fn decode_inner_take(
 }
 
 /// Decodes only `indices` of an `Encoding::Rle` mini-block directly into a compact
-/// `indices.len()`-row [`Column`], bypassing `Bitmap`/`RleColumn`/`GlobalPool` allocation.
+/// `indices.len()`-row [`DecodedColumn`], bypassing `Bitmap`/`DecodedRleColumn`/budget allocation.
 pub(crate) fn decode_rle_block_take(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     indices: &[usize],
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     let row_count = entry.row_count as usize;
     if indices
         .len()
@@ -2743,7 +2801,7 @@ pub(crate) fn decode_rle_block_take(
                 reason: "trailing bytes in empty narrow block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
 
     let hdr = parse_rle_header(raw_body, row_count, entry.block_flags)?;
@@ -2777,14 +2835,14 @@ pub(crate) fn decode_rle_block_take(
 }
 
 /// Decodes only `indices` of a narrow scalar mini-block directly into a compact
-/// `indices.len()`-row [`Column`], returning `Ok(None)` when the encoding/type should
-/// fall back to `decode_mini_block_selected` + `Column::take`.
+/// `indices.len()`-row [`DecodedColumn`], returning `Ok(None)` when the encoding/type should
+/// fall back to `decode_mini_block_selected` + `DecodedColumn::take`.
 pub(crate) fn decode_narrow_column_take(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
+    dt: &PhysicalType,
     indices: &[usize],
-) -> Result<Option<Column>, FormatError> {
+) -> Result<Option<DecodedColumn>, FormatError> {
     let row_count = entry.row_count as usize;
     if indices
         .len()
@@ -2806,7 +2864,7 @@ pub(crate) fn decode_narrow_column_take(
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
         let col = decode_const_block(entry, dt)?;
         return match col {
-            Column::Const { value, .. } => Ok(Some(Column::Const {
+            DecodedColumn::Const { value, .. } => Ok(Some(DecodedColumn::Const {
                 value,
                 len: indices.len(),
             })),
@@ -2820,7 +2878,7 @@ pub(crate) fn decode_narrow_column_take(
                 reason: "trailing bytes in empty narrow block",
             });
         }
-        return Ok(Some(Column::Flat(FlatColumn::empty(dt))));
+        return Ok(Some(DecodedColumn::Flat(DecodedFlatColumn::empty(dt))));
     }
 
     if entry.encoding == Encoding::Rle {
@@ -2828,14 +2886,15 @@ pub(crate) fn decode_narrow_column_take(
     }
 
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && !(entry.encoding == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(entry.encoding == Encoding::Plain
+            && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
         });
     }
 
-    if entry.encoding == Encoding::Plain && *dt == DataType::MapUtf8 {
+    if entry.encoding == Encoding::Plain && *dt == PhysicalType::MapUtf8 {
         return Ok(None);
     }
 
@@ -2861,10 +2920,11 @@ pub(crate) fn decode_narrow_column_take(
 pub(crate) fn decode_narrow_column(
     raw_body: &[u8],
     entry: &BlockEntry,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
-        && !(entry.encoding == Encoding::Plain && matches!(dt, DataType::Utf8 | DataType::Binary))
+        && !(entry.encoding == Encoding::Plain
+            && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
     {
         return Err(FormatError::Corrupt {
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
@@ -2881,7 +2941,7 @@ pub(crate) fn decode_narrow_column(
                 reason: "trailing bytes in empty narrow block",
             });
         }
-        return Ok(Column::Flat(FlatColumn::empty(dt)));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
 
     if entry.encoding == Encoding::Rle {
@@ -2893,38 +2953,42 @@ pub(crate) fn decode_narrow_column(
         let view = PlainSubchunkedView::parse(body, row_count)?;
         let (offsets, bytes) = view.decode_all(MAX_BLOCK_RAW_BYTES)?;
         let data = match dt {
-            DataType::Utf8 => FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?),
-            DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, bytes)?),
+            PhysicalType::Utf8 => DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?),
+            PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?),
             _ => {
                 return Err(FormatError::Corrupt {
-                    reason: "incompatible encoding for DataType",
+                    reason: "incompatible encoding for PhysicalType",
                 });
             }
         };
-        return Ok(Column::Flat(FlatColumn::try_new(data, nulls)?));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            data, nulls,
+        )?));
     }
     if entry.encoding == Encoding::Fsst && (entry.block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 {
         let data = match dt {
-            DataType::Utf8 => FlatData::Utf8(decode_fsst_utf8_subchunked(
+            PhysicalType::Utf8 => DecodedFlat::Utf8Raw(decode_fsst_utf8_subchunked(
                 body,
                 row_count,
                 MAX_BLOCK_RAW_BYTES,
             )?),
-            DataType::Binary => FlatData::Binary(decode_fsst_binary_subchunked(
+            PhysicalType::Binary => DecodedFlat::Binary(decode_fsst_binary_subchunked(
                 body,
                 row_count,
                 MAX_BLOCK_RAW_BYTES,
             )?),
             _ => {
                 return Err(FormatError::Corrupt {
-                    reason: "incompatible encoding for DataType",
+                    reason: "incompatible encoding for PhysicalType",
                 });
             }
         };
-        return Ok(Column::Flat(FlatColumn::try_new(data, nulls)?));
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            data, nulls,
+        )?));
     }
     let flat = decode_inner_flat(body, entry.encoding, row_count, dt, nulls)?;
-    Ok(Column::Flat(flat))
+    Ok(DecodedColumn::Flat(flat))
 }
 
 pub(crate) struct ParsedRleHeader<'a> {
@@ -3007,8 +3071,8 @@ pub(crate) fn decode_rle_block(
     raw_body: &[u8],
     row_count: usize,
     block_flags: u8,
-    dt: &DataType,
-) -> Result<Column, FormatError> {
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let hdr = parse_rle_header(raw_body, row_count, block_flags)?;
     let run_values = decode_inner_flat(
         hdr.inner_body,
@@ -3017,30 +3081,30 @@ pub(crate) fn decode_rle_block(
         dt,
         hdr.run_nulls,
     )?;
-    let rle = RleColumn::try_new(run_values, hdr.run_ends)?;
-    Ok(Column::Rle(rle))
+    let rle = DecodedRleColumn::try_new(std::sync::Arc::new(run_values), hdr.run_ends)?;
+    Ok(DecodedColumn::Rle(rle))
 }
 
 pub(crate) fn decode_inner_flat(
     body: &[u8],
     encoding: Encoding,
     row_count: usize,
-    dt: &DataType,
+    dt: &PhysicalType,
     nulls: Option<Bitmap>,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     let data = decode_inner_data(body, encoding, row_count, dt, nulls.as_ref())?;
-    Ok(FlatColumn::try_new(data, nulls)?)
+    DecodedFlatColumn::try_new(data, nulls)
 }
 
 pub(crate) fn decode_inner_data(
     body: &[u8],
     encoding: Encoding,
     row_count: usize,
-    dt: &DataType,
+    dt: &PhysicalType,
     nulls: Option<&Bitmap>,
-) -> Result<FlatData, FormatError> {
+) -> Result<DecodedFlat, FormatError> {
     let data = match (encoding, dt) {
-        (Encoding::BitpackBool | Encoding::Plain, DataType::Bool) => {
+        (Encoding::BitpackBool | Encoding::Plain, PhysicalType::Bool) => {
             let expected = row_count.div_ceil(8);
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -3055,40 +3119,43 @@ pub(crate) fn decode_inner_data(
                     }
                 }
             }
-            FlatData::Bool(bm)
+            DecodedFlat::Bool(bm)
         }
-        (Encoding::ForBitpack, DataType::I64 | DataType::TimestampNs { .. }) => {
+        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
             let vals = decode_for_i64_body(body, row_count, nulls)?;
             match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
                 _ => unreachable!(),
             }
         }
-        (Encoding::ForBitpack, DataType::Date) => {
+        (Encoding::ForBitpack, PhysicalType::Date32) => {
             let vals = decode_for_date_body(body, row_count, nulls)?;
-            FlatData::Date(vals)
+            DecodedFlat::Date32(vals)
         }
-        (Encoding::ForBitpack, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = decode_for_decimal128_body(body, row_count, nulls)?;
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: vals,
                 precision: *precision,
                 scale: *scale,
             }
         }
-        (Encoding::DeltaBitpack, DataType::I64 | DataType::TimestampNs { .. } | DataType::Date) => {
+        (
+            Encoding::DeltaBitpack,
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
+        ) => {
             let vals = decode_delta_i64_body(body, row_count, nulls)?;
             match dt {
-                DataType::I64 => FlatData::I64(vals),
-                DataType::TimestampNs { utc } => FlatData::TimestampNs {
+                PhysicalType::Int64 => DecodedFlat::Int64(vals),
+                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
                     values: vals,
                     utc: *utc,
                 },
-                DataType::Date => {
+                PhysicalType::Date32 => {
                     let mut dates = Vec::with_capacity(row_count);
                     for (i, &v) in vals.iter().enumerate() {
                         if nulls.is_some_and(|bm| !bm.get(i)) {
@@ -3100,43 +3167,43 @@ pub(crate) fn decode_inner_data(
                             dates.push(d);
                         }
                     }
-                    FlatData::Date(dates)
+                    DecodedFlat::Date32(dates)
                 }
                 _ => unreachable!(),
             }
         }
-        (Encoding::Alp, DataType::F64) => {
+        (Encoding::Alp, PhysicalType::Float64) => {
             let vals = decode_alp_body(body, row_count, nulls)?;
-            FlatData::F64(vals)
+            DecodedFlat::Float64(vals)
         }
-        (Encoding::Fsst, DataType::Utf8) => {
+        (Encoding::Fsst, PhysicalType::Utf8) => {
             let u = decode_fsst_utf8(body, row_count)?;
-            FlatData::Utf8(u)
+            DecodedFlat::Utf8Raw(u)
         }
-        (Encoding::Fsst, DataType::Binary) => {
+        (Encoding::Fsst, PhysicalType::Binary) => {
             let b = decode_fsst_binary(body, row_count)?;
-            FlatData::Binary(b)
+            DecodedFlat::Binary(b)
         }
-        (Encoding::Plain, DataType::Null) => {
+        (Encoding::Plain, PhysicalType::Null) => {
             if !body.is_empty() {
                 return Err(FormatError::Corrupt {
                     reason: "non-empty Plain Null block",
                 });
             }
-            FlatData::Null(row_count)
+            DecodedFlat::Null(row_count)
         }
-        (Encoding::Plain, DataType::I64) => {
+        (Encoding::Plain, PhysicalType::Int64) => {
             let vals = decode_plain_i64(body, row_count)?;
-            FlatData::I64(vals)
+            DecodedFlat::Int64(vals)
         }
-        (Encoding::Plain, DataType::TimestampNs { utc }) => {
+        (Encoding::Plain, PhysicalType::TimestampNs { utc }) => {
             let vals = decode_plain_i64(body, row_count)?;
-            FlatData::TimestampNs {
+            DecodedFlat::TimestampNs {
                 values: vals,
                 utc: *utc,
             }
         }
-        (Encoding::Plain, DataType::F64) => {
+        (Encoding::Plain, PhysicalType::Float64) => {
             let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -3147,9 +3214,9 @@ pub(crate) fn decode_inner_data(
             for &chunk in body.as_chunks::<8>().0 {
                 vals.push(f64::from_bits(u64::from_le_bytes(chunk)));
             }
-            FlatData::F64(vals)
+            DecodedFlat::Float64(vals)
         }
-        (Encoding::Plain, DataType::Decimal128 { precision, scale }) => {
+        (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -3160,13 +3227,13 @@ pub(crate) fn decode_inner_data(
             for &chunk in body.as_chunks::<16>().0 {
                 vals.push(i128::from_le_bytes(chunk));
             }
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: vals,
                 precision: *precision,
                 scale: *scale,
             }
         }
-        (Encoding::Plain, DataType::Date) => {
+        (Encoding::Plain, PhysicalType::Date32) => {
             let expected = check_mul(row_count, 4, "plain date size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -3177,9 +3244,9 @@ pub(crate) fn decode_inner_data(
             for &chunk in body.as_chunks::<4>().0 {
                 vals.push(i32::from_le_bytes(chunk));
             }
-            FlatData::Date(vals)
+            DecodedFlat::Date32(vals)
         }
-        (Encoding::Plain, DataType::Interval) => {
+        (Encoding::Plain, PhysicalType::Interval) => {
             let expected = check_mul(row_count, 16, "plain interval size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
@@ -3200,38 +3267,38 @@ pub(crate) fn decode_inner_data(
                     nanos,
                 });
             }
-            FlatData::Interval(vals)
+            DecodedFlat::Interval(vals)
         }
-        (Encoding::Plain, DataType::FixedBytes8) => {
+        (Encoding::Plain, PhysicalType::FixedBytes8) => {
             let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
                     reason: "plain FixedBytes8 byte length mismatch",
                 });
             }
-            FlatData::FixedBytes8(FixedBytes::try_from_bytes(body.to_vec())?)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, body.to_vec())?)
         }
-        (Encoding::Plain, DataType::FixedBytes16) => {
+        (Encoding::Plain, PhysicalType::FixedBytes16) => {
             let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
                     reason: "plain FixedBytes16 byte length mismatch",
                 });
             }
-            FlatData::FixedBytes16(FixedBytes::try_from_bytes(body.to_vec())?)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, body.to_vec())?)
         }
-        (Encoding::Plain, DataType::Utf8) => {
+        (Encoding::Plain, PhysicalType::Utf8) => {
             let (offsets, data_bytes) = decode_plain_varlen(body, row_count)?;
-            FlatData::Utf8(Utf8Data::try_new(offsets, data_bytes)?)
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, data_bytes)?)
         }
-        (Encoding::Plain, DataType::Binary) => {
+        (Encoding::Plain, PhysicalType::Binary) => {
             let (offsets, data_bytes) = decode_plain_varlen(body, row_count)?;
-            FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?)
         }
-        (Encoding::Plain, DataType::MapUtf8) => decode_plain_map(body, row_count)?,
+        (Encoding::Plain, PhysicalType::MapUtf8) => decode_plain_map(body, row_count)?,
         _ => {
             return Err(FormatError::Corrupt {
-                reason: "incompatible encoding for DataType",
+                reason: "incompatible encoding for PhysicalType",
             });
         }
     };
@@ -3298,7 +3365,7 @@ struct PlainSubchunkMeta {
 }
 
 fn encode_plain_subchunked(
-    flat: &FlatColumn,
+    flat: &DecodedFlatColumn,
     plain_raw_with_nulls: &[u8],
     nulls_prefix_len: usize,
 ) -> Result<Option<Vec<u8>>, FormatError> {
@@ -3387,7 +3454,7 @@ fn encode_plain_subchunked(
 
 #[allow(clippy::too_many_arguments)]
 fn encode_plain_subchunked_with_rows(
-    flat: &FlatColumn,
+    flat: &DecodedFlatColumn,
     plain_raw_with_nulls: &[u8],
     nulls_prefix_len: usize,
     rows_per_chunk: u16,
@@ -3397,11 +3464,17 @@ fn encode_plain_subchunked_with_rows(
     #[cfg(not(miri))] zstd_comp: &mut zstd::bulk::Compressor<'_>,
 ) -> Result<Option<Vec<u8>>, FormatError> {
     let (offsets, bytes): (&[u32], &[u8]) = match flat.data() {
-        FlatData::Utf8(u) => (u.offsets(), u.bytes()),
-        FlatData::Binary(b) => (b.offsets(), b.bytes()),
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            flat.data()
+                .as_utf8_raw_parts()
+                .ok_or(FormatError::SchemaMismatch {
+                    reason: "PlainSubchunked requires Utf8 or Binary DecodedFlat",
+                })?
+        }
+        DecodedFlat::Binary(b) => (b.offsets(), b.bytes()),
         _ => {
             return Err(FormatError::SchemaMismatch {
-                reason: "PlainSubchunked requires Utf8 or Binary FlatData",
+                reason: "PlainSubchunked requires Utf8 or Binary DecodedFlat",
             });
         }
     };
@@ -4797,7 +4870,7 @@ impl<'a> PlainSubchunkedView<'a> {
     }
 }
 
-fn decode_plain_map(body: &[u8], row_count: usize) -> Result<FlatData, FormatError> {
+fn decode_plain_map(body: &[u8], row_count: usize) -> Result<DecodedFlat, FormatError> {
     let offsets_count = row_count
         .checked_add(1)
         .ok_or(FormatError::BoundsExceeded {
@@ -4834,8 +4907,13 @@ fn decode_plain_map(body: &[u8], row_count: usize) -> Result<FlatData, FormatErr
                 reason: "trailing bytes in empty plain map",
             });
         }
-        let map = MapData::try_new(offsets, Utf8Data::empty(), Utf8Data::empty(), None)?;
-        return Ok(FlatData::MapUtf8(Box::new(map)));
+        let map = MapUtf8Buffer::try_new(
+            offsets,
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
+            None,
+        )?;
+        return Ok(DecodedFlat::MapUtf8(Box::new(map)));
     }
 
     let Some(&has_vn) = rest.first() else {
@@ -4905,7 +4983,7 @@ fn decode_plain_map(body: &[u8], row_count: usize) -> Result<FlatData, FormatErr
         key_offsets.push(u32::from_le_bytes(chunk));
     }
     let key_bytes = rest[kv_offsets_bytes..keys_total].to_vec();
-    let keys = Utf8Data::try_new(key_offsets, key_bytes)?;
+    let keys = RawUtf8Buffer::try_new(key_offsets, key_bytes)?;
 
     let v_rest = &rest[keys_total..];
     let val_bytes_len = v_rest.len() - kv_offsets_bytes;
@@ -4919,10 +4997,10 @@ fn decode_plain_map(body: &[u8], row_count: usize) -> Result<FlatData, FormatErr
         val_offsets.push(u32::from_le_bytes(chunk));
     }
     let val_bytes = v_rest[kv_offsets_bytes..].to_vec();
-    let vals = Utf8Data::try_new(val_offsets, val_bytes)?;
+    let vals = RawUtf8Buffer::try_new(val_offsets, val_bytes)?;
 
-    let map = MapData::try_new(offsets, keys, vals, val_nulls)?;
-    Ok(FlatData::MapUtf8(Box::new(map)))
+    let map = MapUtf8Buffer::try_new(offsets, keys, vals, val_nulls)?;
+    Ok(DecodedFlat::MapUtf8(Box::new(map)))
 }
 
 pub(crate) fn validate_plain_offsets_raw(
@@ -5020,7 +5098,7 @@ pub(crate) fn decode_plain_map_selected(
     body: &[u8],
     row_count: usize,
     mask: &Bitmap,
-) -> Result<FlatData, FormatError> {
+) -> Result<DecodedFlat, FormatError> {
     if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -5061,13 +5139,13 @@ pub(crate) fn decode_plain_map_selected(
                 reason: "trailing bytes in empty plain map",
             });
         }
-        let map = MapData::try_new(
+        let map = MapUtf8Buffer::try_new(
             vec![0u32; row_count + 1],
-            Utf8Data::empty(),
-            Utf8Data::empty(),
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(FlatData::MapUtf8(Box::new(map)));
+        return Ok(DecodedFlat::MapUtf8(Box::new(map)));
     }
 
     let Some(&has_vn) = rest.first() else {
@@ -5185,15 +5263,15 @@ pub(crate) fn decode_plain_map_selected(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys = Utf8Data::try_new(out_key_offsets, out_key_bytes)?;
-    let vals = Utf8Data::try_new(out_val_offsets, out_val_bytes)?;
+    let keys = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
+    let vals = RawUtf8Buffer::try_new(out_val_offsets, out_val_bytes)?;
     let out_val_nulls = if out_val_valid.iter().all(|&b| b) {
         None
     } else {
         Some(Bitmap::from_bools(&out_val_valid))
     };
-    let map = MapData::try_new(out_offsets, keys, vals, out_val_nulls)?;
-    Ok(FlatData::MapUtf8(Box::new(map)))
+    let map = MapUtf8Buffer::try_new(out_offsets, keys, vals, out_val_nulls)?;
+    Ok(DecodedFlat::MapUtf8(Box::new(map)))
 }
 
 /// Decodes ONLY keys from a `Plain`-encoded `MapUtf8` block body, emitting empty `""`
@@ -5202,7 +5280,7 @@ pub(crate) fn decode_plain_map_keys_only(
     body: &[u8],
     row_count: usize,
     mask: &Bitmap,
-) -> Result<FlatData, FormatError> {
+) -> Result<DecodedFlat, FormatError> {
     if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
@@ -5243,13 +5321,13 @@ pub(crate) fn decode_plain_map_keys_only(
                 reason: "trailing bytes in empty plain map",
             });
         }
-        let map = MapData::try_new(
+        let map = MapUtf8Buffer::try_new(
             vec![0u32; row_count + 1],
-            Utf8Data::empty(),
-            Utf8Data::empty(),
+            RawUtf8Buffer::empty(),
+            RawUtf8Buffer::empty(),
             None,
         )?;
-        return Ok(FlatData::MapUtf8(Box::new(map)));
+        return Ok(DecodedFlat::MapUtf8(Box::new(map)));
     }
 
     let Some(&has_vn) = rest.first() else {
@@ -5320,10 +5398,10 @@ pub(crate) fn decode_plain_map_keys_only(
         for &chunk in key_off_raw.as_chunks::<4>().0 {
             out_key_offsets.push(u32::from_le_bytes(chunk));
         }
-        let keys = Utf8Data::try_new(out_key_offsets, key_blob.to_vec())?;
-        let vals = Utf8Data::try_new(vec![0u32; entry_count + 1], Vec::new())?;
-        let map = MapData::try_new(out_offsets, keys, vals, None)?;
-        return Ok(FlatData::MapUtf8(Box::new(map)));
+        let keys = RawUtf8Buffer::try_new(out_key_offsets, key_blob.to_vec())?;
+        let vals = RawUtf8Buffer::try_new(vec![0u32; entry_count + 1], Vec::new())?;
+        let map = MapUtf8Buffer::try_new(out_offsets, keys, vals, None)?;
+        return Ok(DecodedFlat::MapUtf8(Box::new(map)));
     }
 
     let mut out_offsets = Vec::with_capacity(row_count + 1);
@@ -5356,10 +5434,10 @@ pub(crate) fn decode_plain_map_keys_only(
         out_offsets.resize(row_count + 1, tail_entries);
     }
 
-    let keys = Utf8Data::try_new(out_key_offsets, out_key_bytes)?;
-    let vals = Utf8Data::try_new(vec![0u32; out_entry_count + 1], Vec::new())?;
-    let map = MapData::try_new(out_offsets, keys, vals, None)?;
-    Ok(FlatData::MapUtf8(Box::new(map)))
+    let keys = RawUtf8Buffer::try_new(out_key_offsets, out_key_bytes)?;
+    let vals = RawUtf8Buffer::try_new(vec![0u32; out_entry_count + 1], Vec::new())?;
+    let map = MapUtf8Buffer::try_new(out_offsets, keys, vals, None)?;
+    Ok(DecodedFlat::MapUtf8(Box::new(map)))
 }
 
 fn decode_plain_varlen_take(
@@ -5668,6 +5746,7 @@ fn decode_delta_i64_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column::Utf8Buffer;
 
     #[test]
     fn for_and_delta_decoders_reject_huge_row_count_with_bw0_before_alloc() {
@@ -5716,7 +5795,7 @@ mod tests {
             max_inline: [0; 16],
         };
         assert!(matches!(
-            decode_const_block(&bad_entry, &DataType::Utf8),
+            decode_const_block(&bad_entry, &PhysicalType::Utf8),
             Err(FormatError::Corrupt {
                 reason: "Const inline length exceeds 16",
             })
@@ -5753,7 +5832,7 @@ mod tests {
             max_inline: [0; 16],
         };
 
-        for dt in [DataType::Utf8, DataType::Binary] {
+        for dt in [PhysicalType::Utf8, PhysicalType::Binary] {
             for indices in [&[][..], &[0usize, 2][..]] {
                 let err = decode_narrow_column_take(&raw_body, &entry, &dt, indices).unwrap_err();
                 assert!(
@@ -5782,12 +5861,14 @@ mod tests {
         valid_bits[102] = true;
         let nulls = Bitmap::from_bools(&valid_bits);
 
-        let verify_runs = |flat: &FlatColumn, expected_ends: &[u32]| {
+        let verify_runs = |flat: &DecodedFlatColumn, expected_ends: &[u32]| {
             assert!(has_runs_sample_64(flat));
             let (run_vals, run_ends) = compute_flat_runs(flat).unwrap().unwrap();
             assert_eq!(run_ends, expected_ends);
-            let rle = Column::Rle(RleColumn::try_new(run_vals, run_ends).unwrap());
-            let mat = rle.materialize(None).unwrap();
+            let rle = DecodedColumn::Rle(
+                DecodedRleColumn::try_new(std::sync::Arc::new(run_vals), run_ends).unwrap(),
+            );
+            let mat = rle.materialize().unwrap();
             assert!(mat.semantic_eq(flat));
         };
 
@@ -5801,7 +5882,8 @@ mod tests {
         i64s[100] = -7;
         i64s[101] = -7;
         i64s[102] = -7;
-        let flat_i64 = FlatColumn::try_new(FlatData::I64(i64s), Some(nulls.clone())).unwrap();
+        let flat_i64 =
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(i64s), Some(nulls.clone())).unwrap();
         verify_runs(&flat_i64, &expected_7);
 
         // Distinguish -0.0 vs +0.0 and treat NaN with identical bit patterns as equal runs.
@@ -5812,7 +5894,8 @@ mod tests {
         f64s[100] = f64::NAN;
         f64s[101] = f64::NAN;
         f64s[102] = f64::NAN;
-        let flat_f64 = FlatColumn::try_new(FlatData::F64(f64s), Some(nulls.clone())).unwrap();
+        let flat_f64 =
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(f64s), Some(nulls.clone())).unwrap();
         verify_runs(&flat_f64, &[10, 11, 12, 50, 51, 100, 103, 128]);
 
         // Utf8 with nulls and no nulls.
@@ -5823,16 +5906,16 @@ mod tests {
         strs[100] = "gamma";
         strs[101] = "gamma";
         strs[102] = "gamma";
-        let flat_utf8 = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(strs).unwrap()),
+        let flat_utf8 = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(strs).unwrap()),
             Some(nulls),
         )
         .unwrap();
         verify_runs(&flat_utf8, &expected_7);
 
         // Non-null alternating every row -> bails out cleanly in both sample_64 and compute_flat_runs.
-        let alt_i64 = FlatColumn::try_new(
-            FlatData::I64((0..n).map(|i| (i % 2) as i64).collect()),
+        let alt_i64 = DecodedFlatColumn::try_new(
+            DecodedFlat::Int64((0..n).map(|i| (i % 2) as i64).collect()),
             None,
         )
         .unwrap();
@@ -5869,15 +5952,17 @@ mod tests {
             }
         }
         let nulls = Bitmap::from_bools(&valid_bits);
-        let flat = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(strings.iter().map(String::as_str)).unwrap()),
+        let flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(strings.iter().map(String::as_str)).unwrap(),
+            ),
             Some(nulls.clone()),
         )
         .unwrap();
-        let col = Column::Flat(flat.clone());
+        let col = DecodedColumn::Flat(flat.clone());
 
         let enc =
-            encode_narrow_column(&col, &DataType::Utf8, WriteProfile::L1Compact, None).unwrap();
+            encode_narrow_column(&col, &PhysicalType::Utf8, WriteProfile::L1Compact, None).unwrap();
         assert_eq!(enc.encoding, Encoding::Plain);
         assert_ne!(
             enc.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED,
@@ -5904,17 +5989,18 @@ mod tests {
         };
 
         // 2. Full decode parity.
-        let decoded_all = decode_narrow_column(&enc.raw_body, &entry, &DataType::Utf8)
+        let decoded_all = decode_narrow_column(&enc.raw_body, &entry, &PhysicalType::Utf8)
             .unwrap()
-            .materialize(None)
+            .materialize()
             .unwrap();
         assert!(decoded_all.semantic_eq(&flat));
 
         // 3. O(1) take parity (including NULL rows, duplicates, and out-of-order indices).
         let take_idxs = [1023, 0, 255, 256, 37, 74, 512, 768, 256, 1022];
-        let taken = decode_narrow_column_take(&enc.raw_body, &entry, &DataType::Utf8, &take_idxs)
-            .unwrap()
-            .unwrap();
+        let taken =
+            decode_narrow_column_take(&enc.raw_body, &entry, &PhysicalType::Utf8, &take_idxs)
+                .unwrap()
+                .unwrap();
         assert_eq!(taken.len(), take_idxs.len());
         for (pos, &r) in take_idxs.iter().enumerate() {
             assert_eq!(
@@ -5930,9 +6016,9 @@ mod tests {
             let _ = sparse_mask.set(r, true);
         }
         let sel =
-            decode_narrow_column_selected(&enc.raw_body, &entry, &DataType::Utf8, &sparse_mask)
+            decode_narrow_column_selected(&enc.raw_body, &entry, &PhysicalType::Utf8, &sparse_mask)
                 .unwrap()
-                .materialize(None)
+                .materialize()
                 .unwrap();
         for &r in &[0usize, 1, 256, 512, 768, 1023] {
             assert_eq!(sel.get_scalar(r).unwrap(), flat.get_scalar(r).unwrap());
@@ -5941,11 +6027,15 @@ mod tests {
         let mut all_null_mask = Bitmap::new_zeroed(n);
         let _ = all_null_mask.set(0, true);
         let _ = all_null_mask.set(37, true);
-        let sel_null =
-            decode_narrow_column_selected(&enc.raw_body, &entry, &DataType::Utf8, &all_null_mask)
-                .unwrap()
-                .materialize(None)
-                .unwrap();
+        let sel_null = decode_narrow_column_selected(
+            &enc.raw_body,
+            &entry,
+            &PhysicalType::Utf8,
+            &all_null_mask,
+        )
+        .unwrap()
+        .materialize()
+        .unwrap();
         assert!(sel_null.is_null(0));
         assert!(sel_null.is_null(37));
 
@@ -5963,8 +6053,8 @@ mod tests {
             4,
         )
         .unwrap();
-        let par_all = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_new(p_offs, p_data).unwrap()),
+        let par_all = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(p_offs, p_data).unwrap()),
             Some(nulls.clone()),
         )
         .unwrap();
@@ -5981,15 +6071,15 @@ mod tests {
             4,
         )
         .unwrap();
-        let par_sel = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_new(ps_offs, ps_data).unwrap()),
+        let par_sel = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(ps_offs, ps_data).unwrap()),
             Some(nulls),
         )
         .unwrap();
         assert!(par_sel.semantic_eq(&flat));
 
         // 5. Reject BLOCK_FLAG_PLAIN_SUBCHUNKED for non-Utf8/Binary types (MapUtf8, I64).
-        for bad_dt in [DataType::MapUtf8, DataType::I64] {
+        for bad_dt in [PhysicalType::MapUtf8, PhysicalType::Int64] {
             assert!(matches!(
                 decode_narrow_column(&enc.raw_body, &entry, &bad_dt),
                 Err(FormatError::Corrupt { .. })
@@ -6066,8 +6156,10 @@ mod tests {
                 )
             })
             .collect();
-        let flat = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_from_slices(rows.iter().map(String::as_str)).unwrap()),
+        let flat = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(rows.iter().map(String::as_str)).unwrap(),
+            ),
             None,
         )
         .unwrap();
@@ -6095,15 +6187,17 @@ mod tests {
         assert_eq!(view.chunks.len(), 4);
 
         let (offs, data) = view.decode_all(MAX_BLOCK_RAW_BYTES).unwrap();
-        let decoded =
-            FlatColumn::try_new(FlatData::Utf8(Utf8Data::try_new(offs, data).unwrap()), None)
-                .unwrap();
+        let decoded = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offs, data).unwrap()),
+            None,
+        )
+        .unwrap();
         assert!(decoded.semantic_eq(&flat));
 
         let idxs = [0usize, 511, 512, 1_024, 1_535, 2_047];
         let (t_offs, t_data) = view.decode_take(&idxs, NullRef::None).unwrap();
-        let taken = FlatColumn::try_new(
-            FlatData::Utf8(Utf8Data::try_new(t_offs, t_data).unwrap()),
+        let taken = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(t_offs, t_data).unwrap()),
             None,
         )
         .unwrap();
@@ -6267,9 +6361,9 @@ mod tests {
                 }
             })
             .collect();
-        let flat_small = FlatColumn::try_new(
-            FlatData::Utf8(
-                Utf8Data::try_from_slices(rows_small.iter().map(|s| s.as_deref().unwrap_or("")))
+        let flat_small = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(rows_small.iter().map(|s| s.as_deref().unwrap_or("")))
                     .unwrap(),
             ),
             {
@@ -6327,9 +6421,9 @@ mod tests {
                 )
             })
             .collect();
-        let flat_large = FlatColumn::try_new(
-            FlatData::Utf8(
-                Utf8Data::try_from_slices(rows_large.iter().map(String::as_str)).unwrap(),
+        let flat_large = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8(
+                Utf8Buffer::try_from_slices(rows_large.iter().map(String::as_str)).unwrap(),
             ),
             None,
         )

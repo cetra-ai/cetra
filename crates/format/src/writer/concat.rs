@@ -2,20 +2,23 @@
 
 use std::borrow::Cow;
 
-use cetra_column::{
-    BinaryData, Column, DataType, FixedBytes, FlatColumn, FlatData, ScalarValue, Utf8Data,
-};
-
 use crate::FormatError;
+use crate::bitmap::Bitmap;
+use crate::column::{
+    BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, EventsBuffer, FixedBinaryBuffer,
+    LinksBuffer, MapUtf8Buffer, RawUtf8Buffer, Utf8Buffer,
+};
+use crate::types::PhysicalType;
+use crate::types::ScalarValue;
 
 use super::rg_encode::as_flat_cow;
 
 fn scalar_byte_len(v: &ScalarValue) -> usize {
     match v {
         ScalarValue::Null(_) | ScalarValue::Bool(_) => 1,
-        ScalarValue::Date(_) => 4,
-        ScalarValue::I64(_)
-        | ScalarValue::F64(_)
+        ScalarValue::Date32(_) => 4,
+        ScalarValue::Int64(_)
+        | ScalarValue::Float64(_)
         | ScalarValue::TimestampNs { .. }
         | ScalarValue::FixedBytes8(_) => 8,
         ScalarValue::Decimal128 { .. }
@@ -44,41 +47,44 @@ fn scalar_byte_len(v: &ScalarValue) -> usize {
     }
 }
 
-fn estimate_flat_column_bytes(f: &FlatColumn) -> usize {
+fn estimate_flat_column_bytes(f: &DecodedFlatColumn) -> usize {
     let null_bytes = f.nulls().map_or(0, |bm| bm.len().div_ceil(8));
     let data_bytes = match f.data() {
-        FlatData::Null(_) => 0,
-        FlatData::Bool(b) => b.len().div_ceil(8),
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => v.len().saturating_mul(8),
-        FlatData::F64(v) => v.len().saturating_mul(8),
-        FlatData::Date(v) => v.len().saturating_mul(4),
-        FlatData::Decimal128 { values: v, .. } => v.len().saturating_mul(16),
-        FlatData::Interval(v) => v.len().saturating_mul(16),
-        FlatData::FixedBytes8(v) => v.len().saturating_mul(8),
-        FlatData::FixedBytes16(v) => v.len().saturating_mul(16),
-        FlatData::Utf8(u) => u.bytes().len().saturating_add(u.len().saturating_mul(4)),
-        FlatData::Binary(b) => b.bytes().len().saturating_add(b.len().saturating_mul(4)),
-        FlatData::List {
+        DecodedFlat::Null(_) => 0,
+        DecodedFlat::Bool(b) => b.len().div_ceil(8),
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+            v.len().saturating_mul(8)
+        }
+        DecodedFlat::Float64(v) => v.len().saturating_mul(8),
+        DecodedFlat::Date32(v) => v.len().saturating_mul(4),
+        DecodedFlat::Decimal128 { values: v, .. } => v.len().saturating_mul(16),
+        DecodedFlat::Interval(v) => v.len().saturating_mul(16),
+        DecodedFlat::FixedBytes8(v) => v.len().saturating_mul(8),
+        DecodedFlat::FixedBytes16(v) => v.len().saturating_mul(16),
+        DecodedFlat::Utf8(u) => u.bytes().len().saturating_add(u.len().saturating_mul(4)),
+        DecodedFlat::Utf8Raw(u) => u.bytes().len().saturating_add(u.len().saturating_mul(4)),
+        DecodedFlat::Binary(b) => b.bytes().len().saturating_add(b.len().saturating_mul(4)),
+        DecodedFlat::List {
             offsets, values, ..
         } => offsets
             .len()
             .saturating_mul(4)
             .saturating_add(estimate_column_bytes(values)),
-        FlatData::MapUtf8(m) => m
+        DecodedFlat::MapUtf8(m) => m
             .offsets()
             .len()
             .saturating_mul(4)
             .saturating_add(m.keys().bytes().len())
             .saturating_add(m.values().bytes().len())
             .saturating_add(m.entry_count().saturating_mul(8)),
-        FlatData::Events(e) => e
+        DecodedFlat::Events(e) => e
             .offsets()
             .len()
             .saturating_mul(4)
             .saturating_add(e.event_count().saturating_mul(8))
             .saturating_add(e.names().bytes().len())
             .saturating_add(e.attributes().bytes().len()),
-        FlatData::Links(l) => l
+        DecodedFlat::Links(l) => l
             .offsets()
             .len()
             .saturating_mul(4)
@@ -88,12 +94,12 @@ fn estimate_flat_column_bytes(f: &FlatColumn) -> usize {
     data_bytes.saturating_add(null_bytes)
 }
 
-fn estimate_flat_slice_bytes(f: &FlatColumn, offset: usize, len: usize) -> usize {
+fn estimate_flat_slice_bytes(f: &DecodedFlatColumn, offset: usize, len: usize) -> usize {
     estimate_flat_slice_bytes_inner(f, offset, len, false)
 }
 
 fn estimate_flat_slice_bytes_inner(
-    f: &FlatColumn,
+    f: &DecodedFlatColumn,
     offset: usize,
     len: usize,
     materialized: bool,
@@ -107,29 +113,31 @@ fn estimate_flat_slice_bytes_inner(
     let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
     let end = offset.saturating_add(len);
     let data_bytes = match f.data() {
-        FlatData::Null(_) => 0,
-        FlatData::Bool(_) => len.div_ceil(8),
-        FlatData::I64(_)
-        | FlatData::TimestampNs { .. }
-        | FlatData::F64(_)
-        | FlatData::FixedBytes8(_) => len.saturating_mul(8),
-        FlatData::Date(_) => len.saturating_mul(4),
-        FlatData::Decimal128 { .. } | FlatData::Interval(_) | FlatData::FixedBytes16(_) => {
-            len.saturating_mul(16)
-        }
-        FlatData::Utf8(u) => {
-            let offs = u.offsets();
+        DecodedFlat::Null(_) => 0,
+        DecodedFlat::Bool(_) => len.div_ceil(8),
+        DecodedFlat::Int64(_)
+        | DecodedFlat::TimestampNs { .. }
+        | DecodedFlat::Float64(_)
+        | DecodedFlat::FixedBytes8(_) => len.saturating_mul(8),
+        DecodedFlat::Date32(_) => len.saturating_mul(4),
+        DecodedFlat::Decimal128 { .. }
+        | DecodedFlat::Interval(_)
+        | DecodedFlat::FixedBytes16(_) => len.saturating_mul(16),
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let Some((offs, _)) = f.data().as_utf8_raw_parts() else {
+                unreachable!("Utf8 | Utf8Raw always yields raw parts");
+            };
             let s = offs.get(offset).copied().unwrap_or(0) as usize;
             let e = offs.get(end).copied().unwrap_or(0) as usize;
             e.saturating_sub(s).saturating_add(len.saturating_mul(4))
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let offs = b.offsets();
             let s = offs.get(offset).copied().unwrap_or(0) as usize;
             let e = offs.get(end).copied().unwrap_or(0) as usize;
             e.saturating_sub(s).saturating_add(len.saturating_mul(4))
         }
-        FlatData::List {
+        DecodedFlat::List {
             offsets, values, ..
         } => {
             let s = offsets.get(offset).copied().unwrap_or(0) as usize;
@@ -142,7 +150,7 @@ fn estimate_flat_slice_bytes_inner(
             };
             len.saturating_mul(4).saturating_add(child_bytes)
         }
-        FlatData::MapUtf8(m) => {
+        DecodedFlat::MapUtf8(m) => {
             let offs = m.offsets();
             let es = offs.get(offset).copied().unwrap_or(0) as usize;
             let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -157,7 +165,7 @@ fn estimate_flat_slice_bytes_inner(
                 .saturating_add(ve.saturating_sub(vs))
                 .saturating_add(ee.saturating_sub(es).saturating_mul(8))
         }
-        FlatData::Events(e) => {
+        DecodedFlat::Events(e) => {
             let offs = e.offsets();
             let es = offs.get(offset).copied().unwrap_or(0) as usize;
             let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -172,7 +180,7 @@ fn estimate_flat_slice_bytes_inner(
                 .saturating_add(ne.saturating_sub(ns))
                 .saturating_add(ae.saturating_sub(as_))
         }
-        FlatData::Links(l) => {
+        DecodedFlat::Links(l) => {
             let offs = l.offsets();
             let es = offs.get(offset).copied().unwrap_or(0) as usize;
             let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -187,25 +195,27 @@ fn estimate_flat_slice_bytes_inner(
     data_bytes.saturating_add(null_bytes)
 }
 
-pub(crate) fn estimate_column_bytes(col: &Column) -> usize {
+pub(crate) fn estimate_column_bytes(col: &DecodedColumn) -> usize {
     match col {
-        Column::Const { value, len } => scalar_byte_len(value).saturating_mul(*len),
-        Column::Dict(d) => {
+        DecodedColumn::Const { value, len } => scalar_byte_len(value).saturating_mul(*len),
+        DecodedColumn::Dict(d) => {
             let codes = d.codes();
             let vals = d.values();
             let mat_bytes = match vals.data() {
-                FlatData::Null(_) => 0,
-                FlatData::Bool(_) => codes.len().div_ceil(8),
-                FlatData::I64(_)
-                | FlatData::TimestampNs { .. }
-                | FlatData::F64(_)
-                | FlatData::FixedBytes8(_) => codes.len().saturating_mul(8),
-                FlatData::Date(_) => codes.len().saturating_mul(4),
-                FlatData::Decimal128 { .. } | FlatData::Interval(_) | FlatData::FixedBytes16(_) => {
-                    codes.len().saturating_mul(16)
-                }
-                FlatData::Utf8(u) => {
-                    let offs = u.offsets();
+                DecodedFlat::Null(_) => 0,
+                DecodedFlat::Bool(_) => codes.len().div_ceil(8),
+                DecodedFlat::Int64(_)
+                | DecodedFlat::TimestampNs { .. }
+                | DecodedFlat::Float64(_)
+                | DecodedFlat::FixedBytes8(_) => codes.len().saturating_mul(8),
+                DecodedFlat::Date32(_) => codes.len().saturating_mul(4),
+                DecodedFlat::Decimal128 { .. }
+                | DecodedFlat::Interval(_)
+                | DecodedFlat::FixedBytes16(_) => codes.len().saturating_mul(16),
+                DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                    let Some((offs, _)) = vals.data().as_utf8_raw_parts() else {
+                        unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                    };
                     let bytes: usize = codes
                         .iter()
                         .map(|&c| {
@@ -219,7 +229,7 @@ pub(crate) fn estimate_column_bytes(col: &Column) -> usize {
                         .fold(0usize, usize::saturating_add);
                     bytes.saturating_add(codes.len().saturating_mul(4))
                 }
-                FlatData::Binary(b) => {
+                DecodedFlat::Binary(b) => {
                     let offs = b.offsets();
                     let bytes: usize = codes
                         .iter()
@@ -250,21 +260,21 @@ pub(crate) fn estimate_column_bytes(col: &Column) -> usize {
                 .saturating_add(mat_bytes)
                 .saturating_add(null_bytes)
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let vals = r.values();
             let run_ends = r.run_ends();
             let total_rows = r.len();
             let mat_bytes = match vals.data() {
-                FlatData::Null(_) => 0,
-                FlatData::Bool(_) => total_rows.div_ceil(8),
-                FlatData::I64(_)
-                | FlatData::TimestampNs { .. }
-                | FlatData::F64(_)
-                | FlatData::FixedBytes8(_) => total_rows.saturating_mul(8),
-                FlatData::Date(_) => total_rows.saturating_mul(4),
-                FlatData::Decimal128 { .. } | FlatData::Interval(_) | FlatData::FixedBytes16(_) => {
-                    total_rows.saturating_mul(16)
-                }
+                DecodedFlat::Null(_) => 0,
+                DecodedFlat::Bool(_) => total_rows.div_ceil(8),
+                DecodedFlat::Int64(_)
+                | DecodedFlat::TimestampNs { .. }
+                | DecodedFlat::Float64(_)
+                | DecodedFlat::FixedBytes8(_) => total_rows.saturating_mul(8),
+                DecodedFlat::Date32(_) => total_rows.saturating_mul(4),
+                DecodedFlat::Decimal128 { .. }
+                | DecodedFlat::Interval(_)
+                | DecodedFlat::FixedBytes16(_) => total_rows.saturating_mul(16),
                 _ => {
                     let mut prev = 0usize;
                     let mut sum = 0usize;
@@ -290,11 +300,11 @@ pub(crate) fn estimate_column_bytes(col: &Column) -> usize {
                 .saturating_add(mat_bytes)
                 .saturating_add(null_bytes)
         }
-        Column::Flat(f) => estimate_flat_column_bytes(f),
+        DecodedColumn::Flat(f) => estimate_flat_column_bytes(f),
     }
 }
 
-pub(super) fn estimate_column_slice_bytes(col: &Column, offset: usize, len: usize) -> usize {
+pub(super) fn estimate_column_slice_bytes(col: &DecodedColumn, offset: usize, len: usize) -> usize {
     let col_len = col.len();
     let offset = offset.min(col_len);
     let len = len.min(col_len - offset);
@@ -302,9 +312,9 @@ pub(super) fn estimate_column_slice_bytes(col: &Column, offset: usize, len: usiz
         return 0;
     }
     match col {
-        Column::Const { .. } => 64,
-        Column::Dict(_) => len.saturating_mul(4),
-        Column::Rle(r) => {
+        DecodedColumn::Const { .. } => 64,
+        DecodedColumn::Dict(_) => len.saturating_mul(4),
+        DecodedColumn::Rle(r) => {
             let total = col_len.max(1);
             r.run_ends()
                 .len()
@@ -312,7 +322,7 @@ pub(super) fn estimate_column_slice_bytes(col: &Column, offset: usize, len: usiz
                 .saturating_mul(len)
                 .div_ceil(total)
         }
-        Column::Flat(f) => estimate_flat_slice_bytes(f, offset, len),
+        DecodedColumn::Flat(f) => estimate_flat_slice_bytes(f, offset, len),
     }
 }
 
@@ -333,7 +343,7 @@ fn count_intersecting_runs(run_ends: &[u32], offset: usize, slice_end: usize) ->
 /// Conservative materialized byte estimate for a slice `offset..offset + len` of `col`,
 /// mirroring [`estimate_column_bytes`] for `Const`/`Dict`/`Rle`/`Flat` (including `List<Dict>`).
 pub(super) fn estimate_column_slice_materialized_bytes(
-    col: &Column,
+    col: &DecodedColumn,
     offset: usize,
     len: usize,
 ) -> usize {
@@ -344,9 +354,9 @@ pub(super) fn estimate_column_slice_materialized_bytes(
         return 0;
     }
     match col {
-        Column::Flat(f) => estimate_flat_slice_bytes_inner(f, offset, len, true),
-        Column::Const { value, .. } => scalar_byte_len(value).saturating_mul(len),
-        Column::Dict(d) => {
+        DecodedColumn::Flat(f) => estimate_flat_slice_bytes_inner(f, offset, len, true),
+        DecodedColumn::Const { value, .. } => scalar_byte_len(value).saturating_mul(len),
+        DecodedColumn::Dict(d) => {
             let codes = d.codes();
             let slice_end = offset.saturating_add(len).min(codes.len());
             let slice_start = offset.min(slice_end);
@@ -354,18 +364,20 @@ pub(super) fn estimate_column_slice_materialized_bytes(
             let sub_len = sub_codes.len();
             let vals = d.values();
             let mat_bytes = match vals.data() {
-                FlatData::Null(_) => 0,
-                FlatData::Bool(_) => sub_len.div_ceil(8),
-                FlatData::I64(_)
-                | FlatData::TimestampNs { .. }
-                | FlatData::F64(_)
-                | FlatData::FixedBytes8(_) => sub_len.saturating_mul(8),
-                FlatData::Date(_) => sub_len.saturating_mul(4),
-                FlatData::Decimal128 { .. } | FlatData::Interval(_) | FlatData::FixedBytes16(_) => {
-                    sub_len.saturating_mul(16)
-                }
-                FlatData::Utf8(u) => {
-                    let offs = u.offsets();
+                DecodedFlat::Null(_) => 0,
+                DecodedFlat::Bool(_) => sub_len.div_ceil(8),
+                DecodedFlat::Int64(_)
+                | DecodedFlat::TimestampNs { .. }
+                | DecodedFlat::Float64(_)
+                | DecodedFlat::FixedBytes8(_) => sub_len.saturating_mul(8),
+                DecodedFlat::Date32(_) => sub_len.saturating_mul(4),
+                DecodedFlat::Decimal128 { .. }
+                | DecodedFlat::Interval(_)
+                | DecodedFlat::FixedBytes16(_) => sub_len.saturating_mul(16),
+                DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                    let Some((offs, _)) = vals.data().as_utf8_raw_parts() else {
+                        unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                    };
                     let bytes: usize = sub_codes
                         .iter()
                         .map(|&c| {
@@ -379,7 +391,7 @@ pub(super) fn estimate_column_slice_materialized_bytes(
                         .fold(0usize, usize::saturating_add);
                     bytes.saturating_add(sub_len.saturating_mul(4))
                 }
-                FlatData::Binary(b) => {
+                DecodedFlat::Binary(b) => {
                     let offs = b.offsets();
                     let bytes: usize = sub_codes
                         .iter()
@@ -409,33 +421,33 @@ pub(super) fn estimate_column_slice_materialized_bytes(
                 .saturating_add(mat_bytes)
                 .saturating_add(null_bytes)
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             let vals = r.values();
             let run_ends = r.run_ends();
             let slice_end = offset.saturating_add(len);
             let (intersecting_runs, mat_bytes) = match vals.data() {
-                FlatData::Null(_) => (count_intersecting_runs(run_ends, offset, slice_end), 0),
-                FlatData::Bool(_) => (
+                DecodedFlat::Null(_) => (count_intersecting_runs(run_ends, offset, slice_end), 0),
+                DecodedFlat::Bool(_) => (
                     count_intersecting_runs(run_ends, offset, slice_end),
                     len.div_ceil(8),
                 ),
-                FlatData::I64(_)
-                | FlatData::TimestampNs { .. }
-                | FlatData::F64(_)
-                | FlatData::FixedBytes8(_) => (
+                DecodedFlat::Int64(_)
+                | DecodedFlat::TimestampNs { .. }
+                | DecodedFlat::Float64(_)
+                | DecodedFlat::FixedBytes8(_) => (
                     count_intersecting_runs(run_ends, offset, slice_end),
                     len.saturating_mul(8),
                 ),
-                FlatData::Date(_) => (
+                DecodedFlat::Date32(_) => (
                     count_intersecting_runs(run_ends, offset, slice_end),
                     len.saturating_mul(4),
                 ),
-                FlatData::Decimal128 { .. } | FlatData::Interval(_) | FlatData::FixedBytes16(_) => {
-                    (
-                        count_intersecting_runs(run_ends, offset, slice_end),
-                        len.saturating_mul(16),
-                    )
-                }
+                DecodedFlat::Decimal128 { .. }
+                | DecodedFlat::Interval(_)
+                | DecodedFlat::FixedBytes16(_) => (
+                    count_intersecting_runs(run_ends, offset, slice_end),
+                    len.saturating_mul(16),
+                ),
                 _ => {
                     let first_idx = run_ends.partition_point(|&e| (e as usize) <= offset);
                     let mut prev = if first_idx == 0 {
@@ -555,7 +567,7 @@ fn sample_delta_offsets(
 
 fn sample_fixed_slice<T>(
     vals: &[T],
-    nulls: Option<&cetra_column::Bitmap>,
+    nulls: Option<&Bitmap>,
     offset: usize,
     len: usize,
     elem_width: usize,
@@ -623,8 +635,8 @@ fn sample_fixed_slice<T>(
 }
 
 fn sample_bool_slice(
-    b: &cetra_column::Bitmap,
-    nulls: Option<&cetra_column::Bitmap>,
+    b: &Bitmap,
+    nulls: Option<&Bitmap>,
     offset: usize,
     len: usize,
     scratch: &mut StoredProbeScratch,
@@ -726,11 +738,7 @@ fn sample_byte_buffer(
     est.clamp(1.min(span), span)
 }
 
-fn is_fully_inspected_all_null(
-    nulls: Option<&cetra_column::Bitmap>,
-    offset: usize,
-    len: usize,
-) -> bool {
+fn is_fully_inspected_all_null(nulls: Option<&Bitmap>, offset: usize, len: usize) -> bool {
     if let Some(bm) = nulls
         && len <= SAMPLE_FIXED_ROWS
     {
@@ -741,7 +749,7 @@ fn is_fully_inspected_all_null(
 
 /// Fast, skew-proof, zero-allocation stored-size estimator for a column slice.
 pub(super) fn estimate_column_slice_stored_bytes(
-    col: &Column,
+    col: &DecodedColumn,
     offset: usize,
     len: usize,
     scratch: &mut StoredProbeScratch,
@@ -750,7 +758,7 @@ pub(super) fn estimate_column_slice_stored_bytes(
 }
 
 fn estimate_column_slice_stored_bytes_inner(
-    col: &Column,
+    col: &DecodedColumn,
     offset: usize,
     len: usize,
     scratch: &mut StoredProbeScratch,
@@ -764,8 +772,8 @@ fn estimate_column_slice_stored_bytes_inner(
         return raw;
     }
     match col {
-        Column::Const { .. } | Column::Rle(_) => raw,
-        Column::Dict(d) => sample_fixed_slice(
+        DecodedColumn::Const { .. } | DecodedColumn::Rle(_) => raw,
+        DecodedColumn::Dict(d) => sample_fixed_slice(
             d.codes(),
             d.nulls(),
             offset,
@@ -775,13 +783,15 @@ fn estimate_column_slice_stored_bytes_inner(
             scratch,
         )
         .min(raw),
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             let end = offset.saturating_add(len);
             let null_bytes = if f.has_nulls() { len.div_ceil(8) } else { 0 };
             match f.data() {
-                FlatData::Null(_) => 0,
-                FlatData::Bool(b) => sample_bool_slice(b, f.nulls(), offset, len, scratch).min(raw),
-                FlatData::Date(v) => sample_fixed_slice(
+                DecodedFlat::Null(_) => 0,
+                DecodedFlat::Bool(b) => {
+                    sample_bool_slice(b, f.nulls(), offset, len, scratch).min(raw)
+                }
+                DecodedFlat::Date32(v) => sample_fixed_slice(
                     v,
                     f.nulls(),
                     offset,
@@ -791,17 +801,19 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => sample_fixed_slice(
-                    v,
-                    f.nulls(),
-                    offset,
-                    len,
-                    8,
-                    |&x, out| out.extend_from_slice(&x.to_le_bytes()),
-                    scratch,
-                )
-                .min(raw),
-                FlatData::F64(v) => sample_fixed_slice(
+                DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+                    sample_fixed_slice(
+                        v,
+                        f.nulls(),
+                        offset,
+                        len,
+                        8,
+                        |&x, out| out.extend_from_slice(&x.to_le_bytes()),
+                        scratch,
+                    )
+                    .min(raw)
+                }
+                DecodedFlat::Float64(v) => sample_fixed_slice(
                     v,
                     f.nulls(),
                     offset,
@@ -811,8 +823,8 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::FixedBytes8(v) => sample_fixed_slice(
-                    v,
+                DecodedFlat::FixedBytes8(v) => sample_fixed_slice(
+                    v.bytes().as_chunks::<8>().0,
                     f.nulls(),
                     offset,
                     len,
@@ -821,7 +833,7 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::Decimal128 { values: v, .. } => sample_fixed_slice(
+                DecodedFlat::Decimal128 { values: v, .. } => sample_fixed_slice(
                     v,
                     f.nulls(),
                     offset,
@@ -831,7 +843,7 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::Interval(v) => sample_fixed_slice(
+                DecodedFlat::Interval(v) => sample_fixed_slice(
                     v,
                     f.nulls(),
                     offset,
@@ -845,8 +857,8 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::FixedBytes16(v) => sample_fixed_slice(
-                    v,
+                DecodedFlat::FixedBytes16(v) => sample_fixed_slice(
+                    v.bytes().as_chunks::<16>().0,
                     f.nulls(),
                     offset,
                     len,
@@ -855,20 +867,22 @@ fn estimate_column_slice_stored_bytes_inner(
                     scratch,
                 )
                 .min(raw),
-                FlatData::Utf8(u) => {
-                    let offs = u.offsets();
+                DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+                    let Some((offs, all_bytes)) = f.data().as_utf8_raw_parts() else {
+                        unreachable!("Utf8 | Utf8Raw always yields raw parts");
+                    };
                     let byte_lo = offs.get(offset).copied().unwrap_or(0) as usize;
                     let byte_hi = offs.get(end).copied().unwrap_or(0) as usize;
                     let span = byte_hi.saturating_sub(byte_lo);
                     if span == 0 && is_fully_inspected_all_null(f.nulls(), offset, len) {
                         return 0;
                     }
-                    let data_est = sample_byte_buffer(u.bytes(), byte_lo, byte_hi, 4096, scratch);
+                    let data_est = sample_byte_buffer(all_bytes, byte_lo, byte_hi, 4096, scratch);
                     let off_est =
                         sample_delta_offsets(offs, offset, len, scratch).saturating_add(null_bytes);
                     data_est.saturating_add(off_est).clamp(1.min(raw), raw)
                 }
-                FlatData::Binary(b) => {
+                DecodedFlat::Binary(b) => {
                     let offs = b.offsets();
                     let byte_lo = offs.get(offset).copied().unwrap_or(0) as usize;
                     let byte_hi = offs.get(end).copied().unwrap_or(0) as usize;
@@ -881,7 +895,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         sample_delta_offsets(offs, offset, len, scratch).saturating_add(null_bytes);
                     data_est.saturating_add(off_est).clamp(1.min(raw), raw)
                 }
-                FlatData::MapUtf8(m) => {
+                DecodedFlat::MapUtf8(m) => {
                     let offs = m.offsets();
                     let es = offs.get(offset).copied().unwrap_or(0) as usize;
                     let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -906,7 +920,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         .saturating_add(off_est)
                         .clamp(1.min(raw), raw)
                 }
-                FlatData::Events(e) => {
+                DecodedFlat::Events(e) => {
                     let offs = e.offsets();
                     let es = offs.get(offset).copied().unwrap_or(0) as usize;
                     let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -939,7 +953,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         .saturating_add(off_est)
                         .clamp(1.min(raw), raw)
                 }
-                FlatData::Links(l) => {
+                DecodedFlat::Links(l) => {
                     let offs = l.offsets();
                     let es = offs.get(offset).copied().unwrap_or(0) as usize;
                     let ee = offs.get(end).copied().unwrap_or(0) as usize;
@@ -948,7 +962,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         return 0;
                     }
                     let tid_est = sample_fixed_slice(
-                        l.trace_ids(),
+                        l.trace_ids().bytes().as_chunks::<16>().0,
                         None,
                         es,
                         link_count,
@@ -957,7 +971,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         scratch,
                     );
                     let sid_est = sample_fixed_slice(
-                        l.span_ids(),
+                        l.span_ids().bytes().as_chunks::<8>().0,
                         None,
                         es,
                         link_count,
@@ -977,7 +991,7 @@ fn estimate_column_slice_stored_bytes_inner(
                         .saturating_add(off_est)
                         .clamp(1.min(raw), raw)
                 }
-                FlatData::List {
+                DecodedFlat::List {
                     offsets, values, ..
                 } => {
                     if depth >= STORED_PROBE_MAX_DEPTH {
@@ -1007,63 +1021,63 @@ fn estimate_column_slice_stored_bytes_inner(
 }
 
 pub(crate) fn concat_rg_column(
-    dt: &DataType,
-    pieces: &mut Vec<Column>,
+    dt: &PhysicalType,
+    pieces: &mut Vec<DecodedColumn>,
     total_rows: usize,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if pieces.len() == 1
         && let Some(only) = pieces.pop()
     {
         return Ok(only);
     }
-    let refs: Vec<&Column> = pieces.iter().collect();
+    let refs: Vec<&DecodedColumn> = pieces.iter().collect();
     concat_column_refs(dt, &refs, total_rows)
 }
 
 pub(crate) fn concat_column_refs(
-    dt: &DataType,
-    pieces: &[&Column],
+    dt: &PhysicalType,
+    pieces: &[&DecodedColumn],
     total_rows: usize,
-) -> Result<Column, FormatError> {
+) -> Result<DecodedColumn, FormatError> {
     if pieces.len() == 1 {
         return Ok(pieces[0].clone());
     }
-    // Preserve Column::Const if every piece is an identical Const.
-    if let Some(Column::Const {
+    // Preserve DecodedColumn::Const if every piece is an identical Const.
+    if let Some(DecodedColumn::Const {
         value: first_val, ..
     }) = pieces.first().copied()
-        && pieces
-            .iter()
-            .all(|p| matches!(p, Column::Const { value, .. } if value.semantic_eq(first_val)))
+        && pieces.iter().all(
+            |p| matches!(p, DecodedColumn::Const { value, .. } if value.semantic_eq(first_val)),
+        )
     {
-        return Ok(Column::try_new_const(first_val.clone(), total_rows)?);
+        return DecodedColumn::try_new_const(first_val.clone(), total_rows);
     }
 
     let mut flats = Vec::with_capacity(pieces.len());
     for &p in pieces {
         flats.push(as_flat_cow(p)?);
     }
-    let flat_refs: Vec<&FlatColumn> = flats.iter().map(Cow::as_ref).collect();
+    let flat_refs: Vec<&DecodedFlatColumn> = flats.iter().map(Cow::as_ref).collect();
     let merged = concat_flat_columns(dt, &flat_refs, total_rows)?;
-    Ok(Column::Flat(merged))
+    Ok(DecodedColumn::Flat(merged))
 }
 
-/// Concatenates flat columns of identical `DataType` into one `FlatColumn`.
+/// Concatenates flat columns of identical `PhysicalType` into one `DecodedFlatColumn`.
 pub(crate) fn concat_flat_columns(
-    dt: &DataType,
-    parts: &[&FlatColumn],
+    dt: &PhysicalType,
+    parts: &[&DecodedFlatColumn],
     total_rows: usize,
-) -> Result<FlatColumn, FormatError> {
+) -> Result<DecodedFlatColumn, FormatError> {
     if parts.len() == 1 {
         return Ok(parts[0].clone());
     }
-    if matches!(dt, DataType::Null) {
-        return Ok(FlatColumn::try_new(FlatData::Null(total_rows), None)?);
+    if matches!(dt, PhysicalType::Null) {
+        return DecodedFlatColumn::try_new(DecodedFlat::Null(total_rows), None);
     }
 
     let has_nulls = parts.iter().any(|p| p.has_nulls());
     let nulls = if has_nulls {
-        let mut bm = cetra_column::Bitmap::new_ones(total_rows);
+        let mut bm = Bitmap::new_ones(total_rows);
         let mut pos = 0usize;
         for p in parts {
             if let Some(p_nulls) = p.nulls() {
@@ -1081,12 +1095,12 @@ pub(crate) fn concat_flat_columns(
     };
 
     let data = match dt {
-        DataType::Null => FlatData::Null(total_rows),
-        DataType::Bool => {
-            let mut bm = cetra_column::Bitmap::new_zeroed(total_rows);
+        PhysicalType::Null => DecodedFlat::Null(total_rows),
+        PhysicalType::Bool => {
+            let mut bm = Bitmap::new_zeroed(total_rows);
             let mut pos = 0usize;
             for p in parts {
-                if let FlatData::Bool(src) = p.data() {
+                if let DecodedFlat::Bool(src) = p.data() {
                     for i in 0..p.len() {
                         if src.get(i) {
                             let _ = bm.set(pos + i, true);
@@ -1095,80 +1109,84 @@ pub(crate) fn concat_flat_columns(
                 }
                 pos += p.len();
             }
-            FlatData::Bool(bm)
+            DecodedFlat::Bool(bm)
         }
-        DataType::I64 => {
+        PhysicalType::Int64 => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::I64(v) = p.data() {
+                if let DecodedFlat::Int64(v) = p.data() {
                     out.extend_from_slice(v);
                 }
             }
-            FlatData::I64(out)
+            DecodedFlat::Int64(out)
         }
-        DataType::F64 => {
+        PhysicalType::Float64 => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::F64(v) = p.data() {
+                if let DecodedFlat::Float64(v) = p.data() {
                     out.extend_from_slice(v);
                 }
             }
-            FlatData::F64(out)
+            DecodedFlat::Float64(out)
         }
-        DataType::Decimal128 { precision, scale } => {
+        PhysicalType::Decimal128 { precision, scale } => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::Decimal128 { values, .. } = p.data() {
+                if let DecodedFlat::Decimal128 { values, .. } = p.data() {
                     out.extend_from_slice(values);
                 }
             }
-            FlatData::Decimal128 {
+            DecodedFlat::Decimal128 {
                 values: out,
                 precision: *precision,
                 scale: *scale,
             }
         }
-        DataType::TimestampNs { utc } => {
+        PhysicalType::TimestampNs { utc } => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::TimestampNs { values, .. } = p.data() {
+                if let DecodedFlat::TimestampNs { values, .. } = p.data() {
                     out.extend_from_slice(values);
                 }
             }
-            FlatData::TimestampNs {
+            DecodedFlat::TimestampNs {
                 values: out,
                 utc: *utc,
             }
         }
-        DataType::Date => {
+        PhysicalType::Date32 => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::Date(v) = p.data() {
+                if let DecodedFlat::Date32(v) = p.data() {
                     out.extend_from_slice(v);
                 }
             }
-            FlatData::Date(out)
+            DecodedFlat::Date32(out)
         }
-        DataType::Interval => {
+        PhysicalType::Interval => {
             let mut out = Vec::with_capacity(total_rows);
             for p in parts {
-                if let FlatData::Interval(v) = p.data() {
+                if let DecodedFlat::Interval(v) = p.data() {
                     out.extend_from_slice(v);
                 }
             }
-            FlatData::Interval(out)
+            DecodedFlat::Interval(out)
         }
-        DataType::Utf8 => {
+        PhysicalType::Utf8 => {
+            let all_validated = parts
+                .iter()
+                .all(|p| matches!(p.data(), DecodedFlat::Utf8(_)));
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_bytes = 0usize;
             for p in parts {
-                if let FlatData::Utf8(u) = p.data() {
-                    total_bytes = total_bytes.checked_add(u.bytes().len()).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "utf8 concat byte length overflow",
-                        },
-                    )?;
+                if let Some((_, b)) = p.data().as_utf8_raw_parts() {
+                    total_bytes =
+                        total_bytes
+                            .checked_add(b.len())
+                            .ok_or(FormatError::BoundsExceeded {
+                                reason: "utf8 concat byte length overflow",
+                            })?;
                 }
             }
             let _ = u32::try_from(total_bytes).map_err(|_| FormatError::BoundsExceeded {
@@ -1176,27 +1194,31 @@ pub(crate) fn concat_flat_columns(
             })?;
             let mut bytes = Vec::with_capacity(total_bytes);
             for p in parts {
-                if let FlatData::Utf8(u) = p.data() {
+                if let Some((u_offs, u_bytes)) = p.data().as_utf8_raw_parts() {
                     let base =
                         u32::try_from(bytes.len()).map_err(|_| FormatError::BoundsExceeded {
                             reason: "utf8 concat base offset exceeds u32::MAX",
                         })?;
-                    bytes.extend_from_slice(u.bytes());
-                    for &o in &u.offsets()[1..] {
+                    bytes.extend_from_slice(u_bytes);
+                    for &o in &u_offs[1..] {
                         offsets.push(base.checked_add(o).ok_or(FormatError::BoundsExceeded {
                             reason: "utf8 concat offset overflows u32",
                         })?);
                     }
                 }
             }
-            FlatData::Utf8(Utf8Data::try_new(offsets, bytes)?)
+            if all_validated {
+                DecodedFlat::Utf8(Utf8Buffer::try_new(offsets, bytes)?)
+            } else {
+                DecodedFlat::Utf8Raw(RawUtf8Buffer::try_new(offsets, bytes)?)
+            }
         }
-        DataType::Binary => {
+        PhysicalType::Binary => {
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_bytes = 0usize;
             for p in parts {
-                if let FlatData::Binary(b) = p.data() {
+                if let DecodedFlat::Binary(b) = p.data() {
                     total_bytes = total_bytes.checked_add(b.bytes().len()).ok_or(
                         FormatError::BoundsExceeded {
                             reason: "binary concat byte length overflow",
@@ -1209,7 +1231,7 @@ pub(crate) fn concat_flat_columns(
             })?;
             let mut bytes = Vec::with_capacity(total_bytes);
             for p in parts {
-                if let FlatData::Binary(b) = p.data() {
+                if let DecodedFlat::Binary(b) = p.data() {
                     let base =
                         u32::try_from(bytes.len()).map_err(|_| FormatError::BoundsExceeded {
                             reason: "binary concat base offset exceeds u32::MAX",
@@ -1222,33 +1244,33 @@ pub(crate) fn concat_flat_columns(
                     }
                 }
             }
-            FlatData::Binary(BinaryData::try_new(offsets, bytes)?)
+            DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
         }
-        DataType::FixedBytes8 => {
-            let mut out = FixedBytes::<8>::with_capacity(total_rows);
+        PhysicalType::FixedBytes8 => {
+            let mut out = Vec::with_capacity(total_rows.saturating_mul(8));
             for p in parts {
-                if let FlatData::FixedBytes8(v) = p.data() {
-                    out.extend_from_chunks(v);
+                if let DecodedFlat::FixedBytes8(v) = p.data() {
+                    out.extend_from_slice(v.bytes());
                 }
             }
-            FlatData::FixedBytes8(out)
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, out)?)
         }
-        DataType::FixedBytes16 => {
-            let mut out = FixedBytes::<16>::with_capacity(total_rows);
+        PhysicalType::FixedBytes16 => {
+            let mut out = Vec::with_capacity(total_rows.saturating_mul(16));
             for p in parts {
-                if let FlatData::FixedBytes16(v) = p.data() {
-                    out.extend_from_chunks(v);
+                if let DecodedFlat::FixedBytes16(v) = p.data() {
+                    out.extend_from_slice(v.bytes());
                 }
             }
-            FlatData::FixedBytes16(out)
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, out)?)
         }
-        DataType::List(inner) => {
+        PhysicalType::List(inner) => {
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_child = 0usize;
             let mut child_flats = Vec::with_capacity(parts.len());
             for p in parts {
-                if let FlatData::List {
+                if let DecodedFlat::List {
                     offsets: p_off,
                     values,
                     ..
@@ -1271,22 +1293,22 @@ pub(crate) fn concat_flat_columns(
                     child_flats.push(as_flat_cow(values)?);
                 }
             }
-            let child_refs: Vec<&FlatColumn> = child_flats.iter().map(Cow::as_ref).collect();
+            let child_refs: Vec<&DecodedFlatColumn> = child_flats.iter().map(Cow::as_ref).collect();
             let merged_child = concat_flat_columns(inner, &child_refs, total_child)?;
-            FlatData::List {
+            DecodedFlat::List {
                 item_type: (**inner).clone(),
                 offsets,
-                values: Box::new(Column::Flat(merged_child)),
+                values: Box::new(DecodedColumn::Flat(merged_child)),
             }
         }
-        DataType::MapUtf8 => {
+        PhysicalType::MapUtf8 => {
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_entries = 0usize;
             let mut key_parts = Vec::with_capacity(parts.len());
             let mut val_parts = Vec::with_capacity(parts.len());
             for p in parts {
-                if let FlatData::MapUtf8(m) = p.data() {
+                if let DecodedFlat::MapUtf8(m) = p.data() {
                     let base =
                         u32::try_from(total_entries).map_err(|_| FormatError::BoundsExceeded {
                             reason: "map concat entry offset exceeds u32::MAX",
@@ -1305,20 +1327,20 @@ pub(crate) fn concat_flat_columns(
                     val_parts.push(m.values());
                 }
             }
-            let keys = concat_utf8_data(&key_parts)?;
-            let values = concat_utf8_data(&val_parts)?;
+            let keys = concat_raw_utf8_data(&key_parts)?;
+            let values = concat_raw_utf8_data(&val_parts)?;
             let val_nulls = concat_entry_bitmaps(
                 parts.iter().filter_map(|p| match p.data() {
-                    FlatData::MapUtf8(m) => Some((m.entry_count(), m.value_nulls())),
+                    DecodedFlat::MapUtf8(m) => Some((m.entry_count(), m.value_nulls())),
                     _ => None,
                 }),
                 total_entries,
             );
-            FlatData::MapUtf8(Box::new(cetra_column::MapData::try_new(
+            DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer::try_new(
                 offsets, keys, values, val_nulls,
             )?))
         }
-        DataType::Events => {
+        PhysicalType::Events => {
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_events = 0usize;
@@ -1326,7 +1348,7 @@ pub(crate) fn concat_flat_columns(
             let mut name_parts = Vec::with_capacity(parts.len());
             let mut attr_parts = Vec::with_capacity(parts.len());
             for p in parts {
-                if let FlatData::Events(e) = p.data() {
+                if let DecodedFlat::Events(e) = p.data() {
                     let base =
                         u32::try_from(total_events).map_err(|_| FormatError::BoundsExceeded {
                             reason: "events concat offset exceeds u32::MAX",
@@ -1346,28 +1368,28 @@ pub(crate) fn concat_flat_columns(
                     attr_parts.push(e.attributes());
                 }
             }
-            let names = concat_utf8_data(&name_parts)?;
-            let attributes = concat_utf8_data(&attr_parts)?;
+            let names = concat_raw_utf8_data(&name_parts)?;
+            let attributes = concat_raw_utf8_data(&attr_parts)?;
             let attr_nulls = concat_entry_bitmaps(
                 parts.iter().filter_map(|p| match p.data() {
-                    FlatData::Events(e) => Some((e.event_count(), e.attribute_nulls())),
+                    DecodedFlat::Events(e) => Some((e.event_count(), e.attribute_nulls())),
                     _ => None,
                 }),
                 total_events,
             );
-            FlatData::Events(Box::new(cetra_column::EventsData::try_new(
+            DecodedFlat::Events(Box::new(EventsBuffer::try_new(
                 offsets, times, names, attributes, attr_nulls,
             )?))
         }
-        DataType::Links => {
+        PhysicalType::Links => {
             let mut offsets = Vec::with_capacity(total_rows + 1);
             offsets.push(0u32);
             let mut total_links = 0usize;
-            let mut trace_ids = FixedBytes::<16>::new();
-            let mut span_ids = FixedBytes::<8>::new();
+            let mut trace_ids = Vec::new();
+            let mut span_ids = Vec::new();
             let mut attr_parts = Vec::with_capacity(parts.len());
             for p in parts {
-                if let FlatData::Links(l) = p.data() {
+                if let DecodedFlat::Links(l) = p.data() {
                     let base =
                         u32::try_from(total_links).map_err(|_| FormatError::BoundsExceeded {
                             reason: "links concat offset exceeds u32::MAX",
@@ -1382,29 +1404,31 @@ pub(crate) fn concat_flat_columns(
                             reason: "links concat count overflow",
                         },
                     )?;
-                    trace_ids.extend_from_chunks(l.trace_ids());
-                    span_ids.extend_from_chunks(l.span_ids());
+                    trace_ids.extend_from_slice(l.trace_ids().bytes());
+                    span_ids.extend_from_slice(l.span_ids().bytes());
                     attr_parts.push(l.attributes());
                 }
             }
-            let attributes = concat_utf8_data(&attr_parts)?;
+            let trace_ids = FixedBinaryBuffer::try_new(16, trace_ids)?;
+            let span_ids = FixedBinaryBuffer::try_new(8, span_ids)?;
+            let attributes = concat_raw_utf8_data(&attr_parts)?;
             let attr_nulls = concat_entry_bitmaps(
                 parts.iter().filter_map(|p| match p.data() {
-                    FlatData::Links(l) => Some((l.link_count(), l.attribute_nulls())),
+                    DecodedFlat::Links(l) => Some((l.link_count(), l.attribute_nulls())),
                     _ => None,
                 }),
                 total_links,
             );
-            FlatData::Links(Box::new(cetra_column::LinksData::try_new(
+            DecodedFlat::Links(Box::new(LinksBuffer::try_new(
                 offsets, trace_ids, span_ids, attributes, attr_nulls,
             )?))
         }
     };
 
-    Ok(FlatColumn::try_new(data, nulls)?)
+    DecodedFlatColumn::try_new(data, nulls)
 }
 
-fn concat_utf8_data(parts: &[&Utf8Data]) -> Result<Utf8Data, FormatError> {
+fn concat_raw_utf8_data(parts: &[&RawUtf8Buffer]) -> Result<RawUtf8Buffer, FormatError> {
     let total_rows: usize = parts.iter().map(|p| p.len()).sum();
     let total_bytes = parts.iter().try_fold(0usize, |acc, p| {
         acc.checked_add(p.bytes().len())
@@ -1429,18 +1453,18 @@ fn concat_utf8_data(parts: &[&Utf8Data]) -> Result<Utf8Data, FormatError> {
             })?);
         }
     }
-    Ok(Utf8Data::try_new(offsets, bytes)?)
+    RawUtf8Buffer::try_new(offsets, bytes)
 }
 
 fn concat_entry_bitmaps<'a>(
-    parts: impl Iterator<Item = (usize, Option<&'a cetra_column::Bitmap>)> + Clone,
+    parts: impl Iterator<Item = (usize, Option<&'a Bitmap>)> + Clone,
     total_len: usize,
-) -> Option<cetra_column::Bitmap> {
+) -> Option<Bitmap> {
     let any_nulls = parts.clone().any(|(_, bm)| bm.is_some());
     if !any_nulls {
         return None;
     }
-    let mut out = cetra_column::Bitmap::new_ones(total_len);
+    let mut out = Bitmap::new_ones(total_len);
     let mut pos = 0usize;
     for (len, bm) in parts {
         if let Some(b) = bm {

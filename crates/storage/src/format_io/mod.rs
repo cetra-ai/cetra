@@ -230,7 +230,7 @@ fn prepare_sorted_batch(
 fn write_prepared_to_sink<W: Write + Seek + Send>(
     table: FileTable,
     level: u8,
-    prepared: &PreparedBatch,
+    prepared: PreparedBatch,
     sink: W,
     parallel: WriteParallelism,
 ) -> Result<StreamedFile<W>, FileWriteError> {
@@ -242,7 +242,7 @@ fn write_prepared_to_sink<W: Write + Seek + Send>(
         prepared.mini_block_size,
         parallel,
     )?;
-    writer.write(&prepared.sorted)?;
+    writer.write_owned(prepared.sorted)?;
     let (sink, summary, _pack) = writer.finish()?;
     Ok(StreamedFile {
         sink,
@@ -266,7 +266,7 @@ pub(crate) fn write_file_batch_to_sink<W: Write + Seek + Send>(
     parallel: WriteParallelism,
 ) -> Result<StreamedFile<W>, FileWriteError> {
     let prepared = prepare_sorted_batch(table, level, batches, &parallel)?;
-    write_prepared_to_sink(table, level, &prepared, sink, parallel)
+    write_prepared_to_sink(table, level, prepared, sink, parallel)
 }
 
 /// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
@@ -294,7 +294,7 @@ pub(crate) fn write_file_batch_with_parallel(
     let streamed = write_prepared_to_sink(
         table,
         level,
-        &prepared,
+        prepared,
         Cursor::new(Vec::with_capacity(initial_cap)),
         parallel,
     )?;
@@ -408,7 +408,9 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         }
         opts.write_threads = parallel.write_threads.clamp(1, 12);
         opts.executor = parallel.executor;
-        let writer = CetraWriter::new_with_owned_pack(sink, Arc::clone(&col_schema), opts, pack)
+        let fmt_schema =
+            Arc::new(convert::to_format_schema(&col_schema).map_err(FileWriteError::format)?);
+        let writer = CetraWriter::new_with_owned_pack(sink, fmt_schema, opts, pack)
             .map_err(FileWriteError::format)?;
         Ok(Self {
             table,
@@ -420,7 +422,40 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         })
     }
 
+    /// Appends one owned batch, moving buffers zero-copy when unshared. An empty batch is ignored.
+    pub(crate) fn write_owned(&mut self, batch: Batch) -> Result<(), FileWriteError> {
+        if batch.schema().fields() != self.col_schema.fields() {
+            return Err(FileWriteError::invalid("batch schema"));
+        }
+        if batch.num_rows() == 0 {
+            return Ok(());
+        }
+        let batch_bounds = extract_bounds(self.table, &batch)?;
+        let dense = if batch.selection().is_all(batch.raw_len()) {
+            batch
+        } else {
+            batch.compact(None).map_err(FileWriteError::from_column)?
+        };
+
+        let num_rows = dense.num_rows();
+        let fmt_batch = convert::to_format_batch_owned(dense).map_err(FileWriteError::format)?;
+        self.writer
+            .write_batch(&fmt_batch)
+            .map_err(FileWriteError::format)?;
+
+        match &mut self.bounds {
+            Some(b) => b.merge(batch_bounds),
+            None => self.bounds = Some(batch_bounds),
+        }
+        self.rows = self
+            .rows
+            .checked_add(u64::try_from(num_rows).map_err(|_| FileWriteError::invalid("row count"))?)
+            .ok_or_else(|| FileWriteError::invalid("row count"))?;
+        Ok(())
+    }
+
     /// Appends one batch. An empty batch is ignored.
+    #[cfg(test)]
     pub(crate) fn write(&mut self, batch: &Batch) -> Result<(), FileWriteError> {
         if batch.schema().fields() != self.col_schema.fields() {
             return Err(FileWriteError::invalid("batch schema"));
@@ -438,8 +473,9 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         };
 
         let num_rows = dense.num_rows();
+        let fmt_batch = convert::to_format_batch(dense).map_err(FileWriteError::format)?;
         self.writer
-            .write_batch(dense)
+            .write_batch(&fmt_batch)
             .map_err(FileWriteError::format)?;
 
         match &mut self.bounds {
@@ -791,7 +827,8 @@ pub(crate) async fn read_time_column(
                     read_threads: 1,
                     ..ScanRequest::default()
                 })?;
-                while let Some(batch) = iter.next_batch(None, None)? {
+                while let Some(fmt_batch) = iter.next_batch(None, None)? {
+                    let batch = convert::from_format_batch(fmt_batch)?;
                     let col = batch.column(0).ok_or(FormatError::SchemaMismatch {
                         reason: "projected time column missing",
                     })?;
@@ -876,9 +913,9 @@ pub(crate) async fn read_trace_anchors(
                 ..ScanRequest::default()
             })?;
             let mut out = Vec::new();
-            while let Some(batch) = iter.next_batch(None, None)? {
-                if batch.num_rows() > 0 {
-                    out.push(batch);
+            while let Some(fmt_batch) = iter.next_batch(None, None)? {
+                if fmt_batch.num_rows() > 0 {
+                    out.push(convert::from_format_batch(fmt_batch)?);
                 }
             }
             Ok(out)

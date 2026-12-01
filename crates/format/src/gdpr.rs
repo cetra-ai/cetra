@@ -5,11 +5,10 @@ use std::fmt;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Column, DataType};
-
 use crate::FormatError;
 use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
+use crate::column::{DecodedBatch, DecodedColumn};
 use crate::format::{
     ChunkLoc, Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
     PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
@@ -21,6 +20,7 @@ use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions, 
 use crate::payload::posting::PackPostingGranularity;
 use crate::payload::{PayloadRefRow, decode_payload_refs, decode_payload_refs_selected};
 use crate::reader::CetraReader;
+use crate::types::PhysicalType;
 use crate::writer::{CetraWriter, L0_LOCAL_PACK_IDX, WriteOptions, WriteStats};
 
 /// One live `.cetra` file in a `(project_id, day)` partition passed to [`gdpr_rewrite_day`].
@@ -183,8 +183,8 @@ pub fn gdpr_rewrite_single_file_streaming<WS, WP, FErase, FSurv>(
 where
     WS: Write + Seek,
     WP: Write + Seek,
-    FErase: FnMut(&Batch) -> Result<Bitmap, FormatError>,
-    FSurv: FnMut(&Batch) -> Result<(), FormatError>,
+    FErase: FnMut(&DecodedBatch) -> Result<Bitmap, FormatError>,
+    FSurv: FnMut(&DecodedBatch) -> Result<(), FormatError>,
 {
     check_cancel(cancel)?;
     let statam = CetraReader::open(statam_reader, None)?;
@@ -253,7 +253,7 @@ where
                 (live_chunks.as_mut(), boundary_utf8_chunks.as_mut())
         {
             for &cidx in &payload_cols {
-                let is_utf8_col = meta.schema().fields()[cidx].data_type == DataType::Utf8;
+                let is_utf8_col = meta.schema().fields()[cidx].data_type == PhysicalType::Utf8;
                 let blks = meta.rg_blocks(cidx, rg_idx);
                 let mut mb_row_start = 0usize;
                 for blk in blks {
@@ -661,13 +661,13 @@ where
     ))
 }
 
-/// Extracts one Row Group's non-payload columns as a [`Batch`] alongside raw decoded
+/// Extracts one Row Group's non-payload columns as a [`DecodedBatch`] alongside raw decoded
 /// [`PayloadRefRow`] vectors for each `ExternalPayload` column (used by offline repack tools).
 #[doc(hidden)]
 pub fn extract_rg_non_payload_and_refs(
     reader: &CetraReader,
     rg_idx: usize,
-) -> Result<(Batch, HashMap<usize, Vec<PayloadRefRow>>), FormatError> {
+) -> Result<(DecodedBatch, HashMap<usize, Vec<PayloadRefRow>>), FormatError> {
     let meta = reader.meta();
     let batch = reader.read_non_payload_rg_batch(rg_idx)?;
     let payload_cols: Vec<usize> = (0..meta.schema().fields().len())
@@ -744,7 +744,7 @@ struct ScannedFilePlan {
 }
 
 struct RgSurvivingPlan {
-    non_payload_batch: Batch,
+    non_payload_batch: DecodedBatch,
     surviving_indices: Vec<u32>,
     /// Surviving `PayloadRefRow`s per `ExternalPayload` logical column index.
     payload_refs: HashMap<usize, Vec<PayloadRefRow>>,
@@ -764,7 +764,7 @@ struct RgSurvivingPlan {
 pub fn gdpr_rewrite_day(
     files: &[GdprFileInput],
     packs: &HashMap<[u8; 16], Arc<dyn RangeReader>>,
-    should_erase: &dyn Fn(&Batch, usize) -> bool,
+    should_erase: &dyn Fn(&DecodedBatch, usize) -> bool,
 ) -> Result<GdprRewriteResult, FormatError> {
     // Open all packs and initialize live-chunk and boundary-chunk bitmaps.
     let mut pack_readers: HashMap<[u8; 16], Arc<ChunkPackReader>> =
@@ -833,7 +833,7 @@ pub fn gdpr_rewrite_day(
                         }
                     }
 
-                    let is_utf8_col = meta.schema().fields()[cidx].data_type == DataType::Utf8;
+                    let is_utf8_col = meta.schema().fields()[cidx].data_type == PhysicalType::Utf8;
                     let mut surviving_refs = Vec::with_capacity(surviving_indices.len());
                     for &idx in &surviving_indices {
                         let row_ref = &all_rg_refs[idx as usize];
@@ -1328,9 +1328,9 @@ fn frame_has_no_slack(chunks: &[ChunkLoc], raw_len: u32) -> bool {
 }
 
 fn gather_surviving_non_payload_batch(
-    batch: &Batch,
+    batch: &DecodedBatch,
     surviving_indices: &[u32],
-) -> Result<Batch, FormatError> {
+) -> Result<DecodedBatch, FormatError> {
     if surviving_indices.len() == batch.raw_len() {
         return Ok(batch.clone());
     }
@@ -1338,14 +1338,13 @@ fn gather_surviving_non_payload_batch(
     let new_len = surviving_indices.len();
     let mut new_cols = Vec::with_capacity(schema.len());
     for col in batch.columns() {
-        if let Column::Const { value, .. } = col.as_ref() {
-            new_cols.push(Column::try_new_const(value.clone(), new_len)?);
+        if let DecodedColumn::Const { value, .. } = col.as_ref() {
+            new_cols.push(DecodedColumn::try_new_const(value.clone(), new_len)?);
         } else {
-            let flat = col.take(surviving_indices, None)?;
-            new_cols.push(Column::Flat(flat));
+            new_cols.push(col.take(surviving_indices, None)?);
         }
     }
-    Ok(Batch::try_new_all(Arc::clone(schema), new_cols, new_len)?)
+    DecodedBatch::try_new_all(Arc::clone(schema), new_cols, new_len)
 }
 
 fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteOptions {
@@ -1361,7 +1360,7 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         .iter()
         .enumerate()
         .filter(|&(i, f)| {
-            matches!(f.data_type, DataType::Utf8 | DataType::Binary)
+            matches!(f.data_type, PhysicalType::Utf8 | PhysicalType::Binary)
                 && meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload
         })
         .map(|(_, f)| f.name.clone())
@@ -1418,7 +1417,8 @@ fn default_gdpr_pack_codec() -> Codec {
 
 #[cfg(test)]
 mod tests {
-    use cetra_column::{Field, FlatColumn, FlatData, Schema, Utf8Data};
+    use crate::column::{DecodedFlat, DecodedFlatColumn, FixedBinaryBuffer, Utf8Buffer};
+    use crate::types::{FormatField, FormatSchema};
     use memchr::memmem;
 
     use super::*;
@@ -1440,41 +1440,41 @@ mod tests {
         }
     }
 
-    fn make_gdpr_schema() -> Arc<Schema> {
+    fn make_gdpr_schema() -> Arc<FormatSchema> {
         Arc::new(
-            Schema::try_new(vec![
-                Field::new("user_id", DataType::Utf8, false),
-                Field::new("name", DataType::Utf8, false),
-                Field::new("input", DataType::Utf8, true),
+            FormatSchema::try_new(vec![
+                FormatField::new("user_id", PhysicalType::Utf8, false),
+                FormatField::new("name", PhysicalType::Utf8, false),
+                FormatField::new("input", PhysicalType::Utf8, true),
             ])
             .unwrap(),
         )
     }
 
-    fn build_gdpr_batch(schema: &Arc<Schema>, rows: &[(&str, &str, &str)]) -> Batch {
+    fn build_gdpr_batch(schema: &Arc<FormatSchema>, rows: &[(&str, &str, &str)]) -> DecodedBatch {
         let uids: Vec<&str> = rows.iter().map(|r| r.0).collect();
         let names: Vec<&str> = rows.iter().map(|r| r.1).collect();
         let inputs: Vec<&str> = rows.iter().map(|r| r.2).collect();
-        Batch::try_new_all(
+        DecodedBatch::try_new_all(
             Arc::clone(schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(uids).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(uids).unwrap()),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(names).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(names).unwrap()),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(inputs).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(inputs).unwrap()),
                         None,
                     )
                     .unwrap(),
@@ -1487,10 +1487,10 @@ mod tests {
 
     #[test]
     fn gdpr_rewrite_day_leaves_zero_erased_bytes_raw_and_decompressed_and_copies_live_frames() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -1605,7 +1605,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|batch, row| {
             matches!(
                 batch.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+                Some(crate::types::ScalarValue::Utf8(ref u)) if u == "user_erased"
             )
         })
         .unwrap();
@@ -1710,17 +1710,17 @@ mod tests {
                 assert_eq!(batches[0].num_rows(), 1);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
-                    cetra_column::ScalarValue::Utf8(shared_keep.clone())
+                    crate::types::ScalarValue::Utf8(shared_keep.clone())
                 );
             } else if rw.file_id == "file_b" {
                 assert_eq!(batches[0].num_rows(), 2);
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(0).unwrap(),
-                    cetra_column::ScalarValue::Utf8(live_frame2_a.clone())
+                    crate::types::ScalarValue::Utf8(live_frame2_a.clone())
                 );
                 assert_eq!(
                     batches[0].column(2).unwrap().get_scalar(1).unwrap(),
-                    cetra_column::ScalarValue::Utf8(live_frame2_b.clone())
+                    crate::types::ScalarValue::Utf8(live_frame2_b.clone())
                 );
             }
         }
@@ -1780,7 +1780,7 @@ mod tests {
         let report_nt = gdpr_rewrite_day(&inputs_nt, &packs_nt, &|batch, row| {
             matches!(
                 batch.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+                Some(crate::types::ScalarValue::Utf8(ref u)) if u == "user_erased"
             )
         })
         .unwrap();
@@ -1800,9 +1800,9 @@ mod tests {
 
     #[test]
     fn gdpr_rewrite_purges_l0_local_payloads_and_handles_fully_erased_file() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -1811,20 +1811,22 @@ mod tests {
 
         let dead_l0 = format!("DEAD_L0_SECRET_{}", "d".repeat(600));
         let live_l0 = format!("LIVE_L0_KEEP_{}", "k".repeat(600));
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(["u_dead", "u_live"]).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["u_dead", "u_live"]).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices([dead_l0.as_str(), live_l0.as_str()])
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices([dead_l0.as_str(), live_l0.as_str()])
                                 .unwrap(),
                         ),
                         None,
@@ -1856,7 +1858,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_dead"
+                Some(crate::types::ScalarValue::Utf8(ref u)) if u == "u_dead"
             )
         })
         .unwrap();
@@ -1873,16 +1875,16 @@ mod tests {
         assert_eq!(out[0].num_rows(), 1);
         assert_eq!(
             out[0].column(1).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(format!("LIVE_L0_KEEP_{}", "k".repeat(600)))
+            crate::types::ScalarValue::Utf8(format!("LIVE_L0_KEEP_{}", "k".repeat(600)))
         );
     }
 
     #[test]
     fn gdpr_rewrite_handles_100_percent_erased_l1_and_l0_files() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -1939,10 +1941,10 @@ mod tests {
 
     #[test]
     fn gdpr_rewrite_multi_pack_prunes_unreferenced_packs_and_forces_payload_cols() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -2036,7 +2038,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_erase"
+                Some(crate::types::ScalarValue::Utf8(ref u)) if u == "u_erase"
             )
         })
         .unwrap();
@@ -2076,7 +2078,7 @@ mod tests {
         assert_eq!(out1[0].num_rows(), 1);
         assert_eq!(
             out1[0].column(2).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(keep_a_payload)
+            crate::types::ScalarValue::Utf8(keep_a_payload)
         );
 
         let r2 = CetraReader::open(
@@ -2089,17 +2091,17 @@ mod tests {
         assert_eq!(out2[0].num_rows(), 1);
         assert_eq!(
             out2[0].column(2).unwrap().get_scalar(0).unwrap(),
-            cetra_column::ScalarValue::Utf8(other_b_payload)
+            crate::types::ScalarValue::Utf8(other_b_payload)
         );
     }
 
     #[cfg(not(miri))]
     #[test]
     fn gdpr_rewrite_purges_dict_compressed_pack_and_strips_dict_section() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("name", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("name", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -2193,7 +2195,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, row| {
             matches!(
                 b.column_by_name("user_id").and_then(|c| c.get_scalar(row).ok()),
-                Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "user_erased"
+                Some(crate::types::ScalarValue::Utf8(ref u)) if u == "user_erased"
             )
         })
         .unwrap();
@@ -2245,7 +2247,7 @@ mod tests {
         for b in &out {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let crate::types::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual_survivors.push(s);
                 }
             }
@@ -2418,7 +2420,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == crate::types::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2453,7 +2455,7 @@ mod tests {
                 .unwrap()
                 .get_scalar(0)
                 .unwrap(),
-            cetra_column::ScalarValue::Utf8(String::from_utf8(live_bytes).unwrap())
+            crate::types::ScalarValue::Utf8(String::from_utf8(live_bytes).unwrap())
         );
     }
 
@@ -2548,7 +2550,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == crate::types::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2581,7 +2583,7 @@ mod tests {
                     .unwrap()
                     .get_scalar(row)
                     .unwrap(),
-                cetra_column::ScalarValue::Utf8(expected_str.clone())
+                crate::types::ScalarValue::Utf8(expected_str.clone())
             );
         }
     }
@@ -2668,7 +2670,7 @@ mod tests {
 
         let report = gdpr_rewrite_day(&inputs, &packs, &|b, r| {
             b.column_by_name("user_id").unwrap().get_scalar(r).unwrap()
-                == cetra_column::ScalarValue::Utf8("u_erase".to_owned())
+                == crate::types::ScalarValue::Utf8("u_erase".to_owned())
         })
         .unwrap();
 
@@ -2699,7 +2701,7 @@ mod tests {
                     ..ScanRequest::default()
                 })
                 .unwrap();
-            let matched: usize = hits.iter().map(Batch::num_rows).sum();
+            let matched: usize = hits.iter().map(DecodedBatch::num_rows).sum();
             assert_eq!(
                 matched, 1,
                 "cross-chunk LIKE/ILIKE (ci={ci}) must find X||Y"
@@ -2788,7 +2790,7 @@ mod tests {
         let report = gdpr_rewrite_day(&inputs, &empty_packs, &|b, r| {
             matches!(
                 b.column_by_name("user_id").unwrap().get_scalar(r).unwrap(),
-                cetra_column::ScalarValue::Utf8(s) if s.starts_with("u_erase_")
+                crate::types::ScalarValue::Utf8(s) if s.starts_with("u_erase_")
             )
         })
         .unwrap();
@@ -2808,7 +2810,7 @@ mod tests {
         for b in &out {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let crate::types::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual.push(s);
                 }
             }
@@ -2818,10 +2820,10 @@ mod tests {
 
     #[test]
     fn gdpr_single_file_streaming_verbatim_rewrite_drop_zero_byte_erasure() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -2864,12 +2866,12 @@ mod tests {
             }
         }
 
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: ts,
                             utc: true,
                         },
@@ -2877,19 +2879,19 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(users.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -2944,7 +2946,7 @@ mod tests {
                 let col = rg_batch.column_by_name("user_id").unwrap();
                 let mut bm = Bitmap::new_zeroed(rg_batch.raw_len());
                 for r in 0..rg_batch.raw_len() {
-                    if let cetra_column::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                    if let crate::types::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
                         && u.starts_with("erase_")
                     {
                         bm.set(r, true).unwrap();
@@ -3001,7 +3003,7 @@ mod tests {
         for b in &scanned {
             let col = b.column_by_name("input").unwrap();
             for r in 0..b.num_rows() {
-                if let cetra_column::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
+                if let crate::types::ScalarValue::Utf8(s) = col.get_scalar(r).unwrap() {
                     actual_inputs.push(s);
                 }
             }
@@ -3066,20 +3068,20 @@ mod tests {
 
     #[test]
     fn gdpr_single_file_streaming_zero_live_chunks_drops_pack() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
         // Row 0 survives with an inline payload; Row 1 is erased with an external chunk payload.
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: vec![10, 20],
                             utc: true,
                         },
@@ -3087,17 +3089,17 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(["keep", "erase"]).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["keep", "erase"]).unwrap()),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(["tiny_inline", &"ERASE_EXT_".repeat(500)])
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["tiny_inline", &"ERASE_EXT_".repeat(500)])
                                 .unwrap(),
                         ),
                         None,
@@ -3161,28 +3163,32 @@ mod tests {
     #[test]
     fn gdpr_streaming_discards_dict_and_rewrites_l0_without_pack() {
         // 1. L0Fast self-contained file (old_pack = None).
-        let schema = Schema::try_new_arc(vec![
-            Field::new("trace_id", DataType::FixedBytes16, false),
-            Field::new("start_time", DataType::TimestampNs { utc: true }, false),
-            Field::new("user_id", DataType::Utf8, true),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("user_id", PhysicalType::Utf8, true),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
-        let l0_batch = Batch::try_new_all(
+        let l0_batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(vec![
-                            [1u8; 16], [2u8; 16],
-                        ])),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(
+                                16,
+                                (vec![[1u8; 16], [2u8; 16]]).into_flattened(),
+                            )
+                            .unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: vec![100, 200],
                             utc: true,
                         },
@@ -3190,17 +3196,19 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(Utf8Data::try_from_slices(["keep_u", "erase_u"]).unwrap()),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["keep_u", "erase_u"]).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices([
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices([
                                 format!("KEEP_L0_{}", "k".repeat(4096)).as_str(),
                                 format!("ERASE_L0_{}", "e".repeat(4096)).as_str(),
                             ])
@@ -3272,19 +3280,21 @@ mod tests {
                 )
             })
             .collect();
-        let dict_batch = Batch::try_new_all(
+        let dict_batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::FixedBytes16(cetra_column::FixedBytes::from(tids)),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::FixedBytes16(
+                            FixedBinaryBuffer::try_new(16, (tids).into_flattened()).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::TimestampNs {
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::TimestampNs {
                             values: ts,
                             utc: true,
                         },
@@ -3292,19 +3302,19 @@ mod tests {
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(users.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -3376,9 +3386,9 @@ mod tests {
 
     #[test]
     fn pass26_gdpr_superframe_zero_trigram_leak_and_no_hash_table_verbatim_copy() {
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -3437,22 +3447,22 @@ mod tests {
                 }
             })
             .collect();
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(users.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -3584,9 +3594,9 @@ mod tests {
         use crate::payload::posting::posting_bucket_for_key;
         use crate::simd::trigram::trigram_key_u24;
 
-        let schema = Schema::try_new_arc(vec![
-            Field::new("user_id", DataType::Utf8, false),
-            Field::new("input", DataType::Utf8, true),
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
 
@@ -3627,22 +3637,22 @@ mod tests {
                 doc
             })
             .collect();
-        let batch = Batch::try_new_all(
+        let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(users.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(users.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
                     .unwrap(),
                 ),
-                Column::Flat(
-                    FlatColumn::try_new(
-                        FlatData::Utf8(
-                            Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                         ),
                         None,
                     )
@@ -3708,7 +3718,7 @@ mod tests {
                     for r in 0..b.raw_len() {
                         if matches!(
                             b.column(0).and_then(|c| c.get_scalar(r).ok()),
-                            Some(cetra_column::ScalarValue::Utf8(ref u)) if u == "u_dead"
+                            Some(crate::types::ScalarValue::Utf8(ref u)) if u == "u_dead"
                         ) {
                             let _ = bm.set(r, true);
                         }
@@ -3774,7 +3784,7 @@ mod tests {
                     ..ScanRequest::default()
                 })
                 .unwrap();
-            assert_eq!(hits.iter().map(Batch::num_rows).sum::<usize>(), 1);
+            assert_eq!(hits.iter().map(DecodedBatch::num_rows).sum::<usize>(), 1);
         }
     }
 }

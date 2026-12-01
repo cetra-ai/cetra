@@ -5,14 +5,14 @@ use std::collections::HashMap;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use cetra_column::{Column, DataType, Field, FlatColumn, FlatData, ScalarValue};
-
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::dict::{DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, DictValueKind, FileDict};
 use crate::codec::nested::{encode_shredded_subcol_with_codec, select_shredded_keys, shred_map};
 use crate::codec::{
     EncodedMiniBlock, WriteProfile, encode_dict_codes_precomputed, encode_mini_block_with_locality,
 };
+use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
@@ -30,6 +30,8 @@ use crate::payload::{
 };
 use crate::simd::bloom::{BloomIndex, Sbbf, cetra_bloom_hash};
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES, TrigramBloom};
+use crate::types::ScalarValue;
+use crate::types::{FormatField, PhysicalType};
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
@@ -105,7 +107,7 @@ pub(super) fn record_cr01_rows(
 /// - For Cetra `Spans` / `Traces` / `Scores`: preserves the hardcoded Analytics-Core 6-tier layout.
 pub(super) fn core_column_plan(
     table_kind: TableKind,
-    fields: &[Field],
+    fields: &[FormatField],
     logical_locality: &[LocalityGroup],
 ) -> Vec<CoreWriteStep> {
     let mut steps = Vec::with_capacity(fields.len() + 2);
@@ -159,7 +161,7 @@ pub(super) fn core_column_plan(
 impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     pub(super) fn flush_rg_columns(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
         mut prechunked: Option<PrechunkedRefs<'_>>,
@@ -498,7 +500,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     #[allow(clippy::too_many_arguments)]
     fn encode_rg_columns_parallel(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
         first_row_u32: u32,
@@ -520,16 +522,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 s_idx: usize,
                 sm: ShreddedMapDir,
                 is_metadata: bool,
-                col: Arc<Column>,
+                col: Arc<DecodedColumn>,
             },
             ScalarOrNested {
                 cidx: usize,
-                col: Arc<Column>,
-                dt: DataType,
+                col: Arc<DecodedColumn>,
+                dt: PhysicalType,
                 is_wide_row: bool,
                 dict: Option<Arc<FileDict>>,
                 track_trigram: bool,
-                precomputed_rg0: Option<(Vec<u32>, Option<cetra_column::Bitmap>)>,
+                precomputed_rg0: Option<(Vec<u32>, Option<Bitmap>)>,
             },
         }
 
@@ -819,7 +821,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     #[allow(clippy::too_many_arguments)]
     fn encode_shredded_maps_group(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
         first_row_u32: u32,
@@ -857,10 +859,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 let mb_first_row = first_row_u32 + row_off as u32;
                 let abs_off = base_row_off + row_off;
                 let sliced_owned;
-                let sliced: &Column = if abs_off == 0 && mb_len == rg_cols[logical_col].len() {
+                let sliced: &DecodedColumn = if abs_off == 0 && mb_len == rg_cols[logical_col].len()
+                {
                     &rg_cols[logical_col]
                 } else {
-                    sliced_owned = rg_cols[logical_col].slice(abs_off, mb_len, None)?;
+                    sliced_owned = rg_cols[logical_col].slice(abs_off, mb_len)?;
                     &sliced_owned
                 };
                 let flat = as_flat_cow(sliced)?;
@@ -928,7 +931,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn init_rg0(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
     ) -> Result<(), FormatError> {
@@ -938,7 +941,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         // 1. Shredded maps in L1Compact.
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type != DataType::MapUtf8 {
+                if field.data_type != PhysicalType::MapUtf8 {
                     continue;
                 }
                 let promoted = extract_rg0_shredded_keys(&rg_cols[cidx], base_row_off, rg_rows)?;
@@ -978,7 +981,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     /// is promoted to `LocalityGroup::WideRow` file-wide (identical across RG0 and all `rg_idx >= 1`).
     fn promote_generic_wide_utf8_cols(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
     ) -> Result<(), FormatError> {
@@ -988,17 +991,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         let schema = Arc::clone(&self.schema);
         for (cidx, field) in schema.fields().iter().enumerate() {
             if self.logical_locality[cidx] != LocalityGroup::Core
-                || field.data_type != DataType::Utf8
+                || field.data_type != PhysicalType::Utf8
                 || self.phys_col_meta[cidx].dict.is_some()
             {
                 continue;
             }
             let (raw_bytes, non_null) = match rg_cols[cidx].as_ref() {
-                Column::Flat(f) => {
-                    let FlatData::Utf8(u) = f.data() else {
+                DecodedColumn::Flat(f) => {
+                    let Some((offs, _)) = f.data().as_utf8_raw_parts() else {
                         continue;
                     };
-                    let offs = u.offsets();
                     let raw =
                         offs[base_row_off + rg_rows].saturating_sub(offs[base_row_off]) as usize;
                     let nn = match f.nulls() {
@@ -1008,12 +1010,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                     (raw, nn)
                 }
                 other => {
-                    let sliced = other.slice(base_row_off, rg_rows, None)?;
-                    let flat = sliced.materialize(None)?;
-                    let FlatData::Utf8(u) = flat.data() else {
+                    let sliced = other.slice(base_row_off, rg_rows)?;
+                    let flat = sliced.materialize()?;
+                    let Some((_, bytes)) = flat.data().as_utf8_raw_parts() else {
                         continue;
                     };
-                    let raw = u.bytes().len();
+                    let raw = bytes.len();
                     let nn = match flat.nulls() {
                         Some(bm) => bm.count_ones(),
                         None => rg_rows,
@@ -1031,13 +1033,13 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
     fn init_rg0_parallel(
         &mut self,
-        rg_cols: &[Arc<Column>],
+        rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
     ) -> Result<(), FormatError> {
         enum Rg0InitTask {
-            ShreddedMap(usize, Arc<Column>),
-            DictCandidate(usize, Arc<Column>, String, LocalityGroup),
+            ShreddedMap(usize, Arc<DecodedColumn>),
+            DictCandidate(usize, Arc<DecodedColumn>, String, LocalityGroup),
         }
 
         enum Rg0InitResult {
@@ -1050,7 +1052,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         let mut tasks = Vec::new();
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type == DataType::MapUtf8 {
+                if field.data_type == PhysicalType::MapUtf8 {
                     tasks.push(Rg0InitTask::ShreddedMap(cidx, Arc::clone(&rg_cols[cidx])));
                 }
             }
@@ -1156,7 +1158,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     fn encode_rg_scalar_or_nested_col(
         &mut self,
         cidx: usize,
-        col: &Column,
+        col: &DecodedColumn,
         base_row_off: usize,
         rg_rows: usize,
         first_row_u32: u32,
@@ -1203,7 +1205,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     fn encode_rg_payload_col(
         &mut self,
         cidx: usize,
-        col: &Column,
+        col: &DecodedColumn,
         base_row_off: usize,
         rg_rows: usize,
         first_row_u32: u32,
@@ -1335,7 +1337,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
         if prechunked.is_none()
             && (self.options.profile == WriteProfile::L0Fast || self.pack_builder.is_none())
         {
-            if let Column::Const { value, .. } = col
+            if let DecodedColumn::Const { value, .. } = col
                 && value.is_null()
             {
                 let mut row_off = 0usize;
@@ -1371,16 +1373,16 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
             let fc = as_flat_cow(col)?;
             let (offsets, all_bytes, is_binary): (&[u32], &[u8], bool) = match fc.data() {
-                FlatData::Utf8(u) => (u.offsets(), u.bytes(), false),
-                FlatData::Binary(b) => (b.offsets(), b.bytes(), true),
+                DecodedFlat::Utf8(u) => (u.offsets(), u.bytes().as_bytes(), false),
+                DecodedFlat::Utf8Raw(u) => (u.offsets(), u.bytes(), false),
+                DecodedFlat::Binary(b) => (b.offsets(), b.bytes(), true),
                 _ => {
                     return Err(FormatError::SchemaMismatch {
-                        reason: "ExternalPayload column must be DataType::Utf8 or DataType::Binary",
+                        reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
                     });
                 }
             };
             let col_nulls = fc.nulls();
-            let fmt_nulls = col_nulls.map(crate::col_to_fmt_bitmap).transpose()?;
             let mut raw_body = Vec::new();
             let mut row_off = 0usize;
             while row_off < rg_rows {
@@ -1390,7 +1392,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 let null_count = encode_payload_refs_l0_from_bytes(
                     offsets,
                     all_bytes,
-                    fmt_nulls.as_ref(),
+                    col_nulls,
                     base_row_off + row_off,
                     mb_len,
                     INLINE_PAYLOAD_THRESHOLD,
@@ -1502,7 +1504,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                                             },
                                         )?;
                                         let bytes = l0_src.read_chunk(cid)?;
-                                        if self.schema.fields()[cidx].data_type == DataType::Binary
+                                        if self.schema.fields()[cidx].data_type
+                                            == PhysicalType::Binary
                                         {
                                             let new_cids = l0_local.add_blob(bytes)?;
                                             for new_cid in new_cids {
@@ -1622,13 +1625,13 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     pub(super) fn build_payload_ref_rows(
         &mut self,
         cidx: usize,
-        flat: &FlatColumn,
+        flat: &DecodedFlatColumn,
         row_off: usize,
         mb_len: usize,
         l0_local: &mut LocalL0PayloadBuilder,
     ) -> Result<Vec<PayloadRefRow>, FormatError> {
         let nulls = flat.nulls();
-        if let FlatData::Binary(b) = flat.data() {
+        if let DecodedFlat::Binary(b) = flat.data() {
             let mut out = Vec::with_capacity(mb_len);
             for r in row_off..row_off + mb_len {
                 if nulls.is_some_and(|bm| !bm.get(r)) {
@@ -1665,9 +1668,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
             return Ok(out);
         }
 
-        let FlatData::Utf8(u) = flat.data() else {
+        let Some((utf8_offs, utf8_bytes)) = flat.data().as_utf8_raw_parts() else {
             return Err(FormatError::SchemaMismatch {
-                reason: "ExternalPayload column must be DataType::Utf8 or DataType::Binary",
+                reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
             });
         };
         let mut out = Vec::with_capacity(mb_len);
@@ -1682,7 +1685,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 out.push(PayloadRefRow::Null);
                 continue;
             }
-            let bytes = crate::codec::utf8_bytes_at(u, r).unwrap_or(&[]);
+            let bytes = crate::codec::utf8_bytes_at(utf8_offs, utf8_bytes, r).unwrap_or(&[]);
             if bytes.len() > MAX_ROW_PAYLOAD_BYTES {
                 return Err(FormatError::BoundsExceeded {
                     reason: "row payload exceeds MAX_ROW_PAYLOAD_BYTES",
@@ -1760,7 +1763,9 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
 
                     if let Some(slot) = exact_slot
                         && let Some((prev_row, prev_refs)) = &exact_cache[slot]
-                        && crate::codec::utf8_bytes_at(u, *prev_row).unwrap_or(&[]) == bytes
+                        && crate::codec::utf8_bytes_at(utf8_offs, utf8_bytes, *prev_row)
+                            .unwrap_or(&[])
+                            == bytes
                     {
                         out.push(PayloadRefRow::Chunks(prev_refs.clone()));
                         continue;
@@ -1791,8 +1796,12 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                         {
                             let prefix_len = *prefix_byte_len;
                             if bytes.len() > prefix_len + 1 && bytes[prefix_len] == b',' {
-                                let prev_bytes =
-                                    crate::codec::utf8_bytes_at(u, *prev_row_idx).unwrap_or(&[]);
+                                let prev_bytes = crate::codec::utf8_bytes_at(
+                                    utf8_offs,
+                                    utf8_bytes,
+                                    *prev_row_idx,
+                                )
+                                .unwrap_or(&[]);
                                 if prev_bytes.len() >= prefix_len {
                                     let edge = prefix_len.min(8);
                                     if bytes[..edge] == prev_bytes[..edge]
@@ -1941,10 +1950,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
     }
 }
 
-pub(super) fn as_flat_cow(col: &Column) -> Result<Cow<'_, FlatColumn>, FormatError> {
+pub(super) fn as_flat_cow(col: &DecodedColumn) -> Result<Cow<'_, DecodedFlatColumn>, FormatError> {
     match col {
-        Column::Flat(fc) => Ok(Cow::Borrowed(fc)),
-        other => Ok(Cow::Owned(other.materialize(None)?)),
+        DecodedColumn::Flat(fc) => Ok(Cow::Borrowed(fc)),
+        other => Ok(Cow::Owned(other.materialize()?)),
     }
 }
 
@@ -1954,7 +1963,7 @@ fn bloom_fpp_for_ndv(ndv: usize) -> f64 {
 }
 
 fn build_rg_sbbf(
-    col: &Column,
+    col: &DecodedColumn,
     base_row_off: usize,
     rg_rows: usize,
     profile: WriteProfile,
@@ -1986,7 +1995,7 @@ fn build_rg_sbbf(
     // Fast path for L0Fast Flat columns and unique ID columns (`span_id`, `score_id`):
     // estimate ndv = non-null count without sorting Vec<u64>.
     if (profile == WriteProfile::L0Fast || matches!(col_name, "span_id" | "score_id"))
-        && let Column::Flat(f) = col
+        && let DecodedColumn::Flat(f) = col
     {
         let end = base_row_off + rg_rows;
         let non_nulls = match f.nulls() {
@@ -2008,7 +2017,7 @@ fn build_rg_sbbf(
     if base_row_off == 0 && rg_rows == col.len() {
         collect_column_bloom_hashes(col, &mut hashes)?;
     } else {
-        let sliced = col.slice(base_row_off, rg_rows, None)?;
+        let sliced = col.slice(base_row_off, rg_rows)?;
         collect_column_bloom_hashes(&sliced, &mut hashes)?;
     }
     if hashes.is_empty() {
@@ -2142,7 +2151,7 @@ fn commit_shredded_subcols(
 }
 
 fn extract_rg0_shredded_keys(
-    col: &Column,
+    col: &DecodedColumn,
     base_row_off: usize,
     rg_rows: usize,
 ) -> Result<Vec<String>, FormatError> {
@@ -2150,17 +2159,21 @@ fn extract_rg0_shredded_keys(
     let col_ref = if base_row_off == 0 && rg_rows == col.len() {
         col
     } else {
-        sliced_owned = col.slice(base_row_off, rg_rows, None)?;
+        sliced_owned = col.slice(base_row_off, rg_rows)?;
         &sliced_owned
     };
     let flat = as_flat_cow(col_ref)?;
-    let FlatData::MapUtf8(map) = flat.data() else {
+    let DecodedFlat::MapUtf8(map) = flat.data() else {
         return Ok(Vec::new());
     };
     Ok(select_shredded_keys(map))
 }
 
-fn is_rg0_dict_candidate(field: &Field, locality: LocalityGroup, profile: WriteProfile) -> bool {
+fn is_rg0_dict_candidate(
+    field: &FormatField,
+    locality: LocalityGroup,
+    profile: WriteProfile,
+) -> bool {
     if locality == LocalityGroup::ExternalPayload {
         return false;
     }
@@ -2180,7 +2193,7 @@ fn is_rg0_dict_candidate(field: &Field, locality: LocalityGroup, profile: WriteP
 }
 
 fn eval_rg0_dict_candidate(
-    col: &Column,
+    col: &DecodedColumn,
     field_name: &str,
     locality: LocalityGroup,
     profile: WriteProfile,
@@ -2191,7 +2204,7 @@ fn eval_rg0_dict_candidate(
     let col_ref = if base_row_off == 0 && rg_rows == col.len() {
         col
     } else {
-        sliced_owned = col.slice(base_row_off, rg_rows, None)?;
+        sliced_owned = col.slice(base_row_off, rg_rows)?;
         &sliced_owned
     };
     let flat = as_flat_cow(col_ref)?;
@@ -2241,12 +2254,12 @@ fn eval_rg0_dict_candidate(
 
 #[allow(clippy::too_many_arguments)]
 fn encode_scalar_or_nested_col_into(
-    col: &Column,
-    dt: &DataType,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
     profile: WriteProfile,
     is_wide_row: bool,
     dict: Option<&FileDict>,
-    precomputed_rg0: Option<(Vec<u32>, Option<cetra_column::Bitmap>)>,
+    precomputed_rg0: Option<(Vec<u32>, Option<Bitmap>)>,
     base_row_off: usize,
     rg_rows: usize,
     first_row_u32: u32,
@@ -2269,7 +2282,7 @@ fn encode_scalar_or_nested_col_into(
         let rg_slice = if base_row_off == 0 && rg_rows == col.len() {
             col
         } else {
-            rg_slice_owned = col.slice(base_row_off, rg_rows, None)?;
+            rg_slice_owned = col.slice(base_row_off, rg_rows)?;
             &rg_slice_owned
         };
         if let Ok(flat) = as_flat_cow(rg_slice)
@@ -2292,7 +2305,7 @@ fn encode_scalar_or_nested_col_into(
             let mb_nulls = match &rg0_nulls {
                 None => None,
                 Some(bm) => {
-                    let mut sub_bm = cetra_column::Bitmap::new_ones(mb_len);
+                    let mut sub_bm = Bitmap::new_ones(mb_len);
                     let mut has_null = false;
                     for i in 0..mb_len {
                         if !bm.get(row_off + i) {
@@ -2345,9 +2358,9 @@ fn encode_scalar_or_nested_col_into(
         ));
     }
 
-    // O(1) mini-block fast path for `Column::Const` (all-null or inline <=16B / empty collection).
-    if let Column::Const { value, .. } = col {
-        if value.is_null() || matches!(dt, DataType::Null) {
+    // O(1) mini-block fast path for `DecodedColumn::Const` (all-null or inline <=16B / empty collection).
+    if let DecodedColumn::Const { value, .. } = col {
+        if value.is_null() || matches!(dt, PhysicalType::Null) {
             let mut row_off = 0usize;
             while row_off < rg_rows {
                 let mb_len = (rg_rows - row_off).min(mb_size);
@@ -2381,7 +2394,7 @@ fn encode_scalar_or_nested_col_into(
             ));
         }
 
-        let single = Column::Const {
+        let single = DecodedColumn::Const {
             value: value.clone(),
             len: 1,
         };
@@ -2428,7 +2441,7 @@ fn encode_scalar_or_nested_col_into(
         let sliced = if abs_off == 0 && mb_len == col.len() {
             col
         } else {
-            sliced_owned = col.slice(abs_off, mb_len, None)?;
+            sliced_owned = col.slice(abs_off, mb_len)?;
             &sliced_owned
         };
         let enc = encode_mini_block_with_locality(sliced, dt, profile, dict, is_wide_row)?;
@@ -2456,22 +2469,22 @@ fn encode_scalar_or_nested_col_into(
                 ),
                 Encoding::ListEncoded | Encoding::EventsStruct | Encoding::LinksStruct => (108, 0),
                 Encoding::Plain
-                    if matches!(dt, DataType::MapUtf8) && enc.raw_body.len() >= 8 * 1024 =>
+                    if matches!(dt, PhysicalType::MapUtf8) && enc.raw_body.len() >= 8 * 1024 =>
                 {
                     (108, 0)
                 }
                 Encoding::Plain
                     if matches!(
                         dt,
-                        DataType::Bool
-                            | DataType::I64
-                            | DataType::F64
-                            | DataType::TimestampNs { .. }
-                            | DataType::Date
-                            | DataType::Decimal128 { .. }
-                            | DataType::Interval
-                            | DataType::FixedBytes8
-                            | DataType::FixedBytes16
+                        PhysicalType::Bool
+                            | PhysicalType::Int64
+                            | PhysicalType::Float64
+                            | PhysicalType::TimestampNs { .. }
+                            | PhysicalType::Date32
+                            | PhysicalType::Decimal128 { .. }
+                            | PhysicalType::Interval
+                            | PhysicalType::FixedBytes8
+                            | PhysicalType::FixedBytes16
                     ) =>
                 {
                     (0, 12)
@@ -2482,15 +2495,15 @@ fn encode_scalar_or_nested_col_into(
             || (enc.encoding == Encoding::Plain
                 && matches!(
                     dt,
-                    DataType::Bool
-                        | DataType::I64
-                        | DataType::F64
-                        | DataType::TimestampNs { .. }
-                        | DataType::Date
-                        | DataType::Decimal128 { .. }
-                        | DataType::Interval
-                        | DataType::FixedBytes8
-                        | DataType::FixedBytes16
+                    PhysicalType::Bool
+                        | PhysicalType::Int64
+                        | PhysicalType::Float64
+                        | PhysicalType::TimestampNs { .. }
+                        | PhysicalType::Date32
+                        | PhysicalType::Decimal128 { .. }
+                        | PhysicalType::Interval
+                        | PhysicalType::FixedBytes8
+                        | PhysicalType::FixedBytes16
                 ))
         {
             (0, 12)
@@ -2534,7 +2547,7 @@ fn encode_scalar_or_nested_col_into(
 fn encode_shredded_map_to_local(
     sm: &ShreddedMapDir,
     is_metadata: bool,
-    col: &Column,
+    col: &DecodedColumn,
     base_row_off: usize,
     rg_rows: usize,
     first_row_u32: u32,
@@ -2562,7 +2575,7 @@ fn encode_shredded_map_to_local(
         let sliced = if abs_off == 0 && mb_len == col.len() {
             col
         } else {
-            sliced_owned = col.slice(abs_off, mb_len, None)?;
+            sliced_owned = col.slice(abs_off, mb_len)?;
             &sliced_owned
         };
         let flat = as_flat_cow(sliced)?;
@@ -2658,18 +2671,18 @@ fn payload_refs_block_codec(preferred_codec: Codec) -> Codec {
     }
 }
 
-fn collect_column_bloom_hashes(col: &Column, out: &mut Vec<u64>) -> Result<(), FormatError> {
+fn collect_column_bloom_hashes(col: &DecodedColumn, out: &mut Vec<u64>) -> Result<(), FormatError> {
     let n = col.len();
     if n == 0 {
         return Ok(());
     }
     match col {
-        Column::Const { value, .. } => {
+        DecodedColumn::Const { value, .. } => {
             if let Some(h) = scalar_bloom_hash(value) {
                 out.push(h);
             }
         }
-        Column::Dict(d) => {
+        DecodedColumn::Dict(d) => {
             let flat_vals = d.values();
             let mut seen = vec![false; flat_vals.len()];
             for (r, &c) in d.codes().iter().enumerate() {
@@ -2684,14 +2697,14 @@ fn collect_column_bloom_hashes(col: &Column, out: &mut Vec<u64>) -> Result<(), F
                 }
             }
         }
-        Column::Rle(r) => {
+        DecodedColumn::Rle(r) => {
             for run_idx in 0..r.values().len() {
                 if let Some(h) = flat_row_bloom_hash(r.values(), run_idx) {
                     out.push(h);
                 }
             }
         }
-        Column::Flat(f) => {
+        DecodedColumn::Flat(f) => {
             let mut prev_h: Option<u64> = None;
             for row in 0..n {
                 if let Some(h) = flat_row_bloom_hash(f, row)
@@ -2713,60 +2726,72 @@ fn scalar_bloom_hash(val: &ScalarValue) -> Option<u64> {
         ScalarValue::FixedBytes8(b) => Some(cetra_bloom_hash(b)),
         ScalarValue::Utf8(s) => Some(cetra_bloom_hash(s.as_bytes())),
         ScalarValue::Binary(b) => Some(cetra_bloom_hash(b)),
-        ScalarValue::I64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
             Some(cetra_bloom_hash(&v.to_le_bytes()))
         }
-        ScalarValue::Date(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::Date32(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
         ScalarValue::Decimal128 { value: v, .. } => Some(cetra_bloom_hash(&v.to_le_bytes())),
         _ => None,
     }
 }
 
-fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &mut Sbbf) -> bool {
+fn insert_flat_bloom_range(
+    flat: &DecodedFlatColumn,
+    start: usize,
+    end: usize,
+    sbbf: &mut Sbbf,
+) -> bool {
     if start >= end {
         return false;
     }
     let nulls = flat.nulls();
     match flat.data() {
-        FlatData::FixedBytes16(v) => match nulls {
-            None => {
-                for item in &v[start..end] {
-                    sbbf.insert_hash(cetra_bloom_hash(item));
-                }
-                true
-            }
-            Some(bm) => {
-                let mut had = false;
-                for (i, item) in v[start..end].iter().enumerate() {
-                    if bm.get(start + i) {
+        DecodedFlat::FixedBytes16(v) => {
+            let items = v.bytes().as_chunks::<16>().0;
+            match nulls {
+                None => {
+                    for item in &items[start..end] {
                         sbbf.insert_hash(cetra_bloom_hash(item));
-                        had = true;
                     }
+                    true
                 }
-                had
-            }
-        },
-        FlatData::FixedBytes8(v) => match nulls {
-            None => {
-                for item in &v[start..end] {
-                    sbbf.insert_hash(cetra_bloom_hash(item));
+                Some(bm) => {
+                    let mut had = false;
+                    for (i, item) in items[start..end].iter().enumerate() {
+                        if bm.get(start + i) {
+                            sbbf.insert_hash(cetra_bloom_hash(item));
+                            had = true;
+                        }
+                    }
+                    had
                 }
-                true
             }
-            Some(bm) => {
-                let mut had = false;
-                for (i, item) in v[start..end].iter().enumerate() {
-                    if bm.get(start + i) {
+        }
+        DecodedFlat::FixedBytes8(v) => {
+            let items = v.bytes().as_chunks::<8>().0;
+            match nulls {
+                None => {
+                    for item in &items[start..end] {
                         sbbf.insert_hash(cetra_bloom_hash(item));
-                        had = true;
                     }
+                    true
                 }
-                had
+                Some(bm) => {
+                    let mut had = false;
+                    for (i, item) in items[start..end].iter().enumerate() {
+                        if bm.get(start + i) {
+                            sbbf.insert_hash(cetra_bloom_hash(item));
+                            had = true;
+                        }
+                    }
+                    had
+                }
             }
-        },
-        FlatData::Utf8(u) => {
-            let offs = u.offsets();
-            let bytes = u.bytes();
+        }
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
+            let Some((offs, bytes)) = flat.data().as_utf8_raw_parts() else {
+                unreachable!("Utf8 | Utf8Raw always yields raw parts");
+            };
             match nulls {
                 None => {
                     for r in start..end {
@@ -2790,7 +2815,7 @@ fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &m
                 }
             }
         }
-        FlatData::Binary(b) => {
+        DecodedFlat::Binary(b) => {
             let offs = b.offsets();
             let bytes = b.bytes();
             match nulls {
@@ -2816,7 +2841,7 @@ fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &m
                 }
             }
         }
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => match nulls {
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => match nulls {
             None => {
                 for &x in &v[start..end] {
                     sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
@@ -2834,7 +2859,7 @@ fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &m
                 had
             }
         },
-        FlatData::Date(v) => match nulls {
+        DecodedFlat::Date32(v) => match nulls {
             None => {
                 for &x in &v[start..end] {
                     sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
@@ -2852,7 +2877,7 @@ fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &m
                 had
             }
         },
-        FlatData::Decimal128 { values, .. } => match nulls {
+        DecodedFlat::Decimal128 { values, .. } => match nulls {
             None => {
                 for &x in &values[start..end] {
                     sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
@@ -2874,20 +2899,26 @@ fn insert_flat_bloom_range(flat: &FlatColumn, start: usize, end: usize, sbbf: &m
     }
 }
 
-fn flat_row_bloom_hash(flat: &FlatColumn, row: usize) -> Option<u64> {
+fn flat_row_bloom_hash(flat: &DecodedFlatColumn, row: usize) -> Option<u64> {
     if flat.is_null(row) {
         return None;
     }
     match flat.data() {
-        FlatData::FixedBytes16(v) => Some(cetra_bloom_hash(&v[row])),
-        FlatData::FixedBytes8(v) => Some(cetra_bloom_hash(&v[row])),
-        FlatData::Utf8(u) => crate::codec::utf8_bytes_at(u, row).map(cetra_bloom_hash),
-        FlatData::Binary(b) => b.get(row).map(cetra_bloom_hash),
-        FlatData::I64(v) | FlatData::TimestampNs { values: v, .. } => {
+        DecodedFlat::FixedBytes16(v) => v.get(row).map(cetra_bloom_hash),
+        DecodedFlat::FixedBytes8(v) => v.get(row).map(cetra_bloom_hash),
+        DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => flat
+            .data()
+            .as_utf8_raw_parts()
+            .and_then(|(offs, bytes)| crate::codec::utf8_bytes_at(offs, bytes, row))
+            .map(cetra_bloom_hash),
+        DecodedFlat::Binary(b) => b.get(row).map(cetra_bloom_hash),
+        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
             Some(cetra_bloom_hash(&v[row].to_le_bytes()))
         }
-        FlatData::Date(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
-        FlatData::Decimal128 { values, .. } => Some(cetra_bloom_hash(&values[row].to_le_bytes())),
+        DecodedFlat::Date32(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::Decimal128 { values, .. } => {
+            Some(cetra_bloom_hash(&values[row].to_le_bytes()))
+        }
         _ => None,
     }
 }
@@ -2895,14 +2926,12 @@ fn flat_row_bloom_hash(flat: &FlatColumn, row: usize) -> Option<u64> {
 /// Hard cap for `NT01` narrow string trigram blooms (`16 KiB`).
 const MAX_NARROW_TRIGRAM_BLOOM_BYTES: usize = 16_384;
 
-fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8>> {
+fn build_narrow_trigram_for_mb(col: &DecodedColumn, stored_len: usize) -> Option<Vec<u8>> {
     if stored_len < MIN_NARROW_TRIGRAM_STORED_BYTES || col.is_empty() {
         return None;
     }
     let flat = as_flat_cow(col).ok()?;
-    let FlatData::Utf8(u) = flat.data() else {
-        return None;
-    };
+    let (offs, all_bytes) = flat.data().as_utf8_raw_parts()?;
 
     let max_bytes = (stored_len / 10).min(MAX_NARROW_TRIGRAM_BLOOM_BYTES);
     if max_bytes < MIN_TRIGRAM_BLOOM_BYTES {
@@ -2915,7 +2944,7 @@ fn build_narrow_trigram_for_mb(col: &Column, stored_len: usize) -> Option<Vec<u8
     let nulls = flat.nulls();
     for r in 0..flat.len() {
         if nulls.is_none_or(|bm| bm.get(r))
-            && let Some(b) = crate::codec::utf8_bytes_at(u, r)
+            && let Some(b) = crate::codec::utf8_bytes_at(offs, all_bytes, r)
             && b.len() >= 3
         {
             any_trigram = true;

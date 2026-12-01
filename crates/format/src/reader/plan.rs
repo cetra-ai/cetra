@@ -5,8 +5,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use crate::column::DecodedColumn;
+use crate::types::{FormatSchema, PhysicalType};
 use bytes::Bytes;
-use cetra_column::{Column, DataType, Schema};
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -197,7 +198,7 @@ impl BlockCacheReader {
 }
 
 pub(super) enum DecodedPhase1 {
-    Col(Column),
+    Col(DecodedColumn),
     ShreddedSub(ShreddedSubCol),
     FlatPayloadRefs(Arc<FlatPayloadRefs>),
     SelectedPayloadRefs(Vec<(usize, PayloadRefRow)>),
@@ -221,7 +222,7 @@ impl CetraReader {
         };
         if !matches!(
             field.data_type,
-            DataType::I64 | DataType::TimestampNs { .. }
+            PhysicalType::Int64 | PhysicalType::TimestampNs { .. }
         ) {
             return false;
         }
@@ -287,7 +288,9 @@ impl CetraReader {
                     .ok_or(FormatError::SchemaMismatch {
                         reason: "predicate column not found in schema",
                     })?;
-                if pred.map_key.is_some() && schema.fields()[cidx].data_type != DataType::MapUtf8 {
+                if pred.map_key.is_some()
+                    && schema.fields()[cidx].data_type != PhysicalType::MapUtf8
+                {
                     return Err(FormatError::SchemaMismatch {
                         reason: "map_key predicate on non-MapUtf8 column",
                     });
@@ -369,7 +372,7 @@ impl CetraReader {
         // Binary-search RG bounds on sort_cols[0] when it is an I64/TimestampNs column
         // with strictly valid non-null min/max across every RG.
         let dt = &self.meta.schema_meta.schema.fields()[sc0_idx].data_type;
-        if !matches!(dt, DataType::I64 | DataType::TimestampNs { .. }) {
+        if !matches!(dt, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) {
             return (0..n).collect();
         }
 
@@ -923,7 +926,7 @@ impl CetraReader {
                             || !zone_map_always_matches(&blks[mb], dt, &pred.pred)
                         {
                             any_needed = true;
-                            if *dt == DataType::MapUtf8 {
+                            if *dt == PhysicalType::MapUtf8 {
                                 phase1_needs_residual.insert((mb, cidx));
                             }
                         }
@@ -962,7 +965,7 @@ impl CetraReader {
 
         for &cidx in proj_indices {
             let dt = &self.meta.schema_meta.schema.fields()[cidx].data_type;
-            if *dt == DataType::MapUtf8
+            if *dt == PhysicalType::MapUtf8
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -1157,7 +1160,7 @@ fn filter_expr_may_be_false(
             };
             let blk = &meta.rg_blocks(*cidx, rg_idx)[mb_idx];
             let dt = &meta.schema_meta.schema.fields()[*cidx].data_type;
-            if matches!(dt, DataType::F64)
+            if matches!(dt, PhysicalType::Float64)
                 && ((blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 || zone_pred_has_nan(&pred.pred))
             {
                 return true;
@@ -1276,7 +1279,7 @@ pub(super) fn fetch_coalesced_blocks(
     Ok(map)
 }
 
-pub(super) fn find_time_column(schema: &Schema) -> Option<usize> {
+pub(super) fn find_time_column(schema: &FormatSchema) -> Option<usize> {
     schema
         .index_of("start_time")
         .or_else(|| schema.index_of("timestamp"))
@@ -1284,6 +1287,6 @@ pub(super) fn find_time_column(schema: &Schema) -> Option<usize> {
             schema
                 .fields()
                 .iter()
-                .position(|f| matches!(f.data_type, DataType::TimestampNs { .. }))
+                .position(|f| matches!(f.data_type, PhysicalType::TimestampNs { .. }))
         })
 }

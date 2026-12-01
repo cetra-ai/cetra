@@ -10,10 +10,10 @@ use arrow::datatypes::{
     DataType as ArrowType, Field as ArrowField, Fields as ArrowFields, Schema as ArrowSchema,
     SchemaRef, TimeUnit,
 };
-use cetra_column::{
-    Batch, BinaryData, Bitmap, Column, DataType as ColType, EventItem, EventsData,
-    Field as ColField, FlatColumn, FlatData, LinkItem, LinksData, MapData, Schema as ColSchema,
-    Utf8Data,
+use cetra_format::{
+    BinaryBuffer, Bitmap, DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, EventItem,
+    EventsBuffer, FixedBinaryBuffer, FormatField as ColField, FormatSchema as ColSchema, LinkItem,
+    LinksBuffer, MapUtf8Buffer, PhysicalType as ColType, RawUtf8Buffer, Utf8Buffer,
 };
 use parquet::arrow::ArrowSchemaConverter;
 use parquet::basic::{Compression, ZstdLevel};
@@ -313,7 +313,7 @@ static COL_SPANS_SCHEMA: LazyLock<Arc<ColSchema>> = LazyLock::new(|| {
         f("span_kind", ColType::Utf8, false),
         f("start_time", ts.clone(), false),
         f("end_time", ts.clone(), false),
-        f("duration_ns", ColType::I64, false),
+        f("duration_ns", ColType::Int64, false),
         f("status", ColType::Utf8, false),
         f("status_message", ColType::Utf8, true),
         f("service_name", ColType::Utf8, true),
@@ -328,19 +328,19 @@ static COL_SPANS_SCHEMA: LazyLock<Arc<ColSchema>> = LazyLock::new(|| {
         f("response_model", ColType::Utf8, true),
         f("model", ColType::Utf8, true),
         f("prompt_name", ColType::Utf8, true),
-        f("prompt_version", ColType::I64, true),
+        f("prompt_version", ColType::Int64, true),
         f("operation", ColType::Utf8, true),
-        f("input_tokens", ColType::I64, true),
-        f("output_tokens", ColType::I64, true),
-        f("cache_read_tokens", ColType::I64, true),
-        f("cache_write_tokens", ColType::I64, true),
-        f("reasoning_tokens", ColType::I64, true),
-        f("total_tokens", ColType::I64, true),
-        f("cost_input", ColType::F64, true),
-        f("cost_output", ColType::F64, true),
-        f("cost_total", ColType::F64, true),
+        f("input_tokens", ColType::Int64, true),
+        f("output_tokens", ColType::Int64, true),
+        f("cache_read_tokens", ColType::Int64, true),
+        f("cache_write_tokens", ColType::Int64, true),
+        f("reasoning_tokens", ColType::Int64, true),
+        f("total_tokens", ColType::Int64, true),
+        f("cost_input", ColType::Float64, true),
+        f("cost_output", ColType::Float64, true),
+        f("cost_total", ColType::Float64, true),
         f("cost_source", ColType::Utf8, true),
-        f("ttft_ns", ColType::I64, true),
+        f("ttft_ns", ColType::Int64, true),
         f("request_params", ColType::Utf8, true),
         f("input", ColType::Utf8, true),
         f("input_format", ColType::Utf8, true),
@@ -360,7 +360,7 @@ static COL_SPANS_SCHEMA: LazyLock<Arc<ColSchema>> = LazyLock::new(|| {
         f("truncated", utf8_list.clone(), false),
         f("conventions", utf8_list, false),
         f("ingest_time", ts, false),
-        f("schema_version", ColType::I64, false),
+        f("schema_version", ColType::Int64, false),
     ])
     .unwrap_or_else(|e| panic!("invalid spans col schema: {e}"))
 });
@@ -378,7 +378,7 @@ static COL_SCORES_SCHEMA: LazyLock<Arc<ColSchema>> = LazyLock::new(|| {
         f("user_id", ColType::Utf8, true),
         f("name", ColType::Utf8, false),
         f("data_type", ColType::Utf8, false),
-        f("value_num", ColType::F64, true),
+        f("value_num", ColType::Float64, true),
         f("value_str", ColType::Utf8, true),
         f("reason", ColType::Utf8, true),
         f("source", ColType::Utf8, false),
@@ -922,7 +922,7 @@ fn append_arrow_map(
     Ok(())
 }
 
-pub(crate) fn spans_to_cetra_batch(rows: &[SpanRow]) -> BenchResult<Batch> {
+pub(crate) fn spans_to_cetra_batch(rows: &[SpanRow]) -> BenchResult<DecodedBatch> {
     let n = rows.len();
     let cols = vec![
         col_utf8(rows.iter().map(|r| r.project_id.as_str()))?,
@@ -982,10 +982,10 @@ pub(crate) fn spans_to_cetra_batch(rows: &[SpanRow]) -> BenchResult<Batch> {
         col_ts(rows.iter().map(|r| r.ingest_time))?,
         col_i64(rows.iter().map(|r| i64::from(r.schema_version)))?,
     ];
-    Ok(Batch::try_new_all(col_spans_schema(), cols, n)?)
+    Ok(DecodedBatch::try_new_all(col_spans_schema(), cols, n)?)
 }
 
-pub(crate) fn scores_to_cetra_batch(rows: &[ScoreRow]) -> BenchResult<Batch> {
+pub(crate) fn scores_to_cetra_batch(rows: &[ScoreRow]) -> BenchResult<DecodedBatch> {
     let n = rows.len();
     let cols = vec![
         col_utf8(rows.iter().map(|r| r.project_id.as_str()))?,
@@ -1013,18 +1013,18 @@ pub(crate) fn scores_to_cetra_batch(rows: &[ScoreRow]) -> BenchResult<Batch> {
         col_bool(rows.iter().map(|r| r.deleted))?,
         col_ts(rows.iter().map(|r| r.ingest_time))?,
     ];
-    Ok(Batch::try_new_all(col_scores_schema(), cols, n)?)
+    Ok(DecodedBatch::try_new_all(col_scores_schema(), cols, n)?)
 }
 
-fn col_utf8<'a>(iter: impl Iterator<Item = &'a str>) -> BenchResult<Column> {
-    let data = Utf8Data::try_from_slices(iter)?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Utf8(data),
+fn col_utf8<'a>(iter: impl Iterator<Item = &'a str>) -> BenchResult<DecodedColumn> {
+    let data = Utf8Buffer::try_from_slices(iter)?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Utf8(data),
         None,
     )?))
 }
 
-fn col_opt_utf8<'a>(iter: impl Iterator<Item = Option<&'a str>>) -> BenchResult<Column> {
+fn col_opt_utf8<'a>(iter: impl Iterator<Item = Option<&'a str>>) -> BenchResult<DecodedColumn> {
     let items: Vec<Option<&'a str>> = iter.collect();
     let mut valid = Vec::with_capacity(items.len());
     let mut any_null = false;
@@ -1034,24 +1034,25 @@ fn col_opt_utf8<'a>(iter: impl Iterator<Item = Option<&'a str>>) -> BenchResult<
             any_null = true;
         }
     }
-    let data = Utf8Data::try_from_slices(items.into_iter().map(|o| o.unwrap_or("")))?;
+    let data = Utf8Buffer::try_from_slices(items.into_iter().map(|o| o.unwrap_or("")))?;
     let nulls = any_null.then(|| Bitmap::from_bools(&valid));
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Utf8(data),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Utf8(data),
         nulls,
     )?))
 }
 
-fn col_fb16(iter: impl Iterator<Item = [u8; 16]>) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes16(iter.collect()),
+fn col_fb16(iter: impl Iterator<Item = [u8; 16]>) -> BenchResult<DecodedColumn> {
+    let bytes: Vec<u8> = iter.flat_map(IntoIterator::into_iter).collect();
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, bytes)?),
         None,
     )?))
 }
 
-fn col_opt_fb16(iter: impl Iterator<Item = Option<[u8; 16]>>) -> BenchResult<Column> {
+fn col_opt_fb16(iter: impl Iterator<Item = Option<[u8; 16]>>) -> BenchResult<DecodedColumn> {
     let items: Vec<Option<[u8; 16]>> = iter.collect();
-    let mut vals = cetra_column::FixedBytes::<16>::with_capacity(items.len());
+    let mut bytes = Vec::with_capacity(items.len() * 16);
     let mut valid = Vec::with_capacity(items.len());
     let mut any_null = false;
     for opt in items {
@@ -1059,25 +1060,26 @@ fn col_opt_fb16(iter: impl Iterator<Item = Option<[u8; 16]>>) -> BenchResult<Col
         if opt.is_none() {
             any_null = true;
         }
-        vals.push(opt.unwrap_or([0u8; 16]));
+        bytes.extend_from_slice(&opt.unwrap_or([0u8; 16]));
     }
     let nulls = any_null.then(|| Bitmap::from_bools(&valid));
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes16(vals),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, bytes)?),
         nulls,
     )?))
 }
 
-fn col_fb8(iter: impl Iterator<Item = [u8; 8]>) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes8(iter.collect()),
+fn col_fb8(iter: impl Iterator<Item = [u8; 8]>) -> BenchResult<DecodedColumn> {
+    let bytes: Vec<u8> = iter.flat_map(IntoIterator::into_iter).collect();
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, bytes)?),
         None,
     )?))
 }
 
-fn col_opt_fb8(iter: impl Iterator<Item = Option<[u8; 8]>>) -> BenchResult<Column> {
+fn col_opt_fb8(iter: impl Iterator<Item = Option<[u8; 8]>>) -> BenchResult<DecodedColumn> {
     let items: Vec<Option<[u8; 8]>> = iter.collect();
-    let mut vals = cetra_column::FixedBytes::<8>::with_capacity(items.len());
+    let mut bytes = Vec::with_capacity(items.len() * 8);
     let mut valid = Vec::with_capacity(items.len());
     let mut any_null = false;
     for opt in items {
@@ -1085,18 +1087,18 @@ fn col_opt_fb8(iter: impl Iterator<Item = Option<[u8; 8]>>) -> BenchResult<Colum
         if opt.is_none() {
             any_null = true;
         }
-        vals.push(opt.unwrap_or([0u8; 8]));
+        bytes.extend_from_slice(&opt.unwrap_or([0u8; 8]));
     }
     let nulls = any_null.then(|| Bitmap::from_bools(&valid));
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::FixedBytes8(vals),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, bytes)?),
         nulls,
     )?))
 }
 
-fn col_ts(iter: impl Iterator<Item = i64>) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::TimestampNs {
+fn col_ts(iter: impl Iterator<Item = i64>) -> BenchResult<DecodedColumn> {
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::TimestampNs {
             values: iter.collect(),
             utc: true,
         },
@@ -1104,14 +1106,14 @@ fn col_ts(iter: impl Iterator<Item = i64>) -> BenchResult<Column> {
     )?))
 }
 
-fn col_i64(iter: impl Iterator<Item = i64>) -> BenchResult<Column> {
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::I64(iter.collect()),
+fn col_i64(iter: impl Iterator<Item = i64>) -> BenchResult<DecodedColumn> {
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Int64(iter.collect()),
         None,
     )?))
 }
 
-fn col_opt_i64(iter: impl Iterator<Item = Option<i64>>) -> BenchResult<Column> {
+fn col_opt_i64(iter: impl Iterator<Item = Option<i64>>) -> BenchResult<DecodedColumn> {
     let items: Vec<Option<i64>> = iter.collect();
     let mut vals = Vec::with_capacity(items.len());
     let mut valid = Vec::with_capacity(items.len());
@@ -1124,13 +1126,13 @@ fn col_opt_i64(iter: impl Iterator<Item = Option<i64>>) -> BenchResult<Column> {
         vals.push(opt.unwrap_or(0));
     }
     let nulls = any_null.then(|| Bitmap::from_bools(&valid));
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::I64(vals),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Int64(vals),
         nulls,
     )?))
 }
 
-fn col_opt_f64(iter: impl Iterator<Item = Option<f64>>) -> BenchResult<Column> {
+fn col_opt_f64(iter: impl Iterator<Item = Option<f64>>) -> BenchResult<DecodedColumn> {
     let items: Vec<Option<f64>> = iter.collect();
     let mut vals = Vec::with_capacity(items.len());
     let mut valid = Vec::with_capacity(items.len());
@@ -1143,21 +1145,21 @@ fn col_opt_f64(iter: impl Iterator<Item = Option<f64>>) -> BenchResult<Column> {
         vals.push(opt.unwrap_or(0.0));
     }
     let nulls = any_null.then(|| Bitmap::from_bools(&valid));
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::F64(vals),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Float64(vals),
         nulls,
     )?))
 }
 
-fn col_bool(iter: impl Iterator<Item = bool>) -> BenchResult<Column> {
+fn col_bool(iter: impl Iterator<Item = bool>) -> BenchResult<DecodedColumn> {
     let bools: Vec<bool> = iter.collect();
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Bool(Bitmap::from_bools(&bools)),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Bool(Bitmap::from_bools(&bools)),
         None,
     )?))
 }
 
-fn col_utf8_list<'a>(iter: impl Iterator<Item = &'a [String]>) -> BenchResult<Column> {
+fn col_utf8_list<'a>(iter: impl Iterator<Item = &'a [String]>) -> BenchResult<DecodedColumn> {
     let mut offsets = vec![0u32];
     let mut items: Vec<&'a str> = Vec::new();
     for slice in iter {
@@ -1166,12 +1168,12 @@ fn col_utf8_list<'a>(iter: impl Iterator<Item = &'a [String]>) -> BenchResult<Co
         }
         offsets.push(u32::try_from(items.len())?);
     }
-    let child = Column::Flat(FlatColumn::try_new(
-        FlatData::Utf8(Utf8Data::try_from_slices(items)?),
+    let child = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(items)?),
         None,
     )?);
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::List {
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::List {
             item_type: ColType::Utf8,
             offsets,
             values: Box::new(child),
@@ -1182,7 +1184,7 @@ fn col_utf8_list<'a>(iter: impl Iterator<Item = &'a [String]>) -> BenchResult<Co
 
 fn col_map_utf8<'a>(
     iter: impl Iterator<Item = &'a BTreeMap<String, Option<String>>>,
-) -> BenchResult<Column> {
+) -> BenchResult<DecodedColumn> {
     let mut offsets = vec![0u32];
     let mut keys: Vec<&'a str> = Vec::new();
     let mut vals: Vec<&'a str> = Vec::new();
@@ -1205,17 +1207,17 @@ fn col_map_utf8<'a>(
         }
         offsets.push(u32::try_from(keys.len())?);
     }
-    let kd = Utf8Data::try_from_slices(keys)?;
-    let vd = Utf8Data::try_from_slices(vals)?;
+    let kd = RawUtf8Buffer::try_from_slices(keys)?;
+    let vd = RawUtf8Buffer::try_from_slices(vals)?;
     let vnulls = any_null.then(|| Bitmap::from_bools(&valid));
-    let md = MapData::try_new(offsets, kd, vd, vnulls)?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::MapUtf8(Box::new(md)),
+    let md = MapUtf8Buffer::try_new(offsets, kd, vd, vnulls)?;
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::MapUtf8(Box::new(md)),
         None,
     )?))
 }
 
-fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult<Column> {
+fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult<DecodedColumn> {
     let mut offsets = vec![0u32];
     let mut times = Vec::new();
     let mut names: Vec<&'a str> = Vec::new();
@@ -1240,30 +1242,32 @@ fn col_events<'a>(iter: impl Iterator<Item = &'a [SpanEventRow]>) -> BenchResult
         }
         offsets.push(u32::try_from(times.len())?);
     }
-    let ed = EventsData::try_new(
+    let ed = EventsBuffer::try_new(
         offsets,
         times,
-        Utf8Data::try_from_slices(names)?,
-        Utf8Data::try_from_slices(attrs)?,
+        RawUtf8Buffer::try_from_slices(names)?,
+        RawUtf8Buffer::try_from_slices(attrs)?,
         any_null.then(|| Bitmap::from_bools(&valid)),
     )?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Events(Box::new(ed)),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Events(Box::new(ed)),
         None,
     )?))
 }
 
-fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<Column> {
+fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<DecodedColumn> {
     let mut offsets = vec![0u32];
-    let mut tids = cetra_column::FixedBytes::<16>::new();
-    let mut sids = cetra_column::FixedBytes::<8>::new();
+    let mut tids = Vec::new();
+    let mut sids = Vec::new();
+    let mut link_count = 0usize;
     let mut attrs: Vec<&'a str> = Vec::new();
     let mut valid = Vec::new();
     let mut any_null = false;
     for lks in iter {
         for lk in lks {
-            tids.push(lk.trace_id);
-            sids.push(lk.span_id);
+            tids.extend_from_slice(&lk.trace_id);
+            sids.extend_from_slice(&lk.span_id);
+            link_count += 1;
             match &lk.attributes {
                 Some(a) => {
                     attrs.push(a.as_str());
@@ -1276,20 +1280,20 @@ fn col_links<'a>(iter: impl Iterator<Item = &'a [SpanLinkRow]>) -> BenchResult<C
                 }
             }
         }
-        offsets.push(u32::try_from(tids.len())?);
+        offsets.push(u32::try_from(link_count)?);
     }
-    let ld = LinksData::try_new(
+    let ld = LinksBuffer::try_new(
         offsets,
-        tids,
-        sids,
-        Utf8Data::try_from_slices(attrs)?,
+        FixedBinaryBuffer::try_new(16, tids)?,
+        FixedBinaryBuffer::try_new(8, sids)?,
+        RawUtf8Buffer::try_from_slices(attrs)?,
         any_null.then(|| Bitmap::from_bools(&valid)),
     )?;
-    Ok(Column::Flat(FlatColumn::try_new(
-        FlatData::Links(Box::new(ld)),
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        DecodedFlat::Links(Box::new(ld)),
         None,
     )?))
 }
 
 #[allow(dead_code)]
-fn _unused_types(_: EventItem, _: LinkItem, _: BinaryData) {}
+fn _unused_types(_: EventItem, _: LinkItem, _: BinaryBuffer) {}

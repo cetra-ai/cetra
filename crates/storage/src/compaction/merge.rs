@@ -1106,7 +1106,7 @@ fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'stati
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let partial = partials_from_spans_batch(&rows)?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            writer.write(&rows).map_err(CompactionError::Write)?;
+            writer.write_owned(rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             partials.push(Arc::new(partial));
             Ok((writer, partials, written))
@@ -1121,7 +1121,7 @@ fn emit_chunk<W: Write + Seek + Send + 'static, PW: Write + Seek + Send + 'stati
             }
             reconcile_chunk_to_scratch(chunk_res, scratch_res, rows.memory_bytes())?;
             let written = u64::try_from(rows.num_rows()).unwrap_or(u64::MAX);
-            writer.write(&rows).map_err(CompactionError::Write)?;
+            writer.write_owned(rows).map_err(CompactionError::Write)?;
             scratch_res.free();
             Ok((writer, partials, written))
         }
