@@ -1,106 +1,271 @@
 ---
 import Button from "../components/Button.astro";
-import CopyCommand from "../components/CopyCommand.astro";
-import Section from "../components/Section.astro";
-import StoryPicture from "../components/StoryPicture.astro";
-import { CLOUD, DEMO_URL, INSTALL_COMMANDS } from "../site";
+import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
+import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
+import { panelsOf, STORIES } from "../data/stories.mjs";
+import type { StoryId } from "../lib/story-sync";
+import { CLOUD, DEMO_URL } from "../site";
+
+const heroPosters: EmbedPoster[] = panelsOf("hero").map((panel) => {
+  const story = panel.story as StoryId;
+  return {
+    key: story,
+    shot: panel.shot,
+    alt: panel.alt,
+    label: panel.label,
+    caption: panel.caption,
+    demoPath: HERO_EMBED_ROUTES[story].demoPath,
+  };
+});
+
+const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
+const demoOrigin = typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEMO_URL;
+const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.demoPath);
 ---
 
-<Section tone="ink" pad="lg" id="top" labelledby="hero-title">
-  <div class="hero">
-    <div class="title">
-      <p class="eyebrow">Open-source LLM observability</p>
-      <h1 id="hero-title" class="hero-title">LLM observability in one binary.<br /><span class="accent">In our cloud or on your server.</span></h1>
-    </div>
-    <div class="pitch">
-      <p class="lede">Traces, evaluations, prompts, issues and alerts for your AI app. Send your first trace to cetra Cloud in a minute, or run it yourself with nothing else to install or babysit.</p>
+<section id="top" class="hero-band tone-ink" aria-labelledby="hero-title">
+  <div class="glow" aria-hidden="true"></div>
+  <div class="container hero">
+    <div class="copy">
+      <p class="badge">
+        <span class="badge-dot" aria-hidden="true"></span>
+        Open-source · MIT core · Single Rust binary
+      </p>
+      <h1 id="hero-title" class="hero-title">
+        Know what your AI agents<br />
+        <span class="accent">are doing in production.</span>
+      </h1>
+      <p class="lede">
+        Traces, evaluations, issues, prompts and alerts for your AI apps and agents. Ultra-fast in our cloud, or self-host free in one binary with no ClickHouse or Redis.
+      </p>
       <div class="actions">
         <Button href={CLOUD.signup} size="lg" external>Start free</Button>
-        <Button href={DEMO_URL} size="lg" variant="secondary" external>Try the demo</Button>
+        <Button href={DEMO_URL} size="lg" variant="secondary" external>Try live demo</Button>
+        <Button href="/docs/self-hosting/install/" size="lg" variant="ghost">Self-host →</Button>
       </div>
-      <p class="small muted">Free plan with 100k units a month. The demo is the real cetra UI on sample data, with no sign-up.</p>
+      <p class="micro muted">
+        100,000 free spans a month · No credit card · Live demo with no sign-up
+      </p>
     </div>
-    <div class="install">
-      <p class="eyebrow">Or self-host it</p>
-      <CopyCommand id="hero-install" commands={INSTALL_COMMANDS} note="What does this run?" noteHref="/docs/self-hosting/install/" />
-    </div>
+
     <div class="visual">
-      <StoryPicture picture="hero" fade={false} eager />
+      <div class="visual-glow" aria-hidden="true"></div>
+      <div
+        id="story-hero"
+        class="tablist story-tablist"
+        role="tablist"
+        aria-label="Story: Trace view"
+        data-story-picker
+      >
+        {
+          STORIES.map((story, i) => (
+            <button
+              type="button"
+              role="tab"
+              data-story={story.id}
+              aria-controls="hero-embed"
+              aria-selected={i === 0 ? "true" : "false"}
+              tabindex={i === 0 ? 0 : -1}
+            >
+              {story.label}
+            </button>
+          ))
+        }
+      </div>
+      <LiveEmbed
+        id="hero-embed"
+        iframeTitle="Interactive cetra trace view"
+        posters={heroPosters}
+        initialKey="support"
+        lazy={false}
+        eagerPoster={true}
+        height={560}
+      />
+      <p class="demo-nudge">
+        <a href={initialDemoUrl} data-hero-demo-link rel="noopener">Open this trace in the live demo →</a>
+      </p>
     </div>
   </div>
-</Section>
+</section>
 
 <style>
+  .hero-band {
+    position: relative;
+    background: var(--band-bg);
+    color: var(--fg);
+    overflow: hidden;
+    padding-top: clamp(2.25rem, 4vw, 3.75rem);
+    padding-bottom: clamp(3rem, 5vw, 4.5rem);
+  }
+  .glow {
+    position: absolute;
+    inset: -180px 0 auto;
+    height: 520px;
+    background: radial-gradient(
+      60% 70% at 50% 0%,
+      rgb(45 212 191 / 0.14) 0%,
+      rgb(15 118 110 / 0.05) 45%,
+      transparent 75%
+    );
+    pointer-events: none;
+  }
   .hero {
+    position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
   }
-  .title,
-  .pitch,
-  .install,
-  .visual {
-    min-width: 0;
+  .copy {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    max-width: 56rem;
+    width: 100%;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
   }
   .hero-title {
-    font-size: var(--text-hero);
-    margin-top: var(--space-3);
-    max-width: 16ch;
+    font-size: clamp(2.35rem, 1.45rem + 3.6vw, 4.25rem);
+    line-height: 1.04;
+    letter-spacing: -0.035em;
+    margin-top: var(--space-4);
+    max-width: 26ch;
   }
   .accent {
     color: var(--accent);
   }
   .lede {
-    font-size: var(--text-lg);
+    font-size: clamp(1.02rem, 0.96rem + 0.35vw, 1.18rem);
+    line-height: 1.55;
     color: var(--fg-muted);
     margin-top: var(--space-4);
-    max-width: 40rem;
+    max-width: 48rem;
   }
   .actions {
+    justify-content: center;
+    align-items: center;
     margin-top: var(--space-6);
   }
-  .small {
+  .micro {
     font-size: var(--text-xs);
     margin-top: var(--space-3);
   }
-  .install {
+  .visual {
+    position: relative;
+    width: 100%;
     margin-top: var(--space-7);
   }
-  .install :global(.copy) {
-    max-width: 640px;
-    margin-top: var(--space-4);
+  .visual-glow {
+    position: absolute;
+    inset: 1.5rem 8% auto;
+    height: 220px;
+    background: radial-gradient(
+      55% 80% at 50% 25%,
+      rgb(45 212 191 / 0.16) 0%,
+      transparent 75%
+    );
+    filter: blur(24px);
+    pointer-events: none;
   }
-  .visual {
-    margin-top: var(--space-8);
+  .story-tablist {
+    position: relative;
+    justify-content: safe center;
+    border-bottom: 0;
+    margin-bottom: var(--space-4);
+    overflow-x: auto;
+    max-width: 100%;
   }
-  /* Wide screens: the title on the left and the pitch beside it; the install command and the story picture below,
-     across both. "LLM observability", about 8.1em wide, shrinks to stay on one line. */
-  @media (min-width: 1100px) {
-    .hero {
-      grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
-      column-gap: var(--space-8);
-      align-items: end;
+  .visual :global(.live-embed) {
+    position: relative;
+  }
+  .visual :global(.embed-frame) {
+    border-color: color-mix(in srgb, var(--accent) 26%, var(--line-strong));
+    box-shadow:
+      0 1px 0 rgb(45 212 191 / 0.14) inset,
+      0 30px 70px -28px rgb(0 0 0 / 0.85),
+      0 0 0 1px rgb(45 212 191 / 0.08);
+  }
+  .demo-nudge {
+    margin-top: var(--space-3);
+    text-align: center;
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+  .demo-nudge a {
+    text-decoration: none;
+  }
+  .demo-nudge a:hover {
+    text-decoration: underline;
+  }
+  @media (max-width: 640px) {
+    .badge {
+      font-size: 0.72rem;
+      padding: 0.25rem 0.7rem;
     }
-    .title {
-      container-type: inline-size;
-    }
-    .hero-title {
-      font-size: min(var(--text-hero), 100cqi / 8.2);
-    }
-    .lede {
-      margin-top: 0;
-    }
-    .install,
     .visual {
-      grid-column: 1 / -1;
-    }
-    /* The install command is centred, like the story tabs and picture under it. */
-    .install {
-      justify-self: center;
-      width: min(100%, 640px);
-      text-align: center;
-    }
-    .install :global(.copy) {
-      text-align: left;
+      margin-top: var(--space-5);
     }
   }
 </style>
+
+<script>
+  import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
+  import { panelsOf } from "../data/stories.mjs";
+  import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
+  import { initStorySync, STORY_CHANGE_EVENT, type StoryId } from "../lib/story-sync";
+
+  const root = document.getElementById("hero-embed");
+  if (root) {
+    const targets = Object.fromEntries(
+      panelsOf("hero").map((panel) => {
+        const story = panel.story as StoryId;
+        const route = HERO_EMBED_ROUTES[story];
+        return [
+          story,
+          {
+            key: story,
+            path: route.path,
+            demoPath: route.demoPath,
+            label: panel.label,
+            caption: panel.caption,
+          } satisfies EmbedTarget,
+        ];
+      }),
+    ) as Record<StoryId, EmbedTarget>;
+
+    const initialStory = initStorySync();
+    const host = mountEmbedHost(root, targets[initialStory]);
+    const nudgeLink = document.querySelector<HTMLAnchorElement>("[data-hero-demo-link]");
+    const updateNudge = (story: StoryId) => {
+      if (nudgeLink) {
+        nudgeLink.href = buildFullDemoUrl(host.origin, targets[story].demoPath);
+      }
+    };
+    updateNudge(initialStory);
+
+    document.addEventListener(STORY_CHANGE_EVENT, (event) => {
+      const story = (event as CustomEvent<{ story: StoryId }>).detail.story;
+      host.select(targets[story]);
+      updateNudge(story);
+    });
+  }
+</script>
