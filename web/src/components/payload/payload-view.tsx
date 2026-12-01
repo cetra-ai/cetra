@@ -45,8 +45,10 @@ export function PayloadView({
           {payload.format}
         </Badge>
         <span className="text-caption text-muted-foreground">{serialized.chars} chars</span>
-        <CopyButton value={serialized.raw} label={label} />
-        <FormatSwitch value={mode} onChange={setMode} />
+        <div className="ml-auto flex items-center gap-2">
+          <CopyButton value={serialized.raw} label={label} />
+          <FormatSwitch value={mode} onChange={setMode} />
+        </div>
       </div>
       {capped ? (
         <div className="flex flex-wrap items-center gap-2 text-body">
@@ -60,7 +62,7 @@ export function PayloadView({
         <PayloadBody payload={payload} mode={mode} serialized={serialized} />
       ) : (
         // Text and JSON sit in the same card as a message, without a role header.
-        <div className="rounded-md border border-l-2 border-l-muted-foreground/40 bg-card px-3 py-2">
+        <div className="rounded-lg border bg-card card-elevated px-3.5 py-2.5">
           <PayloadBody payload={payload} mode={mode} serialized={serialized} />
         </div>
       )}

@@ -451,7 +451,7 @@ function CompactTurn({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the name button is the keyboard equivalent.
     <div
       className={cn(
-        "grid h-7 grid-cols-[2.5rem_9rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-2 border-b px-4 text-body",
+        "grid h-7 grid-cols-[2.5rem_9rem_minmax(0,1fr)_3.5rem_4rem] items-center gap-2 border-b border-row-line px-4 text-body",
         selected
           ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
           : cn("hover:bg-row-hover", failed && "shadow-[inset_2px_0_0_var(--status-error)]"),
@@ -528,7 +528,7 @@ function Turn({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the meta-line button is the keyboard equivalent.
     <div
       className={cn(
-        "group flex cursor-pointer flex-col gap-3 border-b px-4 py-3",
+        "group flex cursor-pointer flex-col gap-3 border-b border-row-line px-4 py-3",
         selected
           ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
           : cn("hover:bg-row-hover", failed && "shadow-[inset_2px_0_0_var(--status-error)]"),
@@ -778,8 +778,10 @@ function BubbleBox({ speaker, bubble }: { speaker: "user" | "assistant"; bubble:
   return (
     <div
       className={cn(
-        "max-w-[85%] rounded-lg px-3 py-2 text-ui",
-        speaker === "user" ? "ml-auto bg-muted" : "mr-auto border bg-card",
+        "max-w-[85%] rounded-lg border px-3.5 py-2.5 text-ui",
+        speaker === "user"
+          ? "ml-auto border-primary/20 bg-primary/8"
+          : "mr-auto bg-card card-elevated",
       )}
     >
       <ShowMore>

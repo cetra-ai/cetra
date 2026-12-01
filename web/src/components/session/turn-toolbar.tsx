@@ -42,7 +42,7 @@ export function TurnToolbar({
   stepsReady: boolean;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
+    <div className="flex flex-wrap items-center gap-2 border-b bg-surface/30 px-4 py-2">
       <Input
         aria-label="Search turns"
         placeholder="Search turns"
@@ -84,7 +84,7 @@ function DensitySwitch() {
     <div
       role="radiogroup"
       aria-label="Density"
-      className="inline-flex shrink-0 items-center rounded-md border"
+      className="inline-flex shrink-0 items-center rounded-md bg-muted/70 p-0.5"
     >
       {DENSITY_OPTIONS.map(({ id, label, icon: Icon }) => (
         <Tooltip key={id}>
@@ -96,7 +96,7 @@ function DensitySwitch() {
               role="radio"
               aria-checked={density === id}
               aria-label={label}
-              className={density === id ? "bg-muted" : undefined}
+              className={density === id ? "bg-card text-foreground shadow-xs" : undefined}
               onClick={() => {
                 setTurnDensity(id);
               }}

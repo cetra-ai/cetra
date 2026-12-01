@@ -113,16 +113,21 @@ const ZOOM_WHEEL = 1.2;
 const PAN_WHEEL_PCT = 12;
 
 const BAR: Record<Schema<"SpanKind">, string> = {
-  llm: "bg-kind-llm",
-  embedding: "bg-kind-embedding",
-  tool: "bg-kind-tool",
-  agent: "bg-kind-agent",
-  chain: "bg-kind-chain",
-  retriever: "bg-kind-retriever",
-  reranker: "bg-kind-reranker",
-  guardrail: "bg-kind-guardrail",
-  evaluator: "bg-kind-evaluator",
-  span: "bg-kind-span",
+  llm: "border-kind-llm/45 bg-kind-llm/18 shadow-[inset_2.5px_0_0_var(--kind-llm)]",
+  embedding:
+    "border-kind-embedding/45 bg-kind-embedding/18 shadow-[inset_2.5px_0_0_var(--kind-embedding)]",
+  tool: "border-kind-tool/45 bg-kind-tool/18 shadow-[inset_2.5px_0_0_var(--kind-tool)]",
+  agent: "border-kind-agent/45 bg-kind-agent/18 shadow-[inset_2.5px_0_0_var(--kind-agent)]",
+  chain: "border-kind-chain/45 bg-kind-chain/18 shadow-[inset_2.5px_0_0_var(--kind-chain)]",
+  retriever:
+    "border-kind-retriever/45 bg-kind-retriever/18 shadow-[inset_2.5px_0_0_var(--kind-retriever)]",
+  reranker:
+    "border-kind-reranker/45 bg-kind-reranker/18 shadow-[inset_2.5px_0_0_var(--kind-reranker)]",
+  guardrail:
+    "border-kind-guardrail/45 bg-kind-guardrail/18 shadow-[inset_2.5px_0_0_var(--kind-guardrail)]",
+  evaluator:
+    "border-kind-evaluator/45 bg-kind-evaluator/18 shadow-[inset_2.5px_0_0_var(--kind-evaluator)]",
+  span: "border-kind-span/45 bg-kind-span/18 shadow-[inset_2.5px_0_0_var(--kind-span)]",
 };
 
 export function TreeGrid({
@@ -593,10 +598,10 @@ export function TreeGrid({
           {shownNeedle ? (
             <div
               data-needle
-              className="pointer-events-none absolute top-0 z-30 w-px bg-foreground/70"
+              className="pointer-events-none absolute top-0 z-30 w-px bg-primary/60"
               style={{ left: shownNeedle.x, height: shownNeedle.height }}
             >
-              <span className="absolute top-0.5 left-1 text-caption whitespace-nowrap text-foreground normal-case">
+              <span className="absolute top-0.5 left-1 rounded-sm bg-primary px-1.5 py-0.5 text-caption whitespace-nowrap text-primary-foreground normal-case">
                 {shownNeedle.label}
               </span>
             </div>
@@ -609,7 +614,7 @@ export function TreeGrid({
             <div
               role="row"
               aria-rowindex={1}
-              className="sticky top-0 z-20 grid h-row items-center border-b bg-background text-caption font-medium text-muted-foreground uppercase"
+              className="sticky top-0 z-20 grid h-row items-center border-b bg-surface text-caption font-medium text-muted-foreground"
               style={{ gridTemplateColumns: template }}
             >
               <div role="columnheader" className="relative min-w-0 truncate px-2">
@@ -716,17 +721,17 @@ export function TreeGrid({
                     aria-selected={selected}
                     data-match={isMatch ? "true" : undefined}
                     className={cn(
-                      "absolute top-0 grid w-full items-center",
+                      "group/row absolute top-0 grid w-full items-center",
                       // Tree rows are separated by an inset line, not a border, so the cell keeps
                       // the row's even height and the tree lines land on whole pixels. Timeline
                       // rows have gridlines instead.
                       selected
                         ? timeline
                           ? "bg-selection shadow-[inset_2px_0_0_var(--primary)]"
-                          : "bg-selection shadow-[inset_2px_0_0_var(--primary),inset_0_-1px_0_var(--border)]"
+                          : "bg-selection shadow-[inset_2px_0_0_var(--primary),inset_0_-1px_0_var(--row-line)]"
                         : cn(
                             "hover:bg-muted",
-                            !timeline && "shadow-[inset_0_-1px_0_var(--border)]",
+                            !timeline && "shadow-[inset_0_-1px_0_var(--row-line)]",
                           ),
                       dim && "opacity-40",
                       isMatch && !selected && "bg-primary/10",
@@ -814,7 +819,7 @@ export function TreeGrid({
                             key={mark.ns}
                             aria-hidden="true"
                             data-gridline
-                            className="pointer-events-none absolute inset-y-0 w-px bg-border"
+                            className="pointer-events-none absolute inset-y-0 w-px bg-row-line"
                             style={{ left: `${markPct(mark.ns, zoom)}%` }}
                           />
                         ))}
@@ -826,6 +831,7 @@ export function TreeGrid({
                             timelineWidth={timelineWidth}
                             traceStartNs={timeWindow.startNs}
                             selfNs={self[spanIndex]}
+                            enterDelayMs={Math.min(item.index * 20, 240)}
                             onDoubleClick={() => {
                               setView(zoomToSpan(timeWindow, span));
                             }}
@@ -916,17 +922,17 @@ function TreeGuideLines({
           <span
             // biome-ignore lint/suspicious/noArrayIndexKey: the index is the tree level
             key={offset}
-            className="absolute inset-y-0 w-px bg-border"
+            className="absolute inset-y-0 w-px bg-row-line"
             style={{ left: lineX(offset + 1) }}
           />
         ) : null,
       )}
       {guide.elbow === "mid" ? (
         <>
-          <span className="absolute inset-y-0 w-px bg-border" style={{ left: elbowX }} />
+          <span className="absolute inset-y-0 w-px bg-row-line" style={{ left: elbowX }} />
           {/* The branch curves off the trunk with the same 4px corner as the last child's └. */}
           <span
-            className="absolute rounded-bl-[4px] border-b border-l border-border"
+            className="absolute rounded-bl-[4px] border-b border-l border-row-line"
             style={{
               left: elbowX,
               top: `calc(50% - ${ELBOW_RADIUS_PX}px)`,
@@ -938,13 +944,13 @@ function TreeGuideLines({
       ) : null}
       {guide.elbow === "last" ? (
         <span
-          className="absolute top-0 h-[calc(50%+1px)] rounded-bl-[4px] border-b border-l border-border"
+          className="absolute top-0 h-[calc(50%+1px)] rounded-bl-[4px] border-b border-l border-row-line"
           style={{ left: elbowX, width: tickEnd - elbowX }}
         />
       ) : null}
       {guide.down ? (
         <span
-          className="absolute bottom-0 w-px bg-border"
+          className="absolute bottom-0 w-px bg-row-line"
           style={{
             left: lineX(depth + 1),
             height: `calc(50% - ${TOGGLE_BOX_TOP_PX + TOGGLE_BOX_PX - TOGGLE_SLOT_PX / 2}px)`,

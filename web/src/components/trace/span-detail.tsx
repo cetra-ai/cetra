@@ -117,20 +117,30 @@ export function SpanDetail({
           </TabsList>
           {messages ? (
             <TabsContent value="chat" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-              <ChatTab span={detail} spans={spans} />
+              <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+                <ChatTab span={detail} spans={spans} />
+              </div>
             </TabsContent>
           ) : null}
           <TabsContent value="io" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <IoTab span={detail} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <IoTab span={detail} />
+            </div>
           </TabsContent>
           <TabsContent value="attributes" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <AttributesTab span={detail} onAddFilter={onAddFilter} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <AttributesTab span={detail} onAddFilter={onAddFilter} />
+            </div>
           </TabsContent>
           <TabsContent value="scores" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <ScoresTab traceId={traceId} spanId={spanId} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <ScoresTab traceId={traceId} spanId={spanId} />
+            </div>
           </TabsContent>
           <TabsContent value="annotate" className="min-h-0 overflow-auto px-4 pb-4 pt-3">
-            <AnnotateTab traceId={traceId} spanId={spanId} />
+            <div key={`${detail.span_id}:${tab}`} className="detail-swap">
+              <AnnotateTab traceId={traceId} spanId={spanId} />
+            </div>
           </TabsContent>
         </Tabs>
       </section>

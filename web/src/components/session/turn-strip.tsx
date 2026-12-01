@@ -26,11 +26,12 @@ export const TurnStrip = memo(function TurnStrip({
   return (
     <fieldset
       aria-label="Turns overview"
-      className="m-0 flex h-4 min-w-0 gap-px overflow-hidden border-0 px-4 py-1"
+      className="m-0 flex h-5 min-w-0 gap-1 overflow-hidden border-0 px-4 py-1.5"
     >
       {turns.map((turn, offset) => {
         const traceId = turn.trace.trace_id;
         const failed = turn.trace.status === "error";
+        const selected = traceId === selectedTraceId;
         const label = `#${offset + 1} ${turn.trace.name}, ${formatDuration(turn.trace.duration_ns)}${failed ? ", failed" : ""}`;
         return (
           <button
@@ -40,9 +41,14 @@ export const TurnStrip = memo(function TurnStrip({
             aria-label={label}
             title={label}
             className={cn(
-              "focus-ring min-w-[3px] rounded-[1px]",
-              failed ? "bg-status-error" : "bg-muted-foreground/30",
-              traceId === selectedTraceId && "ring-1 ring-primary",
+              "focus-ring min-w-[3px] rounded-xs transition-colors",
+              failed
+                ? selected
+                  ? "bg-status-error ring-1 ring-primary"
+                  : "bg-status-error"
+                : selected
+                  ? "bg-primary"
+                  : "bg-muted-foreground/35 hover:bg-muted-foreground/55",
               !visible.has(traceId) && "opacity-30",
             )}
             style={{ flexGrow: stripWeight(turn), flexBasis: 0 }}
