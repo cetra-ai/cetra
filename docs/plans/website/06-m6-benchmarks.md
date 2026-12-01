@@ -98,7 +98,7 @@ Node is not on the default PATH: run `export PATH=$HOME/.local/share/nvm/v26.13.
   ],
   "groups": [
     { "id": "ingest", "title": "Ingest", "lede": "For each product, the highest send rate it held for 120 seconds with no rejected span, while achieving at least 95% of that rate and showing new spans in the trace list within 60 seconds. The rate shown is the one it achieved." },
-    { "id": "browse", "title": "Browsing 1 million spans", "lede": "Calls the UI makes, on 1 million stored spans: median latency, or total time where the test says so." },
+    { "id": "browse", "title": "Browsing 1 million spans", "lede": "On 1 million stored spans: median latency, or total time where the test says so." },
     { "id": "concurrency", "title": "Four users at once", "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans." },
     { "id": "search", "title": "Full-text search over 1 million spans", "lede": "Each product's own full-text search on 1 million stored spans, up to 500 results, median latency. Under each time, the number of results it returned." },
     { "id": "load", "title": "Under load", "lede": "Reads and memory while 1,000 spans per second arrive, on 1 million stored spans. Latencies are medians." },
@@ -341,7 +341,7 @@ export function loadBenchmarks() {
       - each value `v` under key `p`: `v` is a non-null object, else `${id}.${p}: value must be a number above 0`; `v.value` is a finite number > 0, else `${id}.${p}: value must be a number above 0` (a zero would make a ratio infinite); `hits`, when present, an integer ≥ 0, else `${id}.${p}: hits must be a whole number`; `note`, when present, a string of 1 to `NOTE_MAX` characters, else `${id}.${p}: note must be 1 to ${NOTE_MAX} characters`, and `textProblems(\`${id}.${p}.note\`, note)`;
       - if cetra's value has `hits`, every value without a note has `hits` too, else `${id}.${p}: hits missing`;
       - `textProblems` findings don't count as failed checks here. When every other check above passed for this result (so `values.cetra` exists and every value is a positive number), and `lead(r)` is not null with `ratio < 1`: `${id}: cetra does not lead (${lead.id} is better)` (design §14 answer 8).
-   8. `headline`: an array of exactly `HEADLINE_COUNT` distinct result ids, else `headline must list ${HEADLINE_COUNT} different results`; for each id that names a result that passed every check of rule 7, `lead` is not null and its `ratio > 1`, else `headline ${id}: no comparable value cetra beats`.
+   8. `headline`: an array of exactly `HEADLINE_COUNT` distinct result ids, else `headline must list ${HEADLINE_COUNT} different results`; for each id that names a result that passed every check of rule 7, `lead` is not null and its `ratio > 1`, else `headline ${id}: no comparable value cetra beats`; an id naming a result that failed rule 7, or any id when `results` was skipped, gets no rule-8 message beyond the count check, else `headline ${id}: no comparable value cetra beats`.
    9. `home`: an array of exactly `HOME_COUNT` distinct ids, each in `headline`, else `home must list ${HOME_COUNT} different headline results`.
 
 5. In `benchmarks.test.mjs` (`node:test`, `node:assert/strict`, as `compare.test.mjs`), add a helper `const data = () => structuredClone(loadBenchmarks());` and `const today = () => new Date("2026-12-01T00:00:00Z");`, and these tests:
@@ -365,6 +365,7 @@ export function loadBenchmarks() {
 - `home must be headline results`: set `home[0]` to `trace-list` → includes `home must list 3 different headline results`.
 - `headline must have five different results`: duplicate an id → includes `headline must list 5 different results`.
 - `unknown product, missing cetra value, bad unit, bad better`: one test each on `trace-list` (add `values.helicone`; delete `values.cetra`; set `unit` to `"ns"`; set `better` to `"up"`), each asserting its exact message is among the problems, and none throwing; deleting `values.cetra` of `ingest-rate`, a headline result, does not throw either.
+- `null shapes do not throw`: `trace-list`'s `values` set to `null` → includes `trace-list: values must be an object`; `trace-list`'s `values.langfuse` set to `null` → includes `trace-list.langfuse: value must be a number above 0`; `products[1]` set to `null` → includes `product 1: bad id`; none throws.
 - `a zero value is rejected`: `trace-list`'s `langfuse.value` set to `0` → `trace-list.langfuse: value must be a number above 0`.
 - `groups need results, products need a competitor`: remove every `load` result → includes `group load has no result`; keep only the first product → includes `products must list cetra and at least one competitor`.
 - `a note too long`: 61 characters → `${id}.${p}: note must be 1 to 60 characters`.
@@ -438,7 +439,7 @@ interface Props {
    2. `<Section tone="raised" divider labelledby="bench-headline-title">`: `<SectionHeading title="The headline numbers" id="bench-headline-title" />`, then `<div class="cards">` with one `<BenchmarkCard result={r} products={b.products} />` per `headline` result.
    3. For each group in `b.groups`, alternating `tone="ink"` and `tone="raised"` starting with `ink`, each `divider`: `<SectionHeading title={group.title} lede={group.lede} id={\`bench-${group.id}-title\`} />` and `<BenchmarkTable group={group} results={b.results.filter((r) => r.group === group.id)} products={b.products} />`; `labelledby` is that id.
    4. `<Section tone={the next tone in the alternation} divider labelledby="bench-setup-title">`: `<SectionHeading title="How it was run" id="bench-setup-title" lede="Each product ran alone on the same machine, from its own documented self-hosted setup, with the same seeded traces." />`, then a `<dl class="setup">` with `Date` → `formatDate(b.date)`, `Machine` → `b.machine`, `Traces` → `b.dataset`; then a `<table class="fact-table">` with columns `Product`, `Version`, `What runs` and one row per product (`th scope="row"` for the name); then `<p>The load generator, the setups and the exact commands are in the repository.</p>` and `<div class="actions"><Button href={b.reproduce} variant="secondary" external>The scripts on GitHub</Button></div>`. (`Button.astro`'s `external` prop adds `rel="noopener"`.)
-   Page styles: `.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-7); }`, two columns at `max-width: 1100px`, one at `max-width: 640px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.setup` a two-column grid (`8rem 1fr`, gap `var(--space-2) var(--space-5)`, `margin-top: var(--space-6)`), one column at `max-width: 640px`; `.setup dt` `color: var(--fg-muted)`; `.setup dd` `margin: 0`; the products table gets class `fact-table products` and `.products { margin-top: var(--space-6); }`, and its `td`s use the default `.fact-table` styles; `.actions { margin-top: var(--space-5); }`.
+   Page styles: `.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-5); margin-top: var(--space-7); }`, two columns at `max-width: 1200px`, one at `max-width: 640px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.setup` a two-column grid (`8rem 1fr`, gap `var(--space-2) var(--space-5)`, `margin-top: var(--space-6)`), one column at `max-width: 640px`; `.setup dt` `color: var(--fg-muted)`; `.setup dd` `margin: 0`; the products table gets class `fact-table products` and `.products { margin-top: var(--space-6); }`, and its `td`s use the default `.fact-table` styles; `.actions { margin-top: var(--space-5); }`.
 
 4. `routes.mjs`: add `"/benchmarks/"` to `MARKETING_ROUTES` after `"/integrations/"`.
 
@@ -489,7 +490,7 @@ interface Props {
   </div>
 </Section>
 ```
-   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1100px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The paper band (`.tone-paper` in `tokens.css`) redefines `--surface` (white), `--line`, `--fg`, `--fg-muted` and `--accent` (teal), so the card needs no change there. No new colour token.
+   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1200px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The paper band (`.tone-paper` in `tokens.css`) redefines `--surface` (white), `--line`, `--fg`, `--fg-muted` and `--accent` (teal), so the card needs no change there. No new colour token.
 
 2. `index.astro`: import `Speed` and render `<Speed />` between `<CloudOrSelfHost />` and `<Faq />`.
 
@@ -518,7 +519,7 @@ On the benchmark machine it took in {formatValue(ingest.values.cetra.value, inge
 ## After the last phase (coordinator)
 
 1. `pnpm --dir website exec astro build`, then `just check-docs`.
-2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 1000, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the paper band's cards readable, long notes on their own line.
+2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 1250, 1000, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the paper band's cards readable, long notes on their own line.
 3. Re-check every number of `benchmarks.json` against the report (a Sonnet agent, cell by cell).
 4. A Sonnet code review of B1–B3.
 5. Before merge: the harness is on main at `tools/bench/` (design §14 answer 3), so the scripts link works.
