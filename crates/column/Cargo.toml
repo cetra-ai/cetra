@@ -13,7 +13,6 @@ workspace = true
 [dependencies]
 crc32c.workspace = true
 lz4_flex.workspace = true
-lzzzz.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

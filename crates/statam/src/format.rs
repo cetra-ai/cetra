@@ -3194,12 +3194,11 @@ pub fn write_framed_pack_frame(
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
 }
 
-/// Acceleration level for `lzzzz::lz4` raw-block compression (`1` = default LZ4 ratio).
-#[cfg(not(miri))]
-pub(crate) const LZ4_FAST_ACCEL: i32 = lzzzz::lz4::ACC_LEVEL_DEFAULT;
+/// Acceleration level for `cetra_column::lz4` raw-block compression (`1` = default LZ4 ratio).
+pub(crate) const LZ4_FAST_ACCEL: i32 = cetra_column::lz4::ACCEL_DEFAULT;
 
-/// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`] (or pure-Rust
-/// `lz4_flex` under Miri), resizing `buf` as needed and returning the compressed prefix slice.
+/// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`],
+/// resizing `buf` as needed and returning the compressed prefix slice.
 pub(crate) fn compress_lz4_block_into<'a>(
     raw: &[u8],
     buf: &'a mut Vec<u8>,
@@ -3207,66 +3206,40 @@ pub(crate) fn compress_lz4_block_into<'a>(
     if raw.is_empty() {
         return Ok(&[]);
     }
-    #[cfg(not(miri))]
-    {
-        let max_dst = lzzzz::lz4::max_compressed_size(raw.len());
-        if max_dst == 0 {
-            return Err(StatamError::BoundsExceeded {
-                reason: "lz4 input exceeds max compressed size",
-            });
-        }
-        if buf.len() < max_dst {
-            buf.resize(max_dst, 0);
-        }
-        let comp_len =
-            lzzzz::lz4::compress(raw, &mut buf[..max_dst], LZ4_FAST_ACCEL).map_err(|_| {
-                StatamError::Corrupt {
-                    reason: "lz4 compression failed",
-                }
-            })?;
-        Ok(&buf[..comp_len])
+    let max_dst = cetra_column::lz4::max_compressed_size(raw.len());
+    if max_dst == 0 {
+        return Err(StatamError::BoundsExceeded {
+            reason: "lz4 input exceeds max compressed size",
+        });
     }
-    #[cfg(miri)]
-    {
-        let max_dst = lz4_flex::block::get_maximum_output_size(raw.len());
-        if buf.len() < max_dst {
-            buf.resize(max_dst, 0);
-        }
-        let comp_len = lz4_flex::block::compress_into(raw, &mut buf[..max_dst]).map_err(|_| {
-            StatamError::Corrupt {
-                reason: "lz4 compression failed",
-            }
+    if buf.len() < max_dst {
+        buf.resize(max_dst, 0);
+    }
+    let comp_len = cetra_column::lz4::compress_fast(raw, &mut buf[..max_dst], LZ4_FAST_ACCEL)
+        .map_err(|_| StatamError::Corrupt {
+            reason: "lz4 compression failed",
         })?;
-        Ok(&buf[..comp_len])
-    }
+    Ok(&buf[..comp_len])
 }
 
-/// Compresses `raw` as a raw LZ4 block into a freshly allocated `Vec<u8>` using [`LZ4_FAST_ACCEL`]
-/// (or pure-Rust `lz4_flex` under Miri).
+/// Compresses `raw` as a raw LZ4 block into a freshly allocated `Vec<u8>` using [`LZ4_FAST_ACCEL`].
 pub(crate) fn compress_lz4_block(raw: &[u8]) -> Result<Vec<u8>, StatamError> {
     if raw.is_empty() {
         return Ok(Vec::new());
     }
-    #[cfg(not(miri))]
-    {
-        let max_dst = lzzzz::lz4::max_compressed_size(raw.len());
-        if max_dst == 0 {
-            return Err(StatamError::BoundsExceeded {
-                reason: "lz4 input exceeds max compressed size",
-            });
+    let max_dst = cetra_column::lz4::max_compressed_size(raw.len());
+    if max_dst == 0 {
+        return Err(StatamError::BoundsExceeded {
+            reason: "lz4 input exceeds max compressed size",
+        });
+    }
+    let mut out = Vec::with_capacity(max_dst);
+    cetra_column::lz4::compress_fast_to_vec(raw, &mut out, LZ4_FAST_ACCEL).map_err(|_| {
+        StatamError::Corrupt {
+            reason: "lz4 compression failed",
         }
-        let mut out = Vec::with_capacity(max_dst);
-        lzzzz::lz4::compress_to_vec(raw, &mut out, LZ4_FAST_ACCEL).map_err(|_| {
-            StatamError::Corrupt {
-                reason: "lz4 compression failed",
-            }
-        })?;
-        Ok(out)
-    }
-    #[cfg(miri)]
-    {
-        Ok(lz4_flex::block::compress(raw))
-    }
+    })?;
+    Ok(out)
 }
 
 /// Reusable scratch buffer for LZ4 pack-frame encoding.
@@ -5665,7 +5638,6 @@ mod tests {
         ));
     }
 
-    #[cfg(not(miri))]
     #[test]
     fn lz4_fast_accel_is_default_level() {
         assert_eq!(LZ4_FAST_ACCEL, 1);

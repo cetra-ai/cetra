@@ -109,11 +109,11 @@ fn validate_header_fields(hdr: &[u8; FRAME_HEADER_LEN]) -> Result<ParsedHeader, 
 /// Maximum capacity retained per thread-local encode scratch buffer after a call (4 MiB).
 const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 
-/// Acceleration level for `lzzzz::lz4::compress` on ephemeral `CBM1` WAL/spill frames.
+/// Acceleration level for `crate::lz4::compress_fast` on ephemeral `CBM1` WAL/spill frames.
 ///
 /// Ephemeral WAL segments are deleted right after flush and never read by queries or
 /// compaction, so acceleration `3` trades ~8–10% extra temporary WAL bytes for ~25–30%
-/// lower LZ4 CPU while `.statam` data files stay at `ACC_LEVEL_DEFAULT` (`1`).
+/// lower LZ4 CPU while `.statam` data files stay at `crate::lz4::ACCEL_DEFAULT` (`1`).
 const LZ4_FAST_ACCEL: i32 = 3;
 
 struct EncodeScratch {
@@ -867,7 +867,7 @@ fn encode_batch_inner(
     })?;
 
     let (flags, payload): (u8, &[u8]) = if body_len >= LZ4_MIN_COMPRESS_LEN {
-        let max_dst = lzzzz::lz4::max_compressed_size(body_len);
+        let max_dst = crate::lz4::max_compressed_size(body_len);
         if max_dst == 0 {
             return Err(ColumnError::Overflow {
                 reason: "lz4 input exceeds max compressed size",
@@ -880,7 +880,7 @@ fn encode_batch_inner(
         if scratch_guard.scratch.lz4.len() < max_dst {
             scratch_guard.scratch.lz4.resize(max_dst, 0);
         }
-        let comp_len = lzzzz::lz4::compress(
+        let comp_len = crate::lz4::compress_fast(
             &scratch_guard.scratch.body,
             &mut scratch_guard.scratch.lz4[..max_dst],
             LZ4_FAST_ACCEL,
@@ -5696,7 +5696,7 @@ mod tests {
         // 3. Tight pool rejection at peak_lz4 (between body_len and body_len + max_dst)
         // returns MemoryLimit, rolls back pool to before, and leaves non-empty out prefix unchanged.
         let body_len = estimate_body_len(&comp_batch, MAX_DECODED_BYTES).unwrap();
-        let max_dst = lzzzz::lz4::max_compressed_size(body_len);
+        let max_dst = crate::lz4::max_compressed_size(body_len);
         assert!(max_dst > 1);
         let before = 32usize;
         let tight_limit = before + body_len + 1;
@@ -5720,7 +5720,7 @@ mod tests {
     }
 
     #[test]
-    fn encode_batch_roundtrips_lzzzz_across_small_and_large_batches() {
+    fn encode_batch_roundtrips_lz4_across_small_and_large_batches() {
         let schema = Schema::try_new_arc(vec![Field::new("s", DataType::Utf8, false)]).unwrap();
         let make_batch = |payload: &str| {
             Batch::try_new_all(
