@@ -36,7 +36,10 @@ Today a panic in one of `cetra serve`'s long-lived tasks kills that task alone. 
   - after a backoff of 1 s that doubles to at most 5 min, and goes back to 1 s once the loop has run 10 min without a panic;
   - with an ERROR log `background task panicked; restarting` and the fields `task` and `restart_in_ms`;
   - with `cetra_task_restarts_total{task="<name>"}` incremented.
-- **No flush starts after a writer panic.** After a WAL writer panics, its table's memtable may be half-updated, so no new flush starts for that table. A flush that had already taken its view before the panic still commits it: that view's rows are all below the failed group, so it is safe. The restart replays the WAL, which holds every acknowledged row. Until the exit, queries may also see rows of the half-updated memtable.
+- **No flush takes a half-updated memtable.** A panic while the memtable lock is held (in the WAL writer or anywhere else) poisons the lock, and a panic of the writer task sets a flag. Either one means the memtable may be half-updated, so from then on no flush takes from that table's memtable. The check is made under the lock, right before the take, so no window is left.
+  - A flush that took its view before the panic may still commit it. That view's rows are all below the failed group, so it is safe. If that commit fails, the attempt is not retried.
+  - The restart replays the WAL, which holds every acknowledged row.
+  - Until the exit, queries may also see rows of the half-updated memtable.
 
 **Out of scope:**
 - **Not supervised:**
@@ -45,7 +48,7 @@ Today a panic in one of `cetra serve`'s long-lived tasks kills that task alone. 
 - **Not in this repo:** the restart and crash-loop alerts on our cloud cells. They belong to cetra-control (track Q), which gets the metric name from this plan.
 - **Unchanged:**
   - The panic strategy stays unwind (spec 12 § Packaging).
-  - Mutex poisoning stays as it is: every production lock already uses `PoisonError::into_inner`.
+  - Mutex poisoning stays as it is, with one addition: every production lock still uses `PoisonError::into_inner`, but the memtable's poisoned state also stops its flushes (above).
 
 ## Decisions this plan relies on
 
@@ -175,7 +178,15 @@ where
   panicked: AtomicBool,
   ```
 
-  It also gains `pub(crate) fn panicked(&self) -> bool` (an `Acquire` load).
+  It also gains:
+
+  ```rust
+  /// The memtable may be half-updated: the writer task panicked, or a panic poisoned the
+  /// memtable lock (D198). The flush task takes nothing from it once this is true.
+  pub(crate) fn panicked(&self) -> bool {
+      self.panicked.load(Ordering::Acquire) || self.memtable.is_poisoned()
+  }
+  ```
 - `FlushNowError` gains, after `WriterFailed`:
 
   ```rust
@@ -224,10 +235,13 @@ where
 4. **Flush task (`flush.rs`).**
    - `FlushHandle` gains `failed: Arc<AtomicBool>` and `pub(crate) fn failed(&self) -> bool`.
    - In `spawn`, the spawned future awaits `AssertUnwindSafe(work).catch_unwind()`. On `Err` it sets `failed` (`Ordering::Release`) and logs `tracing::error!(table = start_table.name(), "flush task panicked; nothing is flushed until a restart")`. `start_table` is copied from `start.table` before the move.
-   - In `run`, as the first statement of the loop body: `if params.shared.panicked() { pre_prepared = None; let _ = params.stop.wait_for(|stopped| *stopped).await; break; }`, with the comment "After a writer panic no flush starts: the memtable may be half-updated (D198). Wait for the stop." Do not put the check in `flush_once`: an `Ok(None)` there sends `run` to `wait_until_due`, which returns at once while the memtable is due, so the task would spin without yielding (second cold review, B1).
+   - **Two checks, both needed:**
+     - In `flush_once`, inside the block that holds the memtable lock, right after taking it and before `flush_due`: `if params.shared.panicked() { return Ok(None); }`. Because the check is under the lock, a panic that poisoned the lock is always seen, with no window between a check and the take (third cold review, M1).
+     - In `run`, as the first statement of the loop body: `if params.shared.panicked() { pre_prepared = None; let _ = params.stop.wait_for(|stopped| *stopped).await; break; }`, with the comment "After a panic with the memtable half-updated, no flush starts (D198). Wait for the stop." Without this check, an `Ok(None)` from `flush_once` sends `run` to `wait_until_due`, which returns at once while the memtable is due, so the task would spin without yielding (second cold review, B1). Every branch of the loop comes back to this check.
+   - The `break` drops `truncate_in_flight`'s `AbortOnDrop`, which aborts an in-flight WAL truncation. That is intended: it is the same as a crash, and replay skips by `flushed_seq`. Do not join it first.
    - `finish_flushes` is unchanged. It already tolerates a finished task, and the rows stay in the WAL.
-5. **`Storage::health`** fills `spans_flush_failed` and `scores_flush_failed` from `self.spans_flush.failed()` and `self.scores_flush.failed()`.
-6. **`Storage::flush_now`**: in the poll loop, right after the `WriterFailed` check, add `if self.<table>_flush.failed() { return Err(FlushNowError::FlushFailed { table: table.name() }); }`, choosing the table's flush handle the way the loop chooses its writer. Without this it would wait out its whole timeout.
+5. **`Storage::health`** fills `spans_flush_failed` from `self.spans_flush.failed() || self.spans.shared().panicked()`, and `scores_flush_failed` the same way. So a lock poisoned outside the writer, which stops the flushes without failing the WAL, is still a sticky failure, and the process exits (S3).
+6. **`Storage::flush_now`**: in the poll loop, right after the `WriterFailed` check, add `if flush.failed() || self.writer(table).shared().panicked() { return Err(FlushNowError::FlushFailed { table: table.name() }); }`, with the handle chosen inline: `let flush = match table { Table::Spans => &self.spans_flush, Table::Scores => &self.scores_flush };`. Without this it would wait out its whole timeout.
 7. **Compaction, GC and the disk monitor.**
    - In each module's `spawn`, move the loop body into a `move || { …clones…; async move { the existing loop } }` factory. Pass it to `crate::supervise::spawn_restarting` with:
      - the name from `STORAGE_TASKS`;
@@ -248,7 +262,7 @@ where
    - `health.rs` test helper `clear`: add the two fields as `false`.
    - No other server change in S1.
 10. **Spec 03.**
-    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, no new flush starts for that table (one already past its take still commits), and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush".
+    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, no new flush starts for that table (a check under the memtable lock also stops flushes after a panic poisoned it; a flush past its take may still commit, and a failed one is not retried), and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush".
     - Compaction, GC and the disk monitor restart after a panic (D198).
 
 **Tests** (unit tests in the crate, next to the existing `hooks` tests; find them with `rtk proxy grep -rn "arm_fail(HookPoint" crates/storage/src`). The storage tests use `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` like their neighbours; only the `supervise` tests use paused time:
@@ -261,14 +275,19 @@ where
   - `a_stop_during_the_backoff_ends_supervision`: send `true` during the wait; the task ends and `make` is not called again.
   - `a_dropped_stop_sender_ends_supervision`.
 - **Storage tests:**
-  - `a_wal_writer_panic_is_a_wal_failure`: `panic_at(HookPoint::BeforePublish)`, append a batch.
+  - `a_wal_writer_panic_is_a_wal_failure`: open with a config whose flush `max_age` and `max_bytes` never make the memtable due during the test, like the flush tests' `config()` in `flush.rs`. `panic_at(HookPoint::BeforePublish)`, append a batch.
     - The append returns `Err(AppendError::WalFailed)` or `Err(AppendError::ShuttingDown)`.
     - `health().spans_wal_failed` becomes true (poll for at most 2 s).
     - Later appends return `WalFailed`.
     - `flush_now` returns `WriterFailed`.
-    - `shutdown()` returns the spans writer error within 10 s (wrap it in `tokio::time::timeout`), so the flush task does not spin.
+    - `shutdown()` returns `Err(StorageError::WalFailed { table: "spans" })` within 10 s (wrap it in `tokio::time::timeout`), so the flush task does not spin.
     - After shutdown, `catalog_rows(Table::Spans)` (the `#[cfg(test)]` helper in `lib.rs`) is 0.
     - A reopen replays the appended rows, and a query sees them.
+  - `a_poisoned_memtable_stops_flushes`: with the same long-`max_age` config, append a batch, then poison the spans memtable lock by panicking while holding it on a plain thread (`let shared = Arc::clone(…); std::thread::spawn(move || { let _guard = shared.memtable().lock(); panic!("poison") }).join()` returns `Err`).
+    - `health().spans_flush_failed` is true, and `spans_wal_failed` is false.
+    - `flush_now` returns `FlushFailed { table: "spans" }`.
+    - `shutdown()` returns within 10 s, and `catalog_rows(Table::Spans)` is 0 afterwards.
+    - A reopen replays the batch.
   - `a_flush_task_panic_is_sticky`: `panic_at(HookPoint::FlushAfterFreeze)`, append, then `flush_now` as the existing flush tests do.
     - That first `flush_now` returns `FlushFailed { table: "spans" }`, well before its timeout.
     - `health().spans_flush_failed` is true.
