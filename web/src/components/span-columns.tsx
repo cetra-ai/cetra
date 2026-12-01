@@ -116,7 +116,11 @@ function spanColumnDefs(
       size: 132,
       header: "Start",
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <TimeText value={row.original.start_time} style="smart" />
+        </span>
+      ),
     },
     {
       id: "kind",
@@ -219,7 +223,17 @@ function spanColumnDefs(
       header: "Duration",
       enableSorting: true,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
+      cell: ({ row }) => (
+        <span
+          className={
+            row.original.duration_ns >= 10_000_000_000
+              ? "num text-status-warn"
+              : "num text-foreground/85"
+          }
+        >
+          {formatDuration(row.original.duration_ns)}
+        </span>
+      ),
     },
     {
       id: "ttft",
@@ -227,12 +241,16 @@ function spanColumnDefs(
       size: 72,
       header: "TTFT",
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatDurationOrDash(row.original.ttft_ns)}</span>,
+      cell: ({ row }) => (
+        <span className="num text-muted-foreground">
+          {formatDurationOrDash(row.original.ttft_ns)}
+        </span>
+      ),
     },
     {
       id: "tokens",
       accessorFn: (row) => row.total_tokens,
-      size: 72,
+      size: 80,
       header: "Tokens",
       enableSorting: true,
       meta: { align: "right" },
@@ -241,11 +259,13 @@ function spanColumnDefs(
     {
       id: "cost",
       accessorFn: (row) => row.cost_total,
-      size: 80,
+      size: 96,
       header: "Cost",
       enableSorting: true,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatCost(row.original.cost_total)}</span>,
+      cell: ({ row }) => (
+        <span className="num text-muted-foreground">{formatCost(row.original.cost_total)}</span>
+      ),
     },
     {
       id: "session",

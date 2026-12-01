@@ -90,7 +90,7 @@ export function FilterBar({
     <div className="flex min-w-0 flex-col">
       <div
         className={cn(
-          "flex min-h-7 min-w-0 items-center gap-1 rounded-md border bg-background px-1 py-0.5",
+          "flex min-h-7 min-w-0 items-center gap-1 rounded-md border bg-background px-1 py-0.5 dark:bg-foreground/[0.035]",
           error ? "border-destructive" : "border-input",
         )}
       >

@@ -212,6 +212,7 @@ export function TracesHistogram({
             dataKey="ok"
             stackId="traces"
             fill="var(--chart-ok)"
+            fillOpacity={0.82}
             isAnimationActive={false}
             shape={(props: BarShapeProps) => (
               <BucketBar {...props} roundTop={roundsTop(props.payload, "ok", TRACE_STACK)} />
@@ -221,6 +222,7 @@ export function TracesHistogram({
             dataKey="errors"
             stackId="traces"
             fill="var(--chart-error)"
+            fillOpacity={0.9}
             isAnimationActive={false}
             shape={(props: BarShapeProps) => (
               <BucketBar {...props} roundTop={roundsTop(props.payload, "errors", TRACE_STACK)} />

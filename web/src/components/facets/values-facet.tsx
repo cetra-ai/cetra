@@ -5,7 +5,6 @@ import { useFacetQuery } from "@/api/queries";
 import type { FacetBodyProps } from "@/components/facets/facet-panel";
 import { TextFacet } from "@/components/facets/text-facet";
 import { useProject } from "@/components/shell/project-context";
-import { useRowHeight } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -57,7 +56,6 @@ function SelectValues({
   selectKind,
 }: FacetBodyProps & { selectKind: SelectKind }) {
   const { org, project } = useProject();
-  const rowHeight = useRowHeight();
   const [draft, setDraft] = useState("");
   const [q, setQ] = useState("");
   const [showMore, setShowMore] = useState(false);
@@ -147,13 +145,12 @@ function SelectValues({
             <label
               key={row.value}
               htmlFor={id}
-              className="group relative isolate flex shrink-0 items-center gap-2 overflow-hidden rounded-sm px-1"
-              style={{ height: rowHeight }}
+              className="group relative isolate flex h-6 shrink-0 items-center gap-1.5 overflow-hidden rounded-sm px-1 hover:bg-row-hover"
             >
               {count > 0 ? (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0.5 left-0 -z-10 rounded-sm bg-muted/50"
+                  className="pointer-events-none absolute inset-y-0.5 left-0 -z-10 rounded-sm bg-foreground/[0.045]"
                   style={{ width: `${Math.max(8, Math.round((count / maxCount) * 70))}%` }}
                 />
               ) : null}
@@ -170,7 +167,12 @@ function SelectValues({
               >
                 {row.value}
               </span>
-              <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+              <span
+                className={cn(
+                  "shrink-0 text-caption tabular-nums text-muted-foreground",
+                  !isList && !mixed && "group-hover:opacity-0",
+                )}
+              >
                 {row.count === undefined ? "–" : formatTokens(row.count)}
               </span>
               {!isList && !mixed ? (
@@ -179,7 +181,7 @@ function SelectValues({
                   variant="ghost"
                   size="icon-xs"
                   aria-label={`Exclude ${row.value}`}
-                  className="shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                  className="absolute right-0.5 shrink-0 bg-background/90 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                   onClick={() => exclude(row.value)}
                 >
                   <Minus />
@@ -191,8 +193,7 @@ function SelectValues({
         {data.missing > 0 && !isList ? (
           <label
             htmlFor={`${idBase}-none`}
-            className="flex shrink-0 items-center gap-2 px-1"
-            style={{ height: rowHeight }}
+            className="flex h-6 shrink-0 items-center gap-1.5 rounded-sm px-1 hover:bg-row-hover"
           >
             <Checkbox
               id={`${idBase}-none`}

@@ -146,7 +146,11 @@ function traceColumnDefs(
       size: 132,
       header: "Start",
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
+      cell: ({ row }) => (
+        <span className="text-muted-foreground">
+          <TimeText value={row.original.start_time} style="smart" />
+        </span>
+      ),
     },
     {
       id: "name",
@@ -184,12 +188,22 @@ function traceColumnDefs(
       header: "Duration",
       enableSorting: true,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
+      cell: ({ row }) => (
+        <span
+          className={
+            row.original.duration_ns >= 10_000_000_000
+              ? "num text-status-warn"
+              : "num text-foreground/85"
+          }
+        >
+          {formatDuration(row.original.duration_ns)}
+        </span>
+      ),
     },
     {
       id: "tokens",
       accessorFn: (row) => row.total_tokens,
-      size: 72,
+      size: 80,
       header: "Tokens",
       enableSorting: true,
       meta: { align: "right" },
@@ -198,11 +212,13 @@ function traceColumnDefs(
     {
       id: "cost",
       accessorFn: (row) => row.cost_total,
-      size: 80,
+      size: 96,
       header: "Cost",
       enableSorting: true,
       meta: { align: "right" },
-      cell: ({ row }) => <span className="num">{formatCost(row.original.cost_total)}</span>,
+      cell: ({ row }) => (
+        <span className="num text-muted-foreground">{formatCost(row.original.cost_total)}</span>
+      ),
     },
     {
       id: "models",
@@ -330,7 +346,7 @@ function traceColumnDefs(
 function scoreColumn(name: string): DataTableColumn<Schema<"TraceSummary">> {
   return {
     id: `score:${name}`,
-    size: 96,
+    size: 108,
     header: name,
     cell: ({ row }) => <ScoreCell trace={row.original} name={name} />,
   };
@@ -349,7 +365,7 @@ function envPill(env: string | undefined, onFilter?: (conjunct: string) => void)
     >
       <span
         className={cn(
-          "inline-flex rounded-sm border px-1.5 text-caption",
+          "inline-flex rounded-full border px-2 text-caption",
           environmentClasses(env).pill,
         )}
       >
@@ -404,7 +420,7 @@ function TokenCount({ trace }: { trace: Schema<"TraceSummary"> }) {
         </span>
       }
     >
-      <span className="num">{formatTokens(trace.total_tokens)}</span>
+      <span className="num text-foreground/80">{formatTokens(trace.total_tokens)}</span>
     </LazyTooltip>
   );
 }
@@ -444,7 +460,7 @@ function Tags({ tags, onFilter }: { tags: string[]; onFilter?: (conjunct: string
         <span key={tag} className="group/tag inline-flex min-w-0 items-center">
           <Badge
             variant="secondary"
-            className={cn("h-4 px-1.5 text-caption", categoryClasses(tag).pill)}
+            className={cn("h-4 rounded-full px-2 text-caption", categoryClasses(tag).pill)}
           >
             {tag}
           </Badge>

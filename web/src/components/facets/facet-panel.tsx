@@ -144,7 +144,7 @@ export function FacetPanel({
   return (
     <aside
       aria-label="Filter facets"
-      className="flex min-h-0 w-52 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2"
+      className="flex min-h-0 w-56 shrink-0 flex-col gap-1 overflow-y-auto border-r p-2"
     >
       {note ? <p className="text-caption text-muted-foreground">{note}</p> : null}
       <Input
