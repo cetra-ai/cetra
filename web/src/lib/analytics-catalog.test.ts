@@ -7,6 +7,8 @@ import golden from "../../../fixtures/analytics/catalog.json";
 
 /** The public pages, which the signed-in UI's catalog does not list as page routes. */
 const PUBLIC_ROUTE_IDS = ["/login", "/signup", "/reset", "/verify", "/setup/", "/invite/$token"];
+/** Embed-only routes never run analytics (`main.tsx`) and throw `notFound()` in production. */
+const EMBED_ROUTE_IDS = ["/$org/$project/embed/assistant"];
 
 it("web events match the golden catalog", () => {
   const web = golden.events
@@ -33,7 +35,7 @@ it("page routes match the router", () => {
       );
     })
     .map((route) => route.id)
-    .filter((id) => !PUBLIC_ROUTE_IDS.includes(id))
+    .filter((id) => !PUBLIC_ROUTE_IDS.includes(id) && !EMBED_ROUTE_IDS.includes(id))
     .sort();
   expect(leaves).toEqual([...golden.page_routes].sort());
 });

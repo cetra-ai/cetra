@@ -1,4 +1,5 @@
 import type { Schema } from "@/api/types";
+import { isEmbedMode } from "@/lib/embed";
 import {
   FILTER_MAX,
   parseEnum,
@@ -79,6 +80,9 @@ export type TracesSearch = {
 
 /** Disabled reason for the live toggle. Undefined when a preset range sorted by start time, newest first, can follow the stream. */
 export function traceLiveReason(search: TracesSearch): string | undefined {
+  if (isEmbedMode()) {
+    return "Live updates are unavailable in embedded preview";
+  }
   if (search.from !== undefined && search.to !== undefined) {
     return "Live needs a relative time range";
   }

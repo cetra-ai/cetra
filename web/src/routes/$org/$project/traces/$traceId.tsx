@@ -4,6 +4,7 @@ import { problemOf } from "@/api/problem";
 import { traceDetailQuery } from "@/api/queries";
 import { useProject } from "@/components/shell/project-context";
 import { TraceView } from "@/components/trace/trace-view";
+import { isEmbedMode } from "@/lib/embed";
 import { useListReturn } from "@/lib/list-return";
 import {
   parseTracePageSearch,
@@ -43,31 +44,33 @@ function TracePage() {
           spanId={search.span}
           mode={search.mode}
           backLink={
-            <>
-              <Link
-                to="/$org/$project/traces"
-                params={{ org, project }}
-                search={parseTracesSearch(ret?.search ?? {})}
-                state={(current) => ({
-                  ...current,
-                  listRestore: ret
-                    ? {
-                        anchorId: ret.anchorId,
-                        anchorOffset: ret.anchorOffset,
-                        openedId: ret.openedId,
-                      }
-                    : undefined,
-                })}
-                aria-label="Back to traces"
-                className="focus-ring -ml-1 inline-flex items-center gap-0.5 rounded-sm px-1 text-body text-muted-foreground hover:bg-row-hover hover:text-foreground"
-              >
-                <ChevronLeft aria-hidden="true" className="size-3.5" />
-                Traces
-              </Link>
-              <span aria-hidden="true" className="text-muted-foreground/60">
-                /
-              </span>
-            </>
+            isEmbedMode() ? undefined : (
+              <>
+                <Link
+                  to="/$org/$project/traces"
+                  params={{ org, project }}
+                  search={parseTracesSearch(ret?.search ?? {})}
+                  state={(current) => ({
+                    ...current,
+                    listRestore: ret
+                      ? {
+                          anchorId: ret.anchorId,
+                          anchorOffset: ret.anchorOffset,
+                          openedId: ret.openedId,
+                        }
+                      : undefined,
+                  })}
+                  aria-label="Back to traces"
+                  className="focus-ring -ml-1 inline-flex items-center gap-0.5 rounded-sm px-1 text-body text-muted-foreground hover:bg-row-hover hover:text-foreground"
+                >
+                  <ChevronLeft aria-hidden="true" className="size-3.5" />
+                  Traces
+                </Link>
+                <span aria-hidden="true" className="text-muted-foreground/60">
+                  /
+                </span>
+              </>
+            )
           }
           onModeChange={(next) => {
             void navigate({

@@ -30,6 +30,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { targetKey } from "@/lib/annotation";
 import { categoryClasses } from "@/lib/colors";
+import { isEmbedMode } from "@/lib/embed";
 import { formatCost, formatTokens } from "@/lib/format";
 import { useListReturn } from "@/lib/list-return";
 import { canAnnotate } from "@/lib/roles";
@@ -173,33 +174,37 @@ function SessionHeader({
   return (
     <header className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <BackLink
-          fallback={
-            <Link
-              to="/$org/$project/sessions"
-              params={{ org, project }}
-              search={parseSessionsSearch(ret?.search ?? {})}
-              state={(current) => ({
-                ...current,
-                listRestore: ret
-                  ? {
-                      anchorId: ret.anchorId,
-                      anchorOffset: ret.anchorOffset,
-                      openedId: ret.openedId,
-                    }
-                  : undefined,
-              })}
-              aria-label="Back to sessions"
-              className={BACK_LINK_CLASS}
-            >
-              <ChevronLeft aria-hidden="true" className="size-3.5" />
-              Sessions
-            </Link>
-          }
-        />
-        <span aria-hidden="true" className="text-muted-foreground/60">
-          /
-        </span>
+        {isEmbedMode() ? null : (
+          <>
+            <BackLink
+              fallback={
+                <Link
+                  to="/$org/$project/sessions"
+                  params={{ org, project }}
+                  search={parseSessionsSearch(ret?.search ?? {})}
+                  state={(current) => ({
+                    ...current,
+                    listRestore: ret
+                      ? {
+                          anchorId: ret.anchorId,
+                          anchorOffset: ret.anchorOffset,
+                          openedId: ret.openedId,
+                        }
+                      : undefined,
+                  })}
+                  aria-label="Back to sessions"
+                  className={BACK_LINK_CLASS}
+                >
+                  <ChevronLeft aria-hidden="true" className="size-3.5" />
+                  Sessions
+                </Link>
+              }
+            />
+            <span aria-hidden="true" className="text-muted-foreground/60">
+              /
+            </span>
+          </>
+        )}
         <span className="min-w-0 truncate text-title font-semibold select-text">
           {session.session_id}
         </span>

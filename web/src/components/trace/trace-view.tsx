@@ -20,6 +20,7 @@ import { TranscriptView } from "@/components/trace/transcript-view";
 import { TreeGrid } from "@/components/trace/tree-grid";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { isEmbedMode } from "@/lib/embed";
 import { instantNs, nsBetween } from "@/lib/format";
 import type { ListReturn } from "@/lib/list-return";
 import type { TraceMode } from "@/lib/search/traces";
@@ -98,7 +99,14 @@ export function TraceView({
   });
   const [storedMode, setStoredMode] = useState<TraceMode>("tree");
   const [stoppedId, setStoppedId] = useState<string | null>(null);
-  const [wide, setWide] = useState(() => localStorage.getItem(WIDE_KEY) === "1");
+  const [wide, setWide] = useState(() => {
+    if (isEmbedMode()) return true;
+    try {
+      return localStorage.getItem(WIDE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [highlightState, setHighlightState] = useState<{
     traceId: string;
     ids: ReadonlySet<string>;
@@ -113,8 +121,14 @@ export function TraceView({
   }
   function chooseWide(on: boolean) {
     setWide(on);
-    if (on) localStorage.setItem(WIDE_KEY, "1");
-    else localStorage.removeItem(WIDE_KEY);
+    if (!isEmbedMode()) {
+      try {
+        if (on) localStorage.setItem(WIDE_KEY, "1");
+        else localStorage.removeItem(WIDE_KEY);
+      } catch {
+        // Blocked storage: keep the preference in component state.
+      }
+    }
   }
 
   useEffect(() => {
@@ -137,6 +151,7 @@ export function TraceView({
 
   const detail = trace.data;
   const follow =
+    !isEmbedMode() &&
     detail !== undefined &&
     !previous &&
     !stopped &&
