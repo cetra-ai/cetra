@@ -622,7 +622,16 @@ async fn run(
                         );
                         // Set the failed flag before the ack, so a caller that sees the error
                         // also sees the flag.
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                         let _ = request.ack.send(Err(err));
                         break;
                     }
@@ -659,7 +668,16 @@ async fn run(
                         );
                     }
                     if !cleaned {
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                         let _ = request.ack.send(Err(error));
                         break;
                     }
@@ -693,7 +711,16 @@ async fn run(
                                             %err,
                                             "WAL sync failed"
                                         );
-                                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                                        fail_queued(
+                                            &shared,
+                                            &mut rx,
+                                            pending.take(),
+                                            table,
+                                            segment.name(),
+                                            next_seq,
+                                            next_seq,
+                                        )
+                                        .await;
                                     }
                                 }
                             }
@@ -718,7 +745,16 @@ async fn run(
                                 %err,
                                 "WAL sync failed"
                             );
-                            fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                            fail_queued(
+                                &shared,
+                                &mut rx,
+                                pending.take(),
+                                table,
+                                segment.name(),
+                                next_seq,
+                                next_seq,
+                            )
+                            .await;
                             break;
                         }
                     }
@@ -824,7 +860,16 @@ async fn run(
                     "WAL group failed"
                 );
                 fail_group(&shared, prepared);
-                fail_queued(&shared, &mut rx, table, segment.name(), first_seq, last_seq);
+                fail_queued(
+                    &shared,
+                    &mut rx,
+                    pending.take(),
+                    table,
+                    segment.name(),
+                    first_seq,
+                    last_seq,
+                )
+                .await;
                 break;
             }
             Err(_join) => {
@@ -836,7 +881,16 @@ async fn run(
                     "WAL group failed"
                 );
                 fail_group(&shared, prepared);
-                fail_queued(&shared, &mut rx, table, &segment_label, first_seq, last_seq);
+                fail_queued(
+                    &shared,
+                    &mut rx,
+                    pending.take(),
+                    table,
+                    &segment_label,
+                    first_seq,
+                    last_seq,
+                )
+                .await;
                 break;
             }
         };
@@ -859,7 +913,16 @@ async fn run(
             );
             discard_unacked(written, &dir);
             fail_group(&shared, prepared);
-            fail_queued(&shared, &mut rx, table, &segment_label, first_seq, last_seq);
+            fail_queued(
+                &shared,
+                &mut rx,
+                pending.take(),
+                table,
+                &segment_label,
+                first_seq,
+                last_seq,
+            )
+            .await;
             break;
         }
         hooks.pause(HookPoint::BeforePublish);
@@ -891,7 +954,16 @@ async fn run(
                             %err,
                             "WAL sync failed"
                         );
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                     }
                 }
             }
@@ -969,9 +1041,10 @@ fn fail_group(shared: &WriterShared, prepared: Vec<Prepared>) {
     }
 }
 
-fn fail_queued(
+async fn fail_queued(
     shared: &WriterShared,
     rx: &mut mpsc::Receiver<AppendRequest>,
+    pending: Option<AppendRequest>,
     table: Table,
     segment: &str,
     first_seq: u64,
@@ -985,7 +1058,17 @@ fn fail_queued(
         last_seq,
         "WAL writer stopped"
     );
-    while let Ok(request) = rx.try_recv() {
+    if let Some(request) = pending {
+        let _ = request.ack.send(Err(AppendError::WalFailed));
+    }
+    // Close before draining and await `recv()` until `None`: a caller whose
+    // `tx.send().await` already reserved a permit before `close()` may push
+    // its request after a synchronous `try_recv()` loop finishes. Waiting until
+    // `recv().await` returns `None` guarantees every in-flight permit has either
+    // sent (and been failed here) or dropped, so no `ack` oneshot stays
+    // stranded in the channel while `WalWriterHandle` is alive.
+    rx.close();
+    while let Some(request) = rx.recv().await {
         let _ = request.ack.send(Err(AppendError::WalFailed));
     }
 }
@@ -1863,5 +1946,110 @@ mod tests {
 
         assert_eq!(replayed_seqs, expected_seqs);
         assert_eq!(replayed_starts, expected_starts);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pre_reserved_permit_receives_wal_failed_while_handle_stays_alive() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        let sender = running.handle.sender().unwrap();
+        let permit = sender.reserve().await.unwrap();
+
+        running.hooks.arm_fail(HookPoint::WalWrite);
+        assert_eq!(
+            append_at(&running.handle, 1).await,
+            Err(AppendError::WalFailed)
+        );
+        assert!(running.handle.shared().failed());
+
+        let batch = spans_at(&[2]);
+        let payload = encode_payload(&batch).unwrap();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        permit.send(AppendRequest {
+            project: project(),
+            batch,
+            payload,
+            ack: ack_tx,
+        });
+
+        let result = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+        assert_eq!(result.unwrap(), Ok(Err(AppendError::WalFailed)));
+
+        drop(sender);
+        assert!(matches!(
+            running.handle.shutdown().await,
+            Err(WriterExit::Failed)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_spilled_request_receives_wal_failed_on_writer_error() {
+        let batch1 = spans_at(&[1]);
+        let payload1 = encode_payload(&batch1).unwrap();
+        let wire1 = as_u64(HEADER_LEN + payload1.len());
+
+        let batch2 = spans_at(&[2]);
+        let payload2 = encode_payload(&batch2).unwrap();
+        let wire2 = as_u64(HEADER_LEN + payload2.len());
+
+        let group_max_bytes = wire1 + wire2 - 1;
+        let running = open_writer(
+            WalSync::Always,
+            group_max_bytes,
+            Duration::from_millis(50),
+            64 * 1024 * 1024,
+        );
+        running.hooks.hold(HookPoint::AfterPublish);
+        let handle = Arc::new(running.handle);
+
+        let first = {
+            let handle = Arc::clone(&handle);
+            tokio::spawn(async move { append_at(&handle, 0).await })
+        };
+        let hooks = running.hooks.clone();
+        wait_for(|| hooks.waiting_at(HookPoint::AfterPublish) > 0).await;
+
+        let sender = handle.sender().unwrap();
+        let (ack1_tx, ack1_rx) = oneshot::channel();
+        sender
+            .send(AppendRequest {
+                project: project(),
+                batch: batch1,
+                payload: payload1,
+                ack: ack1_tx,
+            })
+            .await
+            .unwrap();
+        let (ack2_tx, ack2_rx) = oneshot::channel();
+        sender
+            .send(AppendRequest {
+                project: project(),
+                batch: batch2,
+                payload: payload2,
+                ack: ack2_tx,
+            })
+            .await
+            .unwrap();
+        wait_for(|| sender.capacity() == CHANNEL_CAPACITY - 2).await;
+
+        hooks.arm_fail(HookPoint::WalWrite);
+        hooks.release(HookPoint::AfterPublish);
+
+        assert!(first.await.unwrap().is_ok());
+        let res1 = tokio::time::timeout(Duration::from_secs(2), ack1_rx).await;
+        let res2 = tokio::time::timeout(Duration::from_secs(2), ack2_rx).await;
+        assert_eq!(res1.unwrap(), Ok(Err(AppendError::WalFailed)));
+        assert_eq!(res2.unwrap(), Ok(Err(AppendError::WalFailed)));
+        assert!(handle.shared().failed());
+
+        drop(sender);
+        assert!(matches!(
+            Arc::try_unwrap(handle).unwrap().shutdown().await,
+            Err(WriterExit::Failed)
+        ));
     }
 }
