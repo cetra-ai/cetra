@@ -1,18 +1,4 @@
 import { cn } from "cn";
-import {
-  Clock,
-  Coins,
-  DollarSign,
-  FileText,
-  Layers,
-  MessageSquare,
-  MessageSquareText,
-  MessagesSquare,
-  Sparkles,
-  Tag,
-  Timer,
-  User,
-} from "lucide-react";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -129,9 +115,8 @@ function spanColumnDefs(
       accessorFn: (row) => row.start_time,
       size: 132,
       header: "Start",
-      meta: { icon: Clock },
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="datetime" />,
+      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
     },
     {
       id: "kind",
@@ -162,7 +147,7 @@ function spanColumnDefs(
           value={row.original.name}
           onFilter={onFilter}
         >
-          {row.original.name}
+          <span className="font-medium text-foreground">{row.original.name}</span>
         </FilterHit>
       ),
     },
@@ -170,7 +155,6 @@ function spanColumnDefs(
       id: "model",
       size: 140,
       header: "Model",
-      meta: { icon: Sparkles },
       cell: ({ row }) => {
         const model = row.original.model;
         if (!model) {
@@ -198,7 +182,6 @@ function spanColumnDefs(
       id: "prompt",
       size: 140,
       header: "Prompt",
-      meta: { icon: FileText },
       cell: ({ row }) => {
         const name = row.original.prompt_name;
         if (!name) {
@@ -221,14 +204,12 @@ function spanColumnDefs(
       id: "input",
       size: 280,
       header: "Input",
-      meta: { icon: MessageSquare },
       cell: ({ row }) => <Preview text={row.original.input_preview} />,
     },
     {
       id: "output",
       size: 280,
       header: "Output",
-      meta: { icon: MessageSquareText },
       cell: ({ row }) => <Preview text={row.original.output_preview} />,
     },
     {
@@ -237,7 +218,7 @@ function spanColumnDefs(
       size: 80,
       header: "Duration",
       enableSorting: true,
-      meta: { align: "right", icon: Timer },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
     },
     {
@@ -254,7 +235,7 @@ function spanColumnDefs(
       size: 72,
       header: "Tokens",
       enableSorting: true,
-      meta: { align: "right", icon: Coins },
+      meta: { align: "right" },
       cell: ({ row }) => <TokenCount span={row.original} />,
     },
     {
@@ -263,14 +244,14 @@ function spanColumnDefs(
       size: 80,
       header: "Cost",
       enableSorting: true,
-      meta: { align: "right", icon: DollarSign },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{formatCost(row.original.cost_total)}</span>,
     },
     {
       id: "session",
       size: 120,
       header: "Session",
-      meta: { mono: true, icon: MessagesSquare },
+      meta: { mono: true },
       cell: ({ row }) =>
         filterIdCell(row.original.session_id, "session", "session_id", "session", onFilter),
     },
@@ -278,14 +259,13 @@ function spanColumnDefs(
       id: "user",
       size: 100,
       header: "User",
-      meta: { mono: true, icon: User },
+      meta: { mono: true },
       cell: ({ row }) => filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter),
     },
     {
       id: "env",
       size: 112,
       header: "Env",
-      meta: { icon: Layers },
       cell: ({ row }) => {
         const env = row.original.environment;
         if (!env) {
@@ -337,7 +317,6 @@ function spanColumnDefs(
       id: "tags",
       size: 140,
       header: "Tags",
-      meta: { icon: Tag },
       cell: ({ row }) => <Tags tags={row.original.tags} />,
     },
     {

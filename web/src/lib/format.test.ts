@@ -5,6 +5,7 @@ import {
   formatDuration,
   formatRelative,
   formatRetention,
+  formatSmartTimestamp,
   formatTimestamp,
   formatTokens,
   instantNs,
@@ -105,6 +106,63 @@ describe("formatTimestamp", () => {
     expect(formatTimestamp(stamp, "local", "time")).toBe(
       `${hours}:${minutes}:${seconds}.${millis}`,
     );
+  });
+});
+
+describe("formatSmartTimestamp", () => {
+  const nowMs = Date.parse("2026-11-20T18:00:00.000Z");
+
+  it("formats same-day instants as HH:MM:SS", () => {
+    expect(formatSmartTimestamp("2026-11-20T09:05:07.123000000Z", "utc", nowMs)).toBe("09:05:07");
+  });
+
+  it("formats same-year different-day instants as Mon D, HH:MM", () => {
+    expect(formatSmartTimestamp("2026-11-19T11:51:23.072000000Z", "utc", nowMs)).toBe(
+      "Nov 19, 11:51",
+    );
+    expect(formatSmartTimestamp("2026-03-04T07:09:00.000Z", "utc", nowMs)).toBe("Mar 4, 07:09");
+  });
+
+  it("formats previous-year instants as YYYY-MM-DD HH:MM", () => {
+    expect(formatSmartTimestamp("2025-11-19T11:51:23.072000000Z", "utc", nowMs)).toBe(
+      "2025-11-19 11:51",
+    );
+  });
+
+  it("respects the UTC vs local calendar day boundary", () => {
+    const stamp = "2026-11-19T23:30:00.000Z";
+    const midnightUtcNow = Date.parse("2026-11-20T00:30:00.000Z");
+    expect(formatSmartTimestamp(stamp, "utc", midnightUtcNow)).toBe("Nov 19, 23:30");
+
+    const date = new Date(stamp);
+    const ref = new Date(midnightUtcNow);
+    const pad2 = (n: number) => String(n).padStart(2, "0");
+    const sameLocalDay =
+      date.getFullYear() === ref.getFullYear() &&
+      date.getMonth() === ref.getMonth() &&
+      date.getDate() === ref.getDate();
+    const months = [
+      "Jan",
+      "Feb",
+      "Mar",
+      "Apr",
+      "May",
+      "Jun",
+      "Jul",
+      "Aug",
+      "Sep",
+      "Oct",
+      "Nov",
+      "Dec",
+    ];
+    const expectedLocal = sameLocalDay
+      ? `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+      : `${months[date.getMonth()]} ${date.getDate()}, ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+    expect(formatSmartTimestamp(stamp, "local", midnightUtcNow)).toBe(expectedLocal);
+  });
+
+  it("returns invalid inputs unchanged", () => {
+    expect(formatSmartTimestamp("not-a-timestamp", "utc", nowMs)).toBe("not-a-timestamp");
   });
 });
 

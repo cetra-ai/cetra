@@ -1,22 +1,5 @@
 import { cn } from "cn";
-import {
-  Clock,
-  Coins,
-  DollarSign,
-  FileText,
-  Gauge,
-  Layers,
-  ListTree,
-  MessageSquare,
-  MessageSquareText,
-  MessagesSquare,
-  Plus,
-  Sparkles,
-  Tag,
-  Timer,
-  TriangleAlert,
-  User,
-} from "lucide-react";
+import { Plus } from "lucide-react";
 import type { ReactNode } from "react";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
@@ -162,9 +145,8 @@ function traceColumnDefs(
       accessorFn: (row) => row.start_time,
       size: 132,
       header: "Start",
-      meta: { icon: Clock },
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="datetime" />,
+      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
     },
     {
       id: "name",
@@ -177,7 +159,7 @@ function traceColumnDefs(
           value={row.original.name}
           onFilter={onFilter}
         >
-          {row.original.name}
+          <span className="font-medium text-foreground">{row.original.name}</span>
         </FilterHit>
       ),
     },
@@ -185,14 +167,12 @@ function traceColumnDefs(
       id: "input",
       size: 280,
       header: "Input",
-      meta: { icon: MessageSquare },
       cell: ({ row }) => <Preview text={row.original.input_preview} />,
     },
     {
       id: "output",
       size: 280,
       header: "Output",
-      meta: { icon: MessageSquareText },
       cell: ({ row }) => (
         <Preview text={row.original.output_preview} failed={row.original.status === "error"} />
       ),
@@ -203,7 +183,7 @@ function traceColumnDefs(
       size: 80,
       header: "Duration",
       enableSorting: true,
-      meta: { align: "right", icon: Timer },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
     },
     {
@@ -212,7 +192,7 @@ function traceColumnDefs(
       size: 72,
       header: "Tokens",
       enableSorting: true,
-      meta: { align: "right", icon: Coins },
+      meta: { align: "right" },
       cell: ({ row }) => <TokenCount trace={row.original} />,
     },
     {
@@ -221,14 +201,13 @@ function traceColumnDefs(
       size: 80,
       header: "Cost",
       enableSorting: true,
-      meta: { align: "right", icon: DollarSign },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{formatCost(row.original.cost_total)}</span>,
     },
     {
       id: "models",
       size: 140,
       header: "Models",
-      meta: { icon: Sparkles },
       cell: ({ row }) => {
         const first = row.original.models[0];
         const label = modelsLabel(row.original.models);
@@ -258,7 +237,6 @@ function traceColumnDefs(
       id: "prompts",
       size: 140,
       header: "Prompts",
-      meta: { icon: FileText },
       cell: ({ row }) => {
         const prompts = row.original.prompts ?? [];
         const first = prompts[0];
@@ -283,7 +261,7 @@ function traceColumnDefs(
       id: "session",
       size: 120,
       header: "Session",
-      meta: { mono: true, icon: MessagesSquare },
+      meta: { mono: true },
       cell: ({ row }) =>
         filterIdCell(row.original.session_id, "session", "session_id", "session", onFilter),
     },
@@ -291,21 +269,19 @@ function traceColumnDefs(
       id: "user",
       size: 100,
       header: "User",
-      meta: { mono: true, icon: User },
+      meta: { mono: true },
       cell: ({ row }) => filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter),
     },
     {
       id: "tags",
       size: 140,
       header: "Tags",
-      meta: { icon: Tag },
       cell: ({ row }) => <Tags tags={row.original.tags} onFilter={onFilter} />,
     },
     {
       id: "env",
       size: 112,
       header: "Env",
-      meta: { icon: Layers },
       cell: ({ row }) => envPill(row.original.environment, onFilter),
     },
     {
@@ -319,7 +295,7 @@ function traceColumnDefs(
       accessorFn: (row) => row.span_count,
       size: 64,
       header: "Spans",
-      meta: { align: "right", icon: ListTree },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{row.original.span_count}</span>,
     },
     {
@@ -327,7 +303,7 @@ function traceColumnDefs(
       accessorFn: (row) => row.error_count,
       size: 64,
       header: "Errors",
-      meta: { align: "right", icon: TriangleAlert },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{row.original.error_count}</span>,
     },
     {
@@ -356,7 +332,6 @@ function scoreColumn(name: string): DataTableColumn<Schema<"TraceSummary">> {
     id: `score:${name}`,
     size: 96,
     header: name,
-    meta: { icon: Gauge },
     cell: ({ row }) => <ScoreCell trace={row.original} name={name} />,
   };
 }
@@ -409,9 +384,7 @@ export function Preview({ text, failed = false }: { text?: string; failed?: bool
   }
   return (
     <LazyTooltip content={text}>
-      <span
-        className={cn("block truncate", failed ? "text-status-error" : "text-muted-foreground")}
-      >
+      <span className={cn("block truncate", failed ? "text-status-error" : "text-foreground/80")}>
         {text}
       </span>
     </LazyTooltip>
