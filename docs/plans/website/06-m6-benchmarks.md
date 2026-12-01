@@ -474,7 +474,7 @@ interface Props {
 1. `Speed.astro`: imports `Section`, `SectionHeading`, `Button`, `BenchmarkCard` (from `../components/`), `loadBenchmarks`, `findResult`, `competitorNames` (from `../data/benchmarks.mjs`), `formatDate` (from `../data/compare.mjs`); frontmatter `const b = loadBenchmarks();`, `const names = competitorNames(b);`, `const shown = b.home.map((id) => findResult(b, id))`. Markup:
 
 ```astro
-<Section tone="paper" divider labelledby="speed-title">
+<Section tone="raised" divider labelledby="speed-title">
   <SectionHeading
     eyebrow="Benchmarks"
     title="Faster than the stacks it replaces."
@@ -490,7 +490,7 @@ interface Props {
   </div>
 </Section>
 ```
-   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1200px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The paper band (`.tone-paper` in `tokens.css`) redefines `--surface` (white), `--line`, `--fg`, `--fg-muted` and `--accent` (teal), so the card needs no change there. No new colour token.
+   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1200px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The raised band sits between the teal deploy band and the ink FAQ; the page has no light band while the comparison section is off. No new colour token.
 
 2. `index.astro`: import `Speed` and render `<Speed />` between `<CloudOrSelfHost />` and `<Faq />`.
 
@@ -519,7 +519,7 @@ On the benchmark machine it took in {formatValue(ingest.values.cetra.value, inge
 ## After the last phase (coordinator)
 
 1. `pnpm --dir website exec astro build`, then `just check-docs`.
-2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 1250, 1000, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the paper band's cards readable, long notes on their own line.
+2. Look at `/` and `/benchmarks/` in the browser pane (`astro preview`) at 1440, 1250, 1000, 900 and 390 px: no horizontal overflow, bars legible, cetra's bars in teal, the raised band's cards readable, long notes on their own line.
 3. Re-check every number of `benchmarks.json` against the report (a Sonnet agent, cell by cell).
 4. A Sonnet code review of B1–B3.
 5. Before merge: the harness is on main at `tools/bench/` (design §14 answer 3), so the scripts link works.

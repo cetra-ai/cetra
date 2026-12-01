@@ -98,7 +98,7 @@ website/                          (one Astro project, one Cloudflare Pages proje
 **Dark**, combining the three references:
 - **Base:** ink `#141414`, with a slightly lighter raised surface for panels, and paper `#f5f5f4` for text.
 - **Accent:** light teal `#2dd4bf` for actions and highlights, teal `#0f766e` for fills. One accent only, in the Bun spirit.
-- **Rhythm (Braintrust):** full-width **colour bands** between chapters. In a dark design that means one deep-teal band, and one paper (light) band used once, for the comparison/pricing block, as a deliberate contrast. Section seams carry a recurring motif drawn from the logo: the caetra's rim arc and boss dot, used as a thin divider or as dots. It is used sparingly, never as a pattern wallpaper.
+- **Rhythm (Braintrust):** full-width **colour bands** between chapters. In a dark design that means one deep-teal band, and one paper (light) band used once, for the comparison block, as a deliberate contrast; while that block is off (item 10), the homepage has no light band. Section seams carry a recurring motif drawn from the logo: the caetra's rim arc and boss dot, used as a thin divider or as dots. It is used sparingly, never as a pattern wallpaper.
 - **Type:**
   - **Space Grotesk** for display headings (the brand's face), large, tight tracking;
   - **Inter** for body text (the app's face, so the scenes and the page match);
@@ -152,7 +152,7 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
 7. **Integrations.** A logo grid of frameworks and SDKs, each linking to its docs page; "and anything that speaks OpenTelemetry".
 8. **Your data, your rules.** Self-host by default, no telemetry (to confirm in the code before stating it), retention and GDPR deletion, open Parquet files. Links to Security.
 9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30, the demo. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
-9b. **Speed** *(M6, §14)*. Three results from the benchmark file (sustained ingest, time until a new span shows, disk per million spans) with small bars per product, cetra highlighted and the competitors named, and a link to `/benchmarks/`. It sits where the comparison section was.
+9b. **Speed** *(M6, §14)*. Three results from the benchmark file (sustained ingest, time until a new span shows, disk per million spans) with small bars per product, cetra highlighted and the competitors named, and a link to `/benchmarks/`. It sits where the comparison section was, on a raised dark band (the user, 2026-12-01).
 10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
 11. **FAQ.** The objections from `positioning.md` §7, as plain questions: "Will one machine handle my traffic?", "Is this a toy?", "What if the project disappears?", "Cloud or self-host?".
 12. **Closing call to action.** "Try the demo" and the install command, repeated.
