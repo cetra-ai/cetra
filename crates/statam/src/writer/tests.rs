@@ -3052,7 +3052,12 @@ fn trace_id_bloom_uses_tight_fpp_and_other_columns_keep_default() {
 
     let decode_col_bloom = |pidx: usize| -> BloomIndex {
         if let Some(bloom) = reader.meta().hot_bloom(pidx).unwrap() {
-            return bloom;
+            let bloom2 = reader.meta().hot_bloom(pidx).unwrap().unwrap();
+            assert!(
+                Arc::ptr_eq(&bloom, &bloom2),
+                "hot_bloom should return cached Arc without re-decoding"
+            );
+            return (*bloom).clone();
         }
         let entry = reader
             .meta()

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use cetra_column::{DataType, Schema};
@@ -241,6 +241,8 @@ pub struct StatamFileMeta {
     pub(crate) inline_lazy: HashMap<usize, Bytes>,
     /// Lazily loaded `CR01` bucketed chunk->row indexes, keyed by `phys_col_id`.
     pub(crate) chunk_row_indexes: Mutex<HashMap<usize, Arc<ChunkRowIndexCache>>>,
+    /// Lazily decoded Hot-Tail SBBF bloom indexes, indexed by physical column ID (`col_dir` order).
+    hot_bloom_cache: Vec<OnceLock<Arc<BloomIndex>>>,
 }
 
 impl Clone for StatamFileMeta {
@@ -250,6 +252,7 @@ impl Clone for StatamFileMeta {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let num_cols = self.col_dir.len();
         Self {
             file_len: self.file_len,
             postscript: self.postscript,
@@ -263,6 +266,7 @@ impl Clone for StatamFileMeta {
             hot_tail_start: self.hot_tail_start,
             inline_lazy: self.inline_lazy.clone(),
             chunk_row_indexes: Mutex::new(cr01_clone),
+            hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
         }
     }
 }
@@ -375,6 +379,25 @@ impl StatamFileMeta {
                     .saturating_add(size_of::<usize>())
                     .saturating_add(size_of::<Arc<ChunkRowIndexCache>>())
                     .saturating_add(cache.memory_bytes());
+            }
+        }
+        total = total.saturating_add(
+            self.hot_bloom_cache
+                .len()
+                .saturating_mul(size_of::<OnceLock<Arc<BloomIndex>>>()),
+        );
+        for slot in &self.hot_bloom_cache {
+            if let Some(bloom) = slot.get() {
+                let bloom_bytes = match bloom.as_ref() {
+                    BloomIndex::File(bf) => bf.num_blocks().saturating_mul(32),
+                    BloomIndex::PerRowGroup(rgs) => rgs
+                        .iter()
+                        .map(|bf| bf.num_blocks().saturating_mul(32))
+                        .sum(),
+                };
+                total = total
+                    .saturating_add(size_of::<BloomIndex>())
+                    .saturating_add(bloom_bytes);
             }
         }
         total
@@ -762,6 +785,7 @@ impl StatamFileMeta {
             }
         }
 
+        let num_cols = col_dir.len();
         Ok((
             Self {
                 file_len,
@@ -776,6 +800,7 @@ impl StatamFileMeta {
                 hot_tail_start,
                 inline_lazy,
                 chunk_row_indexes: Mutex::new(HashMap::new()),
+                hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
             },
             tail_start,
             tail,
@@ -797,13 +822,18 @@ impl StatamFileMeta {
         self.rg_dir.len()
     }
 
-    /// Decodes a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
-    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<BloomIndex>, StatamError> {
+    /// Decodes (and caches) a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
+    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<Arc<BloomIndex>>, StatamError> {
         let Some(cd) = self.col_dir.get(pidx) else {
             return Ok(None);
         };
         if cd.bloom_len == 0 || (cd.col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL) == 0 {
             return Ok(None);
+        }
+        if let Some(slot) = self.hot_bloom_cache.get(pidx)
+            && let Some(cached) = slot.get()
+        {
+            return Ok(Some(Arc::clone(cached)));
         }
         let start = cd.bloom_offset as usize;
         let end = start + cd.bloom_len as usize;
@@ -815,7 +845,14 @@ impl StatamFileMeta {
                 reason: "per-RG bloom count does not match num_row_groups",
             });
         }
-        Ok(Some(bloom))
+        let arc = Arc::new(bloom);
+        if let Some(slot) = self.hot_bloom_cache.get(pidx) {
+            let _ = slot.set(Arc::clone(&arc));
+            if let Some(cached) = slot.get() {
+                return Ok(Some(Arc::clone(cached)));
+            }
+        }
+        Ok(Some(arc))
     }
 
     fn expected_dict_data_type(&self, pidx: usize) -> Result<DataType, StatamError> {
@@ -1124,7 +1161,7 @@ impl StatamReader {
                         reason: "per-RG bloom count does not match num_row_groups",
                     });
                 }
-                guard.blooms.insert(pidx, bloom);
+                guard.blooms.insert(pidx, Arc::new(bloom));
             }
             LazyIndexKind::NarrowTrigram => {
                 if bytes.len() != entry.len as usize {

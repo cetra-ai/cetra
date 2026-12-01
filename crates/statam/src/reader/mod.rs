@@ -439,7 +439,7 @@ impl ScanRequest {
 
 #[derive(Default)]
 pub(super) struct ReaderCaches {
-    pub(super) blooms: HashMap<usize, BloomIndex>,
+    pub(super) blooms: HashMap<usize, Arc<BloomIndex>>,
     pub(super) dicts: HashMap<usize, Arc<FileDict>>,
     pub(super) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
     pub(super) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
