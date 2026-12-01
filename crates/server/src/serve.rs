@@ -20,8 +20,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cetra_otel::{PriceError, PriceTable, builtin_price_rows};
-use cetra_storage::Storage;
 use cetra_storage::error::OpenError;
+use cetra_storage::{Storage, StorageHealth};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -31,6 +31,7 @@ use crate::auth::Limits;
 use crate::clock::Clock;
 use crate::config::{ConfigError, ServerConfig};
 use crate::crypto::{CryptoError, KeySource, SecretBox, finish_rotation, load_key};
+use crate::http::health::sticky_failures;
 use crate::http::{AppInner, AppState, otlp_router, router};
 use crate::ingest::{Ingest, grpc};
 use crate::meta::instance_settings::{ENCRYPTION_CHECK, get_setting};
@@ -157,6 +158,12 @@ pub enum ServeError {
     /// Creating `data_dir`, or the accept loop, failed.
     #[error(transparent)]
     Serve(io::Error),
+    /// A component that only a restart fixes failed; the server shut down (D198).
+    #[error("{cause} failed; restart cetra")]
+    Fatal {
+        /// A `http::health::sticky_failures` name or a listener name below. Never payload.
+        cause: &'static str,
+    },
     /// The built-in price table did not compile. A build defect, not a config value.
     #[error("built-in price table")]
     Prices(#[source] PriceError),
@@ -282,8 +289,56 @@ pub async fn run(
 ) -> Result<(), ServeError> {
     // Boxed: `bind`'s future is large, and the CLI awaits this one (clippy's `large_futures`).
     let running = Box::pin(bind(config, ui)).await?;
-    shutdown.await;
-    running.shutdown().await
+    let mut shutdown = Box::pin(shutdown);
+    let cause = tokio::select! {
+        () = &mut shutdown => None,
+        cause = running.fatal() => Some(cause),
+    };
+    match cause {
+        None => running.shutdown().await,
+        Some(cause) => {
+            tracing::error!(
+                cause,
+                "a component failed that only a restart fixes; shutting down"
+            );
+            // Keep listening for signals: the CLI's second signal still exits at once.
+            tokio::spawn(shutdown);
+            if let Err(error) = running.shutdown().await {
+                tracing::error!(error = %error, "shutdown after a fatal failure");
+            }
+            Err(ServeError::Fatal { cause })
+        }
+    }
+}
+
+/// How often [`Running::fatal`] looks (D198).
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// The listener names [`Running::fatal`] reports.
+const HTTP_LISTENER: &str = "HTTP listener";
+const OTLP_HTTP_LISTENER: &str = "OTLP/HTTP listener";
+const OTLP_GRPC_LISTENER: &str = "OTLP/gRPC listener";
+const METRICS_LISTENER: &str = "metrics listener";
+
+/// The first fatal failure: a sticky storage failure (in `sticky_failures` order), then a
+/// finished listener, as `(name, finished)` pairs in the order HTTP, OTLP/HTTP, OTLP/gRPC,
+/// metrics. `None` while all is well (D198).
+fn fatal_cause(
+    health: &StorageHealth,
+    listeners: [(&'static str, bool); 4],
+) -> Option<&'static str> {
+    if let Some(cause) = sticky_failures(health).first().copied() {
+        return Some(cause);
+    }
+    listeners
+        .into_iter()
+        .find_map(|(name, finished)| finished.then_some(name))
+}
+
+/// Whether a listener's accept task has stopped. A listener that is not configured is not
+/// finished.
+fn finished(serve: &Option<JoinHandle<io::Result<()>>>) -> bool {
+    serve.as_ref().is_some_and(JoinHandle::is_finished)
 }
 
 /// Create `data_dir`, open storage and `meta.db`, and start accepting. See [`run`] for `ui`.
@@ -1135,6 +1190,28 @@ impl Running {
         self.state
             .as_ref()
             .expect("state is present until shutdown")
+    }
+
+    /// Waits until [`fatal_cause`] names a failure, checking every [`WATCH_EVERY`]. It keeps
+    /// waiting after shutdown has taken the state, which is when `run` no longer calls it.
+    async fn fatal(&self) -> &'static str {
+        let mut tick = tokio::time::interval(WATCH_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Some(state) = self.state.as_ref() else {
+                continue;
+            };
+            let listeners = [
+                (HTTP_LISTENER, finished(&self.serve)),
+                (OTLP_HTTP_LISTENER, finished(&self.otlp_serve)),
+                (OTLP_GRPC_LISTENER, finished(&self.grpc_serve)),
+                (METRICS_LISTENER, finished(&self.metrics_serve)),
+            ];
+            if let Some(cause) = fatal_cause(&state.storage.health(), listeners) {
+                return cause;
+            }
+        }
     }
 
     /// Stop the control socket, stop accepting, drain HTTP, stop the eval loops and background
@@ -2534,5 +2611,131 @@ mod tests {
 
         let again = bind(config(dir.path()), None).await.unwrap();
         again.shutdown().await.unwrap();
+    }
+
+    /// Storage health with no failure set.
+    fn healthy() -> StorageHealth {
+        StorageHealth {
+            spans_wal_failed: false,
+            scores_wal_failed: false,
+            spans_flush_failed: false,
+            scores_flush_failed: false,
+            objects_sync_failed: false,
+            catalog_failed: false,
+            memtable_bytes: 0,
+            memtable_hard_limit: 0,
+            disk_low: false,
+            disk_free_bytes: u64::MAX,
+            disk_min_free_bytes: 0,
+        }
+    }
+
+    /// Four listeners, none finished.
+    const RUNNING: [(&str, bool); 4] = [
+        (HTTP_LISTENER, false),
+        (OTLP_HTTP_LISTENER, false),
+        (OTLP_GRPC_LISTENER, false),
+        (METRICS_LISTENER, false),
+    ];
+
+    #[test]
+    fn fatal_cause_is_none_when_all_is_well() {
+        assert_eq!(fatal_cause(&healthy(), RUNNING), None);
+    }
+
+    #[test]
+    fn each_sticky_failure_is_fatal() {
+        let cases = [
+            (
+                StorageHealth {
+                    spans_wal_failed: true,
+                    ..healthy()
+                },
+                "spans WAL",
+            ),
+            (
+                StorageHealth {
+                    scores_wal_failed: true,
+                    ..healthy()
+                },
+                "scores WAL",
+            ),
+            (
+                StorageHealth {
+                    spans_flush_failed: true,
+                    ..healthy()
+                },
+                "spans flush",
+            ),
+            (
+                StorageHealth {
+                    scores_flush_failed: true,
+                    ..healthy()
+                },
+                "scores flush",
+            ),
+            (
+                StorageHealth {
+                    objects_sync_failed: true,
+                    ..healthy()
+                },
+                "object fsync",
+            ),
+            (
+                StorageHealth {
+                    catalog_failed: true,
+                    ..healthy()
+                },
+                "catalog",
+            ),
+        ];
+        for (health, name) in cases {
+            assert_eq!(fatal_cause(&health, RUNNING), Some(name));
+        }
+    }
+
+    #[test]
+    fn sticky_failures_come_before_listeners() {
+        let health = StorageHealth {
+            catalog_failed: true,
+            ..healthy()
+        };
+        let finished_http = [(HTTP_LISTENER, true), RUNNING[1], RUNNING[2], RUNNING[3]];
+        assert_eq!(fatal_cause(&health, finished_http), Some("catalog"));
+    }
+
+    #[test]
+    fn each_finished_listener_is_fatal() {
+        for index in 0..4 {
+            let mut listeners = RUNNING;
+            listeners[index].1 = true;
+            assert_eq!(
+                fatal_cause(&healthy(), listeners),
+                Some(RUNNING[index].0),
+                "listener {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unconfigured_listener_is_not_finished() {
+        assert!(!finished(&None));
+    }
+
+    #[tokio::test]
+    async fn the_server_reports_a_dead_http_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = bind(config(dir.path()), None).await.unwrap();
+        running.serve.as_ref().unwrap().abort();
+
+        let cause = tokio::time::timeout(Duration::from_secs(3), running.fatal())
+            .await
+            .expect("the watch named the listener");
+        assert_eq!(cause, HTTP_LISTENER);
+
+        let Err(error) = running.shutdown().await else {
+            panic!("a dead listener is reported at shutdown");
+        };
+        assert!(matches!(error, ServeError::Serve(_)), "{error:?}");
     }
 }

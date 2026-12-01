@@ -441,6 +441,8 @@ impl Telemetry {
         let checks = [
             (StorageCheck::spans_wal, health.spans_wal_failed),
             (StorageCheck::scores_wal, health.scores_wal_failed),
+            (StorageCheck::spans_flush, health.spans_flush_failed),
+            (StorageCheck::scores_flush, health.scores_flush_failed),
             (StorageCheck::objects_sync, health.objects_sync_failed),
             (StorageCheck::catalog, health.catalog_failed),
         ];
@@ -961,6 +963,8 @@ pub(crate) enum IngestOutcome {
 pub(crate) enum StorageCheck {
     spans_wal,
     scores_wal,
+    spans_flush,
+    scores_flush,
     objects_sync,
     catalog,
 }
@@ -1204,6 +1208,22 @@ mod tests {
         );
         assert_eq!(text.matches("# EOF").count(), 1, "{text}");
         assert!(text.trim_end().ends_with("# EOF"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn storage_failed_lists_the_flush_checks() {
+        let app = TestApp::new().await;
+        let text = render(&app).await;
+        assert_eq!(
+            sample(&text, "cetra_storage_failed{check=\"spans_flush\"}"),
+            Some(0),
+            "{text}"
+        );
+        assert_eq!(
+            sample(&text, "cetra_storage_failed{check=\"scores_flush\"}"),
+            Some(0),
+            "{text}"
+        );
     }
 
     #[tokio::test]
