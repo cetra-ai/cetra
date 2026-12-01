@@ -868,6 +868,60 @@ it("asks for one trace over all time before it shows onboarding", async () => {
   expect(probes[0]?.searchParams.has("include_eval")).toBe(false);
 });
 
+it("asks for the all-time probe without waiting for the list", async () => {
+  savedViewHandlers([]);
+  let probed = false;
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/projects/:project/traces", async ({ request }) => {
+      if (new URL(request.url).searchParams.has("from")) {
+        await gate;
+      } else {
+        probed = true;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    await waitFor(() => expect(probed).toBe(true));
+    release?.();
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+  } finally {
+    release?.();
+  }
+});
+
+it("shows placeholder rows only when the probe is slow", async () => {
+  savedViewHandlers([]);
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.get("/api/v1/projects/:project/traces", async ({ request }) => {
+      if (!new URL(request.url).searchParams.has("from")) {
+        await gate;
+      }
+      return HttpResponse.json({ data: [], next_cursor: null });
+    }),
+  );
+  try {
+    await renderApp("/acme/support-bot/traces");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(screen.queryByRole("status", { name: "Loading traces" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("status", { name: "Loading traces" })).toBeInTheDocument();
+    release?.();
+    expect(await screen.findByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading traces" })).not.toBeInTheDocument();
+  } finally {
+    release?.();
+  }
+});
+
 it("shows the empty range, not onboarding, when the project has traces outside it", async () => {
   savedViewHandlers([]);
   setOnboardingPollMs(20);
