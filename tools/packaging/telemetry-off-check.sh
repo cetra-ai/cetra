@@ -9,6 +9,7 @@ status=0
 for script in \
   tools/packaging/binary-smoke.sh \
   tools/packaging/image-smoke.sh \
+  tools/packaging/license-smoke.sh \
   tools/packaging/compose-smoke.sh \
   tools/packaging/helm-smoke.sh \
   tools/e2e/run.sh; do

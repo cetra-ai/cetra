@@ -14,8 +14,9 @@ name: Commit images
 #
 # Both are built from `just dist` archives with deploy/docker/Dockerfile, the release image's
 # build path (D-N-3): distroless, uid/gid 65532, no /backups (a host bind mount provides it), the
-# same ports. A commit older than this workflow is built with this workflow's packaging scripts
-# (justfile, tools/packaging, deploy/docker, .github/actions), since its own may lack the recipes.
+# same ports. A commit older than this workflow is built with this workflow's build path (justfile,
+# dist.sh, license-smoke.sh, commit-image-tag.sh, deploy/docker, .github/actions), since its own
+# may lack the recipes; its smoke scripts stay its own.
 # This workflow never overwrites a tag: a run for a commit whose tag exists pushes nothing and
 # reports the existing digest. Pull by digest; the job summary prints tag@digest.
 #
@@ -79,7 +80,10 @@ jobs:
             exit 0
           fi
           git fetch --no-tags --depth 1 origin "$GITHUB_SHA"
-          git checkout FETCH_HEAD -- justfile tools/packaging deploy/docker .github/actions
+          # The build path only. The smoke scripts stay the commit's own: they set the server
+          # variables of their time, and a server refuses unknown CETRA_* variables.
+          git checkout FETCH_HEAD -- justfile .github/actions deploy/docker \
+            tools/packaging/dist.sh tools/packaging/license-smoke.sh tools/packaging/commit-image-tag.sh
           echo "packaging scripts of $GITHUB_SHA over the sources of $COMMIT:"
           git status --short
           echo "overlaid=true" >> "$GITHUB_OUTPUT"
