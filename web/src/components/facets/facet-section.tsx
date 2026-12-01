@@ -38,7 +38,11 @@ export function FacetSection({
           type="button"
           aria-expanded={expanded}
           onClick={onToggle}
-          className="focus-ring flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-ui font-medium"
+          className={`focus-ring flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-body transition-colors ${
+            expanded
+              ? "font-medium text-foreground"
+              : "font-normal text-foreground/75 hover:text-foreground"
+          }`}
         >
           <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{def.label}</span>
@@ -70,7 +74,9 @@ export function FacetSection({
             title={textMode ? "Switch to value picker" : "Switch to text pattern filter"}
             onClick={() => setTextMode((prev) => !prev)}
             className={
-              textMode ? "font-mono text-secondary-foreground" : "font-mono text-muted-foreground"
+              textMode
+                ? "font-mono text-secondary-foreground"
+                : "bg-muted/60 font-mono text-muted-foreground hover:bg-muted hover:text-foreground"
             }
           >
             <span className="text-caption">Aa</span>

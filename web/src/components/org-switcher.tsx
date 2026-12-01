@@ -56,9 +56,9 @@ export function OrgSwitcher() {
             variant="ghost"
             size="sm"
             aria-label={membership?.name ?? current}
-            className="h-7 gap-1 px-1.5 font-medium"
+            className="h-7 gap-1 px-1.5 font-normal text-sidebar-foreground/75 hover:text-sidebar-foreground"
           >
-            <span className="max-w-48 truncate">{membership?.name ?? current}</span>
+            <span className="max-w-48 truncate text-body">{membership?.name ?? current}</span>
             {membership?.demo ? <Badge variant="secondary">Demo</Badge> : null}
             <ChevronsUpDown className="size-3.5 text-muted-foreground" aria-hidden />
           </Button>

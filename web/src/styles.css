@@ -1077,6 +1077,8 @@
   }
   body {
     @apply bg-background text-foreground;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
   /*
    * A native select draws its list with the select's background; a transparent select gets a white

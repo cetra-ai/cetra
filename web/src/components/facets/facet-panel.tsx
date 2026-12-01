@@ -101,9 +101,10 @@ export function FiltersToggle({
       size="xs"
       aria-pressed={open}
       onClick={() => onOpenChange(!open)}
+      className="font-normal text-foreground/85 hover:text-foreground"
     >
       <ListFilter />
-      Filters
+      <span className="text-body">Filters</span>
       {count > 0 ? (
         <>
           {" "}

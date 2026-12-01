@@ -174,9 +174,9 @@ function IncludeMenu({
           variant="ghost"
           size="xs"
           aria-label={count > 0 ? `${name}, ${count} on` : name}
-          className="shrink-0"
+          className="shrink-0 font-normal text-foreground/75 hover:text-foreground"
         >
-          {count > 0 ? `Include · ${count}` : "Include"}
+          <span className="text-body">{count > 0 ? `Include · ${count}` : "Include"}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">

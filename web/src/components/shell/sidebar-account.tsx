@@ -51,7 +51,7 @@ export function SidebarAccount() {
                 </AvatarFallback>
               </Avatar>
               <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
-                <span className="truncate font-medium">{label}</span>
+                <span className="truncate font-medium text-sidebar-foreground">{label}</span>
                 {name ? (
                   <span className="truncate text-caption text-muted-foreground">
                     {me.user.email}

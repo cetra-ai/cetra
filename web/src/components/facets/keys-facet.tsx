@@ -149,7 +149,10 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
               style={{ height: rowHeight }}
             >
               <Chevron className="size-3.5 shrink-0 text-muted-foreground" />
-              <span title={row.value} className="min-w-0 flex-1 truncate text-body">
+              <span
+                title={row.value}
+                className="min-w-0 flex-1 truncate text-body font-normal text-foreground/80"
+              >
                 {row.value}
               </span>
               {owned > 0 ? (
@@ -158,7 +161,7 @@ export function KeysFacet({ view, def, filter, onFilter, scope }: FacetBodyProps
                 </span>
               ) : null}
               {row.count === undefined ? null : (
-                <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+                <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
                   {formatTokens(row.count)}
                 </span>
               )}

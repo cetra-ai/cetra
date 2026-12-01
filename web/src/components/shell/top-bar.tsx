@@ -46,7 +46,7 @@ export function TopBar() {
       <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
         <Link
           to="/"
-          className="rounded-sm font-medium outline-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
+          className="rounded-sm font-semibold tracking-tight outline-none focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2 focus-visible:outline-solid"
         >
           <span className="inline-flex items-center gap-1.5">
             <CetraMark />

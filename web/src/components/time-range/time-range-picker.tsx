@@ -112,8 +112,12 @@ export function TimeRangePicker({
       }}
     >
       <PopoverTrigger asChild>
-        <Button variant="outline" size="xs" className="font-normal">
-          {rangeLabel(state, zone)}
+        <Button
+          variant="outline"
+          size="xs"
+          className="font-normal text-foreground/85 hover:text-foreground"
+        >
+          <span className="text-body">{rangeLabel(state, zone)}</span>
         </Button>
       </PopoverTrigger>
       <PopoverContent align="start" className="w-64 gap-3 p-3">

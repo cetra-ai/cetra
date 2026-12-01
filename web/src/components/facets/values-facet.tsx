@@ -1,4 +1,3 @@
-import { cn } from "cn";
 import { Minus } from "lucide-react";
 import { type ReactNode, useEffect, useId, useState } from "react";
 import { useFacetQuery } from "@/api/queries";
@@ -159,19 +158,21 @@ function SelectValues({
                 aria-label={excluded ? `Excluded ${row.value}` : row.value}
                 checked={isSelected}
                 disabled={mixed}
+                className="size-3.5 border-border/80"
                 onCheckedChange={(checked) => setValue(row.value, checked === true)}
               />
               <span
                 title={row.value}
-                className={cn("min-w-0 flex-1 truncate text-body", excluded && "line-through")}
+                className={`min-w-0 flex-1 truncate text-body font-normal text-foreground/80 group-hover:text-foreground ${
+                  excluded ? "line-through" : ""
+                }`}
               >
                 {row.value}
               </span>
               <span
-                className={cn(
-                  "shrink-0 text-caption tabular-nums text-muted-foreground",
-                  !isList && !mixed && "group-hover:opacity-0",
-                )}
+                className={`shrink-0 font-mono text-caption tabular-nums text-muted-foreground ${
+                  !isList && !mixed ? "group-hover:opacity-0" : ""
+                }`}
               >
                 {row.count === undefined ? "–" : formatTokens(row.count)}
               </span>
@@ -200,10 +201,13 @@ function SelectValues({
               aria-label="(none)"
               checked={selection.none}
               disabled={mixed}
+              className="size-3.5 border-border/80"
               onCheckedChange={(checked) => setNone(checked === true)}
             />
-            <span className="min-w-0 flex-1 truncate text-body text-muted-foreground">(none)</span>
-            <span className="shrink-0 text-caption tabular-nums text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-body font-normal text-muted-foreground">
+              (none)
+            </span>
+            <span className="shrink-0 font-mono text-caption tabular-nums text-muted-foreground">
               {formatTokens(data.missing)}
             </span>
           </label>
@@ -216,7 +220,7 @@ function SelectValues({
             type="button"
             variant="ghost"
             size="xs"
-            className="shrink-0 self-start"
+            className="shrink-0 self-start font-normal text-muted-foreground hover:text-foreground"
             onClick={() => {
               setShowMore(true);
               if (data.more) {
@@ -224,7 +228,7 @@ function SelectValues({
               }
             }}
           >
-            Show more
+            <span className="text-caption">Show more</span>
           </Button>
         ) : null}
         {showMore && data.more ? (

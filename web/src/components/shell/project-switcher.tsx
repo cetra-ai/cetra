@@ -39,9 +39,9 @@ export function ProjectSwitcher() {
           variant="ghost"
           size="sm"
           aria-label={label}
-          className="h-7 gap-1 px-1.5 font-medium"
+          className="h-7 gap-1 px-1.5 font-normal text-sidebar-foreground/75 hover:text-sidebar-foreground"
         >
-          <span className="max-w-48 truncate">{label}</span>
+          <span className="max-w-48 truncate text-body">{label}</span>
           <ChevronsUpDown className="size-3.5 text-muted-foreground" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
