@@ -168,10 +168,18 @@ struct OrderedSliceState {
     verified_ids: HashSet<[u8; 16]>,
     frontier: Vec<(i64, [u8; 16])>,
     winners: Vec<WinnerEntry>,
+    winner_batches: Vec<Batch>,
+    winner_res: Reservation,
     nf_res: Reservation,
 }
 
 type WinnerEntry = (i64, [u8; 16]);
+
+struct OrderedSliceResult {
+    winners: Vec<WinnerEntry>,
+    batches: Vec<Batch>,
+    batches_res: Reservation,
+}
 
 impl OrderedSliceState {
     fn tracked_bytes(&self) -> usize {
@@ -180,6 +188,11 @@ impl OrderedSliceState {
             .saturating_mul(size_of::<[u8; 16]>() + 8)
             .saturating_add(size_of_val(self.frontier.as_slice()))
             .saturating_add(size_of_val(self.winners.as_slice()))
+    }
+
+    fn free_all(&mut self) {
+        self.nf_res.free();
+        self.winner_res.free();
     }
 
     /// Reconciles `nf_res`. Returns `Ok(true)` if within budget and frontier cap,
@@ -204,13 +217,13 @@ struct OrderedSliceArgs<'a> {
     slice_files: Vec<Arc<FileMeta>>,
     slice_mems: Vec<MemBatch>,
     effective_fetch: usize,
-    phase1_cols: &'a MergeColumns,
-    phase1_schema: &'a Arc<Schema>,
-    p1_start_idx: usize,
-    p1_trace_idx: usize,
-    p1_map_projections: &'a BTreeMap<String, MapProjection>,
+    merge_cols: &'a MergeColumns,
+    merged_schema: &'a Arc<Schema>,
+    start_idx: usize,
+    trace_idx: usize,
+    map_projections: &'a BTreeMap<String, MapProjection>,
     filters: &'a [Expr],
-    list_sort_keys: &'a [SortKey],
+    sort_keys: &'a [SortKey],
 }
 
 #[inline]
@@ -900,6 +913,44 @@ impl TracesSource {
             },
         ];
 
+        let p1_map_projections = self.compute_map_projections(spec, None, &[], false);
+
+        let mut phase2_names = requested_col_names(&self.schema, spec.projection.as_deref())?;
+        phase2_names.extend(filter_names);
+        let phase2_cols = MergeColumns::new(&str_refs(&phase2_names));
+        let phase2_indices = indices_of_names(&self.schema, &phase2_cols.output())?;
+        let phase2_schema = Arc::new(self.schema.project(&phase2_indices)?);
+        let p2_start_idx = phase2_schema
+            .index_of(traces::START_TIME)
+            .ok_or_else(|| QueryError::internal("phase 2 start_time missing"))?;
+        let p2_trace_idx = phase2_schema
+            .index_of(traces::TRACE_ID)
+            .ok_or_else(|| QueryError::internal("phase 2 trace_id missing"))?;
+
+        let p2_sort_keys = vec![
+            SortKey {
+                expr: Expr::Column {
+                    index: p2_start_idx,
+                    name: traces::START_TIME.to_owned(),
+                    data_type: DataType::timestamp_utc(),
+                },
+                descending,
+                nulls_first: false,
+            },
+            SortKey {
+                expr: Expr::Column {
+                    index: p2_trace_idx,
+                    name: traces::TRACE_ID.to_owned(),
+                    data_type: DataType::FixedBytes16,
+                },
+                descending,
+                nulls_first: false,
+            },
+        ];
+
+        let p2_map_projections =
+            self.compute_map_projections(spec, spec.projection.as_deref(), &[], true);
+
         struct Candidate {
             start: i64,
             id: [u8; 16],
@@ -913,36 +964,41 @@ impl TracesSource {
             seen.len() * (size_of::<[u8; 16]>() + 16) + size_of_val(candidates)
         };
 
-        let p1_map_projections = self.compute_map_projections(spec, None, &[], false);
         for (slice_idx, window) in windows.iter().copied().enumerate() {
             if ctx.eval.cancel.is_cancelled() {
                 p1_res.free();
                 return Err(QueryError::Cancelled);
             }
-            let ordered_winners = if trace_ids.is_none()
+            let ordered_res = if trace_ids.is_none()
                 && effective_fetch <= MAX_NEWEST_FIRST_CANDIDATES
             {
                 let slice_files = prune_trace_files(&self.files, window, None);
                 let slice_mems =
                     select_mem_batches(self.spans_mem.as_snapshot(), self.project, window);
                 if slice_files.len().saturating_add(slice_mems.len()) >= NEWEST_FIRST_MIN_SOURCES {
-                    self.try_ordered_slice(
+                    match self.try_ordered_slice(
                         OrderedSliceArgs {
                             window,
                             descending,
                             slice_files,
                             slice_mems,
                             effective_fetch,
-                            phase1_cols: &phase1_cols,
-                            phase1_schema: &phase1_schema,
-                            p1_start_idx,
-                            p1_trace_idx,
-                            p1_map_projections: &p1_map_projections,
+                            merge_cols: &phase2_cols,
+                            merged_schema: &phase2_schema,
+                            start_idx: p2_start_idx,
+                            trace_idx: p2_trace_idx,
+                            map_projections: &p2_map_projections,
                             filters: &spec.filters,
-                            list_sort_keys: &list_sort_keys,
+                            sort_keys: &p2_sort_keys,
                         },
                         ctx,
-                    )?
+                    ) {
+                        Ok(res) => res,
+                        Err(err) => {
+                            p1_res.free();
+                            return Err(err);
+                        }
+                    }
                 } else {
                     None
                 }
@@ -950,8 +1006,27 @@ impl TracesSource {
                 None
             };
 
-            if let Some(slice_winners) = ordered_winners {
-                for (start, id) in slice_winners {
+            if let Some(mut res) = ordered_res {
+                if candidates.is_empty()
+                    && (res.winners.len() >= effective_fetch || slice_idx + 1 == windows.len())
+                {
+                    p1_res.free();
+                    if res.batches.is_empty() {
+                        res.batches_res.free();
+                        return Ok(Vec::new());
+                    }
+                    return project_and_buffer_batches(
+                        res.batches,
+                        Some(res.batches_res),
+                        &self.schema,
+                        &phase2_indices,
+                        spec.projection.as_deref(),
+                        ctx,
+                    );
+                }
+                drop(res.batches);
+                res.batches_res.free();
+                for (start, id) in res.winners {
                     if seen.insert(id) {
                         candidates.push(Candidate {
                             start,
@@ -1062,41 +1137,6 @@ impl TracesSource {
                 .sum::<usize>();
         reconcile_res(Some(&mut p1_res), 0, groups_bytes)?;
 
-        let mut phase2_names = requested_col_names(&self.schema, spec.projection.as_deref())?;
-        phase2_names.extend(filter_names);
-        let phase2_cols = MergeColumns::new(&str_refs(&phase2_names));
-        let phase2_indices = indices_of_names(&self.schema, &phase2_cols.output())?;
-        let phase2_schema = Arc::new(self.schema.project(&phase2_indices)?);
-        let p2_start_idx = phase2_schema
-            .index_of(traces::START_TIME)
-            .ok_or_else(|| QueryError::internal("phase 2 start_time missing"))?;
-        let p2_trace_idx = phase2_schema
-            .index_of(traces::TRACE_ID)
-            .ok_or_else(|| QueryError::internal("phase 2 trace_id missing"))?;
-
-        let p2_sort_keys = vec![
-            SortKey {
-                expr: Expr::Column {
-                    index: p2_start_idx,
-                    name: traces::START_TIME.to_owned(),
-                    data_type: DataType::timestamp_utc(),
-                },
-                descending,
-                nulls_first: false,
-            },
-            SortKey {
-                expr: Expr::Column {
-                    index: p2_trace_idx,
-                    name: traces::TRACE_ID.to_owned(),
-                    data_type: DataType::FixedBytes16,
-                },
-                descending,
-                nulls_first: false,
-            },
-        ];
-
-        let p2_map_projections =
-            self.compute_map_projections(spec, spec.projection.as_deref(), &[], true);
         let mut phase2_streams: Vec<Box<dyn PartitionStream>> = Vec::with_capacity(groups.len());
         for (slice_idx, ids) in groups {
             if ctx.eval.cancel.is_cancelled() {
@@ -1151,6 +1191,7 @@ impl TracesSource {
 
         project_and_buffer_batches(
             sorted_batches,
+            None,
             &self.schema,
             &phase2_indices,
             spec.projection.as_deref(),
@@ -1272,9 +1313,13 @@ impl TracesSource {
         &self,
         args: OrderedSliceArgs<'_>,
         ctx: &ExecContext,
-    ) -> Result<Option<Vec<WinnerEntry>>, QueryError> {
+    ) -> Result<Option<OrderedSliceResult>, QueryError> {
         if args.effective_fetch == 0 {
-            return Ok(Some(Vec::new()));
+            return Ok(Some(OrderedSliceResult {
+                winners: Vec::new(),
+                batches: Vec::new(),
+                batches_res: ctx.pool.register("widening_nf_winners", false),
+            }));
         }
 
         let mut sources: Vec<CandidateSource> =
@@ -1321,19 +1366,26 @@ impl TracesSource {
             verified_ids: HashSet::new(),
             frontier: Vec::new(),
             winners: Vec::new(),
+            winner_batches: Vec::new(),
+            winner_res: ctx.pool.register("widening_nf_winners", false),
             nf_res: ctx.pool.register("widening_newest_first", false),
         };
         let mut next_src_idx: usize = 0;
         let mut scanned_files: usize = 0;
         let mut wave_sources: usize = 1;
-        let mut batch_k = args
-            .effective_fetch
-            .saturating_mul(2)
-            .clamp(NEWEST_FIRST_MIN_BATCH_K, MAX_NEWEST_FIRST_CANDIDATES);
+        let mut batch_k = if args.filters.is_empty() {
+            args.effective_fetch
+                .saturating_add((args.effective_fetch / 4).max(16))
+                .clamp(16, MAX_NEWEST_FIRST_CANDIDATES)
+        } else {
+            args.effective_fetch
+                .saturating_mul(2)
+                .clamp(NEWEST_FIRST_MIN_BATCH_K, MAX_NEWEST_FIRST_CANDIDATES)
+        };
 
         loop {
             if ctx.eval.cancel.is_cancelled() {
-                state.nf_res.free();
+                state.free_all();
                 return Err(QueryError::Cancelled);
             }
 
@@ -1368,11 +1420,19 @@ impl TracesSource {
                 )
             {
                 state.nf_res.free();
-                return Ok(Some(state.winners));
+                return Ok(Some(OrderedSliceResult {
+                    winners: state.winners,
+                    batches: state.winner_batches,
+                    batches_res: state.winner_res,
+                }));
             }
             if state.frontier.is_empty() && next_src_idx >= sources.len() {
                 state.nf_res.free();
-                return Ok(Some(state.winners));
+                return Ok(Some(OrderedSliceResult {
+                    winners: state.winners,
+                    batches: state.winner_batches,
+                    batches_res: state.winner_res,
+                }));
             }
 
             if next_src_idx < sources.len() {
@@ -1413,7 +1473,7 @@ impl TracesSource {
                     let mut scanned_any = false;
                     while next_src_idx < end {
                         if ctx.eval.cancel.is_cancelled() {
-                            state.nf_res.free();
+                            state.free_all();
                             return Err(QueryError::Cancelled);
                         }
                         let src = &sources[next_src_idx];
@@ -1432,18 +1492,24 @@ impl TracesSource {
                         if matches!(src, CandidateSource::File(_))
                             && scanned_files >= MAX_NEWEST_FIRST_FILES
                         {
-                            state.nf_res.free();
+                            state.free_all();
                             return Ok(None);
                         }
-                        let ok = self.scan_candidate_source(
+                        let ok = match self.scan_candidate_source(
                             src,
                             &disc_plan,
                             winner_cutoff,
                             &mut state,
                             ctx,
-                        )?;
+                        ) {
+                            Ok(ok) => ok,
+                            Err(err) => {
+                                state.free_all();
+                                return Err(err);
+                            }
+                        };
                         if !ok {
-                            state.nf_res.free();
+                            state.free_all();
                             return Ok(None);
                         }
                         if matches!(src, CandidateSource::File(_)) {
@@ -1467,7 +1533,7 @@ impl TracesSource {
             let remaining_budget =
                 MAX_NEWEST_FIRST_CANDIDATES.saturating_sub(state.verified_ids.len());
             if remaining_budget == 0 {
-                state.nf_res.free();
+                state.free_all();
                 return Ok(None);
             }
             let take_k = batch_k.min(remaining_budget);
@@ -1480,21 +1546,28 @@ impl TracesSource {
                     batch_ids.insert(id);
                 }
             }
-            if !state.try_reconcile()? {
-                state.nf_res.free();
-                return Ok(None);
+            match state.try_reconcile() {
+                Ok(true) => {}
+                Ok(false) => {
+                    state.free_all();
+                    return Ok(None);
+                }
+                Err(err) => {
+                    state.free_all();
+                    return Err(err);
+                }
             }
             if batch_ids.is_empty() {
                 continue;
             }
 
-            let streams = match self.open_range_streams(
+            let mut streams = match self.open_range_streams(
                 RangeScanArgs {
                     bounds: args.window,
                     around_ns: None,
                     trace_ids: Some(&batch_ids),
-                    merge_columns: args.phase1_cols,
-                    map_projections: args.p1_map_projections,
+                    merge_columns: args.merge_cols,
+                    map_projections: args.map_projections,
                     post_filters_full: args.filters,
                     final_projection: None,
                     limit: None,
@@ -1503,17 +1576,26 @@ impl TracesSource {
             ) {
                 Ok(streams) => streams,
                 Err(QueryError::TooLarge) => {
-                    state.nf_res.free();
+                    state.free_all();
                     return Ok(None);
                 }
                 Err(err) => {
-                    state.nf_res.free();
+                    state.free_all();
                     return Err(err);
                 }
             };
             if !streams.is_empty() {
-                let sink_schema = Arc::clone(args.phase1_schema);
-                let sink_keys = args.list_sort_keys.to_vec();
+                if !state.winner_batches.is_empty() {
+                    let prev_batches = std::mem::take(&mut state.winner_batches);
+                    let prev_res = std::mem::replace(
+                        &mut state.winner_res,
+                        ctx.pool.register("widening_nf_winners", false),
+                    );
+                    streams.push(Box::new(BufferedBatchStream::new(prev_batches, prev_res)));
+                }
+                let streams = cap_partitions(streams, ctx.target_partitions.max(1));
+                let sink_schema = Arc::clone(args.merged_schema);
+                let sink_keys = args.sort_keys.to_vec();
                 let sink_ctx = ctx.clone();
                 let sinks = match run_pipeline(
                     ctx,
@@ -1531,58 +1613,73 @@ impl TracesSource {
                 ) {
                     Ok(sinks) => sinks,
                     Err(QueryError::TooLarge) => {
-                        state.nf_res.free();
+                        state.free_all();
                         return Ok(None);
                     }
                     Err(err) => {
-                        state.nf_res.free();
+                        state.free_all();
                         return Err(err);
                     }
                 };
                 let batches = match TopKSink::merge(
                     sinks,
-                    Arc::clone(args.phase1_schema),
-                    args.list_sort_keys,
+                    Arc::clone(args.merged_schema),
+                    args.sort_keys,
                     0,
                     args.effective_fetch,
                     ctx,
                 ) {
                     Ok(batches) => batches,
                     Err(QueryError::TooLarge) => {
-                        state.nf_res.free();
+                        state.free_all();
                         return Ok(None);
                     }
                     Err(err) => {
-                        state.nf_res.free();
+                        state.free_all();
                         return Err(err);
                     }
                 };
-                for batch in batches {
-                    let start_col = batch
-                        .column(args.p1_start_idx)
-                        .ok_or_else(|| QueryError::internal("phase 1 start_time column missing"))?;
-                    let id_col = batch
-                        .column(args.p1_trace_idx)
-                        .ok_or_else(|| QueryError::internal("phase 1 trace_id column missing"))?;
-                    for_each_active_row(&batch, |row| {
+                let batch_bytes: usize = batches.iter().map(Batch::memory_bytes).sum();
+                match reconcile_res(Some(&mut state.winner_res), 0, batch_bytes) {
+                    Ok(()) => {}
+                    Err(QueryError::TooLarge) => {
+                        state.free_all();
+                        return Ok(None);
+                    }
+                    Err(err) => {
+                        state.free_all();
+                        return Err(err);
+                    }
+                }
+                state.winners.clear();
+                for batch in &batches {
+                    let start_col = match batch.column(args.start_idx) {
+                        Some(col) => col,
+                        None => {
+                            state.free_all();
+                            return Err(QueryError::internal("phase 2 start_time column missing"));
+                        }
+                    };
+                    let id_col = match batch.column(args.trace_idx) {
+                        Some(col) => col,
+                        None => {
+                            state.free_all();
+                            return Err(QueryError::internal("phase 2 trace_id column missing"));
+                        }
+                    };
+                    if let Err(err) = for_each_active_row(batch, |row| {
                         let start = read_ts_at(start_col, row)
-                            .ok_or_else(|| QueryError::internal("phase 1 start_time null"))?;
+                            .ok_or_else(|| QueryError::internal("phase 2 start_time null"))?;
                         let id = read_fixed16_at(id_col, row)
-                            .ok_or_else(|| QueryError::internal("phase 1 trace_id null"))?;
+                            .ok_or_else(|| QueryError::internal("phase 2 trace_id null"))?;
                         state.winners.push((start, id));
                         Ok(())
-                    })?;
+                    }) {
+                        state.free_all();
+                        return Err(err);
+                    }
                 }
-                if args.descending {
-                    state
-                        .winners
-                        .sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-                } else {
-                    state
-                        .winners
-                        .sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                }
-                state.winners.truncate(args.effective_fetch);
+                state.winner_batches = batches;
             }
 
             if state.winners.len() >= args.effective_fetch {
@@ -1596,9 +1693,16 @@ impl TracesSource {
                     state.frontier.drain(..cut);
                 }
             }
-            if !state.try_reconcile()? {
-                state.nf_res.free();
-                return Ok(None);
+            match state.try_reconcile() {
+                Ok(true) => {}
+                Ok(false) => {
+                    state.free_all();
+                    return Ok(None);
+                }
+                Err(err) => {
+                    state.free_all();
+                    return Err(err);
+                }
             }
             batch_k = batch_k.saturating_mul(2).min(MAX_NEWEST_FIRST_CANDIDATES);
         }
@@ -2064,6 +2168,7 @@ fn project_batch_to_requested(
 
 fn project_and_buffer_batches(
     batches: Vec<Batch>,
+    mut incoming_res: Option<Reservation>,
     full_schema: &Schema,
     merged_full_indices: &[usize],
     projection: Option<&[usize]>,
@@ -2072,12 +2177,41 @@ fn project_and_buffer_batches(
     let mut out = Vec::with_capacity(batches.len());
     let mut res = ctx.pool.register("trace_list_out", false);
     for b in batches {
+        let old_bytes = b.memory_bytes();
         if b.is_empty() {
+            if let Some(inc) = incoming_res.as_mut() {
+                inc.shrink(inc.size().min(old_bytes));
+            }
             continue;
         }
-        let proj = project_batch_to_requested(b, full_schema, merged_full_indices, projection)?;
-        res.try_grow(proj.memory_bytes())?;
+        let proj = match project_batch_to_requested(b, full_schema, merged_full_indices, projection)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                if let Some(mut inc) = incoming_res {
+                    inc.free();
+                }
+                res.free();
+                return Err(err);
+            }
+        };
+        let new_bytes = proj.memory_bytes();
+        if let Some(inc) = incoming_res.as_mut() {
+            if let Err(err) = transfer_or_grow(inc, &mut res, new_bytes) {
+                inc.free();
+                res.free();
+                return Err(err.into());
+            }
+            let excess = old_bytes.saturating_sub(new_bytes);
+            inc.shrink(inc.size().min(excess));
+        } else if let Err(err) = res.try_grow(new_bytes) {
+            res.free();
+            return Err(err.into());
+        }
         out.push(proj);
+    }
+    if let Some(mut inc) = incoming_res {
+        inc.free();
     }
     if out.is_empty() {
         res.free();
@@ -8407,5 +8541,548 @@ mod tests {
             collect_rows(&widening_src, &proj_spec, &tight_ctx),
             expected_range_topk(&range_src, &proj_spec, 10, &tight_ctx)
         );
+    }
+
+    #[test]
+    fn widening_newest_first_single_slice_matches_range_with_multi_wave_and_projection() {
+        use std::collections::BTreeSet;
+
+        use cetra_core::span::Span;
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use cetra_statam::{SliceReader, StatamFileMeta};
+        use object_store::ObjectStore;
+        use object_store::ObjectStoreExt;
+        use object_store::path::Path as ObjectPath;
+
+        use crate::catalog::FileId;
+        use crate::memtable::Memtable;
+        use crate::partials::partials_from_spans_batch;
+        use crate::statam_io::write_file_batch;
+        use crate::test_support::{span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let inner: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(32 * 1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let base = 20_000 * DAY_NS;
+        let day = day_of_ns(base).unwrap();
+
+        // 400 traces (> NEWEST_FIRST_MIN_BATCH_K = 256) distributed across 12 overlapping L0 files.
+        // 6 matching traces lie in oldest indices 0..144 and 6 lie in newest indices 256..400,
+        // with 0 matching traces in 144..256. Thus in BOTH DESC and ASC, Wave 1 (batch_k = 256)
+        // yields 6 winners (< fetch = 10) and keeps `winner_batches` non-empty into Wave 2.
+        let matching_indices: BTreeSet<usize> =
+            [10, 30, 50, 70, 90, 110, 270, 290, 310, 330, 350, 370]
+                .into_iter()
+                .collect();
+
+        let mut file_spans: Vec<Vec<Span>> = vec![Vec::new(); 12];
+        for i in 0..400_usize {
+            let trace_num = u16::try_from(i + 1).unwrap();
+            let ts = base + i64::try_from(i).unwrap() * 1_000_000_000;
+            let is_match = matching_indices.contains(&i);
+            let mut root = span_row(trace_num, 0, ts, ts + 500);
+            root.name = if is_match {
+                "target_match".to_owned()
+            } else {
+                format!("other_{i}")
+            };
+            root.cost_total = Some(1.0 + (i as f64) * 0.25);
+            let root_id = root.span_id;
+            file_spans[i % 12].push(root);
+
+            // Cross-file split partials on every 5th trace (including all 12 matching traces).
+            if i.is_multiple_of(5) {
+                let mut child = span_row(trace_num, 1, ts + 200_000_000, ts + 500);
+                child.parent_span_id = Some(root_id);
+                child.name = "child_span".to_owned();
+                child.cost_total = Some(2.5);
+                file_spans[(i + 5) % 12].push(child);
+            }
+        }
+
+        let files: Vec<Arc<FileMeta>> = file_spans
+            .into_iter()
+            .enumerate()
+            .map(|(idx, spans)| {
+                let batch = partials_from_spans_batch(&span_rows(&spans)).unwrap();
+                let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
+                let path = format!("tables/traces/mw_l0_{idx:02}.statam");
+                let size = written.bytes.len() as u64;
+                rt.block_on(inner.put(
+                    &ObjectPath::from(path.as_str()),
+                    written.bytes.clone().into(),
+                ))
+                .unwrap();
+                let meta = Arc::new(
+                    StatamFileMeta::read_from_with_hint(
+                        &SliceReader::new(written.bytes),
+                        Some(written.footer_size.max(8)),
+                    )
+                    .unwrap(),
+                );
+                let id = FileId::new_v7();
+                cache.insert_statam(id, meta);
+                Arc::new(FileMeta {
+                    id,
+                    table: FileTable::Traces,
+                    project,
+                    day,
+                    level: 0,
+                    path,
+                    size,
+                    footer_size: written.footer_size.max(8),
+                    rows: written.rows,
+                    min_time: written.min_time,
+                    max_time: written.max_time,
+                    min_ingest_time: written.min_ingest_time,
+                    max_ingest_time: written.max_ingest_time,
+                    fully_merged: false,
+                    deletions_applied_seq: 0,
+                    pack: None,
+                })
+            })
+            .collect();
+
+        let empty_mem = crate::deletion::project_snapshot(
+            Table::Spans,
+            &Memtable::new(Table::Spans).snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let make_ctx = |pool_cap: usize| ExecContext {
+            pool: GlobalPool::standalone(pool_cap),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                64 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 2,
+            metrics: ExecMetrics::default(),
+        };
+        let ctx = make_ctx(32 * 1024 * 1024);
+        let tight_ctx = make_ctx(64 * 1024);
+
+        let schema = FileTable::Traces.column_schema();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let name_idx = schema.index_of(traces::NAME).unwrap();
+        let span_count_idx = schema.index_of(traces::SPAN_COUNT).unwrap();
+        let cost_idx = schema.index_of(traces::COST_TOTAL).unwrap();
+
+        type RowTuple = (i64, [u8; 16], Option<String>, Option<i64>, Option<f64>);
+
+        let collect_rows =
+            |source: &TracesSource, s: &ScanSpec, run_ctx: &ExecContext| -> Vec<RowTuple> {
+                let streams = source.open_partitions(s, run_ctx).unwrap();
+                let pool = Arc::clone(&run_ctx.pool);
+                let sinks = run_pipeline(
+                    run_ctx,
+                    streams,
+                    |_| Ok(Vec::new()),
+                    move |_| Ok(CollectSink::new(&pool)),
+                )
+                .unwrap();
+                let mut out = Vec::new();
+                for sink in sinks {
+                    for b in sink.into_batches() {
+                        let b = b.compact(None).unwrap();
+                        let ts_col = b.column(0).unwrap();
+                        let id_col = b.column(1).unwrap();
+                        let name_col = b.column(2).unwrap();
+                        let count_col = b.column(3).unwrap();
+                        let cost_col = b.column(4).unwrap();
+                        for r in 0..b.num_rows() {
+                            let ts = read_ts_at(ts_col, r).unwrap();
+                            let id = read_fixed16_at(id_col, r).unwrap();
+                            let name = read_str_at(name_col, r).map(str::to_owned);
+                            let span_count = read_i64_at(count_col, r);
+                            let cost = match cost_col.get_scalar(r).unwrap() {
+                                ScalarValue::F64(v) => Some(v),
+                                ScalarValue::Null(_) => None,
+                                other => panic!("unexpected cost scalar: {other:?}"),
+                            };
+                            out.push((ts, id, name, span_count, cost));
+                        }
+                    }
+                }
+                out
+            };
+
+        let expected_range_topk = |source: &TracesSource,
+                                   s: &ScanSpec,
+                                   fetch: usize,
+                                   descending: bool,
+                                   run_ctx: &ExecContext|
+         -> Vec<RowTuple> {
+            let mut rows = collect_rows(source, s, run_ctx);
+            if descending {
+                rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+            } else {
+                rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            }
+            rows.truncate(fetch);
+            rows
+        };
+
+        let spec = ScanSpec {
+            projection: Some(vec![
+                start_time_idx,
+                trace_id_idx,
+                name_idx,
+                span_count_idx,
+                cost_idx,
+            ]),
+            filters: vec![Expr::Binary {
+                left: Box::new(Expr::Column {
+                    index: name_idx,
+                    name: traces::NAME.to_owned(),
+                    data_type: DataType::Utf8,
+                }),
+                op: BinaryOp::Eq,
+                right: Box::new(Expr::Literal(ScalarValue::Utf8("target_match".to_owned()))),
+                data_type: DataType::Bool,
+            }],
+            ..Default::default()
+        };
+
+        let range_src = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&inner)),
+            project,
+            files,
+            empty_mem,
+            HOUR1,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+
+        for descending in [true, false] {
+            let widening_src = range_src.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 10,
+                descending,
+            });
+            let range_rows = expected_range_topk(&range_src, &spec, 10, descending, &ctx);
+            let widening_rows = collect_rows(&widening_src, &spec, &ctx);
+            assert_eq!(ctx.pool.reserved(), 0);
+            assert_eq!(widening_rows.len(), 10);
+            assert_eq!(widening_rows, range_rows);
+            for row in &widening_rows {
+                assert_eq!(row.2.as_deref(), Some("target_match"));
+                assert_eq!(row.3, Some(2));
+                assert!(row.4.is_some_and(|c| c > 2.5));
+            }
+
+            // Out-of-order projection omitting both sort keys (`start_time`, `trace_id`)
+            // exercises `project_and_buffer_batches(..., Some(res.batches_res), ...)` directly.
+            let no_sort_spec = ScanSpec {
+                projection: Some(vec![span_count_idx, name_idx]),
+                filters: spec.filters.clone(),
+                ..Default::default()
+            };
+            let streams = widening_src.open_partitions(&no_sort_spec, &ctx).unwrap();
+            let pool = Arc::clone(&ctx.pool);
+            let sinks = run_pipeline(
+                &ctx,
+                streams,
+                |_| Ok(Vec::new()),
+                move |_| Ok(CollectSink::new(&pool)),
+            )
+            .unwrap();
+            let mut no_sort_rows = Vec::new();
+            for sink in sinks {
+                for b in sink.into_batches() {
+                    let b = b.compact(None).unwrap();
+                    assert_eq!(b.columns().len(), 2);
+                    let count_col = b.column(0).unwrap();
+                    let name_col = b.column(1).unwrap();
+                    for r in 0..b.num_rows() {
+                        no_sort_rows.push((
+                            read_i64_at(count_col, r),
+                            read_str_at(name_col, r).map(str::to_owned),
+                        ));
+                    }
+                }
+            }
+            assert_eq!(ctx.pool.reserved(), 0);
+            let expected_no_sort: Vec<(Option<i64>, Option<String>)> =
+                widening_rows.iter().map(|r| (r.3, r.2.clone())).collect();
+            assert_eq!(no_sort_rows, expected_no_sort);
+
+            let range_tight = expected_range_topk(&range_src, &spec, 10, descending, &tight_ctx);
+            let widening_tight = collect_rows(&widening_src, &spec, &tight_ctx);
+            assert_eq!(tight_ctx.pool.reserved(), 0);
+            assert_eq!(widening_tight, range_tight);
+        }
+    }
+
+    #[test]
+    fn widening_newest_first_skips_empty_first_slice_and_short_circuits_second_slice() {
+        use cetra_core::span::Span;
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use cetra_statam::{SliceReader, StatamFileMeta};
+        use object_store::ObjectStore;
+        use object_store::ObjectStoreExt;
+        use object_store::path::Path as ObjectPath;
+
+        use crate::catalog::FileId;
+        use crate::memtable::Memtable;
+        use crate::partials::partials_from_spans_batch;
+        use crate::statam_io::write_file_batch;
+        use crate::test_support::{Call, ChaosStore, span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let inner: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let chaos = Arc::new(ChaosStore::new(Arc::clone(&inner)));
+        let cache = Arc::new(MetadataCache::new(32 * 1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let now = 20_000 * DAY_NS + 4 * HOUR1;
+        let day = day_of_ns(now).unwrap();
+
+        let write_l0_file = |idx: usize, spans: Vec<Span>| -> Arc<FileMeta> {
+            let batch = partials_from_spans_batch(&span_rows(&spans)).unwrap();
+            let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
+            let path = format!("tables/traces/skip_slice_{idx:02}.statam");
+            let size = written.bytes.len() as u64;
+            rt.block_on(inner.put(
+                &ObjectPath::from(path.as_str()),
+                written.bytes.clone().into(),
+            ))
+            .unwrap();
+            let meta = Arc::new(
+                StatamFileMeta::read_from_with_hint(
+                    &SliceReader::new(written.bytes),
+                    Some(written.footer_size.max(8)),
+                )
+                .unwrap(),
+            );
+            let id = FileId::new_v7();
+            cache.insert_statam(id, meta);
+            Arc::new(FileMeta {
+                id,
+                table: FileTable::Traces,
+                project,
+                day,
+                level: 0,
+                path,
+                size,
+                footer_size: written.footer_size.max(8),
+                rows: written.rows,
+                min_time: written.min_time,
+                max_time: written.max_time,
+                min_ingest_time: written.min_ingest_time,
+                max_ingest_time: written.max_ingest_time,
+                fully_merged: false,
+                deletions_applied_seq: 0,
+                pack: None,
+            })
+        };
+
+        // Slice 0: [now - 15m, now] -> empty.
+        // Slice 1: [now - 1h, now - 15m - 1] -> 10 traces across 2 files at ~now - 30m.
+        // Slice 2+: [now - 3h, now - 1h - 1] -> older file at now - 3h (never read if short-circuited).
+        let mid_ts = now - 30 * 60 * 1_000_000_000;
+        let mut f0_spans = Vec::new();
+        let mut f1_spans = Vec::new();
+        for i in 0..10_usize {
+            let trace_num = u16::try_from(i + 1).unwrap();
+            let ts = mid_ts + i64::try_from(i).unwrap() * 1_000_000_000;
+            let mut sp = span_row(trace_num, 0, ts, ts + 500);
+            sp.name = format!("slice1_{i}");
+            sp.cost_total = Some(10.0 + i as f64);
+            if i % 2 == 0 {
+                f0_spans.push(sp);
+            } else {
+                f1_spans.push(sp);
+            }
+        }
+        let f0 = write_l0_file(0, f0_spans);
+        let f1 = write_l0_file(1, f1_spans);
+
+        let old_ts = now - 3 * HOUR1;
+        let mut all_files = vec![f0, f1];
+        for file_idx in 2..7_usize {
+            let mut spans = Vec::new();
+            for i in 0..4_usize {
+                let trace_num = u16::try_from(file_idx * 100 + i).unwrap();
+                let ts = old_ts + i64::try_from(file_idx * 10 + i).unwrap() * 1_000_000_000;
+                let mut sp = span_row(trace_num, 0, ts, ts + 500);
+                sp.name = format!("slice2_{file_idx}_{i}");
+                sp.cost_total = Some(1.0 + i as f64);
+                spans.push(sp);
+            }
+            all_files.push(write_l0_file(file_idx, spans));
+        }
+
+        let empty_mem = crate::deletion::project_snapshot(
+            Table::Spans,
+            &Memtable::new(Table::Spans).snapshot(),
+            project,
+            None,
+            &[],
+        )
+        .unwrap();
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let ctx = ExecContext {
+            pool: GlobalPool::standalone(32 * 1024 * 1024),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                64 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 2,
+            metrics: ExecMetrics::default(),
+        };
+
+        let schema = FileTable::Traces.column_schema();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let name_idx = schema.index_of(traces::NAME).unwrap();
+        let cost_idx = schema.index_of(traces::COST_TOTAL).unwrap();
+
+        let spec = ScanSpec {
+            projection: Some(vec![start_time_idx, trace_id_idx, name_idx, cost_idx]),
+            time_range: TimeRangeHint {
+                min_ns: None,
+                max_ns: Some(now),
+                around_ns: None,
+            },
+            ..Default::default()
+        };
+
+        let range_src = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            project,
+            all_files,
+            empty_mem,
+            HOUR1,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+        let widening_src = range_src.clone().with_list_mode(TraceListMode::Widening {
+            fetch: 6,
+            descending: true,
+        });
+
+        type RowTuple = (i64, [u8; 16], Option<String>, Option<f64>);
+        let collect_rows = |source: &TracesSource| -> Vec<RowTuple> {
+            let streams = source.open_partitions(&spec, &ctx).unwrap();
+            let pool = Arc::clone(&ctx.pool);
+            let sinks = run_pipeline(
+                &ctx,
+                streams,
+                |_| Ok(Vec::new()),
+                move |_| Ok(CollectSink::new(&pool)),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            for sink in sinks {
+                for b in sink.into_batches() {
+                    let b = b.compact(None).unwrap();
+                    let ts_col = b.column(0).unwrap();
+                    let id_col = b.column(1).unwrap();
+                    let name_col = b.column(2).unwrap();
+                    let cost_col = b.column(3).unwrap();
+                    for r in 0..b.num_rows() {
+                        let ts = read_ts_at(ts_col, r).unwrap();
+                        let id = read_fixed16_at(id_col, r).unwrap();
+                        let name = read_str_at(name_col, r).map(str::to_owned);
+                        let cost = match cost_col.get_scalar(r).unwrap() {
+                            ScalarValue::F64(v) => Some(v),
+                            ScalarValue::Null(_) => None,
+                            other => panic!("unexpected cost scalar: {other:?}"),
+                        };
+                        out.push((ts, id, name, cost));
+                    }
+                }
+            }
+            out
+        };
+
+        let io_before_range = chaos.count(Call::Get);
+        let mut range_rows = collect_rows(&range_src);
+        let range_io = chaos.count(Call::Get) - io_before_range;
+        assert_eq!(ctx.pool.reserved(), 0);
+        range_rows.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        range_rows.truncate(6);
+
+        let io_before_widening = chaos.count(Call::Get);
+        let widening_rows = collect_rows(&widening_src);
+        let widening_io = chaos.count(Call::Get) - io_before_widening;
+        assert_eq!(ctx.pool.reserved(), 0);
+
+        assert_eq!(widening_rows.len(), 6);
+        assert_eq!(widening_rows, range_rows);
+        // 6 GETs = 2 (slice 0 lookback-padded scan) + 2 (slice 1 discovery)
+        // + 2 (slice 1 single-pass merge), skipping Phase 2 and slice 2 (range mode: 7 GETs).
+        assert_eq!(widening_io, 6);
+        assert!(
+            widening_io < range_io,
+            "expected widening to skip slice 2 and Phase 2: widening_io={widening_io}, range_io={range_io}"
+        );
+
+        // Out-of-order projection omitting both sort keys (`start_time`, `trace_id`).
+        let span_count_idx = schema.index_of(traces::SPAN_COUNT).unwrap();
+        let no_sort_spec = ScanSpec {
+            projection: Some(vec![span_count_idx, name_idx]),
+            time_range: spec.time_range,
+            ..Default::default()
+        };
+        let streams = widening_src.open_partitions(&no_sort_spec, &ctx).unwrap();
+        let pool = Arc::clone(&ctx.pool);
+        let sinks = run_pipeline(
+            &ctx,
+            streams,
+            |_| Ok(Vec::new()),
+            move |_| Ok(CollectSink::new(&pool)),
+        )
+        .unwrap();
+        let mut no_sort_rows = Vec::new();
+        for sink in sinks {
+            for b in sink.into_batches() {
+                let b = b.compact(None).unwrap();
+                assert_eq!(b.columns().len(), 2);
+                let count_col = b.column(0).unwrap();
+                let name_col = b.column(1).unwrap();
+                for r in 0..b.num_rows() {
+                    no_sort_rows.push((
+                        read_i64_at(count_col, r),
+                        read_str_at(name_col, r).map(str::to_owned),
+                    ));
+                }
+            }
+        }
+        assert_eq!(ctx.pool.reserved(), 0);
+        let expected_no_sort: Vec<(Option<i64>, Option<String>)> = widening_rows
+            .iter()
+            .map(|r| (Some(1), r.2.clone()))
+            .collect();
+        assert_eq!(no_sort_rows, expected_no_sort);
     }
 }
