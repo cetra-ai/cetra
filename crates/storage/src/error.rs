@@ -266,7 +266,7 @@ pub enum StorageError {
         /// `spans` or `scores`.
         table: &'static str,
     },
-    /// The {table} WAL writer task was cancelled or aborted.
+    /// The table's WAL writer task was cancelled or aborted.
     #[error("the {table} WAL writer task was cancelled or aborted")]
     WriterPanicked {
         /// `spans` or `scores`.

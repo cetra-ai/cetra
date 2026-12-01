@@ -212,10 +212,11 @@ where
       3. `Ok(())`: return.
       4. `Err(payload)`: `drop(payload)` without reading it.
       5. If `started.elapsed() >= HEALTHY_AFTER`, set `backoff = FIRST_BACKOFF`.
-      6. Call `on_restart()`.
-      7. `tracing::error!(task, restart_in_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX), "background task panicked; restarting");`
-      8. With `Some(stop)`: return if `*stop.borrow()` is already true. Otherwise `tokio::select!` the sleep against `stop.wait_for(|stopped| *stopped)`; a stop, or an `Err` from `wait_for` (the sender was dropped), returns. With `None`: `tokio::time::sleep(backoff).await`.
-      9. `backoff = (backoff * 2).min(MAX_BACKOFF);`
+      6. With `Some(stop)`: return if `*stop.borrow()` is already true, before counting or logging, since no restart follows (code review m5).
+      7. Call `on_restart()`.
+      8. `tracing::error!(task, restart_in_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX), "background task panicked; restarting");`
+      9. With `Some(stop)`: `tokio::select!` the sleep against `stop.wait_for(|stopped| *stopped)`; a stop, or an `Err` from `wait_for` (the sender was dropped), returns. With `None`: `tokio::time::sleep(backoff).await`.
+      10. `backoff = (backoff * 2).min(MAX_BACKOFF);`
 
    It uses `tokio::time::Instant` and `tokio::time::sleep`, so tests can pause time.
 2. **Add a panic seam to `hooks.rs`.**
@@ -275,6 +276,7 @@ where
   - `a_normal_return_ends_supervision`: the `JoinHandle` completes and `make` ran once.
   - `a_stop_during_the_backoff_ends_supervision`: send `true` during the wait; the task ends and `make` is not called again.
   - `a_dropped_stop_sender_ends_supervision`.
+  - `a_panic_after_the_stop_is_not_counted`: send `true`, then let the run panic; the task ends, `on_restart` never ran, and `make` ran once.
 - **Storage tests:**
   - `a_wal_writer_panic_is_a_wal_failure`: open with a config whose flush `max_age` and `max_bytes` never make the memtable due during the test, like the flush tests' `config()` in `flush.rs`. `panic_at(HookPoint::BeforePublish)`, append a batch.
     - The append returns `Err(AppendError::WalFailed)` or `Err(AppendError::ShuttingDown)`.

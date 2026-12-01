@@ -301,7 +301,7 @@ pub async fn run(
                 cause,
                 "a component failed that only a restart fixes; shutting down"
             );
-            // Keep listening for signals: the CLI's second signal still exits at once.
+            // Keep listening for signals: a first SIGTERM or SIGINT during this shutdown arms the CLI's second-signal exit, and a second one exits at once (130).
             tokio::spawn(shutdown);
             if let Err(error) = running.shutdown().await {
                 tracing::error!(error = %error, "shutdown after a fatal failure");

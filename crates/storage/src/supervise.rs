@@ -19,9 +19,10 @@ pub const HEALTHY_AFTER: Duration = Duration::from_secs(600);
 /// Spawns `make()` and runs it again after each panic, waiting [`FIRST_BACKOFF`] first and
 /// doubling the wait up to [`MAX_BACKOFF`]. A run that lasted [`HEALTHY_AFTER`] or more resets
 /// the wait. A normal return ends the task. When `stop` is given, a stop (`true`, or its sender
-/// dropped) during a wait ends the task instead of restarting it. A panic in `make` itself
-/// counts as a panic of the run. `on_restart` runs once per panic, before the wait. `task` is a
-/// fixed name (D-N-29); the panic message is never logged.
+/// dropped) during a wait ends the task instead of restarting it, and a panic after a stop ends
+/// the task without counting it. A panic in `make` itself counts as a panic of the run.
+/// `on_restart` runs once per panic that is restarted, before the wait. `task` is a fixed name
+/// (D-N-29); the panic message is never logged.
 pub fn spawn_restarting<F, Fut>(
     task: &'static str,
     stop: Option<watch::Receiver<bool>>,
@@ -49,6 +50,11 @@ where
             if started.elapsed() >= HEALTHY_AFTER {
                 backoff = FIRST_BACKOFF;
             }
+            // A panic after a stop ends the task without a restart, so it is neither counted nor
+            // logged.
+            if stop.as_ref().is_some_and(|stop| *stop.borrow()) {
+                return;
+            }
             on_restart();
             tracing::error!(
                 task,
@@ -57,9 +63,6 @@ where
             );
             match stop.as_mut() {
                 Some(stop) => {
-                    if *stop.borrow() {
-                        return;
-                    }
                     tokio::select! {
                         () = tokio::time::sleep(backoff) => {}
                         result = stop.wait_for(|stopped| *stopped) => {
@@ -209,6 +212,16 @@ mod tests {
         stop_tx.send(true).unwrap();
         handle.await.unwrap();
         assert_eq!(starts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_panic_after_the_stop_is_not_counted() {
+        let (stop_tx, stop_rx) = watch::channel(false);
+        stop_tx.send(true).unwrap();
+        let (handle, starts, restarts) = scripted(vec![Duration::ZERO], Some(stop_rx));
+        handle.await.unwrap();
+        assert_eq!(starts.lock().unwrap().len(), 1);
+        assert_eq!(restarts.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(start_paused = true)]
