@@ -3327,3 +3327,301 @@ fn trace_id_l0_and_l1_bloom_tiers_stay_within_tail_hint() {
         "L1 trace_id bloom must reside in Hot Tail"
     );
 }
+
+#[test]
+fn finish_with_meta_matches_read_from_for_l0_and_l1() {
+    use crate::format::LazyIndexKind;
+    use crate::reader::StatamFileMeta;
+    use crate::simd::statam_bloom_hash;
+
+    let assert_meta_matches =
+        |written_meta: &StatamFileMeta, disk_meta: &StatamFileMeta, probe_hashes: &[u64]| {
+            assert_eq!(written_meta.file_len, disk_meta.file_len);
+            assert_eq!(written_meta.postscript, disk_meta.postscript);
+            assert_eq!(written_meta.col_dir, disk_meta.col_dir);
+            assert_eq!(written_meta.rg_dir, disk_meta.rg_dir);
+            assert!(written_meta.block_dir == disk_meta.block_dir);
+            assert_eq!(written_meta.hot_bloom_bytes, disk_meta.hot_bloom_bytes);
+            assert_eq!(written_meta.hot_dict_bytes, disk_meta.hot_dict_bytes);
+            assert_eq!(written_meta.lazy_dir, disk_meta.lazy_dir);
+            assert_eq!(written_meta.inline_lazy, disk_meta.inline_lazy);
+            assert_eq!(written_meta.hot_tail_start, disk_meta.hot_tail_start);
+
+            for cidx in 0..written_meta.col_dir.len() {
+                let wb = written_meta.hot_bloom(cidx).unwrap();
+                let db = disk_meta.hot_bloom(cidx).unwrap();
+                assert_eq!(wb.is_some(), db.is_some());
+                if let (Some(wb), Some(db)) = (wb, db) {
+                    for &h in probe_hashes {
+                        assert_eq!(wb.contains_any_hash(&[h]), db.contains_any_hash(&[h]));
+                    }
+                }
+            }
+        };
+
+    let schema = Schema::try_new_arc(vec![
+        Field::new("trace_id", DataType::FixedBytes16, false),
+        Field::new("start_time", DataType::TimestampNs { utc: true }, false),
+        Field::new("name", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    let base4 = |mut v: usize| -> String {
+        let mut s = String::with_capacity(8);
+        for _ in 0..8 {
+            s.push((b'0' + (v & 3) as u8) as char);
+            v >>= 2;
+        }
+        s
+    };
+
+    let n = 2_048usize;
+    let trace_ids: Vec<[u8; 16]> = (0..n)
+        .map(|i| {
+            let mut b = [0u8; 16];
+            b[0] = 0x33;
+            b[8..16].copy_from_slice(&(i as u64).to_le_bytes());
+            b
+        })
+        .collect();
+    let start_times: Vec<i64> = (0..n).map(|i| 1_000_000 + i as i64 * 100).collect();
+    let names: Vec<String> = (0..n)
+        .map(|i| {
+            let a = base4(i.wrapping_mul(2_654_435_761) >> 16);
+            let b = base4(i.wrapping_mul(1_597_334_677) >> 16);
+            let c = base4(i);
+            format!("worker.op_{c}_svc_{a}_reg_{b}_xyz")
+        })
+        .collect();
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(
+                FlatColumn::try_new(FlatData::FixedBytes16(trace_ids.clone()), None).unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::TimestampNs {
+                        values: start_times,
+                        utc: true,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(names.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut probe_hashes: Vec<u64> = trace_ids
+        .iter()
+        .take(16)
+        .map(|id| statam_bloom_hash(id))
+        .collect();
+    for j in 0..16u64 {
+        let mut absent = [0u8; 16];
+        absent[0] = 0xEE;
+        absent[8..16].copy_from_slice(&j.to_le_bytes());
+        probe_hashes.push(statam_bloom_hash(&absent));
+    }
+
+    // 1. L0Fast file.
+    {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        opts.sort_cols = vec![0, 1];
+        let mut bytes = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (_, _stats, written_meta, pack) = writer.finish_with_meta().unwrap();
+        assert!(pack.is_none());
+
+        let disk_meta = StatamFileMeta::read_from(&SliceReader::new(bytes), None).unwrap();
+        assert_meta_matches(&written_meta, &disk_meta, &probe_hashes);
+    }
+
+    // 2. L1Compact file with spilled lazy index (narrow trigram on `name`) inside DEFAULT_TAIL_HINT.
+    {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts.sort_cols = vec![0, 1];
+        opts.narrow_trigram_cols = vec!["name".to_owned()];
+        let mut bytes = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (_, _stats, written_meta, _) = writer.finish_with_meta().unwrap();
+
+        assert!(
+            written_meta
+                .lazy_dir
+                .iter()
+                .any(|e| e.kind == LazyIndexKind::NarrowTrigram),
+            "expected NarrowTrigram lazy index in L1Compact file"
+        );
+        assert!(
+            !written_meta.inline_lazy.is_empty(),
+            "expected NarrowTrigram within DEFAULT_TAIL_HINT to be inlined"
+        );
+
+        let disk_meta = StatamFileMeta::read_from(&SliceReader::new(bytes), None).unwrap();
+        assert_meta_matches(&written_meta, &disk_meta, &probe_hashes);
+    }
+
+    // 3. Non-zero start_offset (512 bytes).
+    {
+        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        opts.sort_cols = vec![0, 1];
+        opts.narrow_trigram_cols = vec!["name".to_owned()];
+        let mut buf = vec![0xA5u8; 512];
+        let mut cursor = std::io::Cursor::new(&mut buf);
+        cursor.set_position(512);
+        let mut writer = StatamWriter::new(cursor, Arc::clone(&schema), opts, None).unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (_, _stats, written_meta, _) = writer.finish_with_meta().unwrap();
+
+        let disk_meta =
+            StatamFileMeta::read_from(&SliceReader::new(buf[512..].to_vec()), None).unwrap();
+        assert_meta_matches(&written_meta, &disk_meta, &probe_hashes);
+    }
+
+    // 4. `prefetch_floor` exclusion boundary: `lazy_data_buf > DEFAULT_TAIL_HINT` (192 KiB) so
+    //    an earlier lazy section (spilled large FileDict) lies before `file_len - DEFAULT_TAIL_HINT`
+    //    and a later lazy section (NarrowTrigram) lies inside it.
+    {
+        let boundary_schema = Schema::try_new_arc(vec![
+            Field::new("big_dict", DataType::Utf8, false),
+            Field::new("trigram_col", DataType::Utf8, false),
+        ])
+        .unwrap();
+
+        // 7,500 distinct incompressible 60-byte strings repeated 4x across 30,000 rows:
+        // FileDict exceeds DEFAULT_TAIL_HINT (192 KiB) and spills before NarrowTrigram.
+        let distinct_count = 7_500usize;
+        let rows_count = distinct_count * 4;
+        let mut lcg: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut distinct_vals = Vec::with_capacity(distinct_count);
+        for _ in 0..distinct_count {
+            let mut s = String::with_capacity(60);
+            for _ in 0..15 {
+                lcg = lcg
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let nibble = ((lcg >> 60) & 0xF) as u8;
+                let nibble2 = ((lcg >> 56) & 0xF) as u8;
+                let nibble3 = ((lcg >> 52) & 0xF) as u8;
+                let nibble4 = ((lcg >> 48) & 0xF) as u8;
+                s.push(char::from_digit(u32::from(nibble), 16).unwrap());
+                s.push(char::from_digit(u32::from(nibble2), 16).unwrap());
+                s.push(char::from_digit(u32::from(nibble3), 16).unwrap());
+                s.push(char::from_digit(u32::from(nibble4), 16).unwrap());
+            }
+            distinct_vals.push(s);
+        }
+        let dict_col_vals: Vec<&str> = (0..rows_count)
+            .map(|i| distinct_vals[i % distinct_count].as_str())
+            .collect();
+        let trigram_col_vals: Vec<String> = (0..rows_count)
+            .map(|i| {
+                let a = base4(i.wrapping_mul(2_654_435_761) >> 16);
+                let b = base4(i.wrapping_mul(1_597_334_677) >> 16);
+                let c = base4(i);
+                format!("worker.op_{c}_svc_{a}_reg_{b}_xyz")
+            })
+            .collect();
+
+        let boundary_batch = Batch::try_new_all(
+            Arc::clone(&boundary_schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices(dict_col_vals).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(trigram_col_vals.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            rows_count,
+        )
+        .unwrap();
+
+        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+        opts.bloom_cols.clear();
+        opts.hot_bloom_col = None;
+        opts.narrow_trigram_cols = vec!["trigram_col".to_owned()];
+
+        let mut bytes = Vec::new();
+        let mut writer = StatamWriter::new(
+            std::io::Cursor::new(&mut bytes),
+            Arc::clone(&boundary_schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&boundary_batch).unwrap();
+        let (_, stats, written_meta, _) = writer.finish_with_meta().unwrap();
+
+        assert!(
+            stats.lazy_index_bytes > u64::from(DEFAULT_TAIL_HINT),
+            "expected lazy_data_buf ({} B) > DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+            stats.lazy_index_bytes
+        );
+        let prefetch_floor = written_meta
+            .file_len
+            .saturating_sub(u64::from(DEFAULT_TAIL_HINT));
+        let dict_idx = written_meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::Dict)
+            .expect("expected spilled Dict lazy entry");
+        let trigram_idx = written_meta
+            .lazy_dir
+            .iter()
+            .position(|e| e.kind == LazyIndexKind::NarrowTrigram)
+            .expect("expected NarrowTrigram lazy entry");
+        assert!(
+            written_meta.lazy_dir[dict_idx].offset < prefetch_floor,
+            "expected Dict entry at {} to precede prefetch_floor {prefetch_floor}",
+            written_meta.lazy_dir[dict_idx].offset
+        );
+        assert!(
+            written_meta.lazy_dir[trigram_idx].offset >= prefetch_floor,
+            "expected NarrowTrigram entry at {} to lie inside prefetch_floor {prefetch_floor}",
+            written_meta.lazy_dir[trigram_idx].offset
+        );
+        assert!(!written_meta.inline_lazy.contains_key(&dict_idx));
+        assert!(written_meta.inline_lazy.contains_key(&trigram_idx));
+
+        let disk_meta = StatamFileMeta::read_from(&SliceReader::new(bytes), None).unwrap();
+        assert_meta_matches(&written_meta, &disk_meta, &[]);
+    }
+}

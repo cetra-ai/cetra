@@ -1734,7 +1734,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
     /// Hot Tail, and 112-byte Postscript, then patching the 32-byte header at `start_offset`
     /// and seeking to EOF).
     pub fn finish(self) -> Result<WriteStats, StatamError> {
-        self.finish_into_inner().map(|(_, stats, _)| stats)
+        self.finish_inner(false).map(|(_, stats, _, _)| stats)
     }
 
     /// Finishes the `.statam` file and returns `(out, stats, owned_pack_builder)`.
@@ -1743,8 +1743,48 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
     /// an owned [`ChunkPackBuilder`], or `None` otherwise.
     #[allow(clippy::type_complexity)]
     pub fn finish_into_inner(
-        mut self,
+        self,
     ) -> Result<(W, WriteStats, Option<ChunkPackBuilder<PW>>), StatamError> {
+        self.finish_inner(false)
+            .map(|(out, stats, _, pack)| (out, stats, pack))
+    }
+
+    /// Finishes the `.statam` file and returns `(out, stats, file_meta, owned_pack_builder)`.
+    ///
+    /// `file_meta` is parsed directly from the in-memory Hot Tail just written, so callers can
+    /// warm a metadata cache on commit without re-reading the file from disk.
+    #[allow(clippy::type_complexity)]
+    pub fn finish_with_meta(
+        self,
+    ) -> Result<
+        (
+            W,
+            WriteStats,
+            crate::reader::StatamFileMeta,
+            Option<ChunkPackBuilder<PW>>,
+        ),
+        StatamError,
+    > {
+        let (out, stats, meta, pack) = self.finish_inner(true)?;
+        let meta = meta.ok_or(StatamError::Corrupt {
+            reason: "finish_with_meta missing built StatamFileMeta",
+        })?;
+        Ok((out, stats, meta, pack))
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn finish_inner(
+        mut self,
+        build_meta: bool,
+    ) -> Result<
+        (
+            W,
+            WriteStats,
+            Option<crate::reader::StatamFileMeta>,
+            Option<ChunkPackBuilder<PW>>,
+        ),
+        StatamError,
+    > {
         let _exec_guard = crate::parallel::enter_executor_scope(self.options.executor.as_ref());
         if self.rg_buf_rows > 0 {
             self.flush_row_group()?;
@@ -2114,6 +2154,19 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         self.out.seek(SeekFrom::Start(eof_pos))?;
         self.out.flush()?;
 
+        let file_meta = if build_meta {
+            Some(crate::reader::StatamFileMeta::from_written_tail(
+                total_bytes,
+                cur_file_off,
+                postscript,
+                &hot_tail_stored,
+                self.cur_data_offset,
+                &lazy_data_buf,
+            )?)
+        } else {
+            None
+        };
+
         let shredded_subcols = (self.phys_col_meta.len() - self.schema.len()) as u16;
 
         let owned_pack = match self.pack_builder.take() {
@@ -2137,6 +2190,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                 shredded_subcols,
                 pack_ids,
             },
+            file_meta,
             owned_pack,
         ))
     }

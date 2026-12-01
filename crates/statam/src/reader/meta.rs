@@ -479,6 +479,55 @@ impl StatamFileMeta {
             });
         }
 
+        let meta = Self::parse_hot_tail(
+            file_len,
+            hot_tail_start,
+            ps,
+            header_opt,
+            stored_body,
+            Some((tail_start, tail_start, tail.as_ref())),
+        )?;
+        Ok((meta, tail_start, tail))
+    }
+
+    /// Builds a [`StatamFileMeta`] directly from the in-memory Hot Tail, Postscript, and
+    /// `lazy_data_buf` (written at `lazy_data_start..hot_tail_start`) just emitted by
+    /// [`crate::StatamWriter`], preserving `inline_lazy` entries within the trailing
+    /// `DEFAULT_TAIL_HINT` window for 0-GET remote parity without re-reading disk.
+    pub(crate) fn from_written_tail(
+        file_len: u64,
+        hot_tail_start: u64,
+        ps: Postscript,
+        hot_tail_stored: &[u8],
+        lazy_data_start: u64,
+        lazy_data_buf: &[u8],
+    ) -> Result<Self, StatamError> {
+        let prefetch_floor = file_len.saturating_sub(u64::from(DEFAULT_TAIL_HINT));
+        let tail_prefetch =
+            (!lazy_data_buf.is_empty()).then_some((prefetch_floor, lazy_data_start, lazy_data_buf));
+        Self::parse_hot_tail(
+            file_len,
+            hot_tail_start,
+            ps,
+            None,
+            hot_tail_stored,
+            tail_prefetch,
+        )
+    }
+
+    /// Decodes and validates the Hot Tail body into a [`StatamFileMeta`].
+    ///
+    /// `tail_prefetch` is `Some((prefetch_floor_off, buf_start_off, buf))`: any lazy index entry
+    /// whose `[offset .. offset + len)` lies inside `[prefetch_floor_off.max(buf_start_off) .. hot_tail_start)`
+    /// is copied into `inline_lazy` from `buf[(offset - buf_start_off) ..]`.
+    fn parse_hot_tail(
+        file_len: u64,
+        hot_tail_start: u64,
+        ps: Postscript,
+        header_opt: Option<FileHeader>,
+        stored_body: &[u8],
+        tail_prefetch: Option<(u64, u64, &[u8])>,
+    ) -> Result<Self, StatamError> {
         let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
             Codec::Lz4
         } else {
@@ -744,16 +793,20 @@ impl StatamFileMeta {
             }
             let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
             if is_first_for_key
-                && entry.offset >= tail_start
-                && end <= hot_tail_start
-                && let Ok(rel_s) = usize::try_from(entry.offset - tail_start)
-                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-                && let Some(slice) = tail.get(rel_s..rel_e)
-                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-                && next_total <= tail.len()
+                && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch
             {
-                inline_lazy_bytes = next_total;
-                inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                let effective_floor = prefetch_floor_off.max(buf_start_off);
+                if entry.offset >= effective_floor
+                    && end <= hot_tail_start
+                    && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
+                    && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+                    && let Some(slice) = buf.get(rel_s..rel_e)
+                    && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+                    && next_total <= buf.len()
+                {
+                    inline_lazy_bytes = next_total;
+                    inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                }
             }
             lazy_dir.push(entry);
         }
@@ -786,25 +839,21 @@ impl StatamFileMeta {
         }
 
         let num_cols = col_dir.len();
-        Ok((
-            Self {
-                file_len,
-                postscript: ps,
-                schema_meta,
-                col_dir,
-                rg_dir,
-                block_dir,
-                hot_bloom_bytes,
-                hot_dict_bytes,
-                lazy_dir,
-                hot_tail_start,
-                inline_lazy,
-                chunk_row_indexes: Mutex::new(HashMap::new()),
-                hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
-            },
-            tail_start,
-            tail,
-        ))
+        Ok(Self {
+            file_len,
+            postscript: ps,
+            schema_meta,
+            col_dir,
+            rg_dir,
+            block_dir,
+            hot_bloom_bytes,
+            hot_dict_bytes,
+            lazy_dir,
+            hot_tail_start,
+            inline_lazy,
+            chunk_row_indexes: Mutex::new(HashMap::new()),
+            hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
+        })
     }
 
     /// Returns the logical [`Schema`].
