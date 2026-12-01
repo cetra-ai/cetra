@@ -595,10 +595,11 @@ fn a_flush_on_a_full_disk_retries_and_leaves_no_temp_files() {
             "failed flush attempts left {} temp file(s) under objects/: {leftovers:?}",
             leftovers.len()
         );
-        // Failed flush attempts give their space back (R5.5), except the files an
-        // attempt wrote before another of its files failed: spec 03 §2, "The staged
-        // names of a failed attempt stay for GC". On ext4 each attempt keeps the
-        // filler's traces file this way (M5-9).
+        // Failed flush attempts give their space back (R5.5): local L0 spans
+        // flushes stream their temp file during `prepare()` before staging, so
+        // ENOSPC typically fails before staging (`staged_bytes == 0`) and drops
+        // the unlinked temp file. Any files published before another file
+        // failed stay staged for GC (spec 03 §2), so `staged_bytes` stays accounted.
         let staged = h
             .block_on(h.storage().staged_paths())
             .expect("list the staged objects");

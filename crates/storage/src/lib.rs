@@ -873,12 +873,7 @@ impl Storage {
         self.check_append_ready(writer, prepared.project)?;
         self.check_append_capacity(writer, prepared.bytes)?;
         writer
-            .append_encoded(
-                prepared.project,
-                prepared.batch,
-                prepared.payload,
-                prepared.bytes,
-            )
+            .append_encoded(prepared.project, prepared.batch, prepared.payload)
             .await
     }
 
@@ -1554,7 +1549,7 @@ impl Storage {
         validate_batch(table, &project, &batch)?;
         let bytes = batch.memory_bytes();
         self.check_append_capacity(writer, bytes)?;
-        writer.append(project, batch, bytes).await
+        writer.append(project, batch).await
     }
 
     fn writer(&self, table: Table) -> &WalWriterHandle {

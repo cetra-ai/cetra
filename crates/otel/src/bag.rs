@@ -627,6 +627,62 @@ mod tests {
         assert!(warnings.to_attribute().is_none());
     }
 
+    #[test]
+    fn encode_resource_attributes_drops_key_preserving_warnings() {
+        let attrs = [
+            string_attr("service.name", "first"),
+            KeyValue {
+                key: "service.name".to_owned(),
+                value: Some(AnyValue {
+                    value: Some(Value::ArrayValue(
+                        opentelemetry_proto::tonic::common::v1::ArrayValue {
+                            values: vec![
+                                AnyValue {
+                                    value: Some(Value::DoubleValue(f64::INFINITY)),
+                                },
+                                nest(32),
+                            ],
+                        },
+                    )),
+                }),
+                key_strindex: 0,
+            },
+            string_attr("deployment.environment", "prod"),
+        ];
+        let snapshot = attrs.clone();
+        let mut warnings = Warnings::default();
+        let mut truncated = Vec::new();
+        let map =
+            encode_resource_attributes(&attrs, Some("service.name"), &mut warnings, &mut truncated);
+        assert!(!map.contains_key("service.name"));
+        assert_eq!(
+            map.get("deployment.environment").map(String::as_str),
+            Some("prod")
+        );
+        assert_eq!(truncated, ["service.name"]);
+        assert_eq!(
+            warnings.to_attribute().as_deref(),
+            Some("[\"duplicate_key\",\"invalid_number\",\"max_depth\"]")
+        );
+        assert_eq!(attrs, snapshot);
+    }
+
+    #[test]
+    fn into_attributes_encodes_none_value_as_null() {
+        let mut attrs = [KeyValue {
+            key: "k".to_owned(),
+            value: None,
+            key_strindex: 0,
+        }];
+        let mut warnings = Warnings::default();
+        let mut truncated = Vec::new();
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
+        let map = bag.into_attributes(&mut warnings, &mut truncated);
+        assert_eq!(map.get("k").map(String::as_str), Some("null"));
+        assert!(truncated.is_empty());
+        assert!(warnings.to_attribute().is_none());
+    }
+
     fn nest_kv(levels: usize) -> AnyValue {
         let mut value = AnyValue {
             value: Some(Value::StringValue("leaf".to_owned())),

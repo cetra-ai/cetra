@@ -218,7 +218,6 @@ impl WalWriterHandle {
         &self,
         project: ProjectId,
         batch: Batch,
-        _bytes: usize,
     ) -> Result<AppendReceipt, AppendError> {
         let tx = self.open_tx()?;
         let payload = encode_batch_payload(&batch)?;
@@ -231,7 +230,6 @@ impl WalWriterHandle {
         project: ProjectId,
         batch: Batch,
         payload: Vec<u8>,
-        _bytes: usize,
     ) -> Result<AppendReceipt, AppendError> {
         let tx = self.open_tx()?;
         self.send_encoded(tx, project, batch, payload).await
@@ -1074,8 +1072,7 @@ mod tests {
 
     async fn append_at(handle: &WalWriterHandle, start: i64) -> Result<AppendReceipt, AppendError> {
         let batch = spans_at(&[start]);
-        let bytes = batch.memory_bytes();
-        handle.append(project(), batch, bytes).await
+        handle.append(project(), batch).await
     }
 
     fn batch_bytes() -> u64 {
@@ -1752,13 +1749,8 @@ mod tests {
             64 * 1024 * 1024,
         );
         let invalid = unencodable_const_batch();
-        let invalid_bytes = invalid.memory_bytes();
 
-        let err = running
-            .handle
-            .append(project(), invalid, invalid_bytes)
-            .await
-            .unwrap_err();
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
         assert_eq!(
             err,
             AppendError::InvalidBatch {
@@ -1785,12 +1777,7 @@ mod tests {
         );
         running.handle.abort();
         let invalid = unencodable_const_batch();
-        let invalid_bytes = invalid.memory_bytes();
-        let err = running
-            .handle
-            .append(project(), invalid, invalid_bytes)
-            .await
-            .unwrap_err();
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
         assert_eq!(err, AppendError::ShuttingDown);
 
         let running = open_writer(
@@ -1801,12 +1788,7 @@ mod tests {
         );
         running.handle.shutdown().await.unwrap();
         let invalid = unencodable_const_batch();
-        let invalid_bytes = invalid.memory_bytes();
-        let err = running
-            .handle
-            .append(project(), invalid, invalid_bytes)
-            .await
-            .unwrap_err();
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
         assert_eq!(err, AppendError::ShuttingDown);
     }
 
