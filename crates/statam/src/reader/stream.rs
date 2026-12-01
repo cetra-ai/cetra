@@ -17,7 +17,9 @@ use crate::payload::search::RetainedPackChunks;
 use crate::simd::bloom::statam_bloom_hash;
 
 use super::eval::{is_always_false_pred, is_supported_id_lookup_type, trim_bitmap_mask};
-use super::payload::{ParsedL0Payload, PayloadWavePlan, ResolvedChunks, clone_decoded_p1_for_wave};
+use super::payload::{
+    L0PayloadSource, ParsedL0Payload, PayloadWavePlan, ResolvedChunks, clone_decoded_p1_for_wave,
+};
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan,
     find_time_column,
@@ -1322,7 +1324,7 @@ impl StatamScanIter {
                     cur.rg_idx,
                     &mut wave_mbs,
                     &self.proj_indices,
-                    cur.l0_parsed.as_deref(),
+                    cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
                     pre_resolved,
                     &cur.block_reader,
                     self.read_threads,
@@ -1435,7 +1437,7 @@ impl StatamScanIter {
                     let pre_resolved = local_retained.as_ref().unwrap_or(&cur.retained_chunks);
                     let resolved = self.reader.resolve_rg_payload_chunks_from_by_pack(
                         by_pack,
-                        cur.l0_parsed.as_deref(),
+                        cur.l0_parsed.as_deref().map(L0PayloadSource::Full),
                         pre_resolved,
                         self.read_threads,
                     )?;

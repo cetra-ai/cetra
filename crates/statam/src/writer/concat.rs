@@ -477,7 +477,7 @@ const SAMPLE_OFFSET_COUNT: usize = 1024;
 const STORED_PROBE_MAX_DEPTH: usize = 16;
 
 /// Reusable scratch buffers for zero-allocation LZ4 stored-size probing.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(super) struct StoredProbeScratch {
     sample: Vec<u8>,
     lz4_out: Vec<u8>,
@@ -487,12 +487,8 @@ fn compress_sample_len(scratch: &mut StoredProbeScratch) -> usize {
     if scratch.sample.is_empty() {
         return 0;
     }
-    let max_len = lz4_flex::block::get_maximum_output_size(scratch.sample.len());
-    if scratch.lz4_out.len() < max_len {
-        scratch.lz4_out.resize(max_len, 0);
-    }
-    lz4_flex::block::compress_into(&scratch.sample, &mut scratch.lz4_out)
-        .unwrap_or(scratch.sample.len())
+    crate::format::compress_lz4_block_into(&scratch.sample, &mut scratch.lz4_out)
+        .map_or(scratch.sample.len(), <[u8]>::len)
 }
 
 fn three_windows(start: usize, len: usize, budget: usize) -> [(usize, usize); 3] {

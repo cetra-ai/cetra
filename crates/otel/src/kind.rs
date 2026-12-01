@@ -494,7 +494,8 @@ mod tests {
     }
 
     fn kind_in(scope: &str, attrs: &[KeyValue]) -> SpanKind {
-        let mut bag = AttrBag::new(attrs, &mut Warnings::default());
+        let mut owned = attrs.to_vec();
+        let mut bag = AttrBag::new(&mut owned, &mut Warnings::default());
         span_kind(&mut bag, "", scope, &[])
     }
 
@@ -512,11 +513,11 @@ mod tests {
             ("evaluator", SpanKind::Evaluator),
             ("span", SpanKind::Span),
         ] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("cetra.span.kind", text),
                 string_attr("gen_ai.operation.name", "chat"),
             ];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(span_kind(&mut bag, "", "", &[]), kind, "{text}");
             assert_eq!(bag.state("cetra.span.kind"), Some(Use::Consumed));
             assert_eq!(bag.state("gen_ai.operation.name"), Some(Use::Unread));
@@ -529,11 +530,11 @@ mod tests {
 
     #[test]
     fn an_invalid_cetra_span_kind_falls_through() {
-        let attrs = [
+        let mut attrs = [
             string_attr("cetra.span.kind", "nope"),
             string_attr("gen_ai.operation.name", "chat"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Llm);
         assert_eq!(bag.state("cetra.span.kind"), Some(Use::Unread));
         assert_eq!(bag.state("gen_ai.operation.name"), Some(Use::Consumed));
@@ -566,11 +567,11 @@ mod tests {
                 "{text}"
             );
         }
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "invoke"),
             string_attr("openinference.span.kind", "TOOL"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Tool);
         assert_eq!(bag.state("gen_ai.operation.name"), Some(Use::Unread));
         assert_eq!(bag.state("openinference.span.kind"), Some(Use::Consumed));
@@ -584,24 +585,24 @@ mod tests {
             "processor_run",
             "workflow_step",
         ] {
-            let attrs = [string_attr("mastra.span.type", text)];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr("mastra.span.type", text)];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Chain, "{text}");
             assert_eq!(bag.state("mastra.span.type"), Some(Use::Consumed));
         }
         for text in ["generic", "model_chunk", "agent_run"] {
-            let attrs = [string_attr("mastra.span.type", text)];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr("mastra.span.type", text)];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Span, "{text}");
             assert_eq!(bag.state("mastra.span.type"), Some(Use::Unread));
         }
         // The operation row comes first, so a Mastra span that names one is
         // decided by it.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "chat"),
             string_attr("mastra.span.type", "model_step"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Llm);
         assert_eq!(bag.state("mastra.span.type"), Some(Use::Unread));
     }
@@ -609,8 +610,8 @@ mod tests {
     #[test]
     fn agent_framework_keys_are_chain_only_under_their_scope() {
         for key in ["executor.id", "edge_group.id", "workflow.id"] {
-            let attrs = [string_attr(key, "wf-1")];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr(key, "wf-1")];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(
                 span_kind(&mut bag, "", "agent_framework", &[]),
                 SpanKind::Chain,
@@ -644,16 +645,16 @@ mod tests {
     fn bifrost_root_spans_are_chain_only_under_their_scope() {
         // The server root span: scope `bifrost`, no operation name, a request
         // model. The keys are peeked, never consumed.
-        let attrs = [string_attr("gen_ai.request.model", "gpt-4o-mini")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("gen_ai.request.model", "gpt-4o-mini")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "bifrost", &[]), SpanKind::Chain);
         assert_eq!(bag.state("gen_ai.request.model"), Some(Use::Unread));
         // The response model alone decides too.
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "gen_ai.response.model",
             "gpt-4o-mini-2024-07-18",
         )];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "bifrost", &[]), SpanKind::Chain);
         assert_eq!(bag.state("gen_ai.response.model"), Some(Use::Unread));
         // The same attributes in another scope stay `llm` (model fallback).
@@ -672,11 +673,11 @@ mod tests {
         // scope decides nothing.
         assert_eq!(kind_in("bifrost", &[]), SpanKind::Span);
         // A `chat` span names its operation and stays `llm`.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "chat"),
             string_attr("gen_ai.request.model", "gpt-4o-mini"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "bifrost", &[]), SpanKind::Llm);
         assert_eq!(bag.state("gen_ai.operation.name"), Some(Use::Consumed));
     }
@@ -684,8 +685,8 @@ mod tests {
     #[test]
     fn mirascope_type_is_chain_only_under_its_scope() {
         for text in ["trace", "response_resume"] {
-            let attrs = [string_attr("mirascope.type", text)];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr("mirascope.type", text)];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(
                 span_kind(&mut bag, "", "mirascope.ops", &[]),
                 SpanKind::Chain,
@@ -694,14 +695,14 @@ mod tests {
             assert_eq!(bag.state("mirascope.type"), Some(Use::Consumed));
         }
         // Without the scope the key decides nothing.
-        let attrs = [string_attr("mirascope.type", "trace")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("mirascope.type", "trace")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Span);
         assert_eq!(bag.state("mirascope.type"), Some(Use::Unread));
         assert_eq!(kind_in("other.framework", &attrs), SpanKind::Span);
         // Another value under the scope does not decide either.
-        let attrs = [string_attr("mirascope.type", "other")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("mirascope.type", "other")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "mirascope.ops", &[]),
             SpanKind::Span
@@ -716,11 +717,11 @@ mod tests {
             ("invoke_agent", SpanKind::Agent),
             ("execute_task", SpanKind::Chain),
         ] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("gen_ai.operation.name", "run"),
                 string_attr("gen_ai.operation.type", text),
             ];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(
                 span_kind(&mut bag, "", "openlit.instrumentation.browser_use", &[]),
                 kind,
@@ -740,11 +741,11 @@ mod tests {
             SpanKind::Llm
         );
         // An unmapped type decides nothing, and falls to the model fallback.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "run"),
             string_attr("gen_ai.operation.type", "other"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "openlit.instrumentation.browser_use", &[]),
             SpanKind::Span
@@ -775,11 +776,11 @@ mod tests {
             ("delete", SpanKind::Span),
             ("create_collection", SpanKind::Span),
         ] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("gen_ai.operation.name", "vectordb"),
                 string_attr("db.operation.name", op),
             ];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(
                 span_kind(&mut bag, "GET docs", "openlit.instrumentation.chroma", &[]),
                 kind,
@@ -789,8 +790,8 @@ mod tests {
             assert_eq!(bag.state("db.operation.name"), Some(Use::Unread));
         }
         // A span with no `db.operation.name` is a plain span.
-        let attrs = [string_attr("gen_ai.operation.name", "vectordb")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("gen_ai.operation.name", "vectordb")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(
                 &mut bag,
@@ -811,11 +812,11 @@ mod tests {
             SpanKind::Agent
         );
         // Another scope reads neither key.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "vectordb"),
             string_attr("db.operation.name", "get"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "GET docs", "openlit", &[]),
             SpanKind::Span
@@ -907,8 +908,8 @@ mod tests {
     #[test]
     fn promptfoo_grader_spans_are_evaluators_only_on_its_scope() {
         // R4: the grader span carries `gen_ai.evaluation.name`; the key is peeked.
-        let attrs = [string_attr("gen_ai.evaluation.name", "contains")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("gen_ai.evaluation.name", "contains")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "promptfoo.providers", &[]),
             SpanKind::Evaluator
@@ -927,11 +928,11 @@ mod tests {
     #[test]
     fn voltagent_span_type_and_entity_type_decide_only_on_voltagent_spans() {
         // V2 (D-IN-6): `span.type` first, `entity.type` only without it.
-        let llm = [
+        let mut llm = [
             string_attr("span.type", "llm"),
             string_attr("entity.type", "agent"),
         ];
-        let mut bag = AttrBag::new(&llm, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut llm, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "@voltagent/core", &[Convention::Voltagent]),
             SpanKind::Llm
@@ -939,15 +940,15 @@ mod tests {
         assert_eq!(bag.state("span.type"), Some(Use::Consumed));
         assert_eq!(bag.state("entity.type"), Some(Use::Unread));
 
-        let tool = [string_attr("span.type", "tool")];
-        let mut bag = AttrBag::new(&tool, &mut Warnings::default());
+        let mut tool = [string_attr("span.type", "tool")];
+        let mut bag = AttrBag::new(&mut tool, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "@voltagent/core", &[Convention::Voltagent]),
             SpanKind::Tool
         );
 
-        let agent = [string_attr("entity.type", "agent")];
-        let mut bag = AttrBag::new(&agent, &mut Warnings::default());
+        let mut agent = [string_attr("entity.type", "agent")];
+        let mut bag = AttrBag::new(&mut agent, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "@voltagent/core", &[Convention::Voltagent]),
             SpanKind::Agent
@@ -957,11 +958,11 @@ mod tests {
         // The other values the exporter writes do not decide, and `entity.type`
         // does not rescue a span that carries an unmapped `span.type`.
         for text in ["memory", "guardrail", "workflow-step", "summary"] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("span.type", text),
                 string_attr("entity.type", "agent"),
             ];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(
                 span_kind(&mut bag, "", "@voltagent/core", &[Convention::Voltagent]),
                 SpanKind::Span,
@@ -971,17 +972,17 @@ mod tests {
         }
 
         // Without the `voltagent` convention the row does not apply.
-        let attrs = [
+        let mut attrs = [
             string_attr("span.type", "llm"),
             string_attr("entity.type", "agent"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "@voltagent/core", &[]),
             SpanKind::Span
         );
         assert_eq!(bag.state("span.type"), Some(Use::Unread));
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "", "", &[Convention::Openinference]),
             SpanKind::Span
@@ -989,13 +990,13 @@ mod tests {
         assert_eq!(bag.state("entity.type"), Some(Use::Unread));
 
         // The operation row ahead of it still decides first.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.operation.name", "chat"),
             string_attr("span.type", "tool"),
         ];
         assert_eq!(
             span_kind(
-                &mut AttrBag::new(&attrs, &mut Warnings::default()),
+                &mut AttrBag::new(&mut attrs, &mut Warnings::default()),
                 "",
                 "@voltagent/core",
                 &[Convention::Voltagent]
@@ -1141,13 +1142,13 @@ mod tests {
             ("SPAN", SpanKind::Chain),
             ("llm", SpanKind::Chain),
         ] {
-            let attrs = [string_attr("lmnr.span.type", text)];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr("lmnr.span.type", text)];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(span_kind(&mut bag, "", "", &[]), kind, "{text}");
             assert_eq!(bag.state("lmnr.span.type"), Some(Use::Consumed));
         }
-        let attrs = [string_attr("lmnr.span.type", "")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("lmnr.span.type", "")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Span);
         assert_eq!(bag.state("lmnr.span.type"), Some(Use::Unread));
         assert_eq!(kind_of(&[bool_attr("lmnr.span.type")]), SpanKind::Span);
@@ -1162,11 +1163,11 @@ mod tests {
                 "gen_ai.response.model",
                 "llm.model_name",
             ] {
-                let attrs = [
+                let mut attrs = [
                     string_attr("lmnr.span.type", text),
                     string_attr(key, "gpt-4o-mini"),
                 ];
-                let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+                let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
                 assert_eq!(
                     span_kind(&mut bag, "", "", &[]),
                     SpanKind::Llm,
@@ -1187,8 +1188,8 @@ mod tests {
                 "llm.token_count.prompt",
                 "llm.token_count.completion",
             ] {
-                let attrs = [string_attr("lmnr.span.type", text), int_attr(key, 12)];
-                let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+                let mut attrs = [string_attr("lmnr.span.type", text), int_attr(key, 12)];
+                let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
                 assert_eq!(
                     span_kind(&mut bag, "", "", &[]),
                     SpanKind::Llm,
@@ -1199,30 +1200,30 @@ mod tests {
         }
         // Without a model or tokens: the OpenHands wrapper (D-IN-23 item 8).
         for text in ["LLM", "CACHED"] {
-            let attrs = [string_attr("lmnr.span.type", text)];
-            let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+            let mut attrs = [string_attr("lmnr.span.type", text)];
+            let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
             assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Chain, "{text}");
             assert_eq!(bag.state("lmnr.span.type"), Some(Use::Consumed));
         }
         // A zero count and an empty model do not count.
-        let attrs = [
+        let mut attrs = [
             string_attr("lmnr.span.type", "LLM"),
             string_attr("gen_ai.request.model", ""),
             int_attr("gen_ai.usage.input_tokens", 0),
             int_attr("gen_ai.usage.output_tokens", 0),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Chain);
         assert_eq!(bag.state("gen_ai.request.model"), Some(Use::Unread));
     }
 
     #[test]
     fn a_tool_key_wins_over_a_model_key_and_neither_is_consumed() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.tool.name", ""),
             string_attr("gen_ai.request.model", "gpt"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Tool);
         assert_eq!(bag.state("gen_ai.tool.name"), Some(Use::Unread));
         assert_eq!(bag.state("gen_ai.request.model"), Some(Use::Unread));
@@ -1230,8 +1231,8 @@ mod tests {
         let attrs = [string_attr("gen_ai.tool.call.id", "call-1")];
         assert_eq!(kind_of(&attrs), SpanKind::Tool);
 
-        let attrs = [string_attr("llm.model_name", "gpt")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("llm.model_name", "gpt")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "", "", &[]), SpanKind::Llm);
         assert_eq!(bag.state("llm.model_name"), Some(Use::Unread));
 
@@ -1239,19 +1240,20 @@ mod tests {
     }
 
     fn kind_named(name: &str, scope: &str, attrs: &[KeyValue]) -> SpanKind {
-        let mut bag = AttrBag::new(attrs, &mut Warnings::default());
+        let mut owned = attrs.to_vec();
+        let mut bag = AttrBag::new(&mut owned, &mut Warnings::default());
         span_kind(&mut bag, name, scope, &[])
     }
 
     #[test]
     fn speech_operations_are_spans_and_keep_their_operation() {
         for text in ["tts", "stt"] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("gen_ai.operation.name", text),
                 string_attr("gen_ai.request.model", "tts-1"),
             ];
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             assert_eq!(
                 span_kind(&mut bag, "", "pipecat", &[]),
                 SpanKind::Span,
@@ -1291,7 +1293,7 @@ mod tests {
         );
 
         // The setup span is a span on LiveKit's scope, and an agent elsewhere.
-        let create = [string_attr("gen_ai.operation.name", "create_agent")];
+        let mut create = [string_attr("gen_ai.operation.name", "create_agent")];
         assert_eq!(
             kind_named("start_agent_activity", "livekit-agents", &create),
             SpanKind::Span
@@ -1300,7 +1302,7 @@ mod tests {
             kind_named("start_agent_activity", "other.scope", &create),
             SpanKind::Agent
         );
-        let mut bag = AttrBag::new(&create, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut create, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "start_agent_activity", "livekit-agents", &[]),
             SpanKind::Span
@@ -1342,19 +1344,19 @@ mod tests {
         assert_eq!(kind_named("weather", "promptflow", &attrs), SpanKind::Span);
 
         // An unknown value decides nothing and stays unread.
-        let attrs = [
+        let mut attrs = [
             string_attr("span_type", "Other"),
             string_attr("gen_ai.request.model", "gpt-4o-mini"),
         ];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(
             span_kind(&mut bag, "flow", "promptflow", &[]),
             SpanKind::Llm
         );
         assert_eq!(bag.state("span_type"), Some(Use::Unread));
 
-        let attrs = [string_attr("span_type", "LLM")];
-        let mut bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let mut attrs = [string_attr("span_type", "LLM")];
+        let mut bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         assert_eq!(span_kind(&mut bag, "llm", "promptflow", &[]), SpanKind::Llm);
         assert_eq!(bag.state("span_type"), Some(Use::Consumed));
     }

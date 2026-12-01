@@ -19,7 +19,7 @@ use cetra_column::{
 use cetra_query::exec::sort_window::ExternalSort;
 use cetra_query::exec::{
     ControlFlow, ExecContext, MAX_MERGE_WAY, PartitionStream, PushSink, ScanSource, ScanSpec,
-    SortKey, SpillAppender, SpillFile, WorkerPool,
+    SortKey, SpillAppender, SpillFile, TimeRangeHint, WorkerPool,
 };
 use cetra_query::{
     BinaryOp, EvalContext, Expr, QueryError, TombstoneSpec, TombstoneTable, eval_filter,
@@ -313,6 +313,29 @@ pub(super) fn extract_time_bounds(filters: &[Expr], column: &str) -> TimeBounds 
         walk_time_bounds(&mut bounds, filter, column);
     }
     bounds
+}
+
+/// Intersects `time_range` with timestamp bounds extracted from `filters` on `column`
+/// (for non-nullable timestamp columns such as `spans::START_TIME`).
+///
+/// Returns `false` if the tightened range is contradictory (`min_ns > max_ns`).
+pub(crate) fn tighten_time_range_from_exprs(
+    time_range: &mut TimeRangeHint,
+    filters: &[Expr],
+    column: &str,
+) -> bool {
+    let from_filters = extract_time_bounds(filters, column);
+    let cur = TimeBounds {
+        min: time_range.min_ns,
+        max: time_range.max_ns,
+    };
+    let combined = cur.intersect_with(&from_filters);
+    if combined.contradicts() {
+        return false;
+    }
+    time_range.min_ns = combined.min;
+    time_range.max_ns = combined.max;
+    true
 }
 
 fn walk_time_bounds(bounds: &mut TimeBounds, expr: &Expr, column: &str) {
@@ -2135,9 +2158,10 @@ mod tests {
                 rt.handle().clone(),
             )
             .unwrap();
-            let widening_src = traces_src
-                .clone()
-                .with_list_mode(TraceListMode::Widening { fetch: 10 });
+            let widening_src = traces_src.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 10,
+                descending: true,
+            });
             let schema = traces_src.schema();
             let two_phase_src = traces_src.clone().with_list_mode(TraceListMode::TwoPhase {
                 sort_keys: vec![SortKey {
@@ -2611,9 +2635,10 @@ mod tests {
             assert_eq!(t_lim_rows, 15);
 
             // TracesSource Widening & TwoPhase under P=4:
-            let widening = traces_src
-                .clone()
-                .with_list_mode(TraceListMode::Widening { fetch: 10 });
+            let widening = traces_src.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 10,
+                descending: true,
+            });
             let w1 = collect_trace_map(run_source(&widening, &t_spec, &ctx_1).unwrap());
             let w4 = collect_trace_map(run_source(&widening, &t_spec, &ctx_4).unwrap());
             assert_eq!(w1.len(), 10);
@@ -2834,6 +2859,77 @@ mod tests {
                 .map(Batch::num_rows)
                 .sum();
             assert_eq!(sc_rows, 2, "ScoresSource must hide older score row");
+        }
+
+        #[test]
+        fn tighten_time_range_from_exprs_intersects_and_detects_contradiction() {
+            use cetra_query::exec::TimeRangeHint;
+            use cetra_query::{BinaryOp, UnaryOp};
+
+            let col = Expr::Column {
+                name: cetra_core::schema::spans::START_TIME.to_owned(),
+                index: 0,
+                data_type: DataType::TimestampNs { utc: true },
+            };
+            let ts = |v: i64| {
+                Expr::Literal(ScalarValue::TimestampNs {
+                    value: v,
+                    utc: true,
+                })
+            };
+            // Cursor-like OR disjunct: (start_time < 50) OR (start_time = 50 AND tie) OR (start_time IS NULL)
+            let cursor_or = Expr::Binary {
+                left: Box::new(Expr::Binary {
+                    left: Box::new(Expr::Binary {
+                        left: Box::new(col.clone()),
+                        op: BinaryOp::Lt,
+                        right: Box::new(ts(50)),
+                        data_type: DataType::Bool,
+                    }),
+                    op: BinaryOp::Or,
+                    right: Box::new(Expr::Binary {
+                        left: Box::new(col.clone()),
+                        op: BinaryOp::Eq,
+                        right: Box::new(ts(50)),
+                        data_type: DataType::Bool,
+                    }),
+                    data_type: DataType::Bool,
+                }),
+                op: BinaryOp::Or,
+                right: Box::new(Expr::Unary {
+                    op: UnaryOp::IsNull,
+                    expr: Box::new(col.clone()),
+                    data_type: DataType::Bool,
+                }),
+                data_type: DataType::Bool,
+            };
+
+            let mut range = TimeRangeHint {
+                min_ns: Some(10),
+                max_ns: Some(100),
+                around_ns: None,
+            };
+            assert!(super::super::tighten_time_range_from_exprs(
+                &mut range,
+                &[cursor_or],
+                cetra_core::schema::spans::START_TIME,
+            ));
+            assert_eq!(range.min_ns, Some(10));
+            assert_eq!(range.max_ns, Some(50));
+
+            let impossible = Expr::Binary {
+                left: Box::new(col),
+                op: BinaryOp::Gt,
+                right: Box::new(ts(50)),
+                data_type: DataType::Bool,
+            };
+            assert!(!super::super::tighten_time_range_from_exprs(
+                &mut range,
+                &[impossible],
+                cetra_core::schema::spans::START_TIME,
+            ));
+            assert_eq!(range.min_ns, Some(10));
+            assert_eq!(range.max_ns, Some(50));
         }
     }
 }

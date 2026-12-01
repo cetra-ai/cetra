@@ -3,6 +3,7 @@
 //! Spec 01 § Canonical message format. Unknown part types and unmodelled fields round-trip
 //! unchanged (D65).
 
+use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
@@ -53,6 +54,16 @@ impl Role {
             Self::Other(role) => role,
         }
     }
+
+    fn from_owned(role: String) -> Self {
+        match role.as_str() {
+            "system" => Self::System,
+            "user" => Self::User,
+            "assistant" => Self::Assistant,
+            "tool" => Self::Tool,
+            _ => Self::Other(role),
+        }
+    }
 }
 
 impl From<&str> for Role {
@@ -75,8 +86,25 @@ impl Serialize for Role {
 
 impl<'de> Deserialize<'de> for Role {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let role = String::deserialize(deserializer)?;
-        Ok(Self::from(role.as_str()))
+        struct RoleVisitor;
+
+        impl serde::de::Visitor<'_> for RoleVisitor {
+            type Value = Role;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a role string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Role::from(v))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Role::from_owned(v))
+            }
+        }
+
+        deserializer.deserialize_str(RoleVisitor)
     }
 }
 
@@ -105,6 +133,15 @@ impl Modality {
             Self::Other(modality) => modality,
         }
     }
+
+    fn from_owned(modality: String) -> Self {
+        match modality.as_str() {
+            "image" => Self::Image,
+            "video" => Self::Video,
+            "audio" => Self::Audio,
+            _ => Self::Other(modality),
+        }
+    }
 }
 
 impl From<&str> for Modality {
@@ -126,8 +163,25 @@ impl Serialize for Modality {
 
 impl<'de> Deserialize<'de> for Modality {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let modality = String::deserialize(deserializer)?;
-        Ok(Self::from(modality.as_str()))
+        struct ModalityVisitor;
+
+        impl serde::de::Visitor<'_> for ModalityVisitor {
+            type Value = Modality;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a modality string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Modality::from(v))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(Modality::from_owned(v))
+            }
+        }
+
+        deserializer.deserialize_str(ModalityVisitor)
     }
 }
 
@@ -216,25 +270,177 @@ impl Part {
 
 impl Serialize for Part {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        part_to_value(self).serialize(serializer)
+        match self {
+            Self::Text { content, extra } => {
+                serialize_content_part(serializer, "text", content, extra)
+            }
+            Self::Reasoning { content, extra } => {
+                serialize_content_part(serializer, "reasoning", content, extra)
+            }
+            Self::ToolCall {
+                id,
+                name,
+                arguments,
+                extra,
+            } => {
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("type", "tool_call")?;
+                if let Some(id) = id {
+                    map.serialize_entry("id", id)?;
+                }
+                map.serialize_entry("name", name)?;
+                if let Some(arguments) = arguments {
+                    map.serialize_entry("arguments", arguments)?;
+                }
+                serialize_extra(&mut map, extra, |key| {
+                    key == "type"
+                        || key == "name"
+                        || (key == "id" && id.is_some())
+                        || (key == "arguments" && arguments.is_some())
+                })?;
+                map.end()
+            }
+            Self::ToolCallResponse {
+                id,
+                response,
+                extra,
+            } => {
+                let mut map = serializer.serialize_map(None)?;
+                map.serialize_entry("type", "tool_call_response")?;
+                if let Some(id) = id {
+                    map.serialize_entry("id", id)?;
+                }
+                map.serialize_entry("response", response)?;
+                serialize_extra(&mut map, extra, |key| {
+                    key == "type" || key == "response" || (key == "id" && id.is_some())
+                })?;
+                map.end()
+            }
+            Self::Uri {
+                modality,
+                mime_type,
+                transcript,
+                uri,
+                extra,
+            } => {
+                let mut map = serializer.serialize_map(None)?;
+                serialize_media_prefix(&mut map, "uri", modality, mime_type, transcript)?;
+                map.serialize_entry("uri", uri)?;
+                serialize_extra(&mut map, extra, |key| {
+                    skip_media_extra(key, "uri", modality, mime_type, transcript)
+                })?;
+                map.end()
+            }
+            Self::Blob {
+                modality,
+                mime_type,
+                transcript,
+                content,
+                extra,
+            } => {
+                let mut map = serializer.serialize_map(None)?;
+                serialize_media_prefix(&mut map, "blob", modality, mime_type, transcript)?;
+                map.serialize_entry("content", content)?;
+                serialize_extra(&mut map, extra, |key| {
+                    skip_media_extra(key, "content", modality, mime_type, transcript)
+                })?;
+                map.end()
+            }
+            Self::Unknown(value) => value.serialize(serializer),
+        }
     }
+}
+
+fn serialize_content_part<S: Serializer>(
+    serializer: S,
+    part_type: &'static str,
+    content: &str,
+    extra: &Map<String, Value>,
+) -> Result<S::Ok, S::Error> {
+    let mut map = serializer.serialize_map(None)?;
+    map.serialize_entry("type", part_type)?;
+    map.serialize_entry("content", content)?;
+    serialize_extra(&mut map, extra, |key| key == "type" || key == "content")?;
+    map.end()
+}
+
+fn serialize_media_prefix<M: SerializeMap>(
+    map: &mut M,
+    part_type: &'static str,
+    modality: &Option<Modality>,
+    mime_type: &Option<String>,
+    transcript: &Option<String>,
+) -> Result<(), M::Error> {
+    map.serialize_entry("type", part_type)?;
+    if let Some(modality) = modality {
+        map.serialize_entry("modality", modality.as_str())?;
+    }
+    if let Some(mime_type) = mime_type {
+        map.serialize_entry("mime_type", mime_type)?;
+    }
+    if let Some(transcript) = transcript {
+        map.serialize_entry("transcript", transcript)?;
+    }
+    Ok(())
+}
+
+fn skip_media_extra(
+    key: &str,
+    payload_key: &str,
+    modality: &Option<Modality>,
+    mime_type: &Option<String>,
+    transcript: &Option<String>,
+) -> bool {
+    key == "type"
+        || key == payload_key
+        || (key == "modality" && modality.is_some())
+        || (key == "mime_type" && mime_type.is_some())
+        || (key == "transcript" && transcript.is_some())
+}
+
+fn serialize_extra<M: SerializeMap>(
+    map: &mut M,
+    extra: &Map<String, Value>,
+    skip: impl Fn(&str) -> bool,
+) -> Result<(), M::Error> {
+    for (key, value) in extra {
+        if !skip(key) {
+            map.serialize_entry(key, value)?;
+        }
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for Part {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(part_from_value(Value::deserialize(deserializer)?))
+        deserializer.deserialize_any(PartVisitor)
     }
 }
 
 impl Serialize for Message {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        message_to_value(self).serialize(serializer)
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("role", self.role.as_str())?;
+        if let Some(name) = &self.name {
+            map.serialize_entry("name", name)?;
+        }
+        map.serialize_entry("parts", &self.parts)?;
+        if let Some(finish_reason) = &self.finish_reason {
+            map.serialize_entry("finish_reason", finish_reason)?;
+        }
+        serialize_extra(&mut map, &self.extra, |key| {
+            key == "role"
+                || key == "parts"
+                || (key == "name" && self.name.is_some())
+                || (key == "finish_reason" && self.finish_reason.is_some())
+        })?;
+        map.end()
     }
 }
 
 impl<'de> Deserialize<'de> for Message {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        message_from_value(Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        MessageWithPresence::deserialize(deserializer).map(|m| m.message)
     }
 }
 
@@ -249,277 +455,983 @@ pub fn parse_messages(json: &str) -> Result<Vec<Message>, serde_json::Error> {
     serde_json::from_str(json)
 }
 
+/// Parses a JSON array of canonical messages and reports whether at least one element
+/// explicitly carried a `"parts"` key.
+///
+/// Used by `cetra-otel`'s GenAI convention reader to distinguish canonical GenAI messages
+/// from OpenAI-shaped arrays (which omit `"parts"`) in a single streaming JSON pass.
+///
+/// # Errors
+///
+/// Returns the serde error when `json` is not an array of message objects.
+pub fn parse_messages_checked(json: &str) -> Result<(Vec<Message>, bool), serde_json::Error> {
+    let checked: MessagesChecked = serde_json::from_str(json)?;
+    Ok((checked.messages, checked.any_has_parts))
+}
+
+/// Converts an already-decoded JSON array value into canonical messages without
+/// re-serializing to a string.
+///
+/// # Errors
+///
+/// Returns a static error string when `value` is not an array of message objects.
+pub fn messages_from_value(value: Value) -> Result<Vec<Message>, &'static str> {
+    let Value::Array(items) = value else {
+        return Err("messages must be a JSON array");
+    };
+    items.into_iter().map(message_from_value).collect()
+}
+
 /// Serializes messages as compact JSON for `Span.input` / `Span.output`.
 ///
 /// Spec 01 § Payloads. The types contain only JSON values, so serialization cannot fail;
 /// the impossible error path returns `[]`.
 pub fn messages_to_json(messages: &[Message]) -> String {
-    serde_json::to_string(messages).unwrap_or_else(|_| "[]".to_owned())
+    let cap = estimate_messages_json_capacity(messages);
+    let mut buf = Vec::with_capacity(cap);
+    if serde_json::to_writer(&mut buf, messages).is_err() {
+        return "[]".to_owned();
+    }
+    String::from_utf8(buf).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn estimate_messages_json_capacity(messages: &[Message]) -> usize {
+    const MAX_CAP: usize = 16 * 1024 * 1024;
+    let mut total = 2usize;
+    for msg in messages {
+        total = total
+            .saturating_add(64)
+            .saturating_add(msg.role.as_str().len())
+            .saturating_add(msg.name.as_ref().map_or(0, String::len))
+            .saturating_add(msg.finish_reason.as_ref().map_or(0, String::len))
+            .saturating_add(msg.extra.len().saturating_mul(24));
+        for part in &msg.parts {
+            total = total.saturating_add(48).saturating_add(match part {
+                Part::Text { content, extra } | Part::Reasoning { content, extra } => {
+                    content.len().saturating_add(extra.len().saturating_mul(24))
+                }
+                Part::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    extra,
+                } => name
+                    .len()
+                    .saturating_add(id.as_ref().map_or(0, String::len))
+                    .saturating_add(arguments.as_ref().map_or(0, estimate_value_capacity))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::ToolCallResponse {
+                    id,
+                    response,
+                    extra,
+                } => id
+                    .as_ref()
+                    .map_or(0, String::len)
+                    .saturating_add(estimate_value_capacity(response))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Uri {
+                    modality,
+                    mime_type,
+                    transcript,
+                    uri,
+                    extra,
+                } => uri
+                    .len()
+                    .saturating_add(modality.as_ref().map_or(0, |m| m.as_str().len()))
+                    .saturating_add(mime_type.as_ref().map_or(0, String::len))
+                    .saturating_add(transcript.as_ref().map_or(0, String::len))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Blob {
+                    modality,
+                    mime_type,
+                    transcript,
+                    content,
+                    extra,
+                } => content
+                    .len()
+                    .saturating_add(modality.as_ref().map_or(0, |m| m.as_str().len()))
+                    .saturating_add(mime_type.as_ref().map_or(0, String::len))
+                    .saturating_add(transcript.as_ref().map_or(0, String::len))
+                    .saturating_add(extra.len().saturating_mul(24)),
+                Part::Unknown(value) => estimate_value_capacity(value),
+            });
+            if total >= MAX_CAP {
+                return MAX_CAP;
+            }
+        }
+        if total >= MAX_CAP {
+            return MAX_CAP;
+        }
+    }
+    total.min(MAX_CAP)
+}
+
+fn estimate_value_capacity(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => items.iter().fold(2usize, |acc, item| {
+            acc.saturating_add(estimate_value_capacity(item))
+                .saturating_add(1)
+        }),
+        Value::Object(map) => map.iter().fold(2usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(estimate_value_capacity(v))
+                .saturating_add(4)
+        }),
+    }
+}
+
+enum PartKey {
+    Type,
+    Content,
+    Other(String),
+}
+
+impl PartKey {
+    fn into_string(self) -> String {
+        match self {
+            Self::Type => "type".to_owned(),
+            Self::Content => "content".to_owned(),
+            Self::Other(s) => s,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PartKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = PartKey;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a part field name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "type" => PartKey::Type,
+                    "content" => PartKey::Content,
+                    other => PartKey::Other(other.to_owned()),
+                })
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(match v.as_str() {
+                    "type" => PartKey::Type,
+                    "content" => PartKey::Content,
+                    _ => PartKey::Other(v),
+                })
+            }
+        }
+
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+fn f64_to_value(v: f64) -> Value {
+    serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number)
+}
+
+fn drain_seq_to_value<'de, A: serde::de::SeqAccess<'de>>(mut seq: A) -> Result<Value, A::Error> {
+    let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+    while let Some(item) = seq.next_element::<Value>()? {
+        items.push(item);
+    }
+    Ok(Value::Array(items))
+}
+
+fn drain_map_to_value<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<Value, A::Error> {
+    let mut obj = Map::new();
+    while let Some((k, v)) = map.next_entry::<String, Value>()? {
+        obj.insert(k, v);
+    }
+    Ok(Value::Object(obj))
+}
+
+macro_rules! impl_value_visits {
+    ($wrap:expr) => {
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            Ok($wrap(Value::Bool(v)))
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            Ok($wrap(Value::Number(v.into())))
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok($wrap(Value::Number(v.into())))
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+            Ok($wrap(f64_to_value(v)))
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok($wrap(Value::Null))
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            Ok($wrap(Value::Null))
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            Value::deserialize(deserializer).map($wrap)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            drain_seq_to_value(seq).map($wrap)
+        }
+    };
+}
+
+enum PartTypeOrValue {
+    Text,
+    Reasoning,
+    Other(Value),
+}
+
+impl PartTypeOrValue {
+    fn into_value(self) -> Value {
+        match self {
+            Self::Text => Value::String("text".to_owned()),
+            Self::Reasoning => Value::String("reasoning".to_owned()),
+            Self::Other(val) => val,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PartTypeOrValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PartTypeOrValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a part type or JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "text" => PartTypeOrValue::Text,
+                    "reasoning" => PartTypeOrValue::Reasoning,
+                    other => PartTypeOrValue::Other(Value::String(other.to_owned())),
+                })
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(match v.as_str() {
+                    "text" => PartTypeOrValue::Text,
+                    "reasoning" => PartTypeOrValue::Reasoning,
+                    _ => PartTypeOrValue::Other(Value::String(v)),
+                })
+            }
+
+            impl_value_visits!(PartTypeOrValue::Other);
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                drain_map_to_value(map).map(PartTypeOrValue::Other)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+enum StringOrValue {
+    Str(String),
+    Other(Value),
+}
+
+impl<'de> Deserialize<'de> for StringOrValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = StringOrValue;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string or JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(StringOrValue::Str(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(StringOrValue::Str(v))
+            }
+
+            impl_value_visits!(StringOrValue::Other);
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                map: A,
+            ) -> Result<Self::Value, A::Error> {
+                drain_map_to_value(map).map(StringOrValue::Other)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+struct PartVisitor;
+
+impl<'de> serde::de::Visitor<'de> for PartVisitor {
+    type Value = Part;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a message part")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Part::Unknown(Value::String(v.to_owned())))
+    }
+
+    fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+        Ok(Part::Unknown(Value::String(v)))
+    }
+
+    impl_value_visits!(Part::Unknown);
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let Some(k1) = map.next_key::<PartKey>()? else {
+            return Ok(Part::Unknown(Value::Object(Map::new())));
+        };
+        let mut obj = Map::new();
+        match k1 {
+            PartKey::Type => {
+                let v1 = map.next_value::<PartTypeOrValue>()?;
+                match v1 {
+                    PartTypeOrValue::Text | PartTypeOrValue::Reasoning => {
+                        match map.next_key::<PartKey>()? {
+                            Some(PartKey::Content) => match map.next_value::<StringOrValue>()? {
+                                StringOrValue::Str(content) => match map.next_key::<PartKey>()? {
+                                    None => {
+                                        return Ok(match v1 {
+                                            PartTypeOrValue::Text => Part::Text {
+                                                content,
+                                                extra: obj,
+                                            },
+                                            PartTypeOrValue::Reasoning => Part::Reasoning {
+                                                content,
+                                                extra: obj,
+                                            },
+                                            PartTypeOrValue::Other(_) => {
+                                                Part::Unknown(Value::Object(obj))
+                                            }
+                                        });
+                                    }
+                                    Some(k3) => {
+                                        obj.insert("type".to_owned(), v1.into_value());
+                                        obj.insert("content".to_owned(), Value::String(content));
+                                        obj.insert(k3.into_string(), map.next_value::<Value>()?);
+                                    }
+                                },
+                                StringOrValue::Other(val) => {
+                                    obj.insert("type".to_owned(), v1.into_value());
+                                    obj.insert("content".to_owned(), val);
+                                }
+                            },
+                            None => {
+                                obj.insert("type".to_owned(), v1.into_value());
+                                return Ok(Part::Unknown(Value::Object(obj)));
+                            }
+                            Some(k2) => {
+                                obj.insert("type".to_owned(), v1.into_value());
+                                obj.insert(k2.into_string(), map.next_value::<Value>()?);
+                            }
+                        }
+                    }
+                    PartTypeOrValue::Other(val) => {
+                        obj.insert("type".to_owned(), val);
+                    }
+                }
+            }
+            other_key => {
+                obj.insert(other_key.into_string(), map.next_value::<Value>()?);
+            }
+        }
+        while let Some((k, v)) = map.next_entry::<String, Value>()? {
+            obj.insert(k, v);
+        }
+        Ok(part_from_map(obj))
+    }
 }
 
 fn part_from_value(value: Value) -> Part {
-    let Value::Object(map) = value.clone() else {
-        return Part::Unknown(value);
-    };
+    match value {
+        Value::Object(map) => part_from_map(map),
+        other => Part::Unknown(other),
+    }
+}
+
+fn part_from_map(mut map: Map<String, Value>) -> Part {
     let Some(Value::String(part_type)) = map.get("type") else {
-        return Part::Unknown(value);
+        return Part::Unknown(Value::Object(map));
     };
-    let parsed = match part_type.as_str() {
-        "text" => text_part(&map),
-        "reasoning" => reasoning_part(&map),
-        "tool_call" => tool_call_part(&map),
-        "tool_call_response" => tool_response_part(&map),
-        "uri" => uri_part(&map),
-        "blob" => blob_part(&map),
-        _ => return Part::Unknown(value),
+    let valid = match part_type.as_str() {
+        "text" | "reasoning" => is_string(&map, "content"),
+        "tool_call" => is_optional_string(&map, "id") && is_string(&map, "name"),
+        "tool_call_response" => is_optional_string(&map, "id") && map.contains_key("response"),
+        "uri" => {
+            is_optional_string(&map, "modality")
+                && is_optional_string(&map, "mime_type")
+                && is_optional_string(&map, "transcript")
+                && is_string(&map, "uri")
+        }
+        "blob" => {
+            is_optional_string(&map, "modality")
+                && is_optional_string(&map, "mime_type")
+                && is_optional_string(&map, "transcript")
+                && is_string(&map, "content")
+        }
+        _ => false,
     };
-    parsed.unwrap_or(Part::Unknown(value))
+    if !valid {
+        return Part::Unknown(Value::Object(map));
+    }
+    let part_type = take_string(&mut map, "type");
+    match part_type.as_str() {
+        "text" => Part::Text {
+            content: take_string(&mut map, "content"),
+            extra: map,
+        },
+        "reasoning" => Part::Reasoning {
+            content: take_string(&mut map, "content"),
+            extra: map,
+        },
+        "tool_call" => Part::ToolCall {
+            id: take_optional_string(&mut map, "id"),
+            name: take_string(&mut map, "name"),
+            arguments: map.shift_remove("arguments"),
+            extra: map,
+        },
+        "tool_call_response" => Part::ToolCallResponse {
+            id: take_optional_string(&mut map, "id"),
+            response: map.shift_remove("response").unwrap_or(Value::Null),
+            extra: map,
+        },
+        "uri" => Part::Uri {
+            modality: take_optional_modality(&mut map, "modality"),
+            mime_type: take_optional_string(&mut map, "mime_type"),
+            transcript: take_optional_string(&mut map, "transcript"),
+            uri: take_string(&mut map, "uri"),
+            extra: map,
+        },
+        "blob" => Part::Blob {
+            modality: take_optional_modality(&mut map, "modality"),
+            mime_type: take_optional_string(&mut map, "mime_type"),
+            transcript: take_optional_string(&mut map, "transcript"),
+            content: take_string(&mut map, "content"),
+            extra: map,
+        },
+        _ => Part::Unknown(Value::Object(map)),
+    }
 }
 
-fn text_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::Text {
-        content: require_string(map, "content")?,
-        extra: leftovers(map, &["type", "content"], &[]),
-    })
+fn is_string(map: &Map<String, Value>, key: &str) -> bool {
+    matches!(map.get(key), Some(Value::String(_)))
 }
 
-fn reasoning_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::Reasoning {
-        content: require_string(map, "content")?,
-        extra: leftovers(map, &["type", "content"], &[]),
-    })
+fn is_optional_string(map: &Map<String, Value>, key: &str) -> bool {
+    matches!(map.get(key), None | Some(Value::Null | Value::String(_)))
 }
 
-fn tool_call_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::ToolCall {
-        id: optional_string(map, "id")?,
-        name: require_string(map, "name")?,
-        arguments: map.get("arguments").cloned(),
-        extra: leftovers(map, &["type", "name", "arguments"], &["id"]),
-    })
+fn take_string(map: &mut Map<String, Value>, key: &str) -> String {
+    match map.shift_remove(key) {
+        Some(Value::String(s)) => s,
+        _ => String::new(),
+    }
 }
 
-fn tool_response_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::ToolCallResponse {
-        id: optional_string(map, "id")?,
-        response: require_present(map, "response")?,
-        extra: leftovers(map, &["type", "response"], &["id"]),
-    })
+/// Removes and returns a string field, leaving explicit JSON `null` in `map` (D65).
+fn take_optional_string(map: &mut Map<String, Value>, key: &str) -> Option<String> {
+    if matches!(map.get(key), Some(Value::String(_))) {
+        match map.shift_remove(key) {
+            Some(Value::String(s)) => Some(s),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
-fn uri_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::Uri {
-        modality: optional_modality(map, "modality")?,
-        mime_type: optional_string(map, "mime_type")?,
-        transcript: optional_string(map, "transcript")?,
-        uri: require_string(map, "uri")?,
-        extra: leftovers(
-            map,
-            &["type", "uri"],
-            &["modality", "mime_type", "transcript"],
-        ),
-    })
+fn take_optional_modality(map: &mut Map<String, Value>, key: &str) -> Option<Modality> {
+    take_optional_string(map, key).map(Modality::from_owned)
 }
 
-fn blob_part(map: &Map<String, Value>) -> Result<Part, ()> {
-    Ok(Part::Blob {
-        modality: optional_modality(map, "modality")?,
-        mime_type: optional_string(map, "mime_type")?,
-        transcript: optional_string(map, "transcript")?,
-        content: require_string(map, "content")?,
-        extra: leftovers(
-            map,
-            &["type", "content"],
-            &["modality", "mime_type", "transcript"],
-        ),
-    })
+enum MessageKey {
+    Role,
+    Name,
+    Parts,
+    FinishReason,
+    Extra(String),
+}
+
+impl<'de> Deserialize<'de> for MessageKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = MessageKey;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a message field name")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(match v {
+                    "role" => MessageKey::Role,
+                    "name" => MessageKey::Name,
+                    "parts" => MessageKey::Parts,
+                    "finish_reason" => MessageKey::FinishReason,
+                    other => MessageKey::Extra(other.to_owned()),
+                })
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(match v.as_str() {
+                    "role" => MessageKey::Role,
+                    "name" => MessageKey::Name,
+                    "parts" => MessageKey::Parts,
+                    "finish_reason" => MessageKey::FinishReason,
+                    _ => MessageKey::Extra(v),
+                })
+            }
+        }
+
+        deserializer.deserialize_str(Visitor)
+    }
+}
+
+fn drain_seq_ignored<'de, A: serde::de::SeqAccess<'de>>(mut seq: A) -> Result<(), A::Error> {
+    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+fn drain_map_ignored<'de, A: serde::de::MapAccess<'de>>(mut map: A) -> Result<(), A::Error> {
+    while map
+        .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+        .is_some()
+    {}
+    Ok(())
+}
+
+macro_rules! impl_ignored_visits {
+    ($invalid:expr) => {
+        fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+            Ok($invalid)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+            Ok($invalid)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+            Ok($invalid)
+        }
+
+        fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+            Ok($invalid)
+        }
+
+        fn visit_some<D: Deserializer<'de>>(
+            self,
+            deserializer: D,
+        ) -> Result<Self::Value, D::Error> {
+            serde::de::IgnoredAny::deserialize(deserializer)?;
+            Ok($invalid)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            drain_map_ignored(map)?;
+            Ok($invalid)
+        }
+    };
+}
+
+enum RoleOrInvalid {
+    Role(Role),
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for RoleOrInvalid {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = RoleOrInvalid;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a message role")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(RoleOrInvalid::Role(Role::from(v)))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(RoleOrInvalid::Role(Role::from_owned(v)))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RoleOrInvalid::Invalid)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(RoleOrInvalid::Invalid)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                drain_seq_ignored(seq)?;
+                Ok(RoleOrInvalid::Invalid)
+            }
+
+            impl_ignored_visits!(RoleOrInvalid::Invalid);
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+enum NullableStringOrInvalid {
+    Null,
+    Str(String),
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for NullableStringOrInvalid {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = NullableStringOrInvalid;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an optional string")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(NullableStringOrInvalid::Null)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(NullableStringOrInvalid::Null)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(NullableStringOrInvalid::Str(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(NullableStringOrInvalid::Str(v))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                drain_seq_ignored(seq)?;
+                Ok(NullableStringOrInvalid::Invalid)
+            }
+
+            impl_ignored_visits!(NullableStringOrInvalid::Invalid);
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+enum PartsOrInvalid {
+    Parts(Vec<Part>),
+    Invalid,
+}
+
+impl<'de> Deserialize<'de> for PartsOrInvalid {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PartsOrInvalid;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a parts array")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(part) = seq.next_element::<Part>()? {
+                    out.push(part);
+                }
+                Ok(PartsOrInvalid::Parts(out))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Ok(PartsOrInvalid::Invalid)
+            }
+
+            fn visit_string<E: serde::de::Error>(self, _v: String) -> Result<Self::Value, E> {
+                Ok(PartsOrInvalid::Invalid)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(PartsOrInvalid::Invalid)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(PartsOrInvalid::Invalid)
+            }
+
+            impl_ignored_visits!(PartsOrInvalid::Invalid);
+        }
+
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+struct MessageWithPresence {
+    message: Message,
+    has_parts: bool,
+}
+
+impl<'de> Deserialize<'de> for MessageWithPresence {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MessageVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MessageVisitor {
+            type Value = MessageWithPresence;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a message object")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _v: bool) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _v: i64) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _v: u64) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _v: f64) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _v: &str) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, _v: String) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Err(E::custom("message must be a JSON object"))
+            }
+
+            fn visit_some<D: Deserializer<'de>>(
+                self,
+                _deserializer: D,
+            ) -> Result<Self::Value, D::Error> {
+                Err(serde::de::Error::custom("message must be a JSON object"))
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                _seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                Err(serde::de::Error::custom("message must be a JSON object"))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut role: Option<RoleOrInvalid> = None;
+                let mut name: Option<Result<String, ()>> = None;
+                let mut finish_reason: Option<Result<String, ()>> = None;
+                let mut parts: Option<PartsOrInvalid> = None;
+                let mut has_parts = false;
+                let mut extra = Map::new();
+
+                while let Some(key) = map.next_key::<MessageKey>()? {
+                    match key {
+                        MessageKey::Role => {
+                            role = Some(map.next_value::<RoleOrInvalid>()?);
+                        }
+                        MessageKey::Name => match map.next_value::<NullableStringOrInvalid>()? {
+                            NullableStringOrInvalid::Str(s) => {
+                                name = Some(Ok(s));
+                                extra.shift_remove("name");
+                            }
+                            NullableStringOrInvalid::Null => {
+                                name = None;
+                                extra.insert("name".to_owned(), Value::Null);
+                            }
+                            NullableStringOrInvalid::Invalid => {
+                                name = Some(Err(()));
+                            }
+                        },
+                        MessageKey::FinishReason => {
+                            match map.next_value::<NullableStringOrInvalid>()? {
+                                NullableStringOrInvalid::Str(s) => {
+                                    finish_reason = Some(Ok(s));
+                                    extra.shift_remove("finish_reason");
+                                }
+                                NullableStringOrInvalid::Null => {
+                                    finish_reason = None;
+                                    extra.insert("finish_reason".to_owned(), Value::Null);
+                                }
+                                NullableStringOrInvalid::Invalid => {
+                                    finish_reason = Some(Err(()));
+                                }
+                            }
+                        }
+                        MessageKey::Parts => {
+                            has_parts = true;
+                            parts = Some(map.next_value::<PartsOrInvalid>()?);
+                        }
+                        MessageKey::Extra(k) => {
+                            extra.insert(k, map.next_value::<Value>()?);
+                        }
+                    }
+                }
+
+                let Some(RoleOrInvalid::Role(role)) = role else {
+                    return Err(serde::de::Error::custom("message role must be a string"));
+                };
+                let name = match name {
+                    None => None,
+                    Some(Ok(s)) => Some(s),
+                    Some(Err(())) => {
+                        return Err(serde::de::Error::custom("message name must be a string"));
+                    }
+                };
+                let finish_reason = match finish_reason {
+                    None => None,
+                    Some(Ok(s)) => Some(s),
+                    Some(Err(())) => {
+                        return Err(serde::de::Error::custom(
+                            "message finish_reason must be a string",
+                        ));
+                    }
+                };
+                let parts = match parts {
+                    None => Vec::new(),
+                    Some(PartsOrInvalid::Parts(p)) => p,
+                    Some(PartsOrInvalid::Invalid) => {
+                        return Err(serde::de::Error::custom("message parts must be an array"));
+                    }
+                };
+
+                Ok(MessageWithPresence {
+                    message: Message {
+                        role,
+                        name,
+                        parts,
+                        finish_reason,
+                        extra,
+                    },
+                    has_parts,
+                })
+            }
+        }
+
+        deserializer.deserialize_any(MessageVisitor)
+    }
+}
+
+struct MessagesChecked {
+    messages: Vec<Message>,
+    any_has_parts: bool,
+}
+
+impl<'de> Deserialize<'de> for MessagesChecked {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MessagesCheckedVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MessagesCheckedVisitor {
+            type Value = MessagesChecked;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON array of messages")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut messages = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                let mut any_has_parts = false;
+                while let Some(item) = seq.next_element::<MessageWithPresence>()? {
+                    any_has_parts |= item.has_parts;
+                    messages.push(item.message);
+                }
+                Ok(MessagesChecked {
+                    messages,
+                    any_has_parts,
+                })
+            }
+        }
+
+        deserializer.deserialize_seq(MessagesCheckedVisitor)
+    }
 }
 
 fn message_from_value(value: Value) -> Result<Message, &'static str> {
-    let Value::Object(map) = value else {
+    let Value::Object(mut map) = value else {
         return Err("message must be a JSON object");
     };
-    let role = match map.get("role") {
-        Some(Value::String(role)) => Role::from(role.as_str()),
-        _ => return Err("message role must be a string"),
+    let Some(Value::String(_)) = map.get("role") else {
+        return Err("message role must be a string");
     };
-    let name = optional_string(&map, "name").map_err(|()| "message name must be a string")?;
-    let finish_reason = optional_string(&map, "finish_reason")
-        .map_err(|()| "message finish_reason must be a string")?;
-    let parts = match map.get("parts") {
-        None => Vec::new(),
-        Some(Value::Array(items)) => items.iter().cloned().map(part_from_value).collect(),
-        Some(_) => return Err("message parts must be an array"),
+    if !is_optional_string(&map, "name") {
+        return Err("message name must be a string");
+    }
+    if !is_optional_string(&map, "finish_reason") {
+        return Err("message finish_reason must be a string");
+    }
+    if !matches!(map.get("parts"), None | Some(Value::Array(_))) {
+        return Err("message parts must be an array");
+    }
+    let role = Role::from_owned(take_string(&mut map, "role"));
+    let name = take_optional_string(&mut map, "name");
+    let finish_reason = take_optional_string(&mut map, "finish_reason");
+    let parts = match map.shift_remove("parts") {
+        Some(Value::Array(items)) => items.into_iter().map(part_from_value).collect(),
+        _ => Vec::new(),
     };
     Ok(Message {
         role,
         name,
         parts,
         finish_reason,
-        extra: leftovers(&map, &["role", "parts"], &["name", "finish_reason"]),
+        extra: map,
     })
-}
-
-fn part_to_value(part: &Part) -> Value {
-    match part {
-        Part::Text { content, extra } => object(
-            &[
-                ("type", Value::String("text".to_owned())),
-                ("content", Value::String(content.clone())),
-            ],
-            extra,
-        ),
-        Part::Reasoning { content, extra } => object(
-            &[
-                ("type", Value::String("reasoning".to_owned())),
-                ("content", Value::String(content.clone())),
-            ],
-            extra,
-        ),
-        Part::ToolCall {
-            id,
-            name,
-            arguments,
-            extra,
-        } => {
-            let mut fields = vec![("type", Value::String("tool_call".to_owned()))];
-            if let Some(id) = id {
-                fields.push(("id", Value::String(id.clone())));
-            }
-            fields.push(("name", Value::String(name.clone())));
-            if let Some(arguments) = arguments {
-                fields.push(("arguments", arguments.clone()));
-            }
-            object(&fields, extra)
-        }
-        Part::ToolCallResponse {
-            id,
-            response,
-            extra,
-        } => {
-            let mut fields = vec![("type", Value::String("tool_call_response".to_owned()))];
-            if let Some(id) = id {
-                fields.push(("id", Value::String(id.clone())));
-            }
-            fields.push(("response", response.clone()));
-            object(&fields, extra)
-        }
-        Part::Uri {
-            modality,
-            mime_type,
-            transcript,
-            uri,
-            extra,
-        } => {
-            let mut fields = vec![("type", Value::String("uri".to_owned()))];
-            push_modality(&mut fields, modality);
-            push_string(&mut fields, "mime_type", mime_type);
-            push_string(&mut fields, "transcript", transcript);
-            fields.push(("uri", Value::String(uri.clone())));
-            object(&fields, extra)
-        }
-        Part::Blob {
-            modality,
-            mime_type,
-            transcript,
-            content,
-            extra,
-        } => {
-            let mut fields = vec![("type", Value::String("blob".to_owned()))];
-            push_modality(&mut fields, modality);
-            push_string(&mut fields, "mime_type", mime_type);
-            push_string(&mut fields, "transcript", transcript);
-            fields.push(("content", Value::String(content.clone())));
-            object(&fields, extra)
-        }
-        Part::Unknown(value) => value.clone(),
-    }
-}
-
-fn message_to_value(message: &Message) -> Value {
-    let mut fields = vec![("role", Value::String(message.role.as_str().to_owned()))];
-    push_string(&mut fields, "name", &message.name);
-    let parts = message.parts.iter().map(part_to_value).collect();
-    fields.push(("parts", Value::Array(parts)));
-    push_string(&mut fields, "finish_reason", &message.finish_reason);
-    object(&fields, &message.extra)
-}
-
-/// Builds a JSON object with modelled fields first, then the remaining `extra` entries.
-///
-/// A modelled field that has a value always wins; an explicit `null` is written back only
-/// while the modelled field is `None`. Key order is the modelled fields, then `extra` in
-/// its stored order (spec 01 § Canonical message format).
-fn object(fields: &[(&str, Value)], extra: &Map<String, Value>) -> Value {
-    let mut map = Map::new();
-    for (key, value) in fields {
-        map.insert((*key).to_owned(), value.clone());
-    }
-    for (key, value) in extra {
-        if map.contains_key(key) {
-            continue;
-        }
-        map.insert(key.clone(), value.clone());
-    }
-    Value::Object(map)
-}
-
-fn push_string(fields: &mut Vec<(&str, Value)>, key: &'static str, value: &Option<String>) {
-    if let Some(value) = value {
-        fields.push((key, Value::String(value.clone())));
-    }
-}
-
-fn push_modality(fields: &mut Vec<(&str, Value)>, modality: &Option<Modality>) {
-    if let Some(modality) = modality {
-        fields.push(("modality", Value::String(modality.as_str().to_owned())));
-    }
-}
-
-fn require_string(map: &Map<String, Value>, key: &str) -> Result<String, ()> {
-    match map.get(key) {
-        Some(Value::String(value)) => Ok(value.clone()),
-        _ => Err(()),
-    }
-}
-
-fn optional_string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, ()> {
-    match map.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(value.clone())),
-        Some(_) => Err(()),
-    }
-}
-
-fn optional_modality(map: &Map<String, Value>, key: &str) -> Result<Option<Modality>, ()> {
-    match map.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(value)) => Ok(Some(Modality::from(value.as_str()))),
-        Some(_) => Err(()),
-    }
-}
-
-fn require_present(map: &Map<String, Value>, key: &str) -> Result<Value, ()> {
-    map.get(key).cloned().ok_or(())
-}
-
-/// Fields not modelled by the typed part or message.
-///
-/// `modelled` keys are always taken by the typed value. `optional` keys are taken only when
-/// they hold a non-null value: an explicit `null` stays in `extra` so it is written back and
-/// the JSON round-trips exactly (D65). A modelled field that has a value always wins; an
-/// explicit `null` is written back only while the modelled field is `None`.
-fn leftovers(map: &Map<String, Value>, modelled: &[&str], optional: &[&str]) -> Map<String, Value> {
-    let mut extra = map.clone();
-    for key in modelled {
-        extra.shift_remove(*key);
-    }
-    for key in optional {
-        if !matches!(extra.get(*key), Some(Value::Null)) {
-            extra.shift_remove(*key);
-        }
-    }
-    extra
 }
 
 fn string_schema(description: &'static str) -> utoipa::openapi::schema::ObjectBuilder {
@@ -1168,5 +2080,185 @@ mod tests {
             insta::assert_snapshot!("part_schema", serde_json::to_string_pretty(&part).unwrap());
             insta::assert_snapshot!("message_schema", schema_pretty::<Message>());
         });
+    }
+
+    #[test]
+    fn parse_messages_checked_tracks_parts_key_presence() {
+        let (empty, has_parts) = parse_messages_checked("[]").unwrap();
+        assert!(empty.is_empty());
+        assert!(!has_parts);
+
+        let (one_with_parts, has_parts) =
+            parse_messages_checked(r#"[{"role":"user","parts":[{"type":"text","content":"hi"}]}]"#)
+                .unwrap();
+        assert_eq!(one_with_parts.len(), 1);
+        assert!(has_parts);
+
+        let (one_without_parts, has_parts) =
+            parse_messages_checked(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+        assert_eq!(one_without_parts.len(), 1);
+        assert!(!has_parts);
+
+        let (mixed, has_parts) = parse_messages_checked(
+            r#"[{"role":"user","content":"hi"},{"role":"assistant","parts":[]}]"#,
+        )
+        .unwrap();
+        assert_eq!(mixed.len(), 2);
+        assert!(has_parts);
+
+        assert!(parse_messages_checked("[] trailing").is_err());
+    }
+
+    #[test]
+    fn part_fast_path_and_extra_fields_round_trip_identically() {
+        for (raw, expected_round_trip) in [
+            (r#"{"type":"text","content":"hi"}"#, None),
+            (r#"{"type":"reasoning","content":"why"}"#, None),
+            (r#"{"type":"text","content":"hi","z":1,"a":2}"#, None),
+            (
+                r#"{"content":"x","type":"text"}"#,
+                Some(r#"{"type":"text","content":"x"}"#),
+            ),
+            (r#"{"type":"text","content":42}"#, None),
+            ("123", None),
+            ("null", None),
+            ("true", None),
+            ("[]", None),
+            (r#""hi""#, None),
+        ] {
+            let part: Part = serde_json::from_str(raw).unwrap();
+            let round_trip = serde_json::to_string(&part).unwrap();
+            assert_eq!(round_trip, expected_round_trip.unwrap_or(raw));
+        }
+    }
+
+    #[test]
+    fn messages_from_value_matches_parse_messages() {
+        let samples = [
+            "[]",
+            include_str!("../tests/data/genai_messages.json"),
+            r#"[{"role":"assistant","name":null,"parts":[{"type":"tool_call","id":null,"name":"f","arguments":{}},{"type":"tool_call_response","id":"c1","response":{"ok":true},"extra":1},{"type":"uri","modality":"image","mime_type":null,"transcript":"cap","uri":"media://1","z":9},{"type":"blob","modality":null,"mime_type":"audio/wav","transcript":null,"content":"QQ=="},{"type":"custom","foo":"bar"}],"finish_reason":null,"tail":true}]"#,
+        ];
+        for raw in samples {
+            let expected = parse_messages(raw).unwrap();
+            let actual = messages_from_value(json(raw)).unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(messages_to_json(&actual), messages_to_json(&expected));
+        }
+
+        assert_eq!(
+            messages_from_value(json("{}")).unwrap_err(),
+            "messages must be a JSON array"
+        );
+        assert_eq!(
+            messages_from_value(json("[123]")).unwrap_err(),
+            "message must be a JSON object"
+        );
+        assert_eq!(
+            messages_from_value(json("[{}]")).unwrap_err(),
+            "message role must be a string"
+        );
+        assert_eq!(
+            messages_from_value(json(r#"[{"role":"user","name":1}]"#)).unwrap_err(),
+            "message name must be a string"
+        );
+        assert_eq!(
+            messages_from_value(json(r#"[{"role":"user","finish_reason":1}]"#)).unwrap_err(),
+            "message finish_reason must be a string"
+        );
+        assert_eq!(
+            messages_from_value(json(r#"[{"role":"user","parts":null}]"#)).unwrap_err(),
+            "message parts must be an array"
+        );
+    }
+
+    #[test]
+    fn message_deserialize_errors_preserve_precedence_and_hide_payload() {
+        let err = serde_json::from_str::<Message>(r#""secret-payload-xyz""#)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("message must be a JSON object"), "{err}");
+        assert!(!err.contains("secret-payload-xyz"), "{err}");
+
+        for (raw, expected) in [
+            (
+                r#"{"role":{},"z":"secret-xyz"}"#,
+                "message role must be a string",
+            ),
+            (
+                r#"{"role":"user","name":["secret-xyz"]}"#,
+                "message name must be a string",
+            ),
+            (
+                r#"{"role":"user","finish_reason":{"secret":"xyz"}}"#,
+                "message finish_reason must be a string",
+            ),
+            (
+                r#"{"role":"user","parts":{"secret":"xyz"}}"#,
+                "message parts must be an array",
+            ),
+            (r#"{"parts":1,"role":2}"#, "message role must be a string"),
+            (
+                r#"{"parts":[{"type":"text","content":"hi"}],"role":2}"#,
+                "message role must be a string",
+            ),
+        ] {
+            let err = serde_json::from_str::<Message>(raw)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(expected), "{raw} -> {err}");
+            assert!(!err.contains("secret"), "{raw} -> {err}");
+        }
+    }
+
+    #[test]
+    fn one_key_text_and_reasoning_parts_become_unknown() {
+        for (raw, expected_type) in [
+            (r#"{"type":"text"}"#, "text"),
+            (r#"{"type":"reasoning"}"#, "reasoning"),
+        ] {
+            let part: Part = serde_json::from_str(raw).unwrap();
+            assert_eq!(
+                part,
+                Part::Unknown(serde_json::json!({ "type": expected_type }))
+            );
+            assert_eq!(serde_json::to_string(&part).unwrap(), raw);
+        }
+    }
+
+    #[test]
+    fn duplicate_keys_in_message_and_part_follow_last_write_wins() {
+        let msg: Message =
+            serde_json::from_str(r#"{"role":"user","name":null,"name":"ada"}"#).unwrap();
+        assert_eq!(msg.name.as_deref(), Some("ada"));
+        assert!(!msg.extra.contains_key("name"));
+
+        let msg: Message =
+            serde_json::from_str(r#"{"role":"user","name":123,"name":null}"#).unwrap();
+        assert_eq!(msg.name, None);
+        assert_eq!(msg.extra.get("name"), Some(&Value::Null));
+
+        let (msgs, has_parts) =
+            parse_messages_checked(r#"[{"role":"user","parts":null,"parts":[]}]"#).unwrap();
+        assert!(has_parts);
+        assert_eq!(msgs.len(), 1);
+        assert!(msgs[0].parts.is_empty());
+
+        let part: Part =
+            serde_json::from_str(r#"{"type":"text","content":"a","content":"b"}"#).unwrap();
+        assert_eq!(
+            part,
+            Part::Text {
+                content: "b".to_owned(),
+                extra: Map::new(),
+            }
+        );
+
+        let part: Part =
+            serde_json::from_str(r#"{"type":"text","content":"a","type":"unknown"}"#).unwrap();
+        assert_eq!(
+            part,
+            Part::Unknown(serde_json::json!({ "type": "unknown", "content": "a" }))
+        );
     }
 }

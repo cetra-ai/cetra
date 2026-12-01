@@ -34,12 +34,25 @@ pub(crate) fn to_json(value: &AnyValue, warnings: &mut Warnings) -> Json {
 /// Rule 1 map value: a string is copied verbatim, and every other value is
 /// compact JSON text.
 pub(crate) fn to_map_string(value: &AnyValue, warnings: &mut Warnings) -> String {
-    if let Some(text) = as_str(value) {
-        return text.to_owned();
+    match &value.value {
+        None | Some(Value::StringValueStrindex(_)) => return "null".to_owned(),
+        Some(Value::StringValue(text)) => return text.clone(),
+        Some(Value::IntValue(n)) => return n.to_string(),
+        Some(Value::BoolValue(b)) => return if *b { "true" } else { "false" }.to_owned(),
+        _ => {}
     }
     let json = to_json(value, warnings);
     // Non-finite doubles are already `null`, so this JSON serializes.
     serde_json::to_string(&json).unwrap_or_else(|_| "null".to_owned())
+}
+
+/// Rule 1 map value: moves a `stringValue` out in place, and encodes every
+/// other value as compact JSON text.
+pub(crate) fn to_map_string_owned(value: &mut AnyValue, warnings: &mut Warnings) -> String {
+    if let Some(Value::StringValue(text)) = value.value.as_mut() {
+        return std::mem::take(text);
+    }
+    to_map_string(value, warnings)
 }
 
 /// `stringValue`, or `None` for every other alternative including empty.

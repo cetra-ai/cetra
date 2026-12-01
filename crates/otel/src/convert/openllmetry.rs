@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn content_parts_tool_calls_and_tool_results_follow_index_order() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.prompt.1.role", "user"),
             string_attr(
                 "gen_ai.prompt.1.content",
@@ -164,7 +164,7 @@ mod tests {
             string_attr("gen_ai.prompt.name", "skip"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "gen_ai.prompt.").expect("messages");
         let messages = openai_messages(&serde_json::Value::Array(raw)).expect("converted");
         assert_eq!(
@@ -180,12 +180,12 @@ mod tests {
 
     #[test]
     fn a_bracket_that_is_not_json_stays_text() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.prompt.0.role", "user"),
             string_attr("gen_ai.prompt.0.content", "[not json"),
         ];
         let mut warnings = Warnings::default();
-        let bag = AttrBag::new(&attrs, &mut warnings);
+        let bag = AttrBag::new(&mut attrs, &mut warnings);
         let raw = flattened_messages(&bag, "gen_ai.prompt.").expect("messages");
         let messages = openai_messages(&serde_json::Value::Array(raw)).expect("converted");
         assert_eq!(

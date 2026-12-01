@@ -6,12 +6,16 @@
 //! open, the state is rebuilt from recent `traces` files.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use cetra_column::{Batch, Column, ColumnError, DataType, FlatData, ScalarValue, Selection};
+use cetra_column::{
+    Batch, CancelToken, Column, ColumnError, DataType, FlatColumn, FlatData, ScalarValue, Schema,
+    Selection,
+};
 use cetra_core::ids::{ProjectId, TraceId};
 use cetra_core::schema::{spans, traces};
+use cetra_query::exec::WorkerPool;
 use chrono::{Datelike, NaiveDate};
 
 use crate::catalog::{Catalog, FileMeta, FileTable, now_ns};
@@ -26,6 +30,143 @@ pub(crate) const DAY_NS: i64 = 86_400_000_000_000;
 /// `NaiveDate::num_days_from_ce` of 1970-01-01.
 const UNIX_EPOCH_DAYS_FROM_CE: i64 = 719_163;
 
+/// Minimum total batch bytes before `Anchors::partition_with_workers` concatenates columns in parallel.
+const PARALLEL_CONCAT_MIN_BYTES: usize = 16 * 1024 * 1024;
+
+/// Concatenates columns across `batches` in parallel on `workers`, scheduling largest columns first.
+fn concat_batches_parallel(
+    schema: &Arc<Schema>,
+    batches: &[&Arc<Batch>],
+    workers: &WorkerPool,
+) -> Result<Batch, ColumnError> {
+    for b in batches {
+        if b.schema().as_ref() != schema.as_ref() {
+            return Err(ColumnError::InvalidBatch {
+                reason: "schema mismatch in Batch::concat",
+            });
+        }
+    }
+
+    let mut total_rows = 0usize;
+    for b in batches {
+        total_rows = total_rows
+            .checked_add(b.num_rows())
+            .ok_or(ColumnError::Overflow {
+                reason: "concat row count overflow",
+            })?;
+    }
+    if total_rows > u32::MAX as usize {
+        return Err(ColumnError::Overflow {
+            reason: "concat row count exceeds u32::MAX",
+        });
+    }
+
+    if total_rows == 0 {
+        return Ok(Batch::empty(Arc::clone(schema)));
+    }
+
+    let mut active_vec: Vec<(Arc<Batch>, Option<Vec<u32>>)> = Vec::with_capacity(batches.len());
+    for b in batches {
+        if b.num_rows() == 0 {
+            continue;
+        }
+        let idx = if b.selection().is_all(b.raw_len()) {
+            None
+        } else {
+            Some(b.selection().to_indices(b.raw_len())?)
+        };
+        active_vec.push((Arc::clone(b), idx));
+    }
+    let active = Arc::new(active_vec);
+
+    let num_cols = schema.len();
+    let mut col_weights = vec![0usize; num_cols];
+    for (b, _) in active.iter() {
+        for (col_idx, weight) in col_weights.iter_mut().enumerate() {
+            if let Some(col) = b.column(col_idx) {
+                *weight = weight.saturating_add(col.memory_bytes());
+            }
+        }
+    }
+    let mut col_order: Vec<usize> = (0..num_cols).collect();
+    col_order.sort_by(|&a, &b| col_weights[b].cmp(&col_weights[a]));
+
+    type ConcatSlot = Mutex<Option<Result<Column, ColumnError>>>;
+    let results: Arc<Vec<ConcatSlot>> = Arc::new((0..num_cols).map(|_| Mutex::new(None)).collect());
+
+    enum FlatPiece<'a> {
+        Borrowed(&'a FlatColumn),
+        Owned(FlatColumn),
+    }
+
+    impl FlatPiece<'_> {
+        fn as_flat(&self) -> &FlatColumn {
+            match self {
+                Self::Borrowed(fc) => fc,
+                Self::Owned(fc) => fc,
+            }
+        }
+    }
+
+    let tasks: Vec<_> = col_order
+        .into_iter()
+        .map(|col_idx| {
+            let dt = schema.fields()[col_idx].data_type.clone();
+            let active = Arc::clone(&active);
+            let results = Arc::clone(&results);
+            move || {
+                let res: Result<Column, ColumnError> = (|| {
+                    let mut pieces: Vec<FlatPiece<'_>> = Vec::with_capacity(active.len());
+                    for (b, maybe_idx) in active.iter() {
+                        let col = b.column(col_idx).ok_or(ColumnError::InvalidBatch {
+                            reason: "column count does not match schema",
+                        })?;
+                        let piece = match (maybe_idx, col) {
+                            (None, Column::Flat(fc)) => FlatPiece::Borrowed(fc),
+                            (None, other) => FlatPiece::Owned(other.materialize(None)?),
+                            (Some(idx), other) => FlatPiece::Owned(other.take(idx, None)?),
+                        };
+                        pieces.push(piece);
+                    }
+                    let flat_refs: Vec<&FlatColumn> =
+                        pieces.iter().map(FlatPiece::as_flat).collect();
+                    FlatColumn::concat(&dt, &flat_refs, total_rows).map(Column::Flat)
+                })();
+                *results[col_idx]
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some(res);
+            }
+        })
+        .collect();
+
+    if workers
+        .run_helping(
+            &CancelToken::new(),
+            workers.num_workers().saturating_sub(1),
+            tasks,
+        )
+        .is_err()
+    {
+        let refs: Vec<&Batch> = batches.iter().map(|b| b.as_ref()).collect();
+        return Batch::concat(Arc::clone(schema), &refs, None);
+    }
+
+    let mut new_cols = Vec::with_capacity(num_cols);
+    for slot in results.iter() {
+        let item = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        match item {
+            Some(Ok(col)) => new_cols.push(col),
+            Some(Err(err)) => return Err(err),
+            None => {
+                let refs: Vec<&Batch> = batches.iter().map(|b| b.as_ref()).collect();
+                return Batch::concat(Arc::clone(schema), &refs, None);
+            }
+        }
+    }
+
+    Batch::try_new_all(Arc::clone(schema), new_cols, total_rows)
+}
+
 /// One remembered anchor. `expires` is an ingest-time deadline, not an event age.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Entry {
@@ -37,6 +178,13 @@ struct Entry {
 pub(crate) struct AnchorPlan {
     changes: Vec<(ProjectId, TraceId, Entry)>,
     max_ingest: i64,
+}
+
+impl AnchorPlan {
+    /// Returns `true` when committing this plan adds or refreshes no anchor entries.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
 }
 
 /// One output partition and the exact rows assigned to it.
@@ -64,13 +212,32 @@ impl Anchors {
         }
     }
 
+    /// Returns `true` when no near-midnight trace anchors are currently tracked.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Regroups a frozen spans view by anchor day and plans the entry changes.
     ///
     /// The state is only read here; [`Self::commit`] applies the plan after the
     /// catalog commit. A failed attempt therefore recomputes the same days.
+    #[cfg(test)]
     pub(crate) fn partition(
         &self,
         view: &FrozenView,
+    ) -> Result<(Vec<AnchorPartition>, AnchorPlan), AnchorError> {
+        self.partition_with_workers(view, None)
+    }
+
+    /// Regroups a frozen spans view by anchor day, concatenating large multi-batch
+    /// projects across `workers` when provided.
+    ///
+    /// The state is only read here; [`Self::commit`] applies the plan after the
+    /// catalog commit. A failed attempt therefore recomputes the same days.
+    pub(crate) fn partition_with_workers(
+        &self,
+        view: &FrozenView,
+        workers: Option<&WorkerPool>,
     ) -> Result<(Vec<AnchorPartition>, AnchorPlan), AnchorError> {
         let mut by_project: BTreeMap<ProjectId, ProjectBatches> = BTreeMap::new();
         for (key, batches) in view.partitions.iter() {
@@ -102,32 +269,100 @@ impl Anchors {
         let mut partitions = Vec::new();
         let mut changes = Vec::new();
         for (project, groups) in &by_project {
-            let refs: Vec<&Batch> = groups
+            let arc_refs: Vec<&Arc<Batch>> = groups
                 .iter()
-                .flat_map(|(_, batches)| batches.iter().map(AsRef::as_ref))
+                .flat_map(|(_, batches)| batches.iter())
                 .collect();
+            let refs: Vec<&Batch> = arc_refs.iter().map(|b| b.as_ref()).collect();
             if refs.is_empty() {
                 continue;
             }
-            let combined = Batch::concat(Arc::clone(&schema), &refs, None)
-                .map_err(AnchorError::from_column)?;
+            let combined = if refs.len() == 1 {
+                if refs[0].schema().as_ref() != schema.as_ref() {
+                    return Err(AnchorError::from_column(ColumnError::InvalidBatch {
+                        reason: "schema mismatch in Batch::concat",
+                    }));
+                }
+                if matches!(refs[0].selection(), Selection::All) {
+                    refs[0].clone()
+                } else {
+                    refs[0].compact(None).map_err(AnchorError::from_column)?
+                }
+            } else if let Some(pool) = workers
+                && pool.num_workers() > 1
+                && refs
+                    .iter()
+                    .fold(0usize, |acc, b| acc.saturating_add(b.memory_bytes()))
+                    >= PARALLEL_CONCAT_MIN_BYTES
+            {
+                concat_batches_parallel(&schema, &arc_refs, pool)
+                    .map_err(AnchorError::from_column)?
+            } else {
+                Batch::concat(Arc::clone(&schema), &refs, None).map_err(AnchorError::from_column)?
+            };
             let trace = fixed16_column(&combined, spans::TRACE_ID)?;
             let start = ts_column(&combined, spans::START_TIME)?;
+            let num_rows = combined.num_rows();
+            if num_rows == 0 {
+                continue;
+            }
+            u32::try_from(num_rows - 1).map_err(|_| {
+                AnchorError::from_column(ColumnError::Overflow {
+                    reason: "anchor: too many rows in one flush",
+                })
+            })?;
 
-            let mut by_trace: BTreeMap<[u8; 16], Vec<u32>> = BTreeMap::new();
-            for row in 0..combined.num_rows() {
+            // Fast path: no existing project anchor entries and one input day group,
+            // all rows on the same non-midnight UTC day.
+            let has_project_entries = self.entries.keys().any(|(p, _)| p == project);
+            if !has_project_entries && groups.len() == 1 {
+                let mut single_day: Option<NaiveDate> = None;
+                let mut fast_ok = true;
+                for row in 0..num_rows {
+                    let Some(trace_bytes) = read_fixed16(trace, row) else {
+                        return Err(AnchorError::column(spans::TRACE_ID));
+                    };
+                    TraceId::from_bytes(trace_bytes)
+                        .map_err(|_| AnchorError::column(spans::TRACE_ID))?;
+                    let Some(ts) = read_ts(start, row) else {
+                        return Err(AnchorError::column(spans::START_TIME));
+                    };
+                    if near_midnight(ts, self.window) {
+                        fast_ok = false;
+                        break;
+                    }
+                    let day = day_of_ns(ts);
+                    match single_day {
+                        None => single_day = Some(day),
+                        Some(expected) if expected != day => {
+                            fast_ok = false;
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if fast_ok && let Some(day) = single_day {
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch: combined,
+                    });
+                    continue;
+                }
+            }
+
+            let mut by_trace: HashMap<[u8; 16], Vec<u32>> =
+                HashMap::with_capacity(num_rows.min(1024));
+            for row in 0..num_rows {
                 let Some(trace_bytes) = read_fixed16(trace, row) else {
                     return Err(AnchorError::column(spans::TRACE_ID));
                 };
                 if read_ts(start, row).is_none() {
                     return Err(AnchorError::column(spans::START_TIME));
                 }
-                let index = u32::try_from(row).map_err(|_| {
-                    AnchorError::from_column(ColumnError::Overflow {
-                        reason: "anchor: too many rows in one flush",
-                    })
-                })?;
-                by_trace.entry(trace_bytes).or_default().push(index);
+                by_trace.entry(trace_bytes).or_default().push(row as u32);
             }
 
             let mut assigned: BTreeMap<NaiveDate, Vec<u32>> = BTreeMap::new();
@@ -171,19 +406,41 @@ impl Anchors {
                 }
             }
 
-            for (day, mut indices) in assigned {
-                indices.sort_unstable();
-                let batch = combined
-                    .with_selection(Selection::Indices(indices))
-                    .and_then(|selected| selected.compact(None))
-                    .map_err(AnchorError::from_column)?;
-                partitions.push(AnchorPartition {
-                    key: PartitionKey {
-                        project: *project,
-                        day,
-                    },
-                    batch,
-                });
+            if assigned.len() == 1 {
+                if let Some((day, mut indices)) = assigned.into_iter().next() {
+                    let batch = if indices.len() == num_rows {
+                        // `combined` is guaranteed `Selection::All` and rows are in original order `0..num_rows`.
+                        combined
+                    } else {
+                        indices.sort_unstable();
+                        combined
+                            .with_selection(Selection::Indices(indices))
+                            .and_then(|selected| selected.compact(None))
+                            .map_err(AnchorError::from_column)?
+                    };
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch,
+                    });
+                }
+            } else {
+                for (day, mut indices) in assigned {
+                    indices.sort_unstable();
+                    let batch = combined
+                        .with_selection(Selection::Indices(indices))
+                        .and_then(|selected| selected.compact(None))
+                        .map_err(AnchorError::from_column)?;
+                    partitions.push(AnchorPartition {
+                        key: PartitionKey {
+                            project: *project,
+                            day,
+                        },
+                        batch,
+                    });
+                }
             }
         }
         partitions.sort_by_key(|partition| partition.key);
@@ -818,5 +1075,505 @@ mod tests {
         );
         a.commit(plan);
         assert_eq!(a.entries.len(), 1);
+    }
+
+    #[test]
+    fn fast_path_single_day_non_midnight_returns_exact_rows_and_no_changes() {
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let input = [
+            span(2, 3, noon + 20, noon + 100),
+            span(1, 1, noon + 5, noon + 101),
+            span(2, 2, noon + 10, noon + 102),
+        ];
+        let v = view(&input);
+        let (partitions, plan) = a.partition(&v).unwrap();
+        assert!(plan.changes.is_empty());
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day(),
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 3);
+        let start_col = partitions[0]
+            .batch
+            .column_by_name(spans::START_TIME)
+            .unwrap();
+        let starts: Vec<i64> = (0..partitions[0].batch.num_rows())
+            .map(|row| read_ts(start_col, row).unwrap())
+            .collect();
+        assert_eq!(starts, vec![noon + 20, noon + 5, noon + 10]);
+    }
+
+    #[test]
+    fn fast_path_rejects_all_zero_trace_id_and_schema_mismatch() {
+        use std::sync::OnceLock;
+
+        use cetra_column::{Field, FlatColumn, Schema};
+
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let valid = spans_to_batch(&[span(1, 1, noon, noon + NS_PER_SEC)]).unwrap();
+
+        // (a) Single-batch noon view with an all-zero trace_id is rejected on the fast path.
+        let mut zero_cols = valid.columns().to_vec();
+        let trace_idx = valid.schema().index_of(spans::TRACE_ID).unwrap();
+        zero_cols[trace_idx] = Arc::new(Column::Flat(
+            FlatColumn::try_new(FlatData::FixedBytes16(vec![[0_u8; 16]]), None).unwrap(),
+        ));
+        let zero_batch =
+            Batch::try_new_shared(Arc::clone(valid.schema()), zero_cols, 1, Selection::All)
+                .unwrap();
+        let mut zero_parts = BTreeMap::new();
+        zero_parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day(),
+            },
+            vec![MemBatch {
+                batch: Arc::new(zero_batch),
+                min_time: noon,
+                max_time: noon,
+                min_ingest_time: noon + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let zero_view = FrozenView {
+            partitions: Arc::new(zero_parts),
+            max_seq: 1,
+        };
+        assert!(matches!(
+            a.partition(&zero_view),
+            Err(AnchorError::Column {
+                name: spans::TRACE_ID
+            })
+        ));
+
+        // (b) Single-batch view with a mismatched schema (nullable start_time) fails like Batch::concat.
+        let bad_fields: Vec<Field> = valid
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| {
+                if field.name == spans::START_TIME {
+                    Field::new(field.name.clone(), field.data_type.clone(), true)
+                } else {
+                    field.clone()
+                }
+            })
+            .collect();
+        let bad_schema = Arc::new(Schema::try_new(bad_fields).unwrap());
+        let bad_batch =
+            Batch::try_new_shared(bad_schema, valid.columns().to_vec(), 1, Selection::All).unwrap();
+        let mut bad_parts = BTreeMap::new();
+        bad_parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day(),
+            },
+            vec![MemBatch {
+                batch: Arc::new(bad_batch),
+                min_time: noon,
+                max_time: noon,
+                min_ingest_time: noon + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let bad_view = FrozenView {
+            partitions: Arc::new(bad_parts),
+            max_seq: 1,
+        };
+        assert!(matches!(
+            a.partition(&bad_view),
+            Err(AnchorError::Batch(ColumnError::InvalidBatch { .. }))
+        ));
+    }
+
+    #[test]
+    fn general_path_single_day_with_existing_anchor_entry_refreshes_and_preserves_rows() {
+        let mut a = anchors();
+        let early = at(day(), 23, 59, 50);
+        let first_ingest = early + NS_PER_SEC;
+        assert_eq!(
+            flush(&mut a, &[span(1, 1, early, first_ingest)]),
+            vec![(day(), 1)]
+        );
+        assert_eq!(a.entries.len(), 1);
+
+        let noon = at(day(), 12, 0, 0);
+        let refresh_ingest = noon + 5_000;
+        let v = view(&[
+            span(2, 2, noon + 30, refresh_ingest),
+            span(1, 3, noon + 10, refresh_ingest),
+            span(1, 4, noon + 20, refresh_ingest),
+        ]);
+        let (partitions, plan) = a.partition(&v).unwrap();
+        assert_eq!(partitions.len(), 1);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day(),
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 3);
+        let start_col = partitions[0]
+            .batch
+            .column_by_name(spans::START_TIME)
+            .unwrap();
+        let starts: Vec<i64> = (0..partitions[0].batch.num_rows())
+            .map(|row| read_ts(start_col, row).unwrap())
+            .collect();
+        assert_eq!(starts, vec![noon + 30, noon + 10, noon + 20]);
+        assert_eq!(plan.changes.len(), 1);
+        assert_eq!(plan.changes[0].0, project());
+        assert_eq!(plan.changes[0].1, trace(1));
+        assert_eq!(plan.changes[0].2.day, day());
+        assert_eq!(plan.changes[0].2.expires, refresh_ingest + 2 * HOUR_NS);
+    }
+
+    #[test]
+    fn fast_path_single_batch_mask_selection_compacts_to_all_with_exact_rows() {
+        use std::sync::OnceLock;
+
+        use cetra_column::Bitmap;
+
+        let a = anchors();
+        let noon = at(day(), 12, 0, 0);
+        let base = spans_to_batch(&[
+            span(1, 1, noon + 10, noon + 100),
+            span(2, 2, noon + 20, noon + 101),
+            span(3, 3, noon + 30, noon + 102),
+        ])
+        .unwrap();
+
+        let run_with_mask = |mask: &[bool]| -> Vec<i64> {
+            let masked = base
+                .with_selection(Selection::Mask(Bitmap::from_bools(mask)))
+                .unwrap();
+            let mut parts = BTreeMap::new();
+            parts.insert(
+                PartitionKey {
+                    project: project(),
+                    day: day(),
+                },
+                vec![MemBatch {
+                    batch: Arc::new(masked),
+                    min_time: noon + 10,
+                    max_time: noon + 30,
+                    min_ingest_time: noon + 100,
+                    bytes: 0,
+                    partials: Arc::new(OnceLock::new()),
+                }],
+            );
+            let frozen = FrozenView {
+                partitions: Arc::new(parts),
+                max_seq: 1,
+            };
+            let (partitions, plan) = a.partition(&frozen).unwrap();
+            assert!(plan.changes.is_empty());
+            assert_eq!(partitions.len(), 1);
+            assert_eq!(
+                partitions[0].key,
+                PartitionKey {
+                    project: project(),
+                    day: day(),
+                }
+            );
+            assert!(matches!(partitions[0].batch.selection(), Selection::All));
+            let start_col = partitions[0]
+                .batch
+                .column_by_name(spans::START_TIME)
+                .unwrap();
+            (0..partitions[0].batch.num_rows())
+                .map(|row| read_ts(start_col, row).unwrap())
+                .collect()
+        };
+
+        assert_eq!(
+            run_with_mask(&[true, false, true]),
+            vec![noon + 10, noon + 30]
+        );
+        assert_eq!(
+            run_with_mask(&[true, true, true]),
+            vec![noon + 10, noon + 20, noon + 30]
+        );
+    }
+
+    #[test]
+    fn fast_path_bails_when_single_day_group_spans_two_non_midnight_days() {
+        use std::sync::OnceLock;
+
+        let a = anchors();
+        let day1 = day();
+        let day2 = day1.succ_opt().unwrap();
+        let noon1 = at(day1, 12, 0, 0);
+        let noon2 = at(day2, 12, 0, 0);
+
+        let batch = spans_to_batch(&[
+            span(1, 1, noon1, noon1 + NS_PER_SEC),
+            span(2, 2, noon2, noon2 + NS_PER_SEC),
+        ])
+        .unwrap();
+        let mut parts = BTreeMap::new();
+        parts.insert(
+            PartitionKey {
+                project: project(),
+                day: day1,
+            },
+            vec![MemBatch {
+                batch: Arc::new(batch),
+                min_time: noon1,
+                max_time: noon2,
+                min_ingest_time: noon1 + NS_PER_SEC,
+                bytes: 0,
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let frozen = FrozenView {
+            partitions: Arc::new(parts),
+            max_seq: 1,
+        };
+
+        let (partitions, plan) = a.partition(&frozen).unwrap();
+        assert!(plan.changes.is_empty());
+        assert_eq!(partitions.len(), 2);
+        assert_eq!(
+            partitions[0].key,
+            PartitionKey {
+                project: project(),
+                day: day1,
+            }
+        );
+        assert!(matches!(partitions[0].batch.selection(), Selection::All));
+        assert_eq!(partitions[0].batch.num_rows(), 1);
+        assert_eq!(
+            read_ts(
+                partitions[0]
+                    .batch
+                    .column_by_name(spans::START_TIME)
+                    .unwrap(),
+                0
+            ),
+            Some(noon1)
+        );
+        assert_eq!(
+            partitions[1].key,
+            PartitionKey {
+                project: project(),
+                day: day2,
+            }
+        );
+        assert!(matches!(partitions[1].batch.selection(), Selection::All));
+        assert_eq!(partitions[1].batch.num_rows(), 1);
+        assert_eq!(
+            read_ts(
+                partitions[1]
+                    .batch
+                    .column_by_name(spans::START_TIME)
+                    .unwrap(),
+                0
+            ),
+            Some(noon2)
+        );
+    }
+
+    #[test]
+    fn concat_batches_parallel_matches_batch_concat_for_all_and_masked() {
+        use cetra_column::{Bitmap, Field, Schema};
+
+        let schema = FileTable::Spans.column_schema();
+        let noon = at(day(), 12, 0, 0);
+        let make_span = |t: u8, s: u8, offset: i64, input: Option<&str>| {
+            let mut sp = span(t, s, noon + offset, noon + offset + NS_PER_SEC);
+            sp.input = input.map(str::to_owned);
+            sp.output = Some(format!("out-{s}"));
+            sp.tags = vec![format!("tag-{t}")];
+            sp.metadata.insert("k".to_owned(), format!("v{s}"));
+            sp
+        };
+
+        let b_all = Arc::new(
+            spans_to_batch(&[
+                make_span(1, 1, 10, Some("alpha")),
+                make_span(1, 2, 20, None),
+                make_span(2, 3, 30, Some("beta")),
+            ])
+            .unwrap(),
+        );
+        let b_mask_base = spans_to_batch(&[
+            make_span(3, 4, 40, Some("m0")),
+            make_span(3, 5, 50, Some("m1-drop")),
+            make_span(4, 6, 60, Some("m2")),
+            make_span(4, 7, 70, Some("m3-drop")),
+        ])
+        .unwrap();
+        let b_mask = Arc::new(
+            b_mask_base
+                .with_selection(Selection::Mask(Bitmap::from_bools(&[
+                    true, false, true, false,
+                ])))
+                .unwrap(),
+        );
+        let b_indices_base = spans_to_batch(&[
+            make_span(5, 8, 80, Some("i0")),
+            make_span(5, 9, 90, Some("i1")),
+            make_span(6, 10, 100, None),
+            make_span(6, 11, 110, Some("i3")),
+        ])
+        .unwrap();
+        let b_indices = Arc::new(
+            b_indices_base
+                .with_selection(Selection::Indices(vec![3, 1, 0]))
+                .unwrap(),
+        );
+        let b_empty = Arc::new(Batch::empty(Arc::clone(&schema)));
+
+        let pool = WorkerPool::new(4).unwrap();
+        let arc_refs = [&b_all, &b_empty, &b_mask, &b_indices];
+        let refs: Vec<&Batch> = arc_refs.iter().map(|b| b.as_ref()).collect();
+
+        let par = concat_batches_parallel(&schema, &arc_refs, &pool).unwrap();
+        let seq = Batch::concat(Arc::clone(&schema), &refs, None).unwrap();
+
+        assert!(matches!(par.selection(), Selection::All));
+        assert_eq!(par.num_rows(), seq.num_rows());
+        assert_eq!(par.schema(), seq.schema());
+        assert_eq!(par.columns().len(), seq.columns().len());
+        for (col_par, col_seq) in par.columns().iter().zip(seq.columns().iter()) {
+            assert_eq!(col_par, col_seq);
+        }
+        assert!(par.semantic_eq(&seq));
+
+        let empty_refs = [&b_empty, &b_empty];
+        let empty_par = concat_batches_parallel(&schema, &empty_refs, &pool).unwrap();
+        assert_eq!(empty_par.num_rows(), 0);
+        assert!(matches!(empty_par.selection(), Selection::All));
+
+        // Schema mismatch error matches Batch::concat.
+        let bad_fields: Vec<Field> = schema
+            .fields()
+            .iter()
+            .map(|field| {
+                if field.name == spans::START_TIME {
+                    Field::new(field.name.clone(), field.data_type.clone(), true)
+                } else {
+                    field.clone()
+                }
+            })
+            .collect();
+        let bad_schema = Arc::new(Schema::try_new(bad_fields).unwrap());
+        let bad_batch = Arc::new(
+            Batch::try_new_shared(bad_schema, b_all.columns().to_vec(), 3, Selection::All).unwrap(),
+        );
+        let err = concat_batches_parallel(&schema, &[&b_all, &bad_batch], &pool).unwrap_err();
+        assert!(matches!(err, ColumnError::InvalidBatch { .. }));
+    }
+
+    #[test]
+    fn partition_with_workers_matches_sequential() {
+        use std::sync::OnceLock;
+
+        let d1 = day();
+        let d2 = d1.succ_opt().unwrap();
+        let early = at(d1, 23, 59, 50);
+        let late = at(d2, 0, 0, 10);
+        let payload_a = "a".repeat(9 * 1024);
+        let payload_b = "b".repeat(9 * 1024);
+
+        let mut spans1 = Vec::with_capacity(1_024);
+        let mut spans2 = Vec::with_capacity(1_024);
+        for i in 0..1_024_usize {
+            let trace_byte = ((i % 200) + 1) as u8;
+            let span_byte = ((i % 250) + 1) as u8;
+            let mut s1 = span(
+                trace_byte,
+                span_byte,
+                early + (i as i64),
+                early + NS_PER_SEC + (i as i64),
+            );
+            s1.input = Some(payload_a.clone());
+            spans1.push(s1);
+
+            let mut s2 = span(
+                trace_byte,
+                span_byte,
+                late + (i as i64),
+                late + NS_PER_SEC + (i as i64),
+            );
+            s2.input = Some(payload_b.clone());
+            spans2.push(s2);
+        }
+
+        let batch1 = Arc::new(spans_to_batch(&spans1).unwrap());
+        let batch2 = Arc::new(spans_to_batch(&spans2).unwrap());
+        assert!(
+            batch1.memory_bytes().saturating_add(batch2.memory_bytes())
+                >= PARALLEL_CONCAT_MIN_BYTES
+        );
+
+        let mut parts = BTreeMap::new();
+        parts.insert(
+            PartitionKey {
+                project: project(),
+                day: d1,
+            },
+            vec![MemBatch {
+                batch: Arc::clone(&batch1),
+                min_time: early,
+                max_time: early + 1_023,
+                min_ingest_time: early + NS_PER_SEC,
+                bytes: batch1.memory_bytes(),
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        parts.insert(
+            PartitionKey {
+                project: project(),
+                day: d2,
+            },
+            vec![MemBatch {
+                batch: Arc::clone(&batch2),
+                min_time: late,
+                max_time: late + 1_023,
+                min_ingest_time: late + NS_PER_SEC,
+                bytes: batch2.memory_bytes(),
+                partials: Arc::new(OnceLock::new()),
+            }],
+        );
+        let frozen = FrozenView {
+            partitions: Arc::new(parts),
+            max_seq: 2,
+        };
+
+        let anchors = anchors();
+        let pool = WorkerPool::new(4).unwrap();
+        let (parts_seq, plan_seq) = anchors.partition(&frozen).unwrap();
+        let (parts_par, plan_par) = anchors
+            .partition_with_workers(&frozen, Some(&pool))
+            .unwrap();
+
+        assert_eq!(parts_par.len(), parts_seq.len());
+        for (p_par, p_seq) in parts_par.iter().zip(parts_seq.iter()) {
+            assert_eq!(p_par.key, p_seq.key);
+            assert!(matches!(p_par.batch.selection(), Selection::All));
+            assert_eq!(p_par.batch.num_rows(), p_seq.batch.num_rows());
+            assert!(p_par.batch.semantic_eq(&p_seq.batch));
+        }
+
+        assert_eq!(plan_par.max_ingest, plan_seq.max_ingest);
+        let mut changes_par = plan_par.changes;
+        let mut changes_seq = plan_seq.changes;
+        changes_par.sort_by_key(|(p, t, _)| (*p, *t));
+        changes_seq.sort_by_key(|(p, t, _)| (*p, *t));
+        assert_eq!(changes_par, changes_seq);
+        assert!(!changes_par.is_empty());
     }
 }

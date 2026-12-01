@@ -24,7 +24,7 @@ use crate::fs::{self, OpenOptions};
 use crate::hooks::{HookPoint, Hooks};
 use crate::memtable::Memtable;
 use crate::read_state::{Published, ReadState};
-use crate::wal::record::encode;
+use crate::wal::record::{HEADER_LEN, encode_header, encode_payload};
 use crate::wal::segment::{SEGMENT_HEADER_LEN, SegmentWriter};
 use crate::wal::{Table, segment_name};
 
@@ -40,8 +40,8 @@ pub(crate) struct AppendRequest {
     pub project: ProjectId,
     /// Rows to write. The schema is the table's columnar schema.
     pub batch: Batch,
-    /// [`Batch::memory_bytes`], used for group limits.
-    pub bytes: usize,
+    /// Pre-encoded WAL batch payload from [`encode_payload`].
+    pub payload: Vec<u8>,
     /// Completed when the group is acknowledged, or when it fails.
     pub ack: oneshot::Sender<Result<AppendReceipt, AppendError>>,
 }
@@ -78,9 +78,11 @@ pub(crate) struct WriterShared {
     rotate_tx: mpsc::Sender<RotateRequest>,
     /// Wakes the table's flush task once the active memtable reaches `flush.max_bytes`.
     ///
-    /// A notify with no waiter is kept, so a flush that is between waits still
-    /// sees it. A memtable that is already over the threshold at open does not
-    /// notify until the next group; the flush task also reads `active_bytes`.
+    /// [`insert_all`] pre-freezes `active` once it reaches `flush.max_bytes` and
+    /// wakes the flush task. A notify with no waiter is kept, so a flush that is
+    /// between waits still sees it. A memtable that is already over the
+    /// threshold at open does not notify until the next group; the flush task
+    /// also reads `active_bytes` and `has_frozen`.
     pub(crate) flush_notify: Arc<Notify>,
 }
 
@@ -153,10 +155,58 @@ pub(crate) enum WriterExit {
     Panicked,
 }
 
+/// Encodes a batch's sequence-independent WAL payload frame for off-reactor preparation.
+pub(crate) fn encode_batch_payload(batch: &Batch) -> Result<Vec<u8>, AppendError> {
+    encode_payload(batch).map_err(|_| AppendError::InvalidBatch {
+        reason: "unencodable batch",
+    })
+}
+
 impl WalWriterHandle {
     /// Shared flags and the memtable.
     pub(crate) fn shared(&self) -> &Arc<WriterShared> {
         &self.state
+    }
+
+    fn open_tx(&self) -> Result<mpsc::Sender<AppendRequest>, AppendError> {
+        if self.state.failed() {
+            return Err(AppendError::WalFailed);
+        }
+        let tx = {
+            let guard = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.as_ref().cloned()
+        };
+        tx.ok_or_else(|| {
+            if self.state.failed() {
+                AppendError::WalFailed
+            } else {
+                AppendError::ShuttingDown
+            }
+        })
+    }
+
+    async fn send_encoded(
+        &self,
+        tx: mpsc::Sender<AppendRequest>,
+        project: ProjectId,
+        batch: Batch,
+        payload: Vec<u8>,
+    ) -> Result<AppendReceipt, AppendError> {
+        let (ack, rx) = oneshot::channel();
+        let request = AppendRequest {
+            project,
+            batch,
+            payload,
+            ack,
+        };
+        if tx.send(request).await.is_err() {
+            return Err(if self.state.failed() {
+                AppendError::WalFailed
+            } else {
+                AppendError::ShuttingDown
+            });
+        }
+        rx.await.unwrap_or(Err(AppendError::WalFailed))
     }
 
     /// Queues `batch` and waits for its acknowledgement.
@@ -168,37 +218,21 @@ impl WalWriterHandle {
         &self,
         project: ProjectId,
         batch: Batch,
-        bytes: usize,
     ) -> Result<AppendReceipt, AppendError> {
-        if self.state.failed() {
-            return Err(AppendError::WalFailed);
-        }
-        let (ack, rx) = oneshot::channel();
-        let request = AppendRequest {
-            project,
-            batch,
-            bytes,
-            ack,
-        };
-        let tx = {
-            let guard = self.tx.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.as_ref().cloned()
-        };
-        let Some(tx) = tx else {
-            return Err(if self.state.failed() {
-                AppendError::WalFailed
-            } else {
-                AppendError::ShuttingDown
-            });
-        };
-        if tx.send(request).await.is_err() {
-            return Err(if self.state.failed() {
-                AppendError::WalFailed
-            } else {
-                AppendError::ShuttingDown
-            });
-        }
-        rx.await.unwrap_or(Err(AppendError::WalFailed))
+        let tx = self.open_tx()?;
+        let payload = encode_batch_payload(&batch)?;
+        self.send_encoded(tx, project, batch, payload).await
+    }
+
+    /// Queues `batch` with a pre-encoded WAL frame payload and waits for its acknowledgement.
+    pub(crate) async fn append_encoded(
+        &self,
+        project: ProjectId,
+        batch: Batch,
+        payload: Vec<u8>,
+    ) -> Result<AppendReceipt, AppendError> {
+        let tx = self.open_tx()?;
+        self.send_encoded(tx, project, batch, payload).await
     }
 
     /// Clones the queue sender. Dropping every clone is what ends the task.
@@ -277,7 +311,7 @@ pub(crate) struct WriterParams {
     pub next_seq: u64,
     /// When to call `fdatasync`.
     pub sync: WalSync,
-    /// Soft cap on a group's `AppendRequest::bytes` sum.
+    /// Soft cap on a group's WAL wire bytes (`HEADER_LEN + payload.len()`).
     pub group_max_bytes: u64,
     /// How long to wait for more requests after the first of a group.
     pub group_max_wait: Duration,
@@ -320,7 +354,6 @@ pub(crate) fn spawn(mut params: WriterParams) -> WalWriterHandle {
 struct Prepared {
     project: ProjectId,
     batch: Option<Batch>,
-    bytes: usize,
     rows: usize,
     seq: u64,
     ack: oneshot::Sender<Result<AppendReceipt, AppendError>>,
@@ -340,7 +373,8 @@ struct Written {
 
 struct IoJob {
     segment: SegmentWriter,
-    buf: Vec<u8>,
+    headers: Vec<[u8; HEADER_LEN]>,
+    payloads: Vec<Vec<u8>>,
     sync_first: bool,
     sync_after: bool,
     dir: PathBuf,
@@ -369,13 +403,14 @@ impl IoJob {
                 error,
             }));
         }
-        if let Err(error) = self.segment.write(&self.buf) {
+        if let Err(error) = self.segment.write_vectored(&self.headers, &self.payloads) {
             rewind_to(&mut self.segment, mark);
             return Err(Box::new(KeptSegment {
                 segment: self.segment,
                 error,
             }));
         }
+        drop(std::mem::take(&mut self.payloads));
         if self.sync_after
             && let Err(error) = self.segment.sync()
         {
@@ -587,7 +622,16 @@ async fn run(
                         );
                         // Set the failed flag before the ack, so a caller that sees the error
                         // also sees the flag.
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                         let _ = request.ack.send(Err(err));
                         break;
                     }
@@ -624,7 +668,16 @@ async fn run(
                         );
                     }
                     if !cleaned {
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                         let _ = request.ack.send(Err(error));
                         break;
                     }
@@ -658,7 +711,16 @@ async fn run(
                                             %err,
                                             "WAL sync failed"
                                         );
-                                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                                        fail_queued(
+                                            &shared,
+                                            &mut rx,
+                                            pending.take(),
+                                            table,
+                                            segment.name(),
+                                            next_seq,
+                                            next_seq,
+                                        )
+                                        .await;
                                     }
                                 }
                             }
@@ -683,7 +745,16 @@ async fn run(
                                 %err,
                                 "WAL sync failed"
                             );
-                            fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                            fail_queued(
+                                &shared,
+                                &mut rx,
+                                pending.take(),
+                                table,
+                                segment.name(),
+                                next_seq,
+                                next_seq,
+                            )
+                            .await;
                             break;
                         }
                     }
@@ -695,15 +766,34 @@ async fn run(
             }
         };
 
+        let wire_len = |req: &AppendRequest| as_u64(HEADER_LEN.saturating_add(req.payload.len()));
         let arrived = tokio::time::Instant::now();
         let deadline = arrived + group_max_wait;
+        let mut group_bytes = wire_len(&first);
         let mut requests = vec![first];
-        let mut group_bytes = as_u64(requests[0].bytes);
         let mut closed = false;
         while group_bytes < group_max_bytes {
+            match rx.try_recv() {
+                Ok(request) => {
+                    let next = group_bytes.saturating_add(wire_len(&request));
+                    // A group may exceed the cap only when it holds one request.
+                    if next > group_max_bytes {
+                        pending = Some(request);
+                        break;
+                    }
+                    group_bytes = next;
+                    requests.push(request);
+                    continue;
+                }
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    closed = true;
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => {}
+            }
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(request)) => {
-                    let next = group_bytes.saturating_add(as_u64(request.bytes));
+                    let next = group_bytes.saturating_add(wire_len(&request));
                     // A group may exceed the cap only when it holds one request.
                     if next > group_max_bytes {
                         pending = Some(request);
@@ -720,36 +810,21 @@ async fn run(
             }
         }
 
-        let mut encoded = Vec::new();
+        let mut headers = Vec::with_capacity(requests.len());
+        let mut payloads = Vec::with_capacity(requests.len());
         let mut prepared = Vec::with_capacity(requests.len());
         for request in requests {
             let seq = next_seq;
-            let before = encoded.len();
-            match encode(seq, &request.batch, &mut encoded) {
-                Ok(()) => {
-                    next_seq = next_seq.saturating_add(1);
-                    prepared.push(Prepared {
-                        project: request.project,
-                        rows: request.batch.num_rows(),
-                        batch: Some(request.batch),
-                        bytes: request.bytes,
-                        seq,
-                        ack: request.ack,
-                    });
-                }
-                Err(_) => {
-                    encoded.truncate(before);
-                    let _ = request.ack.send(Err(AppendError::InvalidBatch {
-                        reason: "unencodable batch",
-                    }));
-                }
-            }
-        }
-        if prepared.is_empty() {
-            if closed {
-                break;
-            }
-            continue;
+            next_seq = next_seq.saturating_add(1);
+            headers.push(encode_header(seq, &request.payload));
+            payloads.push(request.payload);
+            prepared.push(Prepared {
+                project: request.project,
+                rows: request.batch.num_rows(),
+                batch: Some(request.batch),
+                seq,
+                ack: request.ack,
+            });
         }
 
         let first_seq = prepared[0].seq;
@@ -762,7 +837,8 @@ async fn run(
         let segment_label = segment.name().to_owned();
         let job = IoJob {
             segment,
-            buf: encoded,
+            headers,
+            payloads,
             sync_first,
             sync_after,
             dir: dir.clone(),
@@ -784,7 +860,16 @@ async fn run(
                     "WAL group failed"
                 );
                 fail_group(&shared, prepared);
-                fail_queued(&shared, &mut rx, table, segment.name(), first_seq, last_seq);
+                fail_queued(
+                    &shared,
+                    &mut rx,
+                    pending.take(),
+                    table,
+                    segment.name(),
+                    first_seq,
+                    last_seq,
+                )
+                .await;
                 break;
             }
             Err(_join) => {
@@ -796,15 +881,21 @@ async fn run(
                     "WAL group failed"
                 );
                 fail_group(&shared, prepared);
-                fail_queued(&shared, &mut rx, table, &segment_label, first_seq, last_seq);
+                fail_queued(
+                    &shared,
+                    &mut rx,
+                    pending.take(),
+                    table,
+                    &segment_label,
+                    first_seq,
+                    last_seq,
+                )
+                .await;
                 break;
             }
         };
 
-        let noted_bytes = prepared
-            .iter()
-            .fold(0u64, |sum, item| sum.saturating_add(as_u64(item.bytes)));
-        hooks.note_group(prepared.len(), noted_bytes);
+        hooks.note_group(prepared.len(), group_bytes);
         hooks.pause(HookPoint::AfterWalSync);
 
         let inserted = match hooks.fail(HookPoint::AfterWalSync) {
@@ -822,7 +913,16 @@ async fn run(
             );
             discard_unacked(written, &dir);
             fail_group(&shared, prepared);
-            fail_queued(&shared, &mut rx, table, &segment_label, first_seq, last_seq);
+            fail_queued(
+                &shared,
+                &mut rx,
+                pending.take(),
+                table,
+                &segment_label,
+                first_seq,
+                last_seq,
+            )
+            .await;
             break;
         }
         hooks.pause(HookPoint::BeforePublish);
@@ -854,7 +954,16 @@ async fn run(
                             %err,
                             "WAL sync failed"
                         );
-                        fail_queued(&shared, &mut rx, table, segment.name(), next_seq, next_seq);
+                        fail_queued(
+                            &shared,
+                            &mut rx,
+                            pending.take(),
+                            table,
+                            segment.name(),
+                            next_seq,
+                            next_seq,
+                        )
+                        .await;
                     }
                 }
             }
@@ -881,10 +990,12 @@ fn insert_all(
             })?;
             memtable.insert(item.project, batch, item.seq)?;
         }
+        let threshold = usize::try_from(flush_max_bytes).unwrap_or(usize::MAX);
+        let pre_froze = memtable.freeze_active_if_over(threshold);
         let bytes = u64::try_from(memtable.bytes()).unwrap_or(u64::MAX);
         let active = u64::try_from(memtable.active_bytes()).unwrap_or(u64::MAX);
         shared.set_memtable_bytes(bytes);
-        active >= flush_max_bytes
+        pre_froze || active >= flush_max_bytes
     };
     if notify {
         shared.flush_notify.notify_one();
@@ -930,9 +1041,10 @@ fn fail_group(shared: &WriterShared, prepared: Vec<Prepared>) {
     }
 }
 
-fn fail_queued(
+async fn fail_queued(
     shared: &WriterShared,
     rx: &mut mpsc::Receiver<AppendRequest>,
+    pending: Option<AppendRequest>,
     table: Table,
     segment: &str,
     first_seq: u64,
@@ -946,7 +1058,17 @@ fn fail_queued(
         last_seq,
         "WAL writer stopped"
     );
-    while let Ok(request) = rx.try_recv() {
+    if let Some(request) = pending {
+        let _ = request.ack.send(Err(AppendError::WalFailed));
+    }
+    // Close before draining and await `recv()` until `None`: a caller whose
+    // `tx.send().await` already reserved a permit before `close()` may push
+    // its request after a synchronous `try_recv()` loop finishes. Waiting until
+    // `recv().await` returns `None` guarantees every in-flight permit has either
+    // sent (and been failed here) or dropped, so no `ack` oneshot stays
+    // stranded in the channel while `WalWriterHandle` is alive.
+    rx.close();
+    while let Some(request) = rx.recv().await {
         let _ = request.ack.send(Err(AppendError::WalFailed));
     }
 }
@@ -1033,13 +1155,16 @@ mod tests {
 
     async fn append_at(handle: &WalWriterHandle, start: i64) -> Result<AppendReceipt, AppendError> {
         let batch = spans_at(&[start]);
-        let bytes = batch.memory_bytes();
-        handle.append(project(), batch, bytes).await
+        handle.append(project(), batch).await
     }
 
     fn batch_bytes() -> u64 {
         let batch = spans_at(&[0]);
         u64::try_from(batch.memory_bytes()).unwrap()
+    }
+
+    fn wal_record_bytes(start: i64) -> u64 {
+        u64::try_from(HEADER_LEN + encode_payload(&spans_at(&[start])).unwrap().len()).unwrap()
     }
 
     async fn wait_for(mut ready: impl FnMut() -> bool) {
@@ -1159,10 +1284,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_group_stays_within_group_max_bytes() {
-        let size = batch_bytes();
+        let max_rec = (0..4).map(wal_record_bytes).max().unwrap();
         let running = open_writer(
             WalSync::Always,
-            size * 2,
+            max_rec * 2,
             Duration::from_millis(500),
             64 * 1024 * 1024,
         );
@@ -1181,7 +1306,7 @@ mod tests {
         assert_eq!(groups.len(), 2, "groups: {groups:?}");
         for (requests, bytes) in groups {
             assert_eq!(requests, 2);
-            assert!(bytes <= size * 2);
+            assert!(bytes <= max_rec * 2);
         }
         Arc::try_unwrap(handle).unwrap().shutdown().await.unwrap();
 
@@ -1230,7 +1355,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_write_error_acks_wal_failed_and_replay_keeps_acked_records() {
-        let size = batch_bytes();
+        let size = (2..5).map(wal_record_bytes).min().unwrap();
         let running = open_writer(
             WalSync::Always,
             size,
@@ -1255,7 +1380,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_sync_error_acks_wal_failed_and_replay_keeps_acked_records() {
-        let size = batch_bytes();
+        let size = (2..5).map(wal_record_bytes).min().unwrap();
         let running = open_writer(
             WalSync::Always,
             size,
@@ -1385,12 +1510,12 @@ mod tests {
             return Err(AppendError::WalFailed);
         }
         let batch = spans_at(&[start]);
-        let bytes = batch.memory_bytes();
+        let payload = encode_payload(&batch).expect("encode test batch");
         let (ack, rx) = oneshot::channel();
         tx.send(AppendRequest {
             project: project(),
             batch,
-            bytes,
+            payload,
             ack,
         })
         .await
@@ -1651,7 +1776,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_rotation_is_not_starved_by_queued_appends() {
         // One request per group, so the queue drains one group at a time.
-        let size = batch_bytes();
+        let size = wal_record_bytes(0);
         let running = open_writer(
             WalSync::Always,
             size,
@@ -1683,5 +1808,248 @@ mod tests {
             append.await.unwrap().unwrap();
         }
         Arc::try_unwrap(handle).unwrap().shutdown().await.unwrap();
+    }
+
+    fn unencodable_const_batch() -> Batch {
+        let base = spans_at(&[1]);
+        let schema = Arc::clone(base.schema());
+        let raw_len = base.raw_len();
+        let name_idx = schema.index_of("name").unwrap();
+        let mut cols = base.columns().to_vec();
+        cols[name_idx] = Arc::new(Column::Const {
+            value: cetra_column::ScalarValue::Utf8("const-name".to_owned()),
+            len: raw_len,
+        });
+        Batch::try_new_shared(schema, cols, raw_len, cetra_column::Selection::All).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn append_rejects_unencodable_non_flat_batch_without_stopping_writer() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        let invalid = unencodable_const_batch();
+
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
+        assert_eq!(
+            err,
+            AppendError::InvalidBatch {
+                reason: "unencodable batch"
+            }
+        );
+        assert!(!running.handle.shared().failed());
+
+        let receipt = append_at(&running.handle, 2).await.unwrap();
+        assert_eq!(receipt.seq, 1);
+        assert_eq!(receipt.rows, 1);
+
+        running.handle.shutdown().await.unwrap();
+        assert_eq!(replay_seqs(running.dir.path()), vec![1]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn append_reports_shutting_down_before_unencodable_batch() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        running.handle.abort();
+        let invalid = unencodable_const_batch();
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
+        assert_eq!(err, AppendError::ShuttingDown);
+
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        running.handle.shutdown().await.unwrap();
+        let invalid = unencodable_const_batch();
+        let err = running.handle.append(project(), invalid).await.unwrap_err();
+        assert_eq!(err, AppendError::ShuttingDown);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn vectored_group_commit_replays_bit_identical_records() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_secs(1),
+            64 * 1024 * 1024,
+        );
+        running.hooks.hold(HookPoint::WalWrite);
+        let handle = Arc::new(running.handle);
+
+        let first = {
+            let handle = Arc::clone(&handle);
+            tokio::spawn(async move { (0i64, append_at(&handle, 0).await.unwrap()) })
+        };
+        let hooks = running.hooks.clone();
+        wait_for(|| hooks.waiting_at(HookPoint::WalWrite) > 0).await;
+
+        let sender = handle.sender().unwrap();
+        let mut tasks = vec![first];
+        for start in 1..=8i64 {
+            let handle = Arc::clone(&handle);
+            tasks.push(tokio::spawn(async move {
+                (start, append_at(&handle, start).await.unwrap())
+            }));
+        }
+        wait_for(|| sender.capacity() == CHANNEL_CAPACITY - 8).await;
+        drop(sender);
+
+        hooks.release(HookPoint::WalWrite);
+
+        let mut pairs = Vec::with_capacity(9);
+        for task in tasks {
+            pairs.push(task.await.unwrap());
+        }
+        pairs.sort_by_key(|(_, receipt)| receipt.seq);
+        let expected_seqs: Vec<u64> = pairs.iter().map(|(_, r)| r.seq).collect();
+        let expected_starts: Vec<i64> = pairs.iter().map(|(s, _)| *s).collect();
+        assert_eq!(expected_seqs, (1..=9).collect::<Vec<_>>());
+
+        let groups = hooks.groups();
+        assert_eq!(groups.len(), 2, "groups: {groups:?}");
+        assert_eq!(groups[0].0, 1);
+        assert_eq!(groups[1].0, 8);
+
+        Arc::try_unwrap(handle).unwrap().shutdown().await.unwrap();
+
+        let mut replayed_seqs = Vec::new();
+        let mut replayed_starts = Vec::new();
+        replay(
+            running.dir.path(),
+            Table::Spans,
+            0,
+            false,
+            &mut |seq, batch| {
+                replayed_seqs.push(seq);
+                let col = batch.column_by_name(START_TIME).unwrap();
+                let Column::Flat(flat) = col else {
+                    panic!("expected flat start_time column");
+                };
+                let FlatData::TimestampNs { values, .. } = flat.data() else {
+                    panic!("expected timestamp ns column");
+                };
+                replayed_starts.extend_from_slice(values);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        assert_eq!(replayed_seqs, expected_seqs);
+        assert_eq!(replayed_starts, expected_starts);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pre_reserved_permit_receives_wal_failed_while_handle_stays_alive() {
+        let running = open_writer(
+            WalSync::Always,
+            u64::MAX,
+            Duration::from_millis(5),
+            64 * 1024 * 1024,
+        );
+        let sender = running.handle.sender().unwrap();
+        let permit = sender.reserve().await.unwrap();
+
+        running.hooks.arm_fail(HookPoint::WalWrite);
+        assert_eq!(
+            append_at(&running.handle, 1).await,
+            Err(AppendError::WalFailed)
+        );
+        assert!(running.handle.shared().failed());
+
+        let batch = spans_at(&[2]);
+        let payload = encode_payload(&batch).unwrap();
+        let (ack_tx, ack_rx) = oneshot::channel();
+        permit.send(AppendRequest {
+            project: project(),
+            batch,
+            payload,
+            ack: ack_tx,
+        });
+
+        let result = tokio::time::timeout(Duration::from_secs(2), ack_rx).await;
+        assert_eq!(result.unwrap(), Ok(Err(AppendError::WalFailed)));
+
+        drop(sender);
+        assert!(matches!(
+            running.handle.shutdown().await,
+            Err(WriterExit::Failed)
+        ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_pending_spilled_request_receives_wal_failed_on_writer_error() {
+        let batch1 = spans_at(&[1]);
+        let payload1 = encode_payload(&batch1).unwrap();
+        let wire1 = as_u64(HEADER_LEN + payload1.len());
+
+        let batch2 = spans_at(&[2]);
+        let payload2 = encode_payload(&batch2).unwrap();
+        let wire2 = as_u64(HEADER_LEN + payload2.len());
+
+        let group_max_bytes = wire1 + wire2 - 1;
+        let running = open_writer(
+            WalSync::Always,
+            group_max_bytes,
+            Duration::from_millis(50),
+            64 * 1024 * 1024,
+        );
+        running.hooks.hold(HookPoint::AfterPublish);
+        let handle = Arc::new(running.handle);
+
+        let first = {
+            let handle = Arc::clone(&handle);
+            tokio::spawn(async move { append_at(&handle, 0).await })
+        };
+        let hooks = running.hooks.clone();
+        wait_for(|| hooks.waiting_at(HookPoint::AfterPublish) > 0).await;
+
+        let sender = handle.sender().unwrap();
+        let (ack1_tx, ack1_rx) = oneshot::channel();
+        sender
+            .send(AppendRequest {
+                project: project(),
+                batch: batch1,
+                payload: payload1,
+                ack: ack1_tx,
+            })
+            .await
+            .unwrap();
+        let (ack2_tx, ack2_rx) = oneshot::channel();
+        sender
+            .send(AppendRequest {
+                project: project(),
+                batch: batch2,
+                payload: payload2,
+                ack: ack2_tx,
+            })
+            .await
+            .unwrap();
+        wait_for(|| sender.capacity() == CHANNEL_CAPACITY - 2).await;
+
+        hooks.arm_fail(HookPoint::WalWrite);
+        hooks.release(HookPoint::AfterPublish);
+
+        assert!(first.await.unwrap().is_ok());
+        let res1 = tokio::time::timeout(Duration::from_secs(2), ack1_rx).await;
+        let res2 = tokio::time::timeout(Duration::from_secs(2), ack2_rx).await;
+        assert_eq!(res1.unwrap(), Ok(Err(AppendError::WalFailed)));
+        assert_eq!(res2.unwrap(), Ok(Err(AppendError::WalFailed)));
+        assert!(handle.shared().failed());
+
+        drop(sender);
+        assert!(matches!(
+            Arc::try_unwrap(handle).unwrap().shutdown().await,
+            Err(WriterExit::Failed)
+        ));
     }
 }

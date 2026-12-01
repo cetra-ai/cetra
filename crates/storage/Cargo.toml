@@ -23,7 +23,6 @@ crc32c.workspace = true
 futures.workspace = true
 hex.workspace = true
 humantime-serde.workspace = true
-lz4_flex = { workspace = true }
 # `fs` is already a default feature of the pin. `aws` is the S3 backend (D119).
 object_store = { workspace = true, features = ["fs", "aws"] }
 parquet = { workspace = true, features = ["zstd"] }
@@ -44,6 +43,7 @@ arbitrary.workspace = true
 
 [dev-dependencies]
 arbitrary.workspace = true
+lz4_flex.workspace = true
 # The binary's allocator (D56) in the integration tests, so the soak measures its memory.
 mimalloc.workspace = true
 proptest.workspace = true

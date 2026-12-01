@@ -314,7 +314,7 @@ impl TableKind {
 pub enum Codec {
     /// Uncompressed raw bytes.
     None = 0,
-    /// Raw-block LZ4 (`lz4_flex::block`).
+    /// Raw-block LZ4.
     Lz4 = 1,
     /// Zstd bulk block compression.
     Zstd = 2,
@@ -2316,7 +2316,7 @@ pub fn compress_guarded_min_savings(
     }
     let compressed = match codec {
         Codec::None => return Ok((Codec::None, raw.to_vec())),
-        Codec::Lz4 => lz4_flex::block::compress(raw),
+        Codec::Lz4 => compress_lz4_block(raw)?,
         Codec::Zstd => compress_zstd(raw, zstd_level)?,
     };
     let ratio_ok = (raw.len() as u64)
@@ -2981,7 +2981,7 @@ pub fn write_framed_block_adaptive(
             stored_len.saturating_add(16) < raw.len() && ratio_ok && savings_ok
         };
 
-        let lz4_buf = lz4_flex::block::compress(raw);
+        let lz4_buf = compress_lz4_block(raw)?;
         let lz4_ok = is_eligible(lz4_buf.len());
         let zstd_buf = compress_zstd(raw, zstd_level)?;
         let zstd_ok = is_eligible(zstd_buf.len());
@@ -3192,6 +3192,149 @@ pub fn write_framed_pack_frame(
     out: &mut Vec<u8>,
 ) -> Result<FramedWriteInfo, StatamError> {
     write_framed_pack_frame_with_limit(raw, codec, flags, zstd_level, MAX_FRAME_RAW_BYTES, out)
+}
+
+/// Acceleration level for `lzzzz::lz4` raw-block compression (`1` = default LZ4 ratio).
+#[cfg(not(miri))]
+pub(crate) const LZ4_FAST_ACCEL: i32 = lzzzz::lz4::ACC_LEVEL_DEFAULT;
+
+/// Compresses `raw` as a raw LZ4 block into `buf` using [`LZ4_FAST_ACCEL`] (or pure-Rust
+/// `lz4_flex` under Miri), resizing `buf` as needed and returning the compressed prefix slice.
+pub(crate) fn compress_lz4_block_into<'a>(
+    raw: &[u8],
+    buf: &'a mut Vec<u8>,
+) -> Result<&'a [u8], StatamError> {
+    if raw.is_empty() {
+        return Ok(&[]);
+    }
+    #[cfg(not(miri))]
+    {
+        let max_dst = lzzzz::lz4::max_compressed_size(raw.len());
+        if max_dst == 0 {
+            return Err(StatamError::BoundsExceeded {
+                reason: "lz4 input exceeds max compressed size",
+            });
+        }
+        if buf.len() < max_dst {
+            buf.resize(max_dst, 0);
+        }
+        let comp_len =
+            lzzzz::lz4::compress(raw, &mut buf[..max_dst], LZ4_FAST_ACCEL).map_err(|_| {
+                StatamError::Corrupt {
+                    reason: "lz4 compression failed",
+                }
+            })?;
+        Ok(&buf[..comp_len])
+    }
+    #[cfg(miri)]
+    {
+        let max_dst = lz4_flex::block::get_maximum_output_size(raw.len());
+        if buf.len() < max_dst {
+            buf.resize(max_dst, 0);
+        }
+        let comp_len = lz4_flex::block::compress_into(raw, &mut buf[..max_dst]).map_err(|_| {
+            StatamError::Corrupt {
+                reason: "lz4 compression failed",
+            }
+        })?;
+        Ok(&buf[..comp_len])
+    }
+}
+
+/// Compresses `raw` as a raw LZ4 block into a freshly allocated `Vec<u8>` using [`LZ4_FAST_ACCEL`]
+/// (or pure-Rust `lz4_flex` under Miri).
+pub(crate) fn compress_lz4_block(raw: &[u8]) -> Result<Vec<u8>, StatamError> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    #[cfg(not(miri))]
+    {
+        let max_dst = lzzzz::lz4::max_compressed_size(raw.len());
+        if max_dst == 0 {
+            return Err(StatamError::BoundsExceeded {
+                reason: "lz4 input exceeds max compressed size",
+            });
+        }
+        let mut out = Vec::with_capacity(max_dst);
+        lzzzz::lz4::compress_to_vec(raw, &mut out, LZ4_FAST_ACCEL).map_err(|_| {
+            StatamError::Corrupt {
+                reason: "lz4 compression failed",
+            }
+        })?;
+        Ok(out)
+    }
+    #[cfg(miri)]
+    {
+        Ok(lz4_flex::block::compress(raw))
+    }
+}
+
+/// Reusable scratch buffer for LZ4 pack-frame encoding.
+#[derive(Default)]
+pub(crate) struct Lz4FrameScratch {
+    buf: Vec<u8>,
+}
+
+impl Lz4FrameScratch {
+    pub(crate) fn compress_into(&mut self, raw: &[u8]) -> Result<&[u8], StatamError> {
+        compress_lz4_block_into(raw, &mut self.buf)
+    }
+}
+
+/// Writes a 16-byte `PF` pack frame header followed by the guarded compressed payload,
+/// reusing `lz4_scratch` when `codec == Codec::Lz4 && !raw.is_empty()` to avoid
+/// per-frame allocation and zero-initialization.
+pub(crate) fn write_framed_pack_frame_with_scratch(
+    raw: &[u8],
+    codec: Codec,
+    flags: u8,
+    zstd_level: i32,
+    min_savings_pct: u8,
+    lz4_scratch: &mut Lz4FrameScratch,
+    out: &mut Vec<u8>,
+) -> Result<FramedWriteInfo, StatamError> {
+    if flags != 0 {
+        return Err(StatamError::Corrupt {
+            reason: "pack frame flags invalid without dictionary compressor",
+        });
+    }
+    if raw.len() > MAX_FRAME_RAW_BYTES {
+        return Err(StatamError::BoundsExceeded {
+            reason: "pack frame raw payload exceeds max_raw",
+        });
+    }
+    let raw_len = u32::try_from(raw.len()).map_err(|_| StatamError::BoundsExceeded {
+        reason: "pack frame raw_len overflows u32",
+    })?;
+    if codec == Codec::Lz4 && !raw.is_empty() {
+        let comp = lz4_scratch.compress_into(raw)?;
+        let comp_len = comp.len();
+        let ratio_ok = (raw.len() as u64)
+            <= (comp_len as u64)
+                .saturating_mul(MAX_DECOMPRESS_RATIO)
+                .saturating_add(MAX_DECOMPRESS_SLACK);
+        let savings_ok = if min_savings_pct > 0 && raw.len() >= 1024 {
+            let keep_pct = u64::from(100u8.saturating_sub(min_savings_pct));
+            (comp_len as u64).saturating_mul(100) <= (raw.len() as u64).saturating_mul(keep_pct)
+        } else {
+            true
+        };
+        if comp_len.saturating_add(16) < raw.len() && ratio_ok && savings_ok {
+            emit_pack_frame_bytes(raw_len, Codec::Lz4, flags, comp, out)
+        } else {
+            emit_pack_frame_bytes(raw_len, Codec::None, flags, raw, out)
+        }
+    } else {
+        write_framed_pack_frame_with_limit_min_savings(
+            raw,
+            codec,
+            flags,
+            zstd_level,
+            MAX_FRAME_RAW_BYTES,
+            min_savings_pct,
+            out,
+        )
+    }
 }
 
 /// Writes a 16-byte `PF` pack frame header, optionally compressing with `dict_compressor`
@@ -5520,5 +5663,11 @@ mod tests {
             ),
             Err(StatamError::Corrupt { .. })
         ));
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn lz4_fast_accel_is_default_level() {
+        assert_eq!(LZ4_FAST_ACCEL, 1);
     }
 }

@@ -16,7 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cetra_core::ids::ProjectId;
 use chrono::NaiveDate;
 use sqlx::{Connection, SqliteConnection};
-use tokio::sync::{Mutex, MutexGuard};
+use tokio::sync::{Mutex, MutexGuard, Notify};
 use uuid::Uuid;
 
 use super::db::{
@@ -117,6 +117,9 @@ pub(crate) struct Committer {
     /// The storage's monotonic counters (`Storage::stats`, N M3). Flush, compaction and
     /// GC reach them through this committer.
     counters: Arc<Counters>,
+    /// Signaled after a catalog commit adds any level-0 file, so the background
+    /// compaction task can react before the next periodic tick.
+    compaction_notify: Arc<Notify>,
 }
 
 impl std::fmt::Debug for Committer {
@@ -129,6 +132,11 @@ impl Committer {
     /// The storage's monotonic counters (N M3, D-N-31).
     pub(crate) fn counters(&self) -> &Counters {
         &self.counters
+    }
+
+    /// Notified whenever a commit adds one or more level-0 files.
+    pub(crate) fn compaction_notify(&self) -> Arc<Notify> {
+        Arc::clone(&self.compaction_notify)
     }
 
     /// Open `catalog.db`, migrate, and load the active files and tombstones.
@@ -152,6 +160,7 @@ impl Committer {
             stopped,
             object_gc_gate: Arc::new(tokio::sync::RwLock::new(())),
             counters: Arc::new(Counters::default()),
+            compaction_notify: Arc::new(Notify::new()),
         })
     }
 
@@ -1012,12 +1021,17 @@ impl Committer {
         F: FnOnce(&Arc<Catalog>),
     {
         // Lock order: committer mutex, then (inside `publish`) memtable, then Published.
+        let added_l0 = edit.add.iter().any(|file| file.level == 0);
         let mut inner = self
             .lock_running()
             .await
             .map_err(|error| CommitError::refused(&error))?;
         let next = commit_inner(&mut inner, edit, &Extra::None).await?;
         publish(&next);
+        drop(inner);
+        if added_l0 {
+            self.compaction_notify.notify_one();
+        }
         Ok(next)
     }
 
@@ -3887,5 +3901,45 @@ mod tests {
             .unwrap();
         assert_eq!(report.files, 2);
         assert_eq!(report.bytes, 200 + 500 + traces.size);
+    }
+
+    #[tokio::test]
+    async fn commit_notifies_compaction_only_when_adding_l0_files() {
+        let (_dir, committer) = opened().await;
+        let notify = committer.compaction_notify();
+        let p = project("018f6b4e-7c1a-7c1a-8c1a-000000000091");
+
+        let l0 = file(FileTable::Spans, p, day(1), 10, "spans/l0");
+        committer
+            .stage(std::slice::from_ref(&l0.path))
+            .await
+            .unwrap();
+        let edit_l0 = CatalogEdit {
+            add: vec![l0],
+            ..CatalogEdit::default()
+        };
+        committer.commit(&edit_l0, |_| {}).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), notify.notified())
+                .await
+                .is_ok()
+        );
+
+        let mut l1 = file(FileTable::Spans, p, day(1), 20, "spans/l1");
+        l1.level = 1;
+        committer
+            .stage(std::slice::from_ref(&l1.path))
+            .await
+            .unwrap();
+        let edit_l1 = CatalogEdit {
+            add: vec![l1],
+            ..CatalogEdit::default()
+        };
+        committer.commit(&edit_l1, |_| {}).await.unwrap();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), notify.notified())
+                .await
+                .is_err()
+        );
     }
 }

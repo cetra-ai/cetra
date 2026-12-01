@@ -1,8 +1,8 @@
 //! Local L0 and external `.stpk` payload parsing, chunk resolution, substring scan, and reconstruction.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cetra_column::{
@@ -22,6 +22,7 @@ use crate::format::{
     MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackFrameDecompressor,
     read_framed_pack_frame,
 };
+use crate::io::RangeReader;
 use crate::parallel::{
     MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static,
     parallel_map_in_order_static_with_ctx,
@@ -44,8 +45,11 @@ use super::materialize::{
     mask_from_indices, materialize_cached_p1_col_with_meta,
 };
 use super::meta::StatamFileMeta;
-use super::plan::{ActiveMiniBlock, BlockCacheReader, DecodedPhase1, RgIoPlan, TouchedMbRows};
-use super::{MapReadMode, StatamReader, effective_read_threads};
+use super::plan::{
+    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, RgIoPlan, TouchedMbRows,
+    fetch_coalesced_blocks,
+};
+use super::{MapReadMode, ReaderCaches, StatamReader, effective_read_threads};
 
 /// Computes `(unweighted_raw_bytes, lpt_work_len)` for a `.stpk` `PackFrame` task.
 #[inline]
@@ -423,7 +427,7 @@ impl StatamReader {
                 }
                 let resolved = self.resolve_rg_payload_chunks_from_by_pack(
                     by_pack,
-                    l0_ref,
+                    l0_ref.map(L0PayloadSource::Full),
                     pre_resolved,
                     read_threads,
                 )?;
@@ -472,7 +476,7 @@ impl StatamReader {
                         rg_idx,
                         &mut wave_mbs,
                         proj_indices,
-                        l0_ref,
+                        l0_ref.map(L0PayloadSource::Full),
                         pre_resolved,
                         read_block,
                         read_threads,
@@ -637,7 +641,7 @@ impl StatamReader {
             return Ok(PayloadWavePlan::MultiWave(self.split_payload_waves_multi(
                 active_mbs,
                 proj_payload_cols,
-                l0_local,
+                l0_local.map(L0PayloadSource::Full),
             )?));
         }
 
@@ -1015,7 +1019,7 @@ impl StatamReader {
             return Ok(PayloadWavePlan::MultiWave(self.split_payload_waves_multi(
                 active_mbs,
                 proj_payload_cols,
-                l0_local,
+                l0_local.map(L0PayloadSource::Full),
             )?));
         }
         if !has_active_rows {
@@ -1049,7 +1053,7 @@ impl StatamReader {
         &self,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
-        l0_local: Option<&ParsedL0Payload>,
+        l0_local: Option<L0PayloadSource<'_>>,
     ) -> Result<Vec<Vec<(usize, Bitmap)>>, StatamError> {
         let mut pack_cache: HashMap<u16, Arc<ChunkPackReader>> = HashMap::new();
         let mut resolve_chunk_and_frame = |pidx: u16,
@@ -1059,11 +1063,11 @@ impl StatamReader {
                 let l0 = l0_local.ok_or(StatamError::Corrupt {
                     reason: "missing L0 local payload region",
                 })?;
-                let loc = l0.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+                let loc = l0.chunks().get(cid as usize).ok_or(StatamError::Corrupt {
                     reason: "L0 chunk_id out of bounds",
                 })?;
                 let &(_, _, f_raw) =
-                    l0.frames
+                    l0.frames()
                         .get(loc.frame_id as usize)
                         .ok_or(StatamError::Corrupt {
                             reason: "L0 frame_id out of bounds",
@@ -2773,7 +2777,7 @@ impl StatamReader {
     pub(super) fn resolve_rg_payload_chunks_from_by_pack(
         &self,
         by_pack: Vec<(u16, Vec<u32>)>,
-        l0_local: Option<&ParsedL0Payload>,
+        l0_local: Option<L0PayloadSource<'_>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_threads: usize,
     ) -> Result<ResolvedChunks, StatamError> {
@@ -2838,7 +2842,12 @@ impl StatamReader {
                     let l0 = l0_local.ok_or(StatamError::Corrupt {
                         reason: "missing L0 local payload region",
                     })?;
-                    let pairs = l0.read_chunks_vec(&cids)?;
+                    let pairs = l0.read_chunks_vec(
+                        self.reader.as_ref(),
+                        &self.caches,
+                        self.retained_tail_start,
+                        &cids,
+                    )?;
                     entries_by_pack.push((L0_LOCAL_PACK_IDX, pairs));
                 }
                 PackWork::External(pidx, pack, cids) => {
@@ -2856,7 +2865,7 @@ impl StatamReader {
         rg_idx: usize,
         active_mbs: &mut [(usize, Bitmap, HashMap<usize, DecodedPhase1>)],
         proj_indices: &[usize],
-        l0_local: Option<&ParsedL0Payload>,
+        l0_local: Option<L0PayloadSource<'_>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
@@ -3016,7 +3025,7 @@ impl StatamReader {
         &self,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
-        l0_local: Option<&ParsedL0Payload>,
+        l0_local: Option<L0PayloadSource<'_>>,
     ) -> Result<usize, StatamError> {
         let mut pack_cache: HashMap<u16, Arc<ChunkPackReader>> = HashMap::new();
         let mut chunk_raw_len = |pidx: u16, cid: u32| -> Result<usize, StatamError> {
@@ -3024,7 +3033,7 @@ impl StatamReader {
                 let l0 = l0_local.ok_or(StatamError::Corrupt {
                     reason: "missing L0 local payload region",
                 })?;
-                let loc = l0.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+                let loc = l0.chunks().get(cid as usize).ok_or(StatamError::Corrupt {
                     reason: "L0 chunk_id out of bounds",
                 })?;
                 Ok(loc.raw_len as usize)
@@ -4171,25 +4180,181 @@ pub(super) fn reconstruct_payload_column_take_selected(
     finish_payload_column(dt, offsets, data_bytes, nulls)
 }
 
-#[derive(Clone)]
-pub(super) struct ParsedL0Payload {
-    buf: Bytes,
-    frames: Arc<[(u64, u32, u32)]>,
-    chunks: Arc<[ChunkLoc]>,
-    frame_bloom_bytes: usize,
-    frame_blooms_off: usize,
+fn measure_l0_chunks_bytes(
+    chunks: &[ChunkLoc],
+    frames: &[(u64, u32, u32)],
+    cids: &BTreeSet<u32>,
+) -> Result<(usize, usize), StatamError> {
+    let mut total_chunk_bytes = 0usize;
+    let mut total_frame_bytes = 0usize;
+    let mut seen_frames = BTreeSet::new();
+    for &cid in cids {
+        let loc = chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        })?;
+        total_chunk_bytes = total_chunk_bytes.saturating_add(loc.raw_len as usize);
+        if seen_frames.insert(loc.frame_id) {
+            let &(_, _, raw_len) =
+                frames
+                    .get(loc.frame_id as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "L0 frame_id out of bounds",
+                    })?;
+            total_frame_bytes = total_frame_bytes.saturating_add(raw_len as usize);
+        }
+    }
+    Ok((total_chunk_bytes, total_frame_bytes))
 }
 
-impl ParsedL0Payload {
-    pub(super) fn parse(buf: Bytes) -> Result<Self, StatamError> {
-        if buf.len() < 16 || buf[0..4] != L0_PAYLOAD_DIR_MAGIC {
+fn check_l0_chunks_budget(
+    chunks: &[ChunkLoc],
+    frames: &[(u64, u32, u32)],
+    cids: &[u32],
+    total_chunk_bytes: &mut usize,
+    total_frame_bytes: &mut usize,
+) -> Result<(), StatamError> {
+    let mut seen_chunks = BTreeSet::new();
+    let mut seen_frames = BTreeSet::new();
+    for &cid in cids {
+        let loc = chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        })?;
+        if seen_chunks.insert(cid) {
+            *total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
+                StatamError::BoundsExceeded {
+                    reason: "L0 chunk decoded bytes overflow",
+                },
+            )?;
+            if *total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "requested L0 chunk bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+        if seen_frames.insert(loc.frame_id) {
+            let &(_, _, raw_len) =
+                frames
+                    .get(loc.frame_id as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "L0 frame_id out of bounds",
+                    })?;
+            *total_frame_bytes = total_frame_bytes.checked_add(raw_len as usize).ok_or(
+                StatamError::BoundsExceeded {
+                    reason: "L0 frame decoded bytes overflow",
+                },
+            )?;
+            if *total_frame_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "requested L0 frame bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn plan_l0_chunk_reads(
+    chunks: &[ChunkLoc],
+    frames: &[(u64, u32, u32)],
+    cids: &[u32],
+) -> Result<(BTreeSet<u32>, BTreeSet<u32>), StatamError> {
+    let mut unique_cids = BTreeSet::new();
+    let mut needed_frames = BTreeSet::new();
+    let mut total_chunk_bytes = 0usize;
+    let mut total_frame_bytes = 0usize;
+    for &cid in cids {
+        let loc = chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        })?;
+        if unique_cids.insert(cid) {
+            total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
+                StatamError::BoundsExceeded {
+                    reason: "L0 chunk decoded bytes overflow",
+                },
+            )?;
+            if total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "requested L0 chunk bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+        if needed_frames.insert(loc.frame_id) {
+            let &(_, _, raw_len) =
+                frames
+                    .get(loc.frame_id as usize)
+                    .ok_or(StatamError::Corrupt {
+                        reason: "L0 frame_id out of bounds",
+                    })?;
+            total_frame_bytes = total_frame_bytes.checked_add(raw_len as usize).ok_or(
+                StatamError::BoundsExceeded {
+                    reason: "L0 frame decoded bytes overflow",
+                },
+            )?;
+            if total_frame_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(StatamError::BoundsExceeded {
+                    reason: "requested L0 frame bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+    }
+    Ok((unique_cids, needed_frames))
+}
+
+fn slice_l0_chunks_from_frames(
+    chunks: &[ChunkLoc],
+    unique_cids: &BTreeSet<u32>,
+    decoded_frames: &HashMap<u32, Bytes>,
+) -> Result<Vec<(u32, Bytes)>, StatamError> {
+    let mut out = Vec::with_capacity(unique_cids.len());
+    for &cid in unique_cids {
+        let loc = chunks.get(cid as usize).ok_or(StatamError::Corrupt {
+            reason: "L0 chunk_id out of bounds",
+        })?;
+        let frame_buf = decoded_frames
+            .get(&loc.frame_id)
+            .ok_or(StatamError::Corrupt {
+                reason: "missing decompressed L0 frame",
+            })?;
+        let s = loc.offset_in_frame as usize;
+        let e = s
+            .checked_add(loc.raw_len as usize)
+            .ok_or(StatamError::BoundsExceeded {
+                reason: "L0 chunk slice end overflow",
+            })?;
+        if e > frame_buf.len() {
+            return Err(StatamError::Corrupt {
+                reason: "L0 chunk slice out of frame bounds",
+            });
+        }
+        out.push((cid, frame_buf.slice(s..e)));
+    }
+    Ok(out)
+}
+
+pub(super) struct L0HeaderInfo {
+    pub(super) frame_count: usize,
+    pub(super) chunk_count: usize,
+    pub(super) frame_bloom_bytes: usize,
+    pub(super) frame_blooms_off: usize,
+    pub(super) dir_bytes: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct L0PayloadDir {
+    pub(super) frames: Arc<[(u64, u32, u32)]>,
+    pub(super) chunks: Arc<[ChunkLoc]>,
+}
+
+impl L0PayloadDir {
+    pub(super) fn parse_header(hdr: &[u8], region_len: u64) -> Result<L0HeaderInfo, StatamError> {
+        if hdr.len() < 16 || hdr[0..4] != L0_PAYLOAD_DIR_MAGIC {
             return Err(StatamError::Corrupt {
                 reason: "invalid L0 payload directory header",
             });
         }
-        let frame_count = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
-        let chunk_count = u32::from_le_bytes([buf[8], buf[9], buf[10], buf[11]]) as usize;
-        let frame_bloom_bytes = u32::from_le_bytes([buf[12], buf[13], buf[14], buf[15]]) as usize;
+        let frame_count = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        let chunk_count = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
+        let frame_bloom_bytes = u32::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15]]) as usize;
         if frame_bloom_bytes != 0
             && (!(MIN_TRIGRAM_BLOOM_BYTES..=MAX_TRIGRAM_BLOOM_BYTES).contains(&frame_bloom_bytes)
                 || !frame_bloom_bytes.is_power_of_two())
@@ -4226,15 +4391,33 @@ impl ParsedL0Payload {
                 .ok_or(StatamError::BoundsExceeded {
                     reason: "L0 payload directory size overflow",
                 })?;
-        if dir_bytes > buf.len() {
+        if (dir_bytes as u64) > region_len {
             return Err(StatamError::Corrupt {
                 reason: "truncated L0 payload directory",
             });
         }
+        Ok(L0HeaderInfo {
+            frame_count,
+            chunk_count,
+            frame_bloom_bytes,
+            frame_blooms_off,
+            dir_bytes,
+        })
+    }
 
-        let mut frames = Vec::with_capacity(frame_count);
+    pub(super) fn parse_tables(
+        buf: &[u8],
+        info: &L0HeaderInfo,
+        region_len: u64,
+    ) -> Result<Self, StatamError> {
+        if buf.len() < info.frame_blooms_off {
+            return Err(StatamError::Corrupt {
+                reason: "truncated L0 payload directory",
+            });
+        }
+        let mut frames = Vec::with_capacity(info.frame_count);
         let mut pos = 16usize;
-        for _ in 0..frame_count {
+        for _ in 0..info.frame_count {
             let rel_off = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap_or([0; 8]));
             let stored_len =
                 u32::from_le_bytes([buf[pos + 8], buf[pos + 9], buf[pos + 10], buf[pos + 11]]);
@@ -4250,7 +4433,7 @@ impl ParsedL0Payload {
                 .ok_or(StatamError::BoundsExceeded {
                     reason: "L0 frame end overflow",
                 })?;
-            if rel_off < dir_bytes as u64 || end > buf.len() as u64 {
+            if rel_off < info.dir_bytes as u64 || end > region_len {
                 return Err(StatamError::Corrupt {
                     reason: "L0 frame out of region bounds",
                 });
@@ -4259,8 +4442,8 @@ impl ParsedL0Payload {
             pos += 16;
         }
 
-        let mut chunks = Vec::with_capacity(chunk_count);
-        for _ in 0..chunk_count {
+        let mut chunks = Vec::with_capacity(info.chunk_count);
+        for _ in 0..info.chunk_count {
             let loc = ChunkLoc::decode(&buf[pos..pos + 12])?;
             let Some(&(_, _, f_raw)) = frames.get(loc.frame_id as usize) else {
                 return Err(StatamError::Corrupt {
@@ -4282,11 +4465,282 @@ impl ParsedL0Payload {
         }
 
         Ok(Self {
-            buf,
             frames: frames.into(),
             chunks: chunks.into(),
-            frame_bloom_bytes,
-            frame_blooms_off,
+        })
+    }
+
+    #[inline]
+    pub(super) fn chunks(&self) -> &[ChunkLoc] {
+        &self.chunks
+    }
+
+    #[inline]
+    pub(super) fn frames(&self) -> &[(u64, u32, u32)] {
+        &self.frames
+    }
+
+    pub(super) fn measure_chunks_bytes(
+        &self,
+        cids: &BTreeSet<u32>,
+    ) -> Result<(usize, usize), StatamError> {
+        measure_l0_chunks_bytes(&self.chunks, &self.frames, cids)
+    }
+
+    pub(super) fn check_chunks_budget(
+        &self,
+        cids: &[u32],
+        total_chunk_bytes: &mut usize,
+        total_frame_bytes: &mut usize,
+    ) -> Result<(), StatamError> {
+        check_l0_chunks_budget(
+            &self.chunks,
+            &self.frames,
+            cids,
+            total_chunk_bytes,
+            total_frame_bytes,
+        )
+    }
+
+    pub(super) fn read_chunks_from_reader(
+        &self,
+        reader: &dyn RangeReader,
+        caches: &Mutex<ReaderCaches>,
+        rg_idx: usize,
+        l0_offset: u64,
+        retained_tail_start: Option<u64>,
+        cids: &[u32],
+    ) -> Result<Vec<(u32, Bytes)>, StatamError> {
+        if cids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (unique_cids, needed_frames) = plan_l0_chunk_reads(&self.chunks, &self.frames, cids)?;
+
+        let mut decompressed: HashMap<u32, Bytes> = HashMap::with_capacity(needed_frames.len());
+        let mut missed_frames: Vec<u32> = Vec::new();
+        {
+            let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
+            for fid in needed_frames {
+                if let Some(bytes) = guard.l0_frames.get(rg_idx, fid) {
+                    decompressed.insert(fid, bytes);
+                } else {
+                    missed_frames.push(fid);
+                }
+            }
+        }
+
+        if !missed_frames.is_empty() {
+            let mut frame_ranges = Vec::with_capacity(missed_frames.len());
+            let mut raw_ranges = Vec::with_capacity(missed_frames.len());
+            for fid in missed_frames {
+                let &(rel_off, stored_len, raw_len) =
+                    self.frames.get(fid as usize).ok_or(StatamError::Corrupt {
+                        reason: "L0 frame_id out of bounds",
+                    })?;
+                let start = l0_offset
+                    .checked_add(rel_off)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame offset overflow",
+                    })?;
+                let total = (crate::format::PACK_FRAME_HEADER_LEN as u64)
+                    .checked_add(u64::from(stored_len))
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame length overflow",
+                    })?;
+                let end = start
+                    .checked_add(total)
+                    .ok_or(StatamError::BoundsExceeded {
+                        reason: "L0 frame end overflow",
+                    })?;
+                frame_ranges.push((fid, start, end, raw_len));
+                raw_ranges.push((start, end));
+            }
+
+            let fetched = fetch_coalesced_blocks(reader, &raw_ranges, retained_tail_start)?;
+            let mut newly_decoded: Vec<(u32, Bytes)> = Vec::with_capacity(frame_ranges.len());
+            for (fid, start, end, raw_len) in frame_ranges {
+                let frame_bytes = fetched.get(&(start, end)).ok_or(StatamError::Corrupt {
+                    reason: "missing L0 payload frame range",
+                })?;
+                let (_, _, decoded) = read_framed_pack_frame(frame_bytes, MAX_FRAME_RAW_BYTES)?;
+                if decoded.len() != raw_len as usize {
+                    return Err(StatamError::Corrupt {
+                        reason: "L0 frame raw_len mismatch",
+                    });
+                }
+                let bytes = Bytes::from(decoded);
+                newly_decoded.push((fid, bytes.clone()));
+                decompressed.insert(fid, bytes);
+            }
+
+            let mut guard = caches.lock().unwrap_or_else(|p| p.into_inner());
+            for (fid, bytes) in newly_decoded {
+                guard.l0_frames.insert(rg_idx, fid, bytes);
+            }
+        }
+
+        slice_l0_chunks_from_frames(&self.chunks, &unique_cids, &decompressed)
+    }
+}
+
+/// Maximum number of decompressed L0P2 payload frames cached per [`StatamReader`].
+/// Sized to hold the active column frontier across all 4 span payload columns plus boundary frames.
+pub(super) const MAX_CACHED_L0_FRAMES: usize = 16;
+/// Maximum total decompressed bytes cached in [`L0FrameCache`] per [`StatamReader`] (8 MiB).
+pub(super) const MAX_CACHED_L0_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+/// Bounded per-reader LRU cache of decompressed L0P2 payload frames keyed by `(rg_idx, frame_id)`.
+#[derive(Default)]
+pub(super) struct L0FrameCache {
+    entries: HashMap<(usize, u32), Bytes>,
+    lru: VecDeque<(usize, u32)>,
+    total_bytes: usize,
+}
+
+impl L0FrameCache {
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
+
+    pub(super) fn get(&mut self, rg_idx: usize, fid: u32) -> Option<Bytes> {
+        let key = (rg_idx, fid);
+        let bytes = self.entries.get(&key)?.clone();
+        if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+            self.lru.remove(pos);
+            self.lru.push_back(key);
+        }
+        Some(bytes)
+    }
+
+    pub(super) fn insert(&mut self, rg_idx: usize, fid: u32, frame: Bytes) {
+        let len = frame.len();
+        if len > MAX_CACHED_L0_FRAME_BYTES {
+            return;
+        }
+        let key = (rg_idx, fid);
+        if let Some(prev) = self.entries.insert(key, frame) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.len());
+            if let Some(pos) = self.lru.iter().position(|k| *k == key) {
+                self.lru.remove(pos);
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.lru.push_back(key);
+        while self.entries.len() > MAX_CACHED_L0_FRAMES
+            || self.total_bytes > MAX_CACHED_L0_FRAME_BYTES
+        {
+            let Some(evict_key) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&evict_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum L0PayloadSource<'a> {
+    Full(&'a ParsedL0Payload),
+    DirOnly {
+        dir: &'a L0PayloadDir,
+        rg_idx: usize,
+        l0_offset: u64,
+    },
+}
+
+impl<'a> L0PayloadSource<'a> {
+    #[inline]
+    pub(super) fn chunks(&self) -> &[ChunkLoc] {
+        match self {
+            Self::Full(p) => &p.chunks,
+            Self::DirOnly { dir, .. } => dir.chunks(),
+        }
+    }
+
+    #[inline]
+    pub(super) fn frames(&self) -> &[(u64, u32, u32)] {
+        match self {
+            Self::Full(p) => &p.frames,
+            Self::DirOnly { dir, .. } => dir.frames(),
+        }
+    }
+
+    pub(super) fn measure_chunks_bytes(
+        &self,
+        cids: &BTreeSet<u32>,
+    ) -> Result<(usize, usize), StatamError> {
+        match self {
+            Self::Full(p) => p.measure_chunks_bytes(cids),
+            Self::DirOnly { dir, .. } => dir.measure_chunks_bytes(cids),
+        }
+    }
+
+    pub(super) fn check_chunks_budget(
+        &self,
+        cids: &[u32],
+        total_chunk_bytes: &mut usize,
+        total_frame_bytes: &mut usize,
+    ) -> Result<(), StatamError> {
+        match self {
+            Self::Full(p) => p.check_chunks_budget(cids, total_chunk_bytes, total_frame_bytes),
+            Self::DirOnly { dir, .. } => {
+                dir.check_chunks_budget(cids, total_chunk_bytes, total_frame_bytes)
+            }
+        }
+    }
+
+    pub(super) fn read_chunks_vec(
+        &self,
+        reader: &dyn RangeReader,
+        caches: &Mutex<ReaderCaches>,
+        retained_tail_start: Option<u64>,
+        cids: &[u32],
+    ) -> Result<Vec<(u32, Bytes)>, StatamError> {
+        match self {
+            Self::Full(p) => p.read_chunks_vec(cids),
+            Self::DirOnly {
+                dir,
+                rg_idx,
+                l0_offset,
+            } => dir.read_chunks_from_reader(
+                reader,
+                caches,
+                *rg_idx,
+                *l0_offset,
+                retained_tail_start,
+                cids,
+            ),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct ParsedL0Payload {
+    buf: Bytes,
+    frames: Arc<[(u64, u32, u32)]>,
+    chunks: Arc<[ChunkLoc]>,
+    frame_bloom_bytes: usize,
+    frame_blooms_off: usize,
+}
+
+impl ParsedL0Payload {
+    pub(super) fn parse(buf: Bytes) -> Result<Self, StatamError> {
+        let region_len = buf.len() as u64;
+        let info = L0PayloadDir::parse_header(&buf, region_len)?;
+        let dir = L0PayloadDir::parse_tables(&buf, &info, region_len)?;
+        Ok(Self {
+            buf,
+            frames: dir.frames,
+            chunks: dir.chunks,
+            frame_bloom_bytes: info.frame_bloom_bytes,
+            frame_blooms_off: info.frame_blooms_off,
         })
     }
 
@@ -4380,20 +4834,7 @@ impl ParsedL0Payload {
         &self,
         cids: &BTreeSet<u32>,
     ) -> Result<(usize, usize), StatamError> {
-        let mut total_chunk_bytes = 0usize;
-        let mut total_frame_bytes = 0usize;
-        let mut seen_frames = BTreeSet::new();
-        for &cid in cids {
-            let loc = self.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
-                reason: "L0 chunk_id out of bounds",
-            })?;
-            total_chunk_bytes = total_chunk_bytes.saturating_add(loc.raw_len as usize);
-            if seen_frames.insert(loc.frame_id) {
-                let (_, _, raw_len) = self.frames[loc.frame_id as usize];
-                total_frame_bytes = total_frame_bytes.saturating_add(raw_len as usize);
-            }
-        }
-        Ok((total_chunk_bytes, total_frame_bytes))
+        measure_l0_chunks_bytes(&self.chunks, &self.frames, cids)
     }
 
     pub(super) fn check_chunks_budget(
@@ -4402,39 +4843,13 @@ impl ParsedL0Payload {
         total_chunk_bytes: &mut usize,
         total_frame_bytes: &mut usize,
     ) -> Result<(), StatamError> {
-        let mut seen_chunks = BTreeSet::new();
-        let mut seen_frames = BTreeSet::new();
-        for &cid in cids {
-            let loc = self.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
-                reason: "L0 chunk_id out of bounds",
-            })?;
-            if seen_chunks.insert(cid) {
-                *total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
-                    StatamError::BoundsExceeded {
-                        reason: "L0 chunk decoded bytes overflow",
-                    },
-                )?;
-                if *total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(StatamError::BoundsExceeded {
-                        reason: "requested L0 chunk bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-            if seen_frames.insert(loc.frame_id) {
-                let (_, _, raw_len) = self.frames[loc.frame_id as usize];
-                *total_frame_bytes = total_frame_bytes.checked_add(raw_len as usize).ok_or(
-                    StatamError::BoundsExceeded {
-                        reason: "L0 frame decoded bytes overflow",
-                    },
-                )?;
-                if *total_frame_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(StatamError::BoundsExceeded {
-                        reason: "requested L0 frame bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-        }
-        Ok(())
+        check_l0_chunks_budget(
+            &self.chunks,
+            &self.frames,
+            cids,
+            total_chunk_bytes,
+            total_frame_bytes,
+        )
     }
 
     pub(super) fn compressed_frame_bytes_for_chunks(&self, cids: &[u32]) -> usize {
@@ -4460,40 +4875,7 @@ impl ParsedL0Payload {
         if cids.is_empty() {
             return Ok(Vec::new());
         }
-        let mut unique_cids = BTreeSet::new();
-        let mut needed_frames = BTreeSet::new();
-        let mut total_chunk_bytes = 0usize;
-        let mut total_frame_bytes = 0usize;
-        for &cid in cids {
-            let loc = self.chunks.get(cid as usize).ok_or(StatamError::Corrupt {
-                reason: "L0 chunk_id out of bounds",
-            })?;
-            if unique_cids.insert(cid) {
-                total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
-                    StatamError::BoundsExceeded {
-                        reason: "L0 chunk decoded bytes overflow",
-                    },
-                )?;
-                if total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(StatamError::BoundsExceeded {
-                        reason: "requested L0 chunk bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-            if needed_frames.insert(loc.frame_id) {
-                let (_, _, raw_len) = self.frames[loc.frame_id as usize];
-                total_frame_bytes = total_frame_bytes.checked_add(raw_len as usize).ok_or(
-                    StatamError::BoundsExceeded {
-                        reason: "L0 frame decoded bytes overflow",
-                    },
-                )?;
-                if total_frame_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(StatamError::BoundsExceeded {
-                        reason: "requested L0 frame bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-        }
+        let (unique_cids, needed_frames) = plan_l0_chunk_reads(&self.chunks, &self.frames, cids)?;
 
         let mut decoded_frames: HashMap<u32, Bytes> = HashMap::with_capacity(needed_frames.len());
         for fid in needed_frames {
@@ -4501,20 +4883,7 @@ impl ParsedL0Payload {
             decoded_frames.insert(fid, Bytes::from(decoded));
         }
 
-        let mut out = Vec::with_capacity(unique_cids.len());
-        for cid in unique_cids {
-            let loc = self.chunks[cid as usize];
-            let frame_buf = &decoded_frames[&loc.frame_id];
-            let s = loc.offset_in_frame as usize;
-            let e = s + loc.raw_len as usize;
-            if e > frame_buf.len() {
-                return Err(StatamError::Corrupt {
-                    reason: "L0 chunk slice out of frame bounds",
-                });
-            }
-            out.push((cid, frame_buf.slice(s..e)));
-        }
-        Ok(out)
+        slice_l0_chunks_from_frames(&self.chunks, &unique_cids, &decoded_frames)
     }
 }
 

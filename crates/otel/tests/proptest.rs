@@ -721,8 +721,18 @@ proptest! {
     #[test]
     fn normalize_holds_the_span_invariants(request in request()) {
         let ctx = context();
-        let first = normalize(&request, &ctx, prices(), &cetra_otel::AgentContexts::default());
-        let second = normalize(&request, &ctx, prices(), &cetra_otel::AgentContexts::default());
+        let first = normalize(
+            request.clone(),
+            &ctx,
+            prices(),
+            &cetra_otel::AgentContexts::default(),
+        );
+        let second = normalize(
+            request.clone(),
+            &ctx,
+            prices(),
+            &cetra_otel::AgentContexts::default(),
+        );
         prop_assert_eq!(&first, &second);
         prop_assert_eq!(
             first.spans.len() as u64 + first.rejections.total() + first.discarded,

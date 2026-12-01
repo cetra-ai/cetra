@@ -649,6 +649,23 @@ impl Tracked {
     /// `synced_len` and at or before `len` (no holes and no unsynced overwrites
     /// of already-synced bytes).
     pub(crate) fn write(&self, inner: &mut std::fs::File, buf: &[u8]) -> io::Result<usize> {
+        self.write_with(inner, |file| file.write(buf))
+    }
+
+    /// Vectored write mirroring [`Self::write`].
+    pub(crate) fn write_vectored(
+        &self,
+        inner: &mut std::fs::File,
+        bufs: &[io::IoSlice<'_>],
+    ) -> io::Result<usize> {
+        self.write_with(inner, |file| file.write_vectored(bufs))
+    }
+
+    fn write_with(
+        &self,
+        inner: &mut std::fs::File,
+        do_write: impl FnOnce(&mut std::fs::File) -> io::Result<usize>,
+    ) -> io::Result<usize> {
         let mut st = self.root.lock();
         if st.halted {
             return Err(halted_error());
@@ -667,7 +684,7 @@ impl Tracked {
             "lossy fs: write at {start} outside unsynced range [{synced_len}, {len}] of {}; extend fs::lossy",
             self.path.display()
         );
-        let written = inner.write(buf)?;
+        let written = do_write(inner)?;
         if written > 0 {
             let written = written as u64;
             let end = start + written;
@@ -1603,5 +1620,32 @@ mod tests {
             assert!(allowed.contains(&state), "seed {seed}: {state:?}");
             assert!(!(d.join("b").exists() && !d.exists()), "seed {seed}");
         }
+    }
+
+    #[test]
+    fn write_vectored_is_tracked_like_write() {
+        let (_t, data, lossy) = setup();
+        let path = data.join("f");
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        crate::fs::sync_dir(&data).unwrap();
+        let mut synced_slices = [io::IoSlice::new(b"hello "), io::IoSlice::new(b"world")];
+        let mut rem = synced_slices.as_mut_slice();
+        while !rem.is_empty() {
+            let n = file.write_vectored(rem).unwrap();
+            assert!(n > 0);
+            io::IoSlice::advance_slices(&mut rem, n);
+        }
+        file.sync_all().unwrap();
+        let unsynced = [io::IoSlice::new(b"123"), io::IoSlice::new(b"456")];
+        let n = file.write_vectored(&unsynced).unwrap();
+        assert!(n > 0);
+        drop(file);
+
+        lossy.crash_with(CrashMode::DropAll, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
     }
 }

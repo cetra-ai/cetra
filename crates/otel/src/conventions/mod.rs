@@ -105,30 +105,32 @@ pub(crate) const REGISTRIES: &[PayloadKeys] = &[
     },
 ];
 
+/// Canonical messages from an already-decoded JSON value, or the raw JSON
+/// when parsing fails.
+pub(super) fn messages_from_decoded_json(mut json: Json, value: &AnyValue) -> (Payload, bool) {
+    let _renamed = rename_result_response(&mut json);
+    match cetra_core::message::messages_from_value(json) {
+        Ok(mut messages) => {
+            parse_tool_values(&mut messages);
+            (Payload::Messages(messages), false)
+        }
+        Err(_) => {
+            // First decode already recorded any warnings on the caller's `Warnings`.
+            let mut discard = Warnings::default();
+            let raw = decode_json_text(value, &mut discard)
+                .unwrap_or_else(|| to_json(value, &mut discard));
+            (Payload::Json(raw), true)
+        }
+    }
+}
+
 /// Canonical messages, or the raw JSON when parsing fails.
 ///
 /// A non-JSON string is text. `failed` means the source was recognized as
 /// messages and could not be converted.
 pub(super) fn messages_from_value(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) {
-    if let Some(mut json) = decode_json_text(value, warnings) {
-        let renamed = rename_result_response(&mut json);
-        let text = serde_json::to_string(&json).unwrap_or_else(|_| "null".to_owned());
-        return match cetra_core::message::parse_messages(&text) {
-            Ok(mut messages) => {
-                parse_tool_values(&mut messages);
-                (Payload::Messages(messages), false)
-            }
-            // The raw value, as sent: decoding again is cheaper than a clone
-            // on every read, and it only happens on this failure path.
-            Err(_) => {
-                let raw = if renamed {
-                    decode_json_text(value, warnings).unwrap_or(json)
-                } else {
-                    json
-                };
-                (Payload::Json(raw), true)
-            }
-        };
+    if let Some(json) = decode_json_text(value, warnings) {
+        return messages_from_decoded_json(json, value);
     }
     if let Some(text) = as_str(value) {
         return (Payload::Text(text.to_owned()), true);
@@ -169,7 +171,7 @@ fn rename_result_response(json: &mut Json) -> bool {
 
 /// Rule 6 on canonical messages: a JSON string in a tool call's `arguments` or
 /// a tool response's `response` becomes that JSON value.
-fn parse_tool_values(messages: &mut [Message]) {
+pub(super) fn parse_tool_values(messages: &mut [Message]) {
     for part in messages
         .iter_mut()
         .flat_map(|message| message.parts.iter_mut())
@@ -259,7 +261,7 @@ mod tests {
 
     #[test]
     fn cetra_input_wins_and_genai_messages_are_not_merged() {
-        let attrs = vec![
+        let mut attrs = vec![
             string_attr(
                 "cetra.input",
                 r#"[{"role":"user","parts":[{"type":"text","content":"ours"}]}]"#,
@@ -271,7 +273,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let assembled = assemble(
             &mut bag,
             &[],
@@ -281,6 +283,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         let messages = match assembled.io.input {
             Some(crate::payload::Payload::Messages(messages)) => messages,

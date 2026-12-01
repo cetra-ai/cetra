@@ -249,7 +249,7 @@ pub fn build_playground_trace(
 ) -> Normalized {
     let request = export_request(input);
     let normalized = normalize(
-        &request,
+        request,
         ingest,
         prices,
         &cetra_otel::AgentContexts::default(),

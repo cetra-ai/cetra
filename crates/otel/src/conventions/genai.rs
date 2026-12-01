@@ -9,11 +9,11 @@ use opentelemetry_proto::tonic::common::v1::AnyValue;
 use opentelemetry_proto::tonic::trace::v1::span::Event;
 use serde_json::{Map, Value as Json};
 
-use super::{messages_from_value, present_json};
+use super::{messages_from_decoded_json, parse_tool_values, present_json};
 use crate::convert::{converse_message, converse_text, openai_messages};
 use crate::payload::{
-    Field, Io, KeyPattern, Payload, ReadContext, decode_json_text, non_message_payload,
-    parse_tool_arguments, tool_definitions,
+    Field, Io, KeyPattern, Payload, ReadContext, SystemInstructions, decode_json_text,
+    non_message_payload, parse_tool_arguments, tool_definitions,
 };
 use crate::value::{as_str, to_json};
 use crate::warn::Warnings;
@@ -150,7 +150,7 @@ fn read_messages(
     input: bool,
     legacy: &mut Vec<usize>,
 ) {
-    let found = if let Some(found) = span_messages(ctx, key) {
+    let found = if let Some(found) = span_messages(ctx, key, input) {
         // `None` inside is masked content (Koog, D-IN-30 item 4): the key is
         // consumed, and no payload, no error and no later source follows.
         found
@@ -182,12 +182,36 @@ fn read_messages(
 /// absent, and the later sources decide. `Some(None)`: masked content
 /// (`HIDDEN:`, Koog, D-IN-30 item 4), consumed, with no payload and no later
 /// source. `Some(Some(..))`: the payload, and whether it failed to convert.
-fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Payload, bool)>> {
+fn span_messages(
+    ctx: &mut ReadContext<'_, '_>,
+    key: &str,
+    is_input: bool,
+) -> Option<Option<(Payload, bool)>> {
     if as_str(ctx.bag.get(key)?) == Some("") {
         return None;
     }
-    let value = ctx.bag.take_payload(key)?;
-    if as_str(value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
+    let (masked, maybe_cm) = {
+        let value = ctx.bag.take_payload(key)?;
+        if as_str(value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
+            (true, None)
+        } else if ctx.scope != "bifrost"
+            && let Some(fp) = ctx.raw_fast_path
+            && let Some(text) = as_str(value)
+        {
+            (
+                false,
+                crate::canonical::try_canonical_messages(
+                    text,
+                    is_input,
+                    fp.max_attribute_bytes,
+                    fp.media_min_bytes,
+                ),
+            )
+        } else {
+            (false, None)
+        }
+    };
+    if masked {
         return Some(None);
     }
     // D-IN-25 item 11: Bifrost's server root span repeats its `chat` child's
@@ -195,8 +219,29 @@ fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Pay
     // tool result or the answer. That scope decodes the value once, in
     // [`bifrost_payload`].
     if ctx.scope != "bifrost" {
+        if let Some(cm) = maybe_cm {
+            let needs_slow = !is_input
+                && ((cm.is_empty_assistant
+                    && ctx
+                        .bag
+                        .get(LITELLM_CALL_NAME)
+                        .and_then(as_str)
+                        .is_some_and(|s| !s.is_empty()))
+                    || (cm.has_missing_finish_reason && ctx.bag.get(FINISH_REASONS).is_some()));
+            if !needs_slow && let Some(json) = ctx.bag.take_payload_string(key) {
+                return Some(Some((
+                    Payload::RawMessages {
+                        json,
+                        preview: cm.preview,
+                    },
+                    false,
+                )));
+            }
+        }
+        let value = ctx.bag.take_payload(key)?;
         return Some(Some(genai_messages(value, ctx.warnings)));
     }
+    let value = ctx.bag.take_payload(key)?;
     Some(Some(bifrost_payload(value, ctx.warnings)))
 }
 
@@ -206,12 +251,12 @@ fn span_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<(Pay
 /// value is what the plain branch stores.
 fn bifrost_payload(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) {
     let decoded = decode_json_text(value, warnings);
-    let messages = decoded.as_ref().is_some_and(|json| {
+    let is_messages = decoded.as_ref().is_some_and(|json| {
         json.as_array()
             .is_some_and(|items| items.iter().all(Json::is_object))
     });
-    if messages {
-        return genai_messages(value, warnings);
+    if is_messages && let Some(json) = decoded {
+        return genai_messages_from_json(json, value);
     }
     (plain_payload(value, decoded, warnings), false)
 }
@@ -231,8 +276,21 @@ fn plain_payload(value: &AnyValue, decoded: Option<Json>, warnings: &mut Warning
 }
 
 fn details_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<(Payload, bool)> {
-    let value = details_attr(ctx.events, key)?.clone();
-    Some(genai_messages(&value, ctx.warnings))
+    let value = details_attr(ctx.events, key)?;
+    Some(genai_messages(value, ctx.warnings))
+}
+
+fn has_pydantic_tool_result(messages: &[Message]) -> bool {
+    messages.iter().any(|message| {
+        message.parts.iter().any(|part| {
+            let Part::Unknown(Json::Object(object)) = part else {
+                return false;
+            };
+            object.get("type").and_then(Json::as_str) == Some("tool_call_response")
+                && !object.contains_key("response")
+                && object.contains_key("result")
+        })
+    })
 }
 
 /// Canonical messages, or OpenAI chat messages when no element has `parts`.
@@ -240,9 +298,25 @@ fn details_messages(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<(Payload
 /// Laminar writes OpenAI request messages and response `choices` under the
 /// GenAI keys (D-B1-3). A choice is `{message, finish_reason}`.
 fn genai_messages(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) {
-    if let Some(json) = decode_json_text(value, warnings)
-        && let Some(items) = openai_shaped(&json)
+    if let Some(text) = as_str(value)
+        && let Ok((mut messages, any_has_parts)) = cetra_core::message::parse_messages_checked(text)
+        && (messages.is_empty() || any_has_parts)
+        && !has_pydantic_tool_result(&messages)
     {
+        parse_tool_values(&mut messages);
+        return (Payload::Messages(messages), false);
+    }
+    let Some(json) = decode_json_text(value, warnings) else {
+        return match as_str(value) {
+            Some(text) => (Payload::Text(text.to_owned()), true),
+            None => (Payload::Json(to_json(value, warnings)), true),
+        };
+    };
+    genai_messages_from_json(json, value)
+}
+
+fn genai_messages_from_json(json: Json, value: &AnyValue) -> (Payload, bool) {
+    if let Some(items) = openai_shaped(&json) {
         let mut reasons = Vec::with_capacity(items.len());
         let mut raw = Vec::with_capacity(items.len());
         for item in items {
@@ -271,7 +345,7 @@ fn genai_messages(value: &AnyValue, warnings: &mut Warnings) -> (Payload, bool) 
             return (Payload::Messages(messages), false);
         }
     }
-    messages_from_value(value, warnings)
+    messages_from_decoded_json(json, value)
 }
 
 /// The elements of a non-empty array of objects where none has `parts` and
@@ -292,24 +366,51 @@ fn openai_shaped(json: &Json) -> Option<&Vec<Json>> {
 /// The same three states as [`span_messages`], for `gen_ai.system_instructions`:
 /// absent (the details event decides), masked (consumed, nothing recorded), or
 /// the value.
-fn instruction(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<Json>> {
-    if let Some(value) = ctx.bag.get(key)
-        && as_str(value) != Some("")
-    {
-        let value = value.clone();
-        ctx.bag.take_payload(key);
-        if as_str(&value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
+fn instruction(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Option<SystemInstructions>> {
+    if ctx.bag.get(key).is_some_and(|v| as_str(v) != Some("")) {
+        let (masked, is_canonical) = {
+            let value = ctx.bag.take_payload(key)?;
+            if as_str(value).is_some_and(|text| text.starts_with(MASKED_CONTENT)) {
+                (true, false)
+            } else {
+                let is_canonical = ctx.raw_fast_path.is_some_and(|fp| {
+                    as_str(value).is_some_and(|t| {
+                        crate::canonical::is_canonical_system_instructions(
+                            t,
+                            fp.max_attribute_bytes,
+                            fp.media_min_bytes,
+                        )
+                    })
+                });
+                (false, is_canonical)
+            }
+        };
+        if masked {
             return Some(None);
         }
-        return Some(present_json(&value, ctx.warnings));
+        if is_canonical && let Some(raw) = ctx.bag.take_payload_string(key) {
+            return Some(Some(SystemInstructions::RawCompact(raw)));
+        }
+        let value = ctx.bag.take_payload(key)?;
+        return Some(present_json(value, ctx.warnings).map(SystemInstructions::Json));
     }
-    let value = details_attr(ctx.events, key)?.clone();
-    Some(present_json(&value, ctx.warnings))
+    let value = details_attr(ctx.events, key)?;
+    if let Some(fp) = ctx.raw_fast_path
+        && let Some(text) = as_str(value)
+        && crate::canonical::is_canonical_system_instructions(
+            text,
+            fp.max_attribute_bytes,
+            fp.media_min_bytes,
+        )
+    {
+        return Some(Some(SystemInstructions::RawCompact(text.to_owned())));
+    }
+    Some(present_json(value, ctx.warnings).map(SystemInstructions::Json))
 }
 
 fn definitions(ctx: &mut ReadContext<'_, '_>) -> Option<Vec<Json>> {
-    let value = ctx.bag.get(TOOLS)?.clone();
-    let Json::Array(items) = present_json(&value, ctx.warnings)? else {
+    let value = ctx.bag.get(TOOLS)?;
+    let Json::Array(items) = present_json(value, ctx.warnings)? else {
         return None;
     };
     let items = tool_definitions(items);
@@ -379,11 +480,11 @@ fn attribute_payload(
     if as_str(ctx.bag.get(key)?) == Some("") {
         return None;
     }
-    let value = ctx.bag.take_payload(key)?.clone();
+    let value = ctx.bag.take_payload(key)?;
     Some(if messages {
-        genai_messages(&value, ctx.warnings)
+        genai_messages(value, ctx.warnings)
     } else {
-        (non_message_payload(&value, ctx.warnings), false)
+        (non_message_payload(value, ctx.warnings), false)
     })
 }
 
@@ -654,13 +755,16 @@ fn event_message(event: &Event, role: &str, warnings: &mut Warnings) -> Json {
 }
 
 fn fill_finish_reasons(ctx: &mut ReadContext<'_, '_>, io: &mut Io) {
-    if !matches!(io.output, Some(Payload::Messages(_))) {
+    if !matches!(
+        io.output,
+        Some(Payload::Messages(_) | Payload::RawMessages { .. })
+    ) {
         return;
     }
-    let Some(value) = ctx.bag.get(FINISH_REASONS).cloned() else {
+    let Some(value) = ctx.bag.get(FINISH_REASONS) else {
         return;
     };
-    let Some(reasons) = reason_list(&value, ctx.warnings) else {
+    let Some(reasons) = reason_list(value, ctx.warnings) else {
         return;
     };
     ctx.bag.take(FINISH_REASONS);
@@ -734,7 +838,7 @@ fn details_attr<'a>(events: &'a [Event], key: &str) -> Option<&'a AnyValue> {
 mod tests {
     use super::read;
     use crate::bag::{AttrBag, Use};
-    use crate::payload::{Io, Payload, ReadContext};
+    use crate::payload::{Io, Payload, ReadContext, SystemInstructions};
     use crate::warn::Warnings;
     use cetra_core::enums::SpanKind;
     use cetra_core::message::messages_to_json;
@@ -769,8 +873,9 @@ mod tests {
     }
 
     fn read_in_scope(scope: &str, attrs: &[KeyValue], events: &[Event], kind: SpanKind) -> Io {
+        let mut owned = attrs.to_vec();
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut owned, &mut warnings);
         read(&mut ReadContext {
             bag: &mut bag,
             events,
@@ -778,11 +883,12 @@ mod tests {
             scope,
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         })
     }
 
     /// Reads the span and keeps the bag, so a test can check how each key was used.
-    fn read_span_with_bag<'a>(scope: &str, attrs: &'a [KeyValue]) -> (Io, AttrBag<'a>) {
+    fn read_span_with_bag<'a>(scope: &str, attrs: &'a mut [KeyValue]) -> (Io, AttrBag<'a>) {
         let mut warnings = Warnings::default();
         let mut bag = AttrBag::new(attrs, &mut warnings);
         let io = read(&mut ReadContext {
@@ -792,6 +898,7 @@ mod tests {
             scope,
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag)
     }
@@ -804,7 +911,7 @@ mod tests {
         // A span carrying both conventions (D-IN-25): the output is one
         // assistant message with no parts, and the call is only in the
         // OpenLLMetry-shaped keys.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.output.messages",
                 r#"[{"role":"assistant","parts":[],"finish_reason":"tool_calls"}]"#,
@@ -812,7 +919,7 @@ mod tests {
             string_attr(LITELLM_CALL_NAME, "get_weather"),
             string_attr(LITELLM_CALL_ARGUMENTS, r#"{"city":"Paris"}"#),
         ];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         let Payload::Messages(messages) = io.output.expect("output") else {
             panic!("output is messages");
         };
@@ -826,14 +933,14 @@ mod tests {
 
         // Without the arguments key the call has no arguments; a missing key is
         // no problem for the marking.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.output.messages",
                 r#"[{"role":"assistant","parts":[],"finish_reason":"tool_calls"}]"#,
             ),
             string_attr(LITELLM_CALL_NAME, "get_weather"),
         ];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         let Payload::Messages(messages) = io.output.expect("output") else {
             panic!("output is messages");
         };
@@ -846,7 +953,7 @@ mod tests {
 
         // An output whose message has parts is left alone, and the keys stay
         // unread for the OpenLLMetry reader.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.output.messages",
                 r#"[{"role":"assistant","parts":[{"type":"text","content":"Paris."}]}]"#,
@@ -854,7 +961,7 @@ mod tests {
             string_attr(LITELLM_CALL_NAME, "get_weather"),
             string_attr(LITELLM_CALL_ARGUMENTS, r#"{"city":"Paris"}"#),
         ];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         let Payload::Messages(messages) = io.output.expect("output") else {
             panic!("output is messages");
         };
@@ -866,7 +973,7 @@ mod tests {
         assert_eq!(bag.state(LITELLM_CALL_ARGUMENTS), Some(Use::Unread));
 
         // An empty name is no call: nothing is added and nothing is marked.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.output.messages",
                 r#"[{"role":"assistant","parts":[]}]"#,
@@ -874,7 +981,7 @@ mod tests {
             string_attr(LITELLM_CALL_NAME, ""),
             string_attr(LITELLM_CALL_ARGUMENTS, r#"{"city":"Paris"}"#),
         ];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         let Payload::Messages(messages) = io.output.expect("output") else {
             panic!("output is messages");
         };
@@ -890,11 +997,11 @@ mod tests {
             r#"[{"role":"assistant","parts":[]},{"role":"assistant","parts":[]}]"#,
             r#"[{"role":"user","parts":[]}]"#,
         ] {
-            let attrs = [
+            let mut attrs = [
                 string_attr("gen_ai.output.messages", output),
                 string_attr(LITELLM_CALL_NAME, "get_weather"),
             ];
-            let (io, bag) = read_span_with_bag("", &attrs);
+            let (io, bag) = read_span_with_bag("", &mut attrs);
             let Payload::Messages(messages) = io.output.expect("output") else {
                 panic!("output is messages");
             };
@@ -909,14 +1016,14 @@ mod tests {
     fn bifrost_root_span_text_is_the_fields_plain_value() {
         // D-IN-25 item 11: on scope `bifrost`, a message key that is not a
         // JSON array is the field's plain value, and nothing failed.
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.input.messages", "What is the weather in Paris?"),
             string_attr(
                 "gen_ai.output.messages",
                 r#"{"temperature_c":18,"conditions":"sunny"}"#,
             ),
         ];
-        let (io, bag) = read_span_with_bag("bifrost", &attrs);
+        let (io, bag) = read_span_with_bag("bifrost", &mut attrs);
         assert_eq!(
             io.input,
             Some(Payload::Text("What is the weather in Paris?".to_owned()))
@@ -933,17 +1040,17 @@ mod tests {
 
         // A JSON array that is not all objects is not messages either: it is
         // a plain JSON value, and nothing failed.
-        let attrs = [string_attr("gen_ai.output.messages", "[1,2]")];
-        let (io, _) = read_span_with_bag("bifrost", &attrs);
+        let mut attrs = [string_attr("gen_ai.output.messages", "[1,2]")];
+        let (io, _) = read_span_with_bag("bifrost", &mut attrs);
         assert_eq!(io.output, Some(Payload::Json(json!([1, 2]))));
         assert!(io.errors.is_empty());
 
         // A message array still goes through the converter.
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "gen_ai.output.messages",
             r#"[{"role":"assistant","parts":[{"type":"text","content":"It is 18C and sunny."}]}]"#,
         )];
-        let (io, _) = read_span_with_bag("bifrost", &attrs);
+        let (io, _) = read_span_with_bag("bifrost", &mut attrs);
         let Payload::Messages(messages) = io.output.expect("output") else {
             panic!("output is messages");
         };
@@ -954,11 +1061,11 @@ mod tests {
         assert!(io.errors.is_empty());
 
         // The same plain text in another scope is still a conversion failure.
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "gen_ai.input.messages",
             "What is the weather in Paris?",
         )];
-        let (io, _) = read_span_with_bag("", &attrs);
+        let (io, _) = read_span_with_bag("", &mut attrs);
         assert_eq!(
             io.input,
             Some(Payload::Text("What is the weather in Paris?".to_owned()))
@@ -1001,7 +1108,9 @@ mod tests {
         );
         assert_eq!(
             io.system_instructions,
-            Some(json!([{"type": "text", "content": "be brief"}]))
+            Some(SystemInstructions::Json(
+                json!([{"type": "text", "content": "be brief"}])
+            ))
         );
     }
 
@@ -1500,13 +1609,13 @@ mod tests {
         // content (Koog): the key is consumed, nothing is captured, no error is
         // recorded, and the later sources (a legacy event on the same span) are
         // not read.
-        let attrs = [string_attr("gen_ai.input.messages", "HIDDEN:non-empty")];
+        let mut attrs = [string_attr("gen_ai.input.messages", "HIDDEN:non-empty")];
         let events = [event(
             "gen_ai.user.message",
             &[("content", r#"[{"text": "hi"}]"#)],
         )];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let io = read(&mut ReadContext {
             bag: &mut bag,
             events: &events,
@@ -1514,14 +1623,15 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         assert_eq!(io.input, None);
         assert!(io.errors.is_empty());
         assert_eq!(bag.state("gen_ai.input.messages"), Some(Use::Payload));
 
         // The output key masks the same way.
-        let attrs = [string_attr("gen_ai.output.messages", "HIDDEN:non-empty")];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let mut attrs = [string_attr("gen_ai.output.messages", "HIDDEN:non-empty")];
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         assert_eq!(io.output, None);
         assert!(io.errors.is_empty());
         assert_eq!(bag.state("gen_ai.output.messages"), Some(Use::Payload));
@@ -1532,11 +1642,11 @@ mod tests {
         // D-IN-30 item 4: the `HIDDEN:` mask applies to
         // `gen_ai.system_instructions` too (unit-tested only; Koog writes its
         // system prompt unprefixed).
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "gen_ai.system_instructions",
             "HIDDEN:non-empty",
         )];
-        let (io, bag) = read_span_with_bag("", &attrs);
+        let (io, bag) = read_span_with_bag("", &mut attrs);
         assert_eq!(io.system_instructions, None);
         assert_eq!(bag.state("gen_ai.system_instructions"), Some(Use::Payload));
     }
@@ -1581,5 +1691,73 @@ mod tests {
             io.tool_definitions,
             Some(vec![json!({"name": "lookup"}), json!({"name": "search"})])
         );
+    }
+
+    #[test]
+    fn genai_messages_fast_path_and_fallbacks_preserve_semantics() {
+        let str_val = |s: &str| AnyValue {
+            value: Some(Value::StringValue(s.to_owned())),
+        };
+        let mut warnings = Warnings::default();
+
+        // 1. Canonical text + reasoning + tool_call arguments JSON-string parsing (fast path).
+        let canonical = r#"[{"role":"assistant","parts":[{"type":"reasoning","content":"think"},{"type":"text","content":"hi"},{"type":"tool_call","name":"f","arguments":"{\"a\":1}"}]}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(canonical), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"assistant","parts":[{"type":"reasoning","content":"think"},{"type":"text","content":"hi"},{"type":"tool_call","name":"f","arguments":{"a":1}}]}]"#
+        );
+
+        // 2. OpenAI-shaped messages without `parts` must NOT take the canonical fast path.
+        let openai = r#"[{"role":"user","content":"hello"}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(openai), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"user","parts":[{"type":"text","content":"hello"}]}]"#
+        );
+
+        // 3. Pydantic AI `tool_call_response` with `result` instead of `response`.
+        let pydantic = r#"[{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","result":"{\"ok\":true}"}]}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(pydantic), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","response":{"ok":true}}]}]"#
+        );
+
+        // 4. Double-encoded JSON string.
+        let double_encoded =
+            serde_json::to_string(r#"[{"role":"user","parts":[{"type":"text","content":"x"}]}]"#)
+                .unwrap();
+        let (payload, failed) = super::genai_messages(&str_val(&double_encoded), &mut warnings);
+        assert!(!failed);
+        let Payload::Messages(messages) = payload else {
+            panic!("expected messages");
+        };
+        assert_eq!(
+            messages_to_json(&messages),
+            r#"[{"role":"user","parts":[{"type":"text","content":"x"}]}]"#
+        );
+
+        // 5. Invalid `"parts": null` records failure and preserves raw JSON.
+        let invalid = r#"[{"role":"user","parts":null}]"#;
+        let (payload, failed) = super::genai_messages(&str_val(invalid), &mut warnings);
+        assert!(failed);
+        assert_eq!(
+            payload,
+            Payload::Json(json!([{"role": "user", "parts": null}]))
+        );
+        assert_eq!(warnings.to_attribute(), None);
     }
 }

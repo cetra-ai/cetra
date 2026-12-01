@@ -11,12 +11,15 @@ use crate::error::{HeaderProblem, WalError};
 use crate::format::FORMAT_VERSION;
 use crate::fs::{self, File, OpenOptions};
 use crate::hooks::{HookPoint, Hooks};
+use crate::wal::record::HEADER_LEN;
 use crate::wal::segment_name;
 
 /// First bytes of every segment.
 pub(crate) const SEGMENT_MAGIC: [u8; 4] = *b"LWAL";
 /// Length of the segment header.
 pub(crate) const SEGMENT_HEADER_LEN: usize = 8;
+/// Cap on `IoSlice` entries per `write_vectored` call (well under `IOV_MAX = 1024`).
+const MAX_IOV_SLICES: usize = 512;
 
 /// The header this build writes: the magic, the format version as a `u16`
 /// little-endian, and flags, which are 0.
@@ -151,6 +154,7 @@ impl SegmentWriter {
     /// Appends `bytes` and advances [`Self::len`].
     ///
     /// The `WalWrite` hook runs first. An injected fault writes nothing.
+    #[cfg(test)]
     pub(crate) fn write(&mut self, bytes: &[u8]) -> Result<(), WalError> {
         self.hooks.pause(HookPoint::WalWrite);
         if let Some(source) = self.hooks.fail(HookPoint::WalWrite) {
@@ -160,6 +164,69 @@ impl SegmentWriter {
             .write_all(bytes)
             .map_err(|source| self.io("writing WAL segment", source))?;
         self.len += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        Ok(())
+    }
+
+    /// Appends framed `(header, payload)` pairs via vectored I/O (`writev`),
+    /// chunked within `MAX_IOV_SLICES`, and advances [`Self::len`] incrementally.
+    ///
+    /// The `WalWrite` hook runs once at entry. An injected fault writes nothing.
+    pub(crate) fn write_vectored(
+        &mut self,
+        headers: &[[u8; HEADER_LEN]],
+        payloads: &[Vec<u8>],
+    ) -> Result<(), WalError> {
+        self.hooks.pause(HookPoint::WalWrite);
+        if let Some(source) = self.hooks.fail(HookPoint::WalWrite) {
+            return Err(self.io("writing WAL segment", source));
+        }
+        if headers.len() != payloads.len() {
+            return Err(self.io(
+                "writing WAL segment",
+                io::Error::other("WAL vectored write header/payload mismatch"),
+            ));
+        }
+        let mut iov = Vec::with_capacity(headers.len().min(MAX_IOV_SLICES / 2) * 2);
+        for (hdr_chunk, payload_chunk) in headers
+            .chunks(MAX_IOV_SLICES / 2)
+            .zip(payloads.chunks(MAX_IOV_SLICES / 2))
+        {
+            iov.clear();
+            for (hdr, payload) in hdr_chunk.iter().zip(payload_chunk.iter()) {
+                iov.push(io::IoSlice::new(hdr));
+                if !payload.is_empty() {
+                    iov.push(io::IoSlice::new(payload));
+                }
+            }
+            let mut rem = iov.as_mut_slice();
+            while !rem.is_empty() {
+                while rem.first().is_some_and(|s| s.is_empty()) {
+                    rem = &mut rem[1..];
+                }
+                if rem.is_empty() {
+                    break;
+                }
+                match self.file.write_vectored(rem) {
+                    Ok(0) => {
+                        return Err(self.io(
+                            "writing WAL segment",
+                            io::Error::new(
+                                io::ErrorKind::WriteZero,
+                                "failed to write whole WAL buffer",
+                            ),
+                        ));
+                    }
+                    Ok(n) => {
+                        self.len = self
+                            .len
+                            .saturating_add(u64::try_from(n).unwrap_or(u64::MAX));
+                        io::IoSlice::advance_slices(&mut rem, n);
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) => return Err(self.io("writing WAL segment", err)),
+                }
+            }
+        }
         Ok(())
     }
 
@@ -264,8 +331,8 @@ mod tests {
 
     use super::*;
     use crate::hooks::HookPoint;
-    use crate::wal::record::encode;
-    use crate::wal::{parse_segment_name, sample_span_batch, segment_name};
+    use crate::wal::record::{Decoded, decode_next, encode, encode_header, encode_payload};
+    use crate::wal::{Table, parse_segment_name, replay, sample_span_batch, segment_name};
 
     fn assert_io(err: WalError, action: &str) {
         match err {
@@ -466,5 +533,73 @@ mod tests {
         for seq in 1..=3 {
             assert!(dir.path().join(segment_name(seq)).is_file());
         }
+    }
+
+    #[test]
+    fn write_vectored_handles_more_than_max_iov_slices() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = sample_span_batch();
+        let payload = encode_payload(&batch).unwrap();
+        let count = 600u64;
+        let headers: Vec<[u8; HEADER_LEN]> = (1..=count)
+            .map(|seq| encode_header(seq, &payload))
+            .collect();
+        let payloads = vec![payload; usize::try_from(count).unwrap()];
+        let expected_len = SEGMENT_HEADER_LEN as u64
+            + count * u64::try_from(HEADER_LEN + payloads[0].len()).unwrap();
+
+        let mut writer = SegmentWriter::create(dir.path(), 1, u64::MAX, Hooks::default()).unwrap();
+        writer.write_vectored(&headers, &payloads).unwrap();
+        assert_eq!(writer.len(), expected_len);
+        writer.sync().unwrap();
+        drop(writer);
+
+        let mut seqs = Vec::new();
+        replay(dir.path(), Table::Spans, 0, false, &mut |seq, got| {
+            seqs.push(seq);
+            assert_eq!(got.num_rows(), 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seqs, (1..=count).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn write_vectored_handles_empty_payloads_mismatch_and_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = Hooks::default();
+        let mut writer = SegmentWriter::create(dir.path(), 1, u64::MAX, hooks.clone()).unwrap();
+
+        hooks.arm_fail(HookPoint::WalWrite);
+        let hdr = encode_header(1, &[]);
+        assert_io(
+            writer.write_vectored(&[hdr], &[Vec::new()]).unwrap_err(),
+            "writing WAL segment",
+        );
+        assert_eq!(writer.len(), SEGMENT_HEADER_LEN as u64);
+
+        let err = writer.write_vectored(&[hdr], &[]).unwrap_err();
+        assert!(matches!(
+            err,
+            WalError::Io {
+                action: "writing WAL segment",
+                ..
+            }
+        ));
+        assert_eq!(writer.len(), SEGMENT_HEADER_LEN as u64);
+
+        writer.write_vectored(&[hdr], &[Vec::new()]).unwrap();
+        assert_eq!(writer.len(), (SEGMENT_HEADER_LEN + HEADER_LEN) as u64);
+        writer.sync().unwrap();
+
+        let bytes = fs::read(dir.path().join(writer.name())).unwrap();
+        assert_eq!(
+            decode_next(&bytes, SEGMENT_HEADER_LEN),
+            Decoded::Record {
+                seq: 1,
+                payload: (SEGMENT_HEADER_LEN + HEADER_LEN)..(SEGMENT_HEADER_LEN + HEADER_LEN),
+                next: SEGMENT_HEADER_LEN + HEADER_LEN,
+            }
+        );
     }
 }

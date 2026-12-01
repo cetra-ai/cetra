@@ -14383,3 +14383,619 @@ fn l0p2_per_frame_bloom_prunes_non_matching_frames_and_preserves_hits_and_tiny_f
         );
     }
 }
+
+struct CountingL0Reader {
+    data: Bytes,
+    ranges_read: Mutex<Vec<Range<u64>>>,
+}
+
+impl CountingL0Reader {
+    fn new(data: Vec<u8>) -> Self {
+        Self {
+            data: Bytes::from(data),
+            ranges_read: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn take_ranges(&self) -> Vec<Range<u64>> {
+        std::mem::take(&mut *self.ranges_read.lock().unwrap())
+    }
+}
+
+impl RangeReader for CountingL0Reader {
+    fn file_len(&self) -> u64 {
+        self.data.len() as u64
+    }
+
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+        self.ranges_read.lock().unwrap().push(range.clone());
+        Ok(self.data.slice(range.start as usize..range.end as usize))
+    }
+
+    fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+        let mut g = self.ranges_read.lock().unwrap();
+        for r in ranges {
+            g.push(r.clone());
+        }
+        drop(g);
+        Ok(ranges
+            .iter()
+            .map(|r| self.data.slice(r.start as usize..r.end as usize))
+            .collect())
+    }
+}
+
+fn l0_bytes_in_range(ranges: &[Range<u64>], l0_start: u64, l0_end: u64) -> u64 {
+    ranges
+        .iter()
+        .map(|r| {
+            let s = r.start.max(l0_start);
+            let e = r.end.min(l0_end);
+            e.saturating_sub(s)
+        })
+        .sum()
+}
+
+#[test]
+fn take_rows_reads_only_referenced_l0_frames_and_caches_dir() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // 80 rows * ~64 KiB pseudo-random ASCII -> ~5 MiB incompressible L0 payloads across >= 8
+    // distinct 512 KiB L0 `PF` frames in a single Row Group.
+    let n_rows = 80usize;
+    let mut rng = 0x9e37_79b9_7f4a_7c15u64;
+    let mut payloads = Vec::with_capacity(n_rows);
+    for i in 0..n_rows {
+        let mut s = String::with_capacity(64 * 1024 + 32);
+        s.push_str(&format!("ROW_{i:04}_"));
+        for _ in 0..(64 * 1024) {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            s.push((b'A' + ((rng >> 58) as u8 % 26)) as char);
+        }
+        payloads.push(s);
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 256;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n_rows as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(payloads.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 1);
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_len = u64::from(rg0.l0_payload_len);
+    let l0_end = l0_start + l0_len;
+    assert!(
+        l0_len > 4 * 1024 * 1024,
+        "expected > 4 MiB L0 payload region, got {l0_len}"
+    );
+
+    // Inspect the raw L0P2 directory out-of-band to verify >= 8 frames and locate a row in
+    // frame 0 and a row in frame 7 without touching `reader`'s `L0PayloadDir` cache.
+    let l0_slice = &file_bytes[l0_start as usize..l0_end as usize];
+    let l0_info = L0PayloadDir::parse_header(l0_slice, l0_len).unwrap();
+    let l0_dir = L0PayloadDir::parse_tables(l0_slice, &l0_info, l0_len).unwrap();
+    assert!(
+        l0_dir.frames().len() >= 8,
+        "expected >= 8 L0 frames, got {}",
+        l0_dir.frames().len()
+    );
+    let raw_blk = BlockCacheReader::Slice {
+        base_offset: 0,
+        bytes: Bytes::from(file_bytes),
+    };
+    let mut frame0_row = None;
+    let mut frame7_row = None;
+    for blk in reader.meta().rg_blocks(1, 0) {
+        let raw = raw_blk.read_block(blk).unwrap();
+        let refs = decode_payload_refs_flat(&raw, blk.row_count as usize, MAX_BATCH_DECODED_BYTES)
+            .unwrap();
+        for r in 0..refs.len() {
+            if refs.row_kind(r) == crate::payload::FLAT_REF_CHUNKS {
+                let (_, cids) = refs.chunk_refs(r);
+                let fid = l0_dir.chunks()[cids[0] as usize].frame_id;
+                let global_row = u64::from(blk.first_row) + r as u64;
+                if fid == 0 && frame0_row.is_none() {
+                    frame0_row = Some(global_row);
+                } else if fid == 7 && frame7_row.is_none() {
+                    frame7_row = Some(global_row);
+                }
+            }
+        }
+    }
+    let row0 = frame0_row.expect("expected a row in L0 frame 0");
+    let row7 = frame7_row.expect("expected a row in L0 frame 7");
+
+    // First call: cold `L0PayloadDir` cache, reads dir init + frame 0 only (< l0_len / 2).
+    counting.take_ranges();
+    let b1 = reader
+        .take_rows_with_limits(&[row0], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges1 = counting.take_ranges();
+    let l0_read1 = l0_bytes_in_range(&ranges1, l0_start, l0_end);
+    assert!(
+        l0_read1 > 0 && l0_read1 < l0_len / 2,
+        "expected first take_rows to read dir + 1 frame (< {}), got {l0_read1}",
+        l0_len / 2
+    );
+    let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
+    assert_eq!(c1.num_rows(), 1);
+    let pcol1 = c1.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u1) = pcol1.data() else {
+        panic!("expected Utf8");
+    };
+    assert_eq!(u1.get(0), Some(payloads[row0 as usize].as_str()));
+
+    // Second call: `L0PayloadDir` cache hit — header/directory at `l0_start` is NOT re-read,
+    // only frame 7 is fetched, and exact decoded payload matches.
+    let b2 = reader
+        .take_rows_with_limits(&[row7], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges2 = counting.take_ranges();
+    let l0_read2 = l0_bytes_in_range(&ranges2, l0_start, l0_end);
+    assert!(
+        l0_read2 > 0 && l0_read2 < l0_len / 2,
+        "expected cached take_rows to read only frame 7 (< {}), got {l0_read2}",
+        l0_len / 2
+    );
+    assert!(
+        !ranges2.iter().any(|r| r.start == l0_start),
+        "expected L0PayloadDir cache hit (no re-read starting at l0_start={l0_start}), got ranges {ranges2:?}"
+    );
+    let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
+    assert_eq!(c2.num_rows(), 1);
+    let pcol2 = c2.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u2) = pcol2.data() else {
+        panic!("expected Utf8");
+    };
+    assert_eq!(u2.get(0), Some(payloads[row7 as usize].as_str()));
+}
+
+#[test]
+fn take_rows_skips_l0_reads_when_selected_rows_are_null_or_inline() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    // MB 0 (rows 0..16): alternating null and short inline strings.
+    // MB 1 (rows 16..32): large payloads forcing a populated L0 payload region.
+    let mut vals: Vec<Option<String>> = Vec::with_capacity(32);
+    for i in 0..16usize {
+        if i % 2 == 0 {
+            vals.push(None);
+        } else {
+            vals.push(Some(format!("inline_row_{i}")));
+        }
+    }
+    let big = "X".repeat(64 * 1024);
+    for i in 16..32usize {
+        vals.push(Some(format!("big_l0_{i}_{big}")));
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 64;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let validity: Vec<bool> = vals.iter().map(Option::is_some).collect();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(FlatColumn::try_new(FlatData::I64((0..32).collect()), None).unwrap()),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(
+                                vals.iter().map(|v| v.as_deref().unwrap_or("")),
+                            )
+                            .unwrap(),
+                        ),
+                        Some(Bitmap::from_bools(&validity)),
+                    )
+                    .unwrap(),
+                ),
+            ],
+            32,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_end = l0_start + u64::from(rg0.l0_payload_len);
+    assert!(rg0.l0_payload_len > 0);
+
+    counting.take_ranges();
+    let batches = reader
+        .take_rows_with_limits(&[0, 1, 2, 3], Some(&[0, 1]), 1, None, None)
+        .unwrap();
+    let ranges = counting.take_ranges();
+    let l0_bytes_read = l0_bytes_in_range(&ranges, l0_start, l0_end);
+    assert_eq!(
+        l0_bytes_read, 0,
+        "expected 0 bytes read from L0 region {l0_start}..{l0_end} for null/inline rows, got ranges {ranges:?}"
+    );
+
+    let out = concat_scanned_batches(reader.meta().schema(), &batches);
+    assert_eq!(out.num_rows(), 4);
+    let pcol = out.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u) = pcol.data() else {
+        panic!("expected Utf8");
+    };
+    assert!(pcol.is_null(0));
+    assert_eq!(u.get(1), Some("inline_row_1"));
+    assert!(pcol.is_null(2));
+    assert_eq!(u.get(3), Some("inline_row_3"));
+}
+
+#[test]
+fn take_rows_caches_decompressed_l0_frames_across_consecutive_batches() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload_a", DataType::Utf8, false),
+        Field::new("payload_b", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // 50 rows * 2 payload columns * 2 KiB (~200 KiB total < 512 KiB L0P2 frame target) so all
+    // chunks across both payload columns pack into a single shared 512 KiB L0P2 frame.
+    let n_rows = 50usize;
+    let mut payloads_a = Vec::with_capacity(n_rows);
+    let mut payloads_b = Vec::with_capacity(n_rows);
+    for i in 0..n_rows {
+        payloads_a.push(format!("PA_{i:04}_{}", "A".repeat(2048)));
+        payloads_b.push(format!("PB_{i:04}_{}", "B".repeat(2048)));
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 128;
+    opts.mini_block_size = 16;
+    opts.payload_cols = vec!["payload_a".to_owned(), "payload_b".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n_rows as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(payloads_a.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(payloads_b.iter().map(String::as_str))
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 1);
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_len = u64::from(rg0.l0_payload_len);
+    let l0_end = l0_start + l0_len;
+    assert!(l0_len > 0);
+
+    let l0_slice = &file_bytes[l0_start as usize..l0_end as usize];
+    let l0_info = L0PayloadDir::parse_header(l0_slice, l0_len).unwrap();
+    let l0_dir = L0PayloadDir::parse_tables(l0_slice, &l0_info, l0_len).unwrap();
+    assert_eq!(
+        l0_dir.frames().len(),
+        1,
+        "expected all chunks across both payload columns to share 1 L0P2 frame"
+    );
+
+    // First batch: rows 0..20 (populates L0PayloadDir and L0FrameCache).
+    counting.take_ranges();
+    let rows1: Vec<u64> = (0..20).collect();
+    let b1 = reader.take_rows(&rows1, Some(&[0, 1, 2]), 1).unwrap();
+    let ranges1 = counting.take_ranges();
+    let l0_read1 = l0_bytes_in_range(&ranges1, l0_start, l0_end);
+    assert!(
+        l0_read1 > 0,
+        "expected cold take_rows to read L0 dir + frame"
+    );
+    let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
+    assert_eq!(c1.num_rows(), 20);
+    let col1_a = c1.column(1).unwrap().materialize(None).unwrap();
+    let col1_b = c1.column(2).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u1_a) = col1_a.data() else {
+        panic!("expected Utf8 for payload_a");
+    };
+    let FlatData::Utf8(u1_b) = col1_b.data() else {
+        panic!("expected Utf8 for payload_b");
+    };
+    for i in 0..20 {
+        assert_eq!(u1_a.get(i), Some(payloads_a[i].as_str()));
+        assert_eq!(u1_b.get(i), Some(payloads_b[i].as_str()));
+    }
+
+    // Second batch: rows 20..40 in the same shared L0P2 frame -> zero L0 payload reads!
+    let rows2: Vec<u64> = (20..40).collect();
+    let b2 = reader.take_rows(&rows2, Some(&[0, 1, 2]), 1).unwrap();
+    let ranges2 = counting.take_ranges();
+    let l0_read2 = l0_bytes_in_range(&ranges2, l0_start, l0_end);
+    assert_eq!(
+        l0_read2, 0,
+        "expected cached L0P2 frame to issue 0 L0 range reads, got ranges {ranges2:?}"
+    );
+    let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
+    assert_eq!(c2.num_rows(), 20);
+    let col2_a = c2.column(1).unwrap().materialize(None).unwrap();
+    let col2_b = c2.column(2).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u2_a) = col2_a.data() else {
+        panic!("expected Utf8 for payload_a");
+    };
+    let FlatData::Utf8(u2_b) = col2_b.data() else {
+        panic!("expected Utf8 for payload_b");
+    };
+    for i in 0..20 {
+        assert_eq!(u2_a.get(i), Some(payloads_a[20 + i].as_str()));
+        assert_eq!(u2_b.get(i), Some(payloads_b[20 + i].as_str()));
+    }
+}
+
+#[test]
+fn l0_frame_cache_enforces_entry_and_byte_caps() {
+    use super::payload::{L0FrameCache, MAX_CACHED_L0_FRAME_BYTES, MAX_CACHED_L0_FRAMES};
+
+    // 1. Entry count cap + LRU ordering.
+    let mut cache = L0FrameCache::default();
+    for fid in 0..(MAX_CACHED_L0_FRAMES as u32) {
+        cache.insert(0, fid, Bytes::from(vec![fid as u8; 1024]));
+    }
+    assert_eq!(cache.len(), MAX_CACHED_L0_FRAMES);
+    assert_eq!(cache.total_bytes(), MAX_CACHED_L0_FRAMES * 1024);
+
+    // Touch fid=0 so fid=1 becomes the LRU victim.
+    assert_eq!(cache.get(0, 0).as_deref(), Some(&[0u8; 1024][..]));
+
+    // Inserting one more frame evicts fid=1, preserving fid=0 and the new frame.
+    let next_fid = MAX_CACHED_L0_FRAMES as u32;
+    cache.insert(0, next_fid, Bytes::from(vec![0xFEu8; 1024]));
+    assert_eq!(cache.len(), MAX_CACHED_L0_FRAMES);
+    assert_eq!(cache.total_bytes(), MAX_CACHED_L0_FRAMES * 1024);
+    assert!(
+        cache.get(0, 1).is_none(),
+        "expected LRU victim fid=1 to be evicted"
+    );
+    assert!(
+        cache.get(0, 0).is_some(),
+        "expected recently accessed fid=0 to stay cached"
+    );
+    assert!(cache.get(0, next_fid).is_some());
+
+    // Replacing an existing entry updates total_bytes accurately without leaking or underflowing.
+    cache.insert(0, next_fid, Bytes::from(vec![0xFDu8; 2048]));
+    assert_eq!(cache.len(), MAX_CACHED_L0_FRAMES);
+    assert_eq!(
+        cache.total_bytes(),
+        (MAX_CACHED_L0_FRAMES - 1) * 1024 + 2048
+    );
+
+    // 2. Byte cap + oversized frame rejection.
+    let mut byte_cache = L0FrameCache::default();
+    let one_mib = 1024 * 1024;
+    let max_one_mib_frames = MAX_CACHED_L0_FRAME_BYTES / one_mib;
+    for fid in 0..=(max_one_mib_frames as u32) {
+        byte_cache.insert(1, fid, Bytes::from(vec![fid as u8; one_mib]));
+    }
+    assert_eq!(byte_cache.len(), max_one_mib_frames);
+    assert_eq!(byte_cache.total_bytes(), max_one_mib_frames * one_mib);
+    assert!(
+        byte_cache.get(1, 0).is_none(),
+        "expected oldest 1 MiB frame to be evicted by byte cap"
+    );
+
+    // Frame larger than MAX_CACHED_L0_FRAME_BYTES is skipped without corrupting total_bytes.
+    byte_cache.insert(
+        2,
+        0,
+        Bytes::from(vec![0xABu8; MAX_CACHED_L0_FRAME_BYTES + 1]),
+    );
+    assert!(byte_cache.get(2, 0).is_none());
+    assert_eq!(byte_cache.len(), max_one_mib_frames);
+    assert_eq!(byte_cache.total_bytes(), max_one_mib_frames * one_mib);
+}
+
+#[test]
+fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
+    let schema = Schema::try_new_arc(vec![
+        Field::new("id", DataType::I64, false),
+        Field::new("payload", DataType::Utf8, false),
+    ])
+    .unwrap();
+
+    // > 5_600 non-inline chunks in one RG so `frame_blooms_off > 64 KiB`, triggering the
+    // two-read tail fetch in `StatamReader::load_l0_dir`.
+    let n_rows = 6_000usize;
+    let mut payloads = Vec::with_capacity(n_rows);
+    let pad = "Z".repeat(280);
+    for i in 0..n_rows {
+        payloads.push(format!("DIR64K_{i:05}_{pad}"));
+    }
+
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    opts.row_group_size = 8_192;
+    opts.mini_block_size = 256;
+    opts.payload_cols = vec!["payload".to_owned()];
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = StatamWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        let batch = Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n_rows as i64).collect()), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(
+                            Utf8Data::try_from_slices(payloads.iter().map(String::as_str)).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n_rows,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let counting = Arc::new(CountingL0Reader::new(file_bytes.clone()));
+    let reader = StatamReader::open(counting.clone(), None).unwrap();
+    assert_eq!(reader.meta().rg_dir.len(), 1);
+    let rg0 = &reader.meta().rg_dir[0];
+    let l0_start = rg0.l0_payload_offset;
+    let l0_len = u64::from(rg0.l0_payload_len);
+    let l0_end = l0_start + l0_len;
+    let l0_info =
+        L0PayloadDir::parse_header(&file_bytes[l0_start as usize..l0_end as usize], l0_len)
+            .unwrap();
+    assert!(
+        l0_info.frame_blooms_off > 64 * 1024,
+        "expected frame_blooms_off > 64 KiB, got {}",
+        l0_info.frame_blooms_off
+    );
+    assert!(l0_info.chunk_count >= n_rows);
+
+    // First take_rows: rows near start -> triggers 64 KiB init read + tail read for L0 dir.
+    counting.take_ranges();
+    let start_rows = [0u64, 1, 2];
+    let b1 = reader.take_rows(&start_rows, Some(&[0, 1]), 1).unwrap();
+    let ranges1 = counting.take_ranges();
+    let init_end = l0_start + 64 * 1024;
+    let dir_end = l0_start + l0_info.frame_blooms_off as u64;
+    assert!(
+        ranges1
+            .iter()
+            .any(|r| r.start == l0_start && r.end == init_end),
+        "expected initial 64 KiB L0 dir read {l0_start}..{init_end}, got {ranges1:?}"
+    );
+    assert!(
+        ranges1
+            .iter()
+            .any(|r| r.start == init_end && r.end == dir_end),
+        "expected L0 dir tail read {init_end}..{dir_end}, got {ranges1:?}"
+    );
+    let c1 = concat_scanned_batches(reader.meta().schema(), &b1);
+    let pcol1 = c1.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u1) = pcol1.data() else {
+        panic!("expected Utf8");
+    };
+    for (idx, &row) in start_rows.iter().enumerate() {
+        assert_eq!(u1.get(idx), Some(payloads[row as usize].as_str()));
+    }
+
+    // Second take_rows: rows near end -> reuses cached L0PayloadDir (no dir reads at l0_start).
+    let end_rows = [
+        (n_rows - 3) as u64,
+        (n_rows - 2) as u64,
+        (n_rows - 1) as u64,
+    ];
+    let b2 = reader.take_rows(&end_rows, Some(&[0, 1]), 1).unwrap();
+    let ranges2 = counting.take_ranges();
+    assert!(
+        !ranges2
+            .iter()
+            .any(|r| r.start == l0_start || r.start == init_end),
+        "expected cached L0PayloadDir reuse without dir reads, got {ranges2:?}"
+    );
+    let c2 = concat_scanned_batches(reader.meta().schema(), &b2);
+    let pcol2 = c2.column(1).unwrap().materialize(None).unwrap();
+    let FlatData::Utf8(u2) = pcol2.data() else {
+        panic!("expected Utf8");
+    };
+    for (idx, &row) in end_rows.iter().enumerate() {
+        assert_eq!(u2.get(idx), Some(payloads[row as usize].as_str()));
+    }
+}

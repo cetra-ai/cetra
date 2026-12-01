@@ -75,12 +75,41 @@ pub(crate) struct Job {
     pub(crate) drop_deleted: bool,
 }
 
+#[derive(Clone, Copy)]
+enum PlanMode {
+    /// Periodic pass: evaluates `DayClose` and full `L0Merge` (count, bytes, or age).
+    Full(i64),
+    /// Reactive L0-commit pass: evaluates only `L0Merge` on count/bytes pressure
+    /// (never `DayClose` or `l0_age`).
+    L0Pressure,
+}
+
 /// The jobs a pass should run now, in table, project and day order.
 pub(crate) fn plan(
     catalog: &Catalog,
     claimed: &HashSet<FileId>,
     policy: &Policy,
     now: i64,
+) -> Vec<Job> {
+    plan_with_mode(catalog, claimed, policy, PlanMode::Full(now))
+}
+
+/// Jobs triggered solely by L0 file count or byte pressure, skipping `DayClose`
+/// and `l0_age`. Used by reactive L0-commit wakeups so historical partitions
+/// never suffer premature day-close amplification.
+pub(crate) fn plan_l0_pressure(
+    catalog: &Catalog,
+    claimed: &HashSet<FileId>,
+    policy: &Policy,
+) -> Vec<Job> {
+    plan_with_mode(catalog, claimed, policy, PlanMode::L0Pressure)
+}
+
+fn plan_with_mode(
+    catalog: &Catalog,
+    claimed: &HashSet<FileId>,
+    policy: &Policy,
+    mode: PlanMode,
 ) -> Vec<Job> {
     let mut jobs = Vec::new();
     for table in [FileTable::Spans, FileTable::Scores] {
@@ -92,7 +121,7 @@ pub(crate) fn plan(
                                files: &mut Vec<Arc<FileMeta>>,
                                jobs: &mut Vec<Job>| {
             if let Some((project, day)) = *current
-                && let Some(job) = partition_job(table, project, day, files, claimed, policy, now)
+                && let Some(job) = partition_job(table, project, day, files, claimed, policy, mode)
             {
                 jobs.push(job);
             }
@@ -135,7 +164,7 @@ fn partition_job(
     files: &[Arc<FileMeta>],
     claimed: &HashSet<FileId>,
     policy: &Policy,
-    now: i64,
+    mode: PlanMode,
 ) -> Option<Job> {
     if files.is_empty() || files.iter().any(|file| claimed.contains(&file.id)) {
         return None;
@@ -167,7 +196,11 @@ fn partition_job(
         newest_l0,
         closed,
     };
-    day_close_job(&partition, policy, now).or_else(|| l0_merge_job(&partition, policy, now))
+    match mode {
+        PlanMode::Full(now) => day_close_job(&partition, policy, now)
+            .or_else(|| l0_merge_job(&partition, policy, Some(now))),
+        PlanMode::L0Pressure => l0_merge_job(&partition, policy, None),
+    }
 }
 
 /// Rule 5: the day close, due once the day plus the delay has passed.
@@ -199,18 +232,22 @@ fn day_close_job(part: &Partition<'_>, policy: &Policy, now: i64) -> Option<Job>
     })
 }
 
-/// Rule 6: the L0 merge, due on count, bytes or age.
-fn l0_merge_job(part: &Partition<'_>, policy: &Policy, now: i64) -> Option<Job> {
+/// Rule 6: the L0 merge, due on count, bytes or age (when `now` is `Some`).
+fn l0_merge_job(part: &Partition<'_>, policy: &Policy, now: Option<i64>) -> Option<Job> {
+    if part.l0.is_empty() {
+        return None;
+    }
     let l0_total = part
         .l0
         .iter()
         .fold(0_u64, |sum, file| sum.saturating_add(file.total_bytes()));
-    let due = part.l0.len() >= policy.l0_files
-        || l0_total >= policy.l0_bytes
-        || (part.l0.len() >= 2
+    let age_due = now.is_some_and(|now| {
+        part.l0.len() >= 2
             && part
                 .newest_l0
-                .is_some_and(|time| now.saturating_sub(time) >= policy.l0_age));
+                .is_some_and(|time| now.saturating_sub(time) >= policy.l0_age)
+    });
+    let due = part.l0.len() >= policy.l0_files || l0_total >= policy.l0_bytes || age_due;
     if !due {
         return None;
     }
@@ -253,7 +290,7 @@ fn l0_merge_job(part: &Partition<'_>, policy: &Policy, now: i64) -> Option<Job> 
 mod tests {
     use std::collections::HashSet;
 
-    use super::{JobKind, Policy, plan};
+    use super::{JobKind, Policy, plan, plan_l0_pressure};
     use crate::catalog::{Catalog, CatalogEdit, FileId, FileMeta, FileTable};
 
     fn policy() -> Policy {
@@ -676,5 +713,52 @@ mod tests {
         let input_ids: HashSet<_> = jobs[0].inputs.iter().map(|file| file.id).collect();
         assert!(input_ids.contains(&small_id));
         assert!(!input_ids.contains(&big_id));
+    }
+
+    #[test]
+    fn plan_l0_pressure_skips_day_close_and_l0_age_but_schedules_count_and_bytes() {
+        let p = policy();
+        // Historical day past close_delay and l0_age with 1 L0 file (< l0_files, < l0_bytes):
+        // full plan triggers DayClose, while plan_l0_pressure produces no jobs.
+        let one_old = vec![meta(
+            FileTable::Spans,
+            day(),
+            0,
+            10,
+            three_hours_before_after_delay(),
+            false,
+        )];
+        let one_cat = catalog(&one_old);
+        assert_eq!(
+            kinds(&plan(&one_cat, &HashSet::new(), &p, after_delay())),
+            vec![JobKind::DayClose]
+        );
+        assert!(plan_l0_pressure(&one_cat, &HashSet::new(), &p).is_empty());
+
+        // Two L0 files past l0_age (< l0_files, < l0_bytes): full plan triggers
+        // L0Merge by age, while plan_l0_pressure produces no jobs.
+        let two_aged: Vec<FileMeta> = (0..2)
+            .map(|_| meta(FileTable::Spans, day(), 0, 10, minutes_ago(30), false))
+            .collect();
+        let aged_cat = catalog(&two_aged);
+        assert_eq!(
+            kinds(&plan(&aged_cat, &HashSet::new(), &p, noon())),
+            vec![JobKind::L0Merge]
+        );
+        assert!(plan_l0_pressure(&aged_cat, &HashSet::new(), &p).is_empty());
+
+        // Reaching l0_files schedules L0Merge.
+        let by_count = fresh_l0(p.l0_files, 1);
+        let jobs = plan_l0_pressure(&catalog(&by_count), &HashSet::new(), &p);
+        assert_eq!(kinds(&jobs), vec![JobKind::L0Merge]);
+        assert_eq!(jobs[0].inputs.len(), p.l0_files);
+
+        // Reaching l0_bytes schedules L0Merge.
+        let by_bytes: Vec<FileMeta> = (0..2)
+            .map(|_| meta(FileTable::Spans, day(), 0, 500, noon(), false))
+            .collect();
+        let jobs = plan_l0_pressure(&catalog(&by_bytes), &HashSet::new(), &p);
+        assert_eq!(kinds(&jobs), vec![JobKind::L0Merge]);
+        assert_eq!(jobs[0].inputs.len(), 2);
     }
 }

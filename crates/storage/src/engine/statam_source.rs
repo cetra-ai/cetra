@@ -96,6 +96,12 @@ struct FileWork {
     rg_indices: Option<Vec<usize>>,
 }
 
+struct PrunedFile {
+    file_ordinal: u32,
+    file: Arc<FileMeta>,
+    cached: Option<(Arc<StatamFileMeta>, Vec<usize>)>,
+}
+
 impl StatamSource {
     /// Creates a [`StatamSource`] over `files` backed by `io`.
     #[allow(clippy::too_many_arguments)]
@@ -630,20 +636,75 @@ impl StatamSource {
             emit_row_coords,
         )?);
 
+        let mut surviving_files: Vec<PrunedFile> = Vec::with_capacity(kept_files.len());
+        for (file_ordinal, file) in kept_files {
+            if ctx.eval.cancel.is_cancelled() {
+                return Err(QueryError::Cancelled);
+            }
+            // Never touch metadata_cache for files qualifying for Zero-I/O COUNT(*).
+            if can_zero_io_count(
+                &file,
+                None,
+                &self.deletions,
+                self.table,
+                &self.schema,
+                &plan,
+            ) {
+                surviving_files.push(PrunedFile {
+                    file_ordinal,
+                    file,
+                    cached: None,
+                });
+                continue;
+            }
+            if let Some(meta) = self.metadata_cache.get_statam(file.id) {
+                // Validate file schema BEFORE RG pre-pruning so corrupt files fail loudly
+                // and report suspects instead of silently pruning to 0 RGs.
+                validate_file_schema(
+                    &self.schema,
+                    &meta.schema_meta.schema,
+                    &self.suspects,
+                    file.id,
+                )?;
+                if meta.rg_dir.is_empty() {
+                    continue;
+                }
+                let rgs = pre_prune_rgs_in_memory(&meta, self.table, &self.schema, &plan)
+                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                if rgs.is_empty() {
+                    continue;
+                }
+                surviving_files.push(PrunedFile {
+                    file_ordinal,
+                    file,
+                    cached: Some((meta, rgs)),
+                });
+            } else {
+                surviving_files.push(PrunedFile {
+                    file_ordinal,
+                    file,
+                    cached: None,
+                });
+            }
+        }
+        if surviving_files.is_empty() {
+            return Ok(Vec::new());
+        }
+
         let target = ctx.target_partitions.max(1);
-        let allow_rg_split = kept_files.len() < target
+        let allow_rg_split = surviving_files.len() < target
             && !(spec.limit.is_some() && plan.eligible_sort_desc)
             && !self.chunk_to_batch_size;
 
         let groups: Vec<Vec<FileWork>> = if allow_rg_split {
-            self.build_rg_partitioned_groups(kept_files, &plan, ctx, target)?
+            self.build_rg_partitioned_groups(surviving_files, &plan, ctx, target)?
         } else {
             distribute_file_work(
-                kept_files
+                surviving_files
                     .into_iter()
-                    .map(|(file_ordinal, file)| FileWork {
-                        file_ordinal,
-                        file,
+                    .map(|pf| FileWork {
+                        file_ordinal: pf.file_ordinal,
+                        file: pf.file,
                         rg_indices: None,
                     })
                     .collect(),
@@ -696,7 +757,7 @@ impl StatamSource {
     /// and the file does not qualify for Zero-I/O `COUNT(*)`).
     fn build_rg_partitioned_groups(
         &self,
-        kept_files: Vec<(u32, Arc<FileMeta>)>,
+        surviving_files: Vec<PrunedFile>,
         plan: &CompiledScanSpec,
         ctx: &ExecContext,
         target: usize,
@@ -704,85 +765,96 @@ impl StatamSource {
         let mut buckets: Vec<Vec<FileWork>> = (0..target).map(|_| Vec::new()).collect();
         let mut rr_cursor: usize = 0;
 
-        for (file_ordinal, file) in kept_files {
+        for PrunedFile {
+            file_ordinal,
+            file,
+            cached,
+        } in surviving_files
+        {
             if ctx.eval.cancel.is_cancelled() {
                 return Err(QueryError::Cancelled);
             }
-            // Never open uncached metadata for a file that qualifies for Zero-I/O COUNT(*).
-            if can_zero_io_count(&file, None, &self.deletions, self.table, &self.schema, plan) {
-                buckets[rr_cursor % target].push(FileWork {
-                    file_ordinal,
-                    file,
-                    rg_indices: None,
-                });
-                rr_cursor += 1;
-                continue;
-            }
-
-            let meta_opt = if let Some(cached) = self.metadata_cache.get_statam(file.id) {
-                Some(cached)
-            } else if file.total_bytes() >= RG_SPLIT_OPEN_THRESHOLD_BYTES {
-                let loaded = run_off_current_thread(&self.io, &self.runtime, || {
-                    let rr = open_range_reader(
-                        &self.io,
-                        &file.path,
-                        file.size,
-                        self.runtime.clone(),
-                        ctx.eval.cancel.clone(),
-                    )
-                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-                    guard_sync(|| {
-                        StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
-                    })
-                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))
-                })?;
-                let meta = Arc::new(loaded);
-                self.metadata_cache
-                    .insert_statam(file.id, Arc::clone(&meta));
-                Some(meta)
+            let (meta, surviving_rgs) = if let Some((meta, surviving_rgs)) = cached {
+                (meta, surviving_rgs)
             } else {
-                None
+                // Never open uncached metadata for a file that qualifies for Zero-I/O COUNT(*).
+                if can_zero_io_count(&file, None, &self.deletions, self.table, &self.schema, plan) {
+                    buckets[rr_cursor % target].push(FileWork {
+                        file_ordinal,
+                        file,
+                        rg_indices: None,
+                    });
+                    rr_cursor += 1;
+                    continue;
+                }
+
+                let meta_opt = if let Some(cached_meta) = self.metadata_cache.get_statam(file.id) {
+                    Some(cached_meta)
+                } else if file.total_bytes() >= RG_SPLIT_OPEN_THRESHOLD_BYTES {
+                    let loaded = run_off_current_thread(&self.io, &self.runtime, || {
+                        let rr = open_range_reader(
+                            &self.io,
+                            &file.path,
+                            file.size,
+                            self.runtime.clone(),
+                            ctx.eval.cancel.clone(),
+                        )
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                        guard_sync(|| {
+                            StatamFileMeta::read_from_with_hint(rr.as_ref(), Some(file.footer_size))
+                        })
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))
+                    })?;
+                    let meta = Arc::new(loaded);
+                    self.metadata_cache
+                        .insert_statam(file.id, Arc::clone(&meta));
+                    Some(meta)
+                } else {
+                    None
+                };
+
+                let Some(meta) = meta_opt else {
+                    buckets[rr_cursor % target].push(FileWork {
+                        file_ordinal,
+                        file,
+                        rg_indices: None,
+                    });
+                    rr_cursor += 1;
+                    continue;
+                };
+
+                // Validate file schema BEFORE RG pre-pruning so corrupt files missing a required
+                // non-nullable column or with a DataType mismatch fail loudly and report suspects
+                // instead of silently pruning to 0 RGs.
+                validate_file_schema(
+                    &self.schema,
+                    &meta.schema_meta.schema,
+                    &self.suspects,
+                    file.id,
+                )?;
+
+                if meta.rg_dir.is_empty() {
+                    continue;
+                }
+
+                // Strictly in-memory RG pre-pruning (NEVER fetches Lazy blooms or Lazy dicts).
+                let surviving_rgs = pre_prune_rgs_in_memory(&meta, self.table, &self.schema, plan)
+                    .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+
+                if surviving_rgs.is_empty() {
+                    continue;
+                }
+                (meta, surviving_rgs)
             };
 
-            let Some(meta) = meta_opt else {
+            if meta.rg_dir.len() == 1 {
                 buckets[rr_cursor % target].push(FileWork {
                     file_ordinal,
                     file,
                     rg_indices: None,
                 });
                 rr_cursor += 1;
-                continue;
-            };
-
-            // Validate file schema BEFORE RG pre-pruning so corrupt files missing a required
-            // non-nullable column or with a DataType mismatch fail loudly and report suspects
-            // instead of silently pruning to 0 RGs.
-            validate_file_schema(
-                &self.schema,
-                &meta.schema_meta.schema,
-                &self.suspects,
-                file.id,
-            )?;
-
-            if meta.rg_dir.len() <= 1 {
-                buckets[rr_cursor % target].push(FileWork {
-                    file_ordinal,
-                    file,
-                    rg_indices: None,
-                });
-                rr_cursor += 1;
-                continue;
-            }
-
-            // Strictly in-memory RG pre-pruning (NEVER fetches Lazy blooms or Lazy dicts).
-            let surviving_rgs = pre_prune_rgs_in_memory(&meta, self.table, &self.schema, plan)
-                .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
-
-            if surviving_rgs.is_empty() {
-                continue;
-            }
-
-            if surviving_rgs.len() == 1 {
+            } else if surviving_rgs.len() == 1 {
                 buckets[rr_cursor % target].push(FileWork {
                     file_ordinal,
                     file,
@@ -2228,21 +2300,27 @@ fn filter_expr_may_be_false_in_meta(
     }
 }
 
-/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
+/// Visits surviving mini-blocks using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
 /// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
-fn pre_prune_rgs_in_memory(
+fn visit_surviving_mbs(
     meta: &StatamFileMeta,
     table: FileTable,
     schema: &Schema,
     plan: &CompiledScanSpec,
-) -> Result<Vec<usize>, StatamError> {
+    stop_after_first_mb_per_rg: bool,
+    mut on_mb: impl FnMut(usize, &BlockEntry),
+) -> Result<(), StatamError> {
     let num_rgs = meta.rg_dir.len();
-    if num_rgs == 0 || meta.postscript.row_count == 0 || plan.time_range.is_empty() {
-        return Ok(Vec::new());
+    if num_rgs == 0
+        || meta.postscript.row_count == 0
+        || plan.time_range.is_empty()
+        || meta.col_dir.is_empty()
+    {
+        return Ok(());
     }
     let file_schema = &meta.schema_meta.schema;
     let Some(classified) = classify_file_filters(plan, schema, meta) else {
-        return Ok(Vec::new());
+        return Ok(());
     };
 
     // Hot blooms ONLY (in-memory Hot Tail slice; returns Ok(None) for Lazy blooms -> 0 I/O).
@@ -2250,13 +2328,13 @@ fn pre_prune_rgs_in_memory(
     let mut lookup_zpreds: Vec<(usize, ZonePred)> = Vec::new();
     for lk in &classified.id_lookups {
         if lk.values.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         if let Some(cidx) = file_schema.index_of(&lk.column) {
             let hashes: Vec<u64> = lk.values.iter().map(|v| statam_bloom_hash(v)).collect();
             if let Some(bloom) = meta.hot_bloom(cidx)? {
                 if !bloom.contains_any_hash(&hashes) {
-                    return Ok(Vec::new());
+                    return Ok(());
                 }
                 hot_blooms.push((cidx, bloom, hashes));
             }
@@ -2323,7 +2401,6 @@ fn pre_prune_rgs_in_memory(
         ZoneValue::TimestampNs(plan.time_range.max_ns),
     );
 
-    let mut surviving_rgs = Vec::with_capacity(num_rgs);
     let fields = file_schema.fields();
 
     'rg: for rg_idx in 0..num_rgs {
@@ -2332,12 +2409,11 @@ fn pre_prune_rgs_in_memory(
                 continue 'rg;
             }
         }
-        let mb_count = rg_blocks_in_meta(meta, 0, rg_idx).len();
-        if mb_count == 0 {
+        let col0_blocks = rg_blocks_in_meta(meta, 0, rg_idx);
+        if col0_blocks.is_empty() {
             continue;
         }
-        let mut any_mb_survives = false;
-        'mb: for mb_idx in 0..mb_count {
+        'mb: for (mb_idx, col0_blk) in col0_blocks.iter().enumerate() {
             if let Some(tc) = time_col_idx {
                 let blk = &rg_blocks_in_meta(meta, tc, rg_idx)[mb_idx];
                 if !zone_map_may_match(
@@ -2384,15 +2460,54 @@ fn pre_prune_rgs_in_memory(
                     continue 'mb;
                 }
             }
-            any_mb_survives = true;
-            break;
-        }
-        if any_mb_survives {
-            surviving_rgs.push(rg_idx);
+            on_mb(rg_idx, col0_blk);
+            if stop_after_first_mb_per_rg {
+                break;
+            }
         }
     }
 
+    Ok(())
+}
+
+/// Pre-prunes Row Groups using **strictly in-memory** `StatamFileMeta` (`time_range`, Hot blooms,
+/// Hot dicts, and RG/MB zone maps — NEVER performs any I/O or fetches Lazy blooms/dicts).
+fn pre_prune_rgs_in_memory(
+    meta: &StatamFileMeta,
+    table: FileTable,
+    schema: &Schema,
+    plan: &CompiledScanSpec,
+) -> Result<Vec<usize>, StatamError> {
+    let mut surviving_rgs = Vec::with_capacity(meta.rg_dir.len());
+    visit_surviving_mbs(meta, table, schema, plan, true, |rg_idx, _| {
+        surviving_rgs.push(rg_idx);
+    })?;
     Ok(surviving_rgs)
+}
+
+/// Pre-prunes mini-blocks using **strictly in-memory** `StatamFileMeta` and merges contiguous
+/// surviving mini-block row ranges into a `VecDeque<(u64, u64)>` for `FileScanCursor::TakeRows`.
+fn pre_prune_mb_row_ranges_in_memory(
+    meta: &StatamFileMeta,
+    table: FileTable,
+    schema: &Schema,
+    plan: &CompiledScanSpec,
+) -> Result<VecDeque<(u64, u64)>, StatamError> {
+    let mut ranges: VecDeque<(u64, u64)> = VecDeque::new();
+    visit_surviving_mbs(meta, table, schema, plan, false, |_, blk| {
+        let mb_start = u64::from(blk.first_row);
+        let mb_end = mb_start.saturating_add(u64::from(blk.row_count));
+        if mb_start < mb_end {
+            if let Some((_, prev_end)) = ranges.back_mut()
+                && *prev_end == mb_start
+            {
+                *prev_end = mb_end;
+            } else {
+                ranges.push_back((mb_start, mb_end));
+            }
+        }
+    })?;
+    Ok(ranges)
 }
 
 /// Returns `true` iff `file` can be counted directly from `FileMeta::rows` with **0 disk / 0 S3 I/O**.
@@ -3041,13 +3156,11 @@ impl StatamPartitionStream {
                     .all(|mode| matches!(mode, MapReadMode::Full));
 
             let cursor = if use_take_rows {
-                let mut ranges = VecDeque::new();
-                for rg in &meta.rg_dir {
-                    let start = u64::from(rg.first_row);
-                    let end = start.saturating_add(u64::from(rg.row_count));
-                    if start < end {
-                        ranges.push_back((start, end));
-                    }
+                let ranges =
+                    pre_prune_mb_row_ranges_in_memory(&meta, self.table, &self.schema, &self.plan)
+                        .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
+                if ranges.is_empty() {
+                    continue 'next_file;
                 }
                 FileScanCursor::TakeRows {
                     reader,
@@ -5498,6 +5611,130 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn single_rg_cached_file_pruned_by_hot_bloom() {
+        let inner: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let schema = FileTable::Traces.column_schema();
+        let trace_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let cache = Arc::new(MetadataCache::new(16 * 1024 * 1024));
+
+        let mut files = Vec::with_capacity(20);
+        for file_idx in 0..20_u16 {
+            let mut batch_spans = Vec::with_capacity(5);
+            for j in 0..5_u16 {
+                let id_num = file_idx * 10 + j + 1;
+                let ts = ns(5, i64::from(file_idx) * 100 + i64::from(j));
+                batch_spans.push(span_row(id_num, 0, ts, ts + 500));
+            }
+            let batch = trace_batch(&batch_spans);
+            let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(batch)]).unwrap();
+            let (path, id) =
+                crate::objects::Objects::table_file_path(FileTable::Traces, project(), day(5), 0);
+            inner
+                .put(
+                    &ObjectPath::from(path.as_str()),
+                    PutPayload::from(written.bytes.clone()),
+                )
+                .await
+                .unwrap();
+            let meta = Arc::new(
+                StatamFileMeta::read_from_with_hint(
+                    &SliceReader::new(written.bytes.clone()),
+                    Some(written.footer_size),
+                )
+                .unwrap(),
+            );
+            assert_eq!(meta.rg_dir.len(), 1);
+            cache.insert_statam(id, meta);
+            files.push(Arc::new(FileMeta {
+                id,
+                table: FileTable::Traces,
+                project: project(),
+                day: day(5),
+                level: 0,
+                path,
+                size: written.bytes.len() as u64,
+                footer_size: written.footer_size,
+                rows: written.rows,
+                min_time: written.min_time,
+                max_time: written.max_time,
+                min_ingest_time: written.min_ingest_time,
+                max_ingest_time: written.max_ingest_time,
+                fully_merged: false,
+                deletions_applied_seq: 0,
+                pack: None,
+            }));
+        }
+
+        let chaos = Arc::new(ChaosStore::new(Arc::clone(&inner)));
+        let absent_tid = [0xFFu8; 16];
+        let present_tid = *span_row(73, 0, ns(5, 0), ns(5, 1)).trace_id.as_bytes();
+
+        let make_lookup_spec = |tid: [u8; 16]| ScanSpec {
+            projection: Some(vec![trace_idx]),
+            id_lookups: vec![IdLookupHint::Fixed16 {
+                column: traces::TRACE_ID.to_owned(),
+                values: vec![tid],
+            }],
+            ..ScanSpec::default()
+        };
+
+        // 1. 1 cached 1-RG file with target_partitions = 4 and absent trace_id -> 0 streams, 0 I/O.
+        let one_source = StatamSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            FileTable::Traces,
+            Arc::clone(&schema),
+            vec![Arc::clone(&files[0])],
+            Arc::from([]),
+            Arc::clone(&cache),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let mut ctx4 = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+        ctx4.target_partitions = 4;
+        let streams = one_source
+            .open_partitions(&make_lookup_spec(absent_tid), &ctx4)
+            .unwrap();
+        assert_eq!(streams.len(), 0);
+        assert_eq!(chaos.count(Call::Get), 0);
+
+        // 2. 1 cached 1-RG file with target_partitions = 1 and absent trace_id -> 0 streams, 0 I/O.
+        let ctx1 = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+        let streams = one_source
+            .open_partitions(&make_lookup_spec(absent_tid), &ctx1)
+            .unwrap();
+        assert_eq!(streams.len(), 0);
+        assert_eq!(chaos.count(Call::Get), 0);
+
+        // 3. 20 cached 1-RG files with target_partitions = 4 where only 1 file contains present_tid
+        //    -> 1 stream and 0 I/O on the 19 rejected files (drain reads only that 1 file).
+        let many_source = StatamSource::new(
+            StorageIo::from_store(Arc::clone(&chaos) as Arc<dyn ObjectStore>),
+            FileTable::Traces,
+            Arc::clone(&schema),
+            files,
+            Arc::from([]),
+            Arc::clone(&cache),
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        );
+        let streams = many_source
+            .open_partitions(&make_lookup_spec(present_tid), &ctx4)
+            .unwrap();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(chaos.count(Call::Get), 0);
+
+        let batches = drain_source(&many_source, &make_lookup_spec(present_tid), &ctx4).unwrap();
+        let total_rows: usize = batches.iter().map(Batch::num_rows).sum();
+        assert_eq!(total_rows, 1);
+        // Only 1 file opened (and only column data read, since metadata is cached).
+        let io_after_drain = chaos.count(Call::Get);
+        assert!(
+            io_after_drain > 0 && io_after_drain <= 4,
+            "expected I/O only on the single matching file, got {io_after_drain}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn prune_files_for_spec_and_open_with_row_coords_for_files_preserve_ordinals_and_suspects()
      {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
@@ -6235,6 +6472,171 @@ pub(crate) mod tests {
             "found {} bidirectional parity mismatches:\n{}",
             mismatches.len(),
             mismatches.join("\n")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn take_rows_prunes_out_of_range_mini_blocks() {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        // 4 mini-blocks of 16 rows each (all in 1 RG) with disjoint `start_time` windows:
+        // MB 0: rows 0..16  -> t = 100..116
+        // MB 1: rows 16..32 -> t = 200..216
+        // MB 2: rows 32..48 -> t = 300..316
+        // MB 3: rows 48..64 -> t = 400..416
+        let mut spans_vec = Vec::with_capacity(64);
+        for mb in 0..4_i64 {
+            let base = (mb + 1) * 100;
+            for offset in 0..16_i64 {
+                let start = ns(5, base + offset);
+                let mut s = span_row(
+                    1,
+                    u8::try_from(mb * 16 + offset + 1).unwrap(),
+                    start,
+                    start + 1,
+                );
+                s.name = format!("mb{mb}-row{offset}");
+                spans_vec.push(s);
+            }
+        }
+        let batch = span_rows(&spans_vec);
+        let schema = FileTable::Spans.column_schema();
+
+        let mut opts = cetra_statam::WriteOptions::for_table(
+            cetra_statam::TableKind::Spans,
+            cetra_statam::WriteProfile::L0Fast,
+        );
+        opts.sort_cols = crate::statam_io::sort_col_indices(FileTable::Spans);
+        opts.row_group_size = 64;
+        opts.mini_block_size = 16;
+        let mut writer = cetra_statam::StatamWriter::new(
+            Cursor::new(Vec::new()),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        let (cursor, stats, _) = writer.finish_into_inner().unwrap();
+        let bytes = Bytes::from(cursor.into_inner());
+        let (path, id) =
+            crate::objects::Objects::table_file_path(FileTable::Spans, project(), day(5), 0);
+        store
+            .put(
+                &ObjectPath::from(path.as_str()),
+                PutPayload::from(bytes.clone()),
+            )
+            .await
+            .unwrap();
+
+        let rr = Arc::new(SliceReader::new(bytes.clone()));
+        let reader = StatamReader::open(rr, None).unwrap();
+        let meta = reader.meta().clone();
+        assert_eq!(meta.rg_dir.len(), 1);
+        assert_eq!(rg_blocks_in_meta(&meta, 0, 0).len(), 4);
+
+        let file = Arc::new(FileMeta {
+            id,
+            table: FileTable::Spans,
+            project: project(),
+            day: day(5),
+            level: 0,
+            path,
+            size: bytes.len() as u64,
+            footer_size: u64::from(stats.hot_tail_bytes),
+            rows: 64,
+            min_time: ns(5, 100),
+            max_time: ns(5, 415),
+            min_ingest_time: ns(5, 101),
+            max_ingest_time: ns(5, 416),
+            fully_merged: false,
+            deletions_applied_seq: 0,
+            pack: None,
+        });
+
+        let start_col_idx = schema.index_of(spans::START_TIME).unwrap();
+        let name_idx = schema.index_of(spans::NAME).unwrap();
+        let lo = ns(5, 205);
+        let hi_excl = ns(5, 210);
+        let spec = ScanSpec {
+            projection: Some(vec![start_col_idx, name_idx]),
+            time_range: TimeRangeHint {
+                min_ns: Some(lo),
+                max_ns: Some(hi_excl - 1),
+                around_ns: None,
+            },
+            filters: vec![
+                Expr::Binary {
+                    left: Box::new(Expr::Column {
+                        index: start_col_idx,
+                        name: spans::START_TIME.to_owned(),
+                        data_type: DataType::TimestampNs { utc: true },
+                    }),
+                    op: BinaryOp::GtEq,
+                    right: Box::new(Expr::Literal(ScalarValue::TimestampNs {
+                        value: lo,
+                        utc: true,
+                    })),
+                    data_type: DataType::Bool,
+                },
+                Expr::Binary {
+                    left: Box::new(Expr::Column {
+                        index: start_col_idx,
+                        name: spans::START_TIME.to_owned(),
+                        data_type: DataType::TimestampNs { utc: true },
+                    }),
+                    op: BinaryOp::Lt,
+                    right: Box::new(Expr::Literal(ScalarValue::TimestampNs {
+                        value: hi_excl,
+                        utc: true,
+                    })),
+                    data_type: DataType::Bool,
+                },
+            ],
+            ..ScanSpec::default()
+        };
+
+        let compiled =
+            CompiledScanSpec::compile(FileTable::Spans, &schema, Arc::clone(&schema), &spec, false)
+                .unwrap();
+        let pruned_ranges =
+            pre_prune_mb_row_ranges_in_memory(&meta, FileTable::Spans, &schema, &compiled).unwrap();
+        assert_eq!(
+            pruned_ranges,
+            VecDeque::from([(16, 32)]),
+            "only mini-block 1 (rows 16..32) overlaps [205, 210)"
+        );
+
+        let cache = Arc::new(MetadataCache::new(4 * 1024 * 1024));
+        let source = StatamSource::new(
+            StorageIo::from_store(store),
+            FileTable::Spans,
+            Arc::clone(&schema),
+            vec![file],
+            Arc::from([]),
+            cache,
+            Suspects::new(Arc::new(VerifyQueue::default())),
+            tokio::runtime::Handle::current(),
+        )
+        .with_chunk_to_batch_size();
+        // `batch_size = 4 < max_mb_rows = 16`, forcing `FileScanCursor::TakeRows`.
+        let mut ctx = make_exec_ctx(64 * 1024 * 1024, CancelToken::new());
+        ctx.batch_size = 4;
+
+        let batches = drain_source(&source, &spec, &ctx).unwrap();
+        let mut got_names: Vec<String> = Vec::new();
+        for b in &batches {
+            let dense = b.compact(None).unwrap();
+            let col = dense.column(1).unwrap();
+            for r in 0..dense.num_rows() {
+                let ScalarValue::Utf8(name) = col.get_scalar(r).unwrap() else {
+                    panic!("expected utf8 span name");
+                };
+                got_names.push(name);
+            }
+        }
+        assert_eq!(
+            got_names,
+            vec!["mb1-row5", "mb1-row6", "mb1-row7", "mb1-row8", "mb1-row9"]
         );
     }
 }

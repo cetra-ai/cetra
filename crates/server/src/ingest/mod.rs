@@ -100,6 +100,8 @@ impl Drop for CommitGuard {
 #[derive(Debug)]
 pub(crate) struct Accepted {
     pub(crate) normalized: Normalized,
+    /// Pre-built and WAL-encoded spans batch, `Some` whenever `!normalized.spans.is_empty()`.
+    pub(crate) prepared_batch: Option<cetra_storage::PreparedSpansBatch>,
     /// Raw body length, for logs.
     pub(crate) request_bytes: u64,
     pub(crate) decompressed_bytes: u64,
@@ -266,33 +268,45 @@ impl Ingest {
         now_ns: i64,
     ) -> Result<Accepted, IngestError> {
         let request_bytes = raw.len();
-        let (request, decompressed_bytes, reservation) = self
-            .inflate(raw, reservation, encoding, move |body| match format {
-                BodyFormat::Protobuf => decode_protobuf(body),
-                BodyFormat::Json => decode_json(body),
+        let prices: Arc<PriceTable> = self.prices.for_project(project.org_id, project.id);
+        let ctx = self.context(project, retention_cap, now_ns);
+        let max_spans = self.max_spans_per_request;
+        let contexts = self.contexts.project(project.id);
+        let ((normalized, prepared_batch, rewritten), decompressed_bytes, reservation) = self
+            .inflate(raw, reservation, encoding, move |body| {
+                let request = match format {
+                    BodyFormat::Protobuf => decode_protobuf(&body),
+                    BodyFormat::Json => decode_json(&body),
+                }
+                .map_err(IngestError::Decode)?;
+                // Drop the decompressed buffer before normalizing so peak RSS matches the
+                // two-step path on large payloads.
+                drop(body);
+                let (normalized, rewritten) =
+                    normalize_request(request, &ctx, &prices, contexts.as_deref(), max_spans)?;
+                let prepared_batch = build_prepared_batch(ctx.project_id, &normalized.spans)?;
+                Ok((normalized, prepared_batch, rewritten))
             })
             .await?;
-        self.accept_request(
-            request,
+        Ok(Accepted {
+            normalized,
+            prepared_batch,
+            request_bytes: u64::try_from(request_bytes).unwrap_or(u64::MAX),
+            decompressed_bytes: u64::try_from(decompressed_bytes).unwrap_or(u64::MAX),
+            rewritten,
             reservation,
-            u64::try_from(request_bytes).unwrap_or(u64::MAX),
-            u64::try_from(decompressed_bytes).unwrap_or(u64::MAX),
-            project,
-            retention_cap,
-            now_ns,
-        )
-        .await
+        })
     }
 
     /// Fits `reservation` to `raw`, decompresses it (the output is reserved as it is produced)
-    /// and decodes it with `decode`, off the async threads. Returns the decoded value, the
-    /// decompressed size and the reservation.
+    /// and runs `process` on the decompressed bytes off the async threads. Returns the processed
+    /// value, the decompressed size and the reservation.
     async fn inflate<T: Send + 'static>(
         &self,
         raw: Bytes,
         mut reservation: Reservation,
         encoding: BodyEncoding,
-        decode: impl FnOnce(&[u8]) -> Result<T, DecodeError> + Send + 'static,
+        process: impl FnOnce(Bytes) -> Result<T, IngestError> + Send + 'static,
     ) -> Result<(T, usize, Reservation), IngestError> {
         self.fit(&mut reservation, raw.len())?;
         let max_bytes = self.max_request_bytes;
@@ -317,7 +331,7 @@ impl Ingest {
                 })?
             };
             let decompressed_bytes = decompressed.len();
-            let value = decode(&decompressed).map_err(IngestError::Decode)?;
+            let value = process(decompressed)?;
             Ok((value, decompressed_bytes, reservation))
         });
         match work.await {
@@ -339,17 +353,18 @@ impl Ingest {
         let (count, _, _reservation) = self
             .inflate(raw, reservation, encoding, move |body| {
                 let request = match format {
-                    BodyFormat::Protobuf => decode_logs_protobuf(body),
-                    BodyFormat::Json => decode_logs_json(body),
-                }?;
+                    BodyFormat::Protobuf => decode_logs_protobuf(&body),
+                    BodyFormat::Json => decode_logs_json(&body),
+                }
+                .map_err(IngestError::Decode)?;
                 Ok(count_genai_log_records(&request))
             })
             .await?;
         Ok(count)
     }
 
-    /// Counts, normalizes and rewrites a decoded request (D-G-2, D-G-7). Used by OTLP/HTTP after
-    /// decoding and by gRPC, whose request tonic decodes.
+    /// Counts, normalizes and rewrites a decoded request (D-G-2, D-G-7). Used by gRPC, whose
+    /// request tonic decodes.
     #[allow(clippy::too_many_arguments)] // the request, its reservation and sizes, and the project and clock
     pub(crate) async fn accept_request(
         &self,
@@ -366,32 +381,18 @@ impl Ingest {
         let max_spans = self.max_spans_per_request;
         let contexts = self.contexts.project(project.id);
         let work = tokio::task::spawn_blocking(move || -> Result<_, IngestError> {
-            let spans = request
-                .resource_spans
-                .iter()
-                .flat_map(|resource| resource.scope_spans.iter())
-                .fold(0_usize, |total, scope| {
-                    total.saturating_add(scope.spans.len())
-                });
-            if spans > max_spans {
-                return Err(IngestError::TooManySpans);
-            }
-            let empty = cetra_otel::AgentContexts::default();
-            let guard = contexts.as_ref().map(|lock| {
-                lock.read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let agents = guard.as_deref().unwrap_or(&empty);
-            let mut normalized = normalize(&request, &ctx, &prices, agents);
-            let rewritten = rewrite_reserved_environment(&mut normalized.spans);
-            Ok((normalized, rewritten))
+            let (normalized, rewritten) =
+                normalize_request(request, &ctx, &prices, contexts.as_deref(), max_spans)?;
+            let prepared_batch = build_prepared_batch(ctx.project_id, &normalized.spans)?;
+            Ok((normalized, prepared_batch, rewritten))
         });
-        let (normalized, rewritten) = match work.await {
+        let (normalized, prepared_batch, rewritten) = match work.await {
             Ok(result) => result?,
             Err(error) => return Err(IngestError::Join(error)),
         };
         Ok(Accepted {
             normalized,
+            prepared_batch,
             request_bytes,
             decompressed_bytes,
             rewritten,
@@ -404,6 +405,7 @@ impl Ingest {
     /// request bytes (D-G-30). Nothing is appended when a blob fails, and nothing is counted
     /// then. The caller's reservation covers the spans until this returns. Then records the trace
     /// in the trigger's pending map when its project has an online rule (D-I-8; memory only).
+    #[allow(clippy::too_many_arguments)] // storage, usage, live, pending, target, normalized, and optional pre-encoded batch
     pub(crate) async fn commit(
         &self,
         storage: &Storage,
@@ -412,35 +414,46 @@ impl Ingest {
         pending: &PendingTraces,
         target: CommitTarget,
         normalized: Normalized,
+        prepared_batch: Option<cetra_storage::PreparedSpansBatch>,
     ) -> Result<CommitReceipt, IngestError> {
         let Normalized { spans, media, .. } = normalized;
-        let starts = newest_span_starts(&spans);
-        let blobs = media
-            .into_iter()
-            .map(|blob| {
-                let newest = starts.get(&blob.sha256).copied().unwrap_or(i64::MIN);
-                store_blob(blob, newest)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
         let mut stored = 0_usize;
-        let mut puts = stream::iter(blobs)
-            .map(|blob| storage.put_media(target.project_id, blob))
-            .buffer_unordered(MEDIA_CONCURRENCY);
-        while let Some(result) = puts.next().await {
-            result.map_err(IngestError::Media)?;
-            stored += 1;
+        if !media.is_empty() {
+            let starts = newest_span_starts(&spans);
+            let blobs = media
+                .into_iter()
+                .map(|blob| {
+                    let newest = starts.get(&blob.sha256).copied().unwrap_or(i64::MIN);
+                    store_blob(blob, newest)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut puts = stream::iter(blobs)
+                .map(|blob| storage.put_media(target.project_id, blob))
+                .buffer_unordered(MEDIA_CONCURRENCY);
+            while let Some(result) = puts.next().await {
+                result.map_err(IngestError::Media)?;
+                stored += 1;
+            }
         }
         let accepted = spans.len();
         let billable = billable_spans(&spans);
         if !spans.is_empty() {
-            let (batch, spans) = tokio::task::spawn_blocking(move || {
-                spans_to_batch(&spans).map(|batch| (batch, spans))
-            })
-            .await
-            .map_err(IngestError::Join)?
-            .map_err(IngestError::Batch)?;
+            let (prepared, spans) = match prepared_batch {
+                Some(prepared) => (prepared, spans),
+                None => {
+                    let project_id = target.project_id;
+                    tokio::task::spawn_blocking(move || {
+                        let batch = spans_to_batch(&spans).map_err(IngestError::Batch)?;
+                        let prepared = cetra_storage::prepare_spans_batch(project_id, batch)
+                            .map_err(IngestError::Append)?;
+                        Ok::<_, IngestError>((prepared, spans))
+                    })
+                    .await
+                    .map_err(IngestError::Join)??
+                }
+            };
             storage
-                .append_spans(target.project_id, batch)
+                .append_prepared_spans(prepared)
                 .await
                 .map_err(IngestError::Append)?;
             live.publish(target.project_id, &spans);
@@ -472,6 +485,50 @@ impl Ingest {
     }
 }
 
+/// Builds and WAL-encodes the spans batch off the async reactor when `spans` is non-empty.
+fn build_prepared_batch(
+    project_id: ProjectId,
+    spans: &[cetra_core::span::Span],
+) -> Result<Option<cetra_storage::PreparedSpansBatch>, IngestError> {
+    if spans.is_empty() {
+        return Ok(None);
+    }
+    let batch = spans_to_batch(spans).map_err(IngestError::Batch)?;
+    let prepared =
+        cetra_storage::prepare_spans_batch(project_id, batch).map_err(IngestError::Append)?;
+    Ok(Some(prepared))
+}
+
+/// Validates the span count limit, normalizes an OTLP trace request, and rewrites reserved
+/// environments, returning `(normalized, rewritten)`.
+fn normalize_request(
+    request: ExportTraceServiceRequest,
+    ctx: &IngestContext,
+    prices: &PriceTable,
+    contexts: Option<&std::sync::RwLock<cetra_otel::AgentContexts>>,
+    max_spans: usize,
+) -> Result<(Normalized, usize), IngestError> {
+    let spans = request
+        .resource_spans
+        .iter()
+        .flat_map(|resource| resource.scope_spans.iter())
+        .fold(0_usize, |total, scope| {
+            total.saturating_add(scope.spans.len())
+        });
+    if spans > max_spans {
+        return Err(IngestError::TooManySpans);
+    }
+    let empty = cetra_otel::AgentContexts::default();
+    let guard = contexts.map(|lock| {
+        lock.read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+    let agents = guard.as_deref().unwrap_or(&empty);
+    let mut normalized = normalize(request, ctx, prices, agents);
+    let rewritten = rewrite_reserved_environment(&mut normalized.spans);
+    Ok((normalized, rewritten))
+}
+
 /// Runs [`Ingest::commit`] in its own task and waits for it (D-G-38). When the request is
 /// dropped while waiting (the client went away), the task still appends, publishes and counts
 /// the spans. `reservation` moves into the task: the budget covers the spans until they are
@@ -480,6 +537,7 @@ pub(crate) async fn commit_in_task(
     state: &AppState,
     target: CommitTarget,
     normalized: Normalized,
+    prepared_batch: Option<cetra_storage::PreparedSpansBatch>,
     reservation: Reservation,
 ) -> Result<CommitReceipt, IngestError> {
     let guard = state.ingest.commits.enter();
@@ -495,6 +553,7 @@ pub(crate) async fn commit_in_task(
                 &state.pending,
                 target,
                 normalized,
+                prepared_batch,
             )
             .await;
         drop(reservation);
@@ -690,7 +749,12 @@ mod tests {
             retention_days: project.retention_days,
             limits: app.state.config.ingest.limits(&app.state.config.media),
         };
-        normalize(request, &ctx, prices, &cetra_otel::AgentContexts::default())
+        normalize(
+            request.clone(),
+            &ctx,
+            prices,
+            &cetra_otel::AgentContexts::default(),
+        )
     }
 
     /// The commit target of `project` at the app's clock, with no request bytes.
@@ -1116,6 +1180,8 @@ mod tests {
         assert_eq!(via_request.rewritten, via_bytes.rewritten);
         assert_eq!(via_request.request_bytes, len);
         assert_eq!(via_request.decompressed_bytes, len);
+        assert!(via_request.prepared_batch.is_some());
+        assert!(via_bytes.prepared_batch.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1152,6 +1218,7 @@ mod tests {
                 &app.state.pending,
                 target(&app, &seeded.project),
                 normalized,
+                None,
             )
             .await
             .expect("committed");
@@ -1219,6 +1286,7 @@ mod tests {
                     ..target(&app, &seeded.project)
                 },
                 normalized,
+                None,
             )
             .await
             .expect_err("the hash does not match");
@@ -1261,6 +1329,7 @@ mod tests {
                 &app.state.pending,
                 target(&app, &seeded.project),
                 normalized,
+                None,
             )
             .await
             .expect_err("the MIME type is too long");
@@ -1293,6 +1362,7 @@ mod tests {
                     rejections: Rejections::default(),
                     discarded: 0,
                 },
+                None,
             )
             .await
             .expect("nothing to commit is not an error");
@@ -1378,6 +1448,7 @@ mod tests {
                     rejections: Rejections::default(),
                     discarded: 0,
                 },
+                None,
             )
             .await
             .expect("committed");
@@ -1435,6 +1506,7 @@ mod tests {
                     rejections: Rejections::default(),
                     discarded: 0,
                 },
+                None,
             )
         };
         commit(vec![production.clone()]).await.expect("committed");
@@ -1472,6 +1544,7 @@ mod tests {
                 &app.state.pending,
                 target(&app, &seeded.project),
                 normalized,
+                None,
             )
             .await
             .expect_err("a dropped project takes no spans");
@@ -1500,6 +1573,7 @@ mod tests {
                 &app.state,
                 target(&app, &seeded.project),
                 normalized,
+                None,
                 reservation,
             ),
         )
@@ -1786,5 +1860,94 @@ mod tests {
         assert_eq!(starts.len(), 2);
         assert_eq!(starts[A], 9);
         assert_eq!(starts[B], 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn accept_populates_prepared_batch_only_for_non_empty_spans_and_commits_identically() {
+        let app = TestApp::new().await;
+        let seeded = app.seed().await;
+
+        let empty_accepted = accept_body(
+            &app,
+            &seeded.project,
+            b"{}".to_vec(),
+            BodyFormat::Json,
+            BodyEncoding::Identity,
+        )
+        .await
+        .expect("empty request is accepted");
+        assert!(empty_accepted.normalized.spans.is_empty());
+        assert!(empty_accepted.prepared_batch.is_none());
+
+        let all_rejected = accept_body(
+            &app,
+            &seeded.project,
+            br#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"bad"}]}]}]}"#.to_vec(),
+            BodyFormat::Json,
+            BodyEncoding::Identity,
+        )
+        .await
+        .expect("all-rejected request is accepted");
+        assert!(all_rejected.normalized.spans.is_empty());
+        assert!(all_rejected.normalized.rejections.total() > 0);
+        assert!(all_rejected.prepared_batch.is_none());
+
+        let valid_body = fixture("genai/openai-v2-chat-tool/input.json");
+        let with_prepared = accept_body(
+            &app,
+            &seeded.project,
+            valid_body.clone(),
+            BodyFormat::Json,
+            BodyEncoding::Identity,
+        )
+        .await
+        .expect("valid request is accepted");
+        assert!(!with_prepared.normalized.spans.is_empty());
+        assert!(with_prepared.prepared_batch.is_some());
+
+        let expected_spans = with_prepared.normalized.spans.len();
+        let receipt_prepared = app
+            .state
+            .ingest
+            .commit(
+                &app.state.storage,
+                &app.state.usage,
+                &app.state.live,
+                &app.state.pending,
+                target(&app, &seeded.project),
+                with_prepared.normalized,
+                with_prepared.prepared_batch,
+            )
+            .await
+            .expect("commit with prepared batch");
+        assert_eq!(receipt_prepared.accepted, expected_spans);
+        assert_eq!(stored_spans(&app, seeded.project.id).await, expected_spans);
+
+        let (other_project, _) = app.add_project(&seeded, "other-commit", None).await;
+        let without_prepared = accept_body(
+            &app,
+            &other_project,
+            valid_body,
+            BodyFormat::Json,
+            BodyEncoding::Identity,
+        )
+        .await
+        .expect("valid request is accepted");
+        let receipt_fallback = app
+            .state
+            .ingest
+            .commit(
+                &app.state.storage,
+                &app.state.usage,
+                &app.state.live,
+                &app.state.pending,
+                target(&app, &other_project),
+                without_prepared.normalized,
+                None,
+            )
+            .await
+            .expect("commit without prepared batch");
+        assert_eq!(receipt_fallback, receipt_prepared);
+        assert_eq!(stored_spans(&app, other_project.id).await, expected_spans);
     }
 }

@@ -18,7 +18,21 @@ use crate::value::{as_str, to_json};
 use crate::warn::Warnings;
 
 /// Unicode scalar values kept in a preview. Spec 02 rule 9.
-const PREVIEW_SCALARS: usize = 512;
+pub(crate) const PREVIEW_SCALARS: usize = 512;
+
+/// Limits passed to the canonical GenAI fast path when enabled.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RawFastPath {
+    pub max_attribute_bytes: usize,
+    pub media_min_bytes: usize,
+}
+
+/// System instructions: either decoded JSON or validated compact raw text.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SystemInstructions {
+    Json(Json),
+    RawCompact(String),
+}
 
 /// What one convention recognized on a span.
 ///
@@ -29,7 +43,7 @@ pub(crate) struct Io {
     pub input: Option<Payload>,
     pub output: Option<Payload>,
     /// Stored as compact JSON text.
-    pub system_instructions: Option<Json>,
+    pub system_instructions: Option<SystemInstructions>,
     /// One JSON value per tool, in index order. An empty list does not yield.
     pub tool_definitions: Option<Vec<Json>>,
     pub events: Vec<usize>,
@@ -43,6 +57,10 @@ pub(crate) struct Io {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Payload {
     Messages(Vec<Message>),
+    RawMessages {
+        json: String,
+        preview: Option<String>,
+    },
     Json(Json),
     Text(String),
 }
@@ -98,6 +116,7 @@ pub(crate) struct ReadContext<'a, 'b> {
     /// reader gates every one of its rules on it.
     pub conventions: &'a [Convention],
     pub warnings: &'a mut Warnings,
+    pub raw_fast_path: Option<RawFastPath>,
 }
 
 const FIELDS: [Field; 4] = [
@@ -157,18 +176,22 @@ pub(crate) fn tool_definitions(items: Vec<Json>) -> Vec<Json> {
 }
 
 /// Rule 9 for `input`.
+#[cfg(test)]
 pub(crate) fn preview_input(payload: &Payload) -> Option<String> {
     match payload {
         Payload::Messages(messages) => message_preview(input_message(messages)?),
+        Payload::RawMessages { preview, .. } => preview.clone(),
         Payload::Json(value) => Some(cut_preview(&compact(value))),
         Payload::Text(text) => Some(cut_preview(text)),
     }
 }
 
 /// Rule 9 for `output`.
+#[cfg(test)]
 pub(crate) fn preview_output(payload: &Payload) -> Option<String> {
     match payload {
         Payload::Messages(messages) => message_preview(messages.last()?),
+        Payload::RawMessages { preview, .. } => preview.clone(),
         Payload::Json(value) => Some(cut_preview(&compact(value))),
         Payload::Text(text) => Some(cut_preview(text)),
     }
@@ -177,22 +200,48 @@ pub(crate) fn preview_output(payload: &Payload) -> Option<String> {
 /// Copy `io` onto the span columns. Messages use [`messages_to_json`].
 pub(crate) fn write(span: &mut Span, io: Io) {
     if let Some(payload) = io.input {
-        span.input_preview = preview_input(&payload);
-        let (text, format) = stored(&payload);
+        let (preview, text, format) = write_payload(payload, true);
+        span.input_preview = preview;
         span.input = Some(text);
         span.input_format = Some(format);
     }
     if let Some(payload) = io.output {
-        span.output_preview = preview_output(&payload);
-        let (text, format) = stored(&payload);
+        let (preview, text, format) = write_payload(payload, false);
+        span.output_preview = preview;
         span.output = Some(text);
         span.output_format = Some(format);
     }
-    if let Some(value) = io.system_instructions {
-        span.system_instructions = Some(compact(&value));
+    if let Some(instructions) = io.system_instructions {
+        span.system_instructions = Some(match instructions {
+            SystemInstructions::Json(value) => compact(&value),
+            SystemInstructions::RawCompact(text) => text,
+        });
     }
     if let Some(items) = io.tool_definitions.filter(|items| !items.is_empty()) {
         span.tool_definitions = Some(compact(&Json::Array(items)));
+    }
+}
+
+fn write_payload(payload: Payload, is_input: bool) -> (Option<String>, String, PayloadFormat) {
+    match payload {
+        Payload::Messages(messages) => {
+            let preview = if is_input {
+                input_message(&messages).and_then(message_preview)
+            } else {
+                messages.last().and_then(message_preview)
+            };
+            (
+                preview,
+                messages_to_json(&messages),
+                PayloadFormat::Messages,
+            )
+        }
+        Payload::RawMessages { json, preview } => (preview, json, PayloadFormat::Messages),
+        Payload::Json(value) => {
+            let text = compact(&value);
+            (Some(cut_preview(&text)), text, PayloadFormat::Json)
+        }
+        Payload::Text(text) => (Some(cut_preview(&text)), text, PayloadFormat::Text),
     }
 }
 
@@ -202,6 +251,25 @@ pub(crate) fn error_attribute(errors: &[&str]) -> Option<String> {
         None
     } else {
         Some(errors.join(","))
+    }
+}
+
+fn convention_prefix_mask(convention: Convention) -> Option<u32> {
+    use crate::bag::prefix_bit;
+    match convention {
+        Convention::Cetra => Some(prefix_bit::CETRA),
+        Convention::Genai | Convention::Voltagent => None,
+        Convention::Openinference => Some(prefix_bit::OPENINFERENCE),
+        Convention::Vercel => Some(prefix_bit::VERCEL),
+        Convention::Openllmetry => Some(
+            prefix_bit::GEN_AI_PROMPT
+                | prefix_bit::GEN_AI_COMPLETION
+                | prefix_bit::TRACELOOP
+                | prefix_bit::LLM,
+        ),
+        Convention::Langfuse => Some(prefix_bit::LANGFUSE),
+        Convention::Laminar => Some(prefix_bit::LAMINAR),
+        Convention::GoogleAdk => Some(prefix_bit::GOOGLE_ADK),
     }
 }
 
@@ -221,11 +289,15 @@ pub(crate) fn assemble(
     warnings: &mut Warnings,
     readers: &[ConventionPayload],
     registries: &[PayloadKeys],
+    raw_fast_path: Option<RawFastPath>,
 ) -> Assembled {
     let mut io = Io::default();
     let mut winners = [None; FIELDS.len()];
     let mut dropped = BTreeSet::new();
     for reader in readers {
+        if convention_prefix_mask(reader.convention).is_some_and(|m| !bag.has_any_prefix(m)) {
+            continue;
+        }
         let got = (reader.read)(&mut ReadContext {
             bag,
             events,
@@ -233,6 +305,7 @@ pub(crate) fn assemble(
             scope,
             conventions,
             warnings,
+            raw_fast_path,
         });
         keep(&mut io.input, &mut winners[0], got.input, reader.convention);
         keep(
@@ -265,6 +338,7 @@ pub(crate) fn assemble(
             scope,
             conventions,
             warnings,
+            raw_fast_path,
         },
         &io,
     );
@@ -304,6 +378,15 @@ pub(crate) fn drop_lower_payloads(
     let mut dropped = Vec::new();
     for registry in registries {
         if rank(registry.convention) <= winner_rank {
+            continue;
+        }
+        if convention_prefix_mask(registry.convention).is_some_and(|m| !bag.has_any_prefix(m))
+            && (events.is_empty()
+                || !registry
+                    .keys
+                    .iter()
+                    .any(|(_, p)| matches!(p, KeyPattern::Event(_))))
+        {
             continue;
         }
         for (key_field, pattern) in registry.keys {
@@ -348,43 +431,64 @@ fn input_message(messages: &[Message]) -> Option<&Message> {
 /// Spec 02 rule 9: the text parts. A message with none previews its media
 /// transcripts instead (non-empty ones, in part order).
 fn message_preview(message: &Message) -> Option<String> {
-    let texts: Vec<&str> = message
-        .parts
-        .iter()
-        .filter_map(|part| match part {
-            Part::Text { content, .. } => Some(content.as_str()),
-            _ => None,
-        })
-        .collect();
-    if !texts.is_empty() {
-        return Some(cut_preview(&texts.join("\n")));
+    if let Some(preview) = join_bounded(message.parts.iter().filter_map(|part| match part {
+        Part::Text { content, .. } => Some(content.as_str()),
+        _ => None,
+    })) {
+        return Some(preview);
     }
-    let transcripts: Vec<&str> = message
-        .parts
-        .iter()
-        .filter_map(|part| match part {
-            Part::Uri { transcript, .. } | Part::Blob { transcript, .. } => transcript.as_deref(),
-            _ => None,
-        })
-        .filter(|text| !text.is_empty())
-        .collect();
-    if transcripts.is_empty() {
-        None
+    join_bounded(
+        message
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Uri { transcript, .. } | Part::Blob { transcript, .. } => {
+                    transcript.as_deref()
+                }
+                _ => None,
+            })
+            .filter(|text| !text.is_empty()),
+    )
+}
+
+fn scalar_count(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
     } else {
-        Some(cut_preview(&transcripts.join("\n")))
+        text.chars().count()
     }
+}
+
+fn join_bounded<'a>(iter: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut first: Option<&'a str> = None;
+    let mut out: Option<String> = None;
+    let mut remaining = PREVIEW_SCALARS;
+    for part in iter {
+        let Some(first_part) = first else {
+            first = Some(part);
+            continue;
+        };
+        let buf = out.get_or_insert_with(|| {
+            let prefix = crate::canonical::cut_preview_slice(first_part, remaining);
+            remaining -= scalar_count(prefix);
+            prefix.to_owned()
+        });
+        if remaining == 0 {
+            break;
+        }
+        buf.push('\n');
+        remaining -= 1;
+        if remaining > 0 {
+            let slice = crate::canonical::cut_preview_slice(part, remaining);
+            remaining -= scalar_count(slice);
+            buf.push_str(slice);
+        }
+    }
+    first.map(|first_part| out.unwrap_or_else(|| cut_preview(first_part)))
 }
 
 fn cut_preview(text: &str) -> String {
-    text.chars().take(PREVIEW_SCALARS).collect()
-}
-
-fn stored(payload: &Payload) -> (String, PayloadFormat) {
-    match payload {
-        Payload::Messages(messages) => (messages_to_json(messages), PayloadFormat::Messages),
-        Payload::Json(value) => (compact(value), PayloadFormat::Json),
-        Payload::Text(text) => (text.clone(), PayloadFormat::Text),
-    }
+    crate::canonical::cut_preview_slice(text, PREVIEW_SCALARS).to_owned()
 }
 
 fn compact(value: &Json) -> String {
@@ -452,9 +556,10 @@ mod tests {
     use serde_json::{Map, Value as Json, json};
 
     use super::{
-        Convention, Field, Io, KeyPattern, Payload, PayloadKeys, ReadContext, SpanKind, assemble,
-        decode_json_text, drop_lower_payloads, error_attribute, non_message_payload,
-        parse_tool_arguments, preview_input, preview_output, tool_definitions, write,
+        Convention, Field, Io, KeyPattern, Payload, PayloadKeys, ReadContext, SpanKind,
+        SystemInstructions, assemble, decode_json_text, drop_lower_payloads, error_attribute,
+        non_message_payload, parse_tool_arguments, preview_input, preview_output, tool_definitions,
+        write,
     };
     use crate::bag::{AttrBag, Use};
     use crate::warn::Warnings;
@@ -759,7 +864,7 @@ mod tests {
                     vec![text_part("hi")],
                 )])),
                 output: Some(Payload::Text("done".to_owned())),
-                system_instructions: Some(json!("be brief")),
+                system_instructions: Some(SystemInstructions::Json(json!("be brief"))),
                 tool_definitions: Some(vec![json!({"name": "lookup"})]),
                 ..Io::default()
             },
@@ -833,7 +938,7 @@ mod tests {
         Io {
             input: Some(Payload::Text("should-not-merge".to_owned())),
             output: Some(Payload::Text("from-genai".to_owned())),
-            system_instructions: Some(json!("be brief")),
+            system_instructions: Some(SystemInstructions::Json(json!("be brief"))),
             events: vec![1],
             errors: vec!["messages:genai:output"],
             ..Io::default()
@@ -859,7 +964,7 @@ mod tests {
         const LAMINAR_KEYS: &[(Field, KeyPattern)] =
             &[(Field::Output, KeyPattern::Exact("lmnr.span.output"))];
 
-        let attrs = vec![
+        let mut attrs = vec![
             kv("cetra.input", string("keep")),
             kv("gen_ai.input.messages", string("[]")),
             kv("llm.input_messages.0.message.content", string("flat")),
@@ -869,7 +974,7 @@ mod tests {
             kv("lmnr.span.output", string("lower-out")),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let events = vec![
             named("winner.event"),
             named("gen_ai.choice"),
@@ -913,13 +1018,17 @@ mod tests {
             &mut warnings,
             &readers,
             &registries,
+            None,
         );
         assert_eq!(assembled.io.input, Some(Payload::Text("ours".to_owned())));
         assert_eq!(
             assembled.io.output,
             Some(Payload::Text("from-genai".to_owned()))
         );
-        assert_eq!(assembled.io.system_instructions, Some(json!("be brief")));
+        assert_eq!(
+            assembled.io.system_instructions,
+            Some(SystemInstructions::Json(json!("be brief")))
+        );
         assert_eq!(
             error_attribute(&assembled.io.errors).as_deref(),
             Some("messages:cetra:input,messages:genai:output")
@@ -977,13 +1086,13 @@ mod tests {
         )];
         const LAMINAR_KEYS: &[(Field, KeyPattern)] =
             &[(Field::ToolDefinitions, KeyPattern::Exact("lmnr.tools"))];
-        let attrs = vec![
+        let mut attrs = vec![
             kv("cetra.tools", string("[]")),
             kv("gen_ai.tool.definitions", string("[]")),
             kv("lmnr.tools", string("[]")),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let readers = [
             super::ConventionPayload {
                 convention: Convention::Cetra,
@@ -1021,6 +1130,7 @@ mod tests {
             &mut warnings,
             &readers,
             &registries,
+            None,
         );
         assert_eq!(
             assembled.io.tool_definitions,
@@ -1033,9 +1143,9 @@ mod tests {
 
     #[test]
     fn no_winner_drops_nothing() {
-        let attrs = vec![kv("gen_ai.input.messages", string("[]"))];
+        let mut attrs = vec![kv("gen_ai.input.messages", string("[]"))];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let events = vec![named("gen_ai.choice")];
         let dropped = drop_lower_payloads(
             &mut bag,
@@ -1049,5 +1159,35 @@ mod tests {
         );
         assert!(dropped.is_empty());
         assert_eq!(bag.state("gen_ai.input.messages"), Some(Use::Unread));
+    }
+
+    #[test]
+    fn message_preview_edge_cases() {
+        let empty_text_beats_transcript = Payload::Messages(vec![message(
+            "assistant",
+            vec![text_part(""), audio_part(Some("spoken"))],
+        )]);
+        assert_eq!(
+            preview_output(&empty_text_beats_transcript).as_deref(),
+            Some("")
+        );
+
+        let exact_512_first = "a".repeat(512);
+        let two_parts_512 = Payload::Messages(vec![message(
+            "user",
+            vec![text_part(&exact_512_first), text_part("second")],
+        )]);
+        let p = preview_input(&two_parts_512).expect("preview");
+        assert_eq!(p.chars().count(), 512);
+        assert_eq!(p, exact_512_first);
+
+        let clef_511 = "𝄞".repeat(511);
+        let clef_two_parts = Payload::Messages(vec![message(
+            "user",
+            vec![text_part(&clef_511), text_part("xy")],
+        )]);
+        let p_clef = preview_input(&clef_two_parts).expect("preview");
+        assert_eq!(p_clef.chars().count(), 512);
+        assert_eq!(p_clef, format!("{clef_511}\n"));
     }
 }

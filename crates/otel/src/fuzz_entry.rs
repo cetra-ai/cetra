@@ -37,7 +37,7 @@ fn prices() -> &'static PriceTable {
 
 /// Normalizes an accepted request, then converts its spans the way the server does before the
 /// WAL append. A span `normalize` accepts must convert (track R M3).
-fn normalize_and_convert(request: &ExportTraceServiceRequest) {
+fn normalize_and_convert(request: ExportTraceServiceRequest) {
     let normalized = normalize(
         request,
         &context(),
@@ -53,14 +53,14 @@ fn normalize_and_convert(request: &ExportTraceServiceRequest) {
 /// Decodes arbitrary bytes as an OTLP/HTTP protobuf export, then normalizes it (track R M3).
 pub fn otlp_http_protobuf(data: &[u8]) {
     if let Ok(request) = decode_protobuf(data) {
-        normalize_and_convert(&request);
+        normalize_and_convert(request);
     }
 }
 
 /// Decodes arbitrary bytes as an OTLP/HTTP JSON export, then normalizes it (track R M3).
 pub fn otlp_http_json(data: &[u8]) {
     if let Ok(request) = decode_json(data) {
-        normalize_and_convert(&request);
+        normalize_and_convert(request);
     }
 }
 
@@ -149,7 +149,7 @@ pub(crate) mod tests {
         let bytes = std::fs::read(path).expect("read the fixture");
         let request = decode_json(&bytes).expect("the fixture decodes");
         let normalized = normalize(
-            &request,
+            request,
             &context(),
             prices(),
             &crate::AgentContexts::default(),

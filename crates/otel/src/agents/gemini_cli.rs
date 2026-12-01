@@ -12,7 +12,9 @@ use super::{AgentContexts, Finish, apply_session_context, rename_tool, set_input
 use crate::bag::AttrBag;
 use crate::context::ContextFields;
 use crate::convert::{gemini_contents, gemini_system_instruction};
-use crate::payload::{Assembled, Payload, decode_json_text, non_message_payload};
+use crate::payload::{
+    Assembled, Payload, SystemInstructions, decode_json_text, non_message_payload,
+};
 use crate::warn::Warnings;
 
 const WIRE_NAME: &str = "gemini-cli";
@@ -100,7 +102,8 @@ fn llm_call(bag: &mut AttrBag<'_>, assembled: &mut Assembled, warnings: &mut War
         .take_payload("gen_ai.system_instructions")
         .and_then(|value| decode_json_text(value, warnings));
     if let Some(value) = instructions {
-        assembled.io.system_instructions = Some(gemini_system_instruction(&value));
+        assembled.io.system_instructions =
+            Some(SystemInstructions::Json(gemini_system_instruction(&value)));
     }
 }
 

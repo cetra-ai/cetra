@@ -177,6 +177,46 @@ pub struct AppendReceipt {
     pub rows: usize,
 }
 
+/// A validated spans batch together with its pre-encoded WAL frame payload and accounted size.
+///
+/// Built off the async reactor via [`prepare_spans_batch`] and passed to
+/// [`Storage::append_prepared_spans`]. `Debug` omits payload and column bytes.
+pub struct PreparedSpansBatch {
+    project: ProjectId,
+    batch: Batch,
+    payload: Vec<u8>,
+    bytes: usize,
+}
+
+impl std::fmt::Debug for PreparedSpansBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PreparedSpansBatch")
+            .field("project", &self.project)
+            .field("rows", &self.batch.num_rows())
+            .field("bytes", &self.bytes)
+            .field("payload_len", &self.payload.len())
+            .finish()
+    }
+}
+
+/// Validates a spans `batch` for `project`, computes its accounted memory size, and encodes its
+/// sequence-independent WAL payload frame. Designed to run on a blocking worker thread so Tokio
+/// async workers never run WAL framing or LZ4 compression.
+pub fn prepare_spans_batch(
+    project: ProjectId,
+    batch: Batch,
+) -> Result<PreparedSpansBatch, AppendError> {
+    validate_batch(Table::Spans, &project, &batch)?;
+    let bytes = batch.memory_bytes();
+    let payload = wal::writer::encode_batch_payload(&batch)?;
+    Ok(PreparedSpansBatch {
+        project,
+        batch,
+        payload,
+        bytes,
+    })
+}
+
 /// What [`Storage::health`] reports. Counters only: this does no I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageHealth {
@@ -299,6 +339,8 @@ pub(crate) struct QeRuntime {
     workers_init: Mutex<()>,
     bg_workers: std::sync::OnceLock<Arc<cetra_query::exec::WorkerPool>>,
     bg_workers_init: Mutex<()>,
+    flush_workers: std::sync::OnceLock<Arc<cetra_query::exec::WorkerPool>>,
+    flush_workers_init: Mutex<()>,
     pub(crate) coordinator_slots: Arc<tokio::sync::Semaphore>,
     pub(crate) metadata_cache: Arc<engine::metadata_cache::MetadataCache>,
     pub(crate) spill: Arc<cetra_query::exec::SpillManager>,
@@ -321,6 +363,8 @@ impl QeRuntime {
             workers_init: Mutex::new(()),
             bg_workers: std::sync::OnceLock::new(),
             bg_workers_init: Mutex::new(()),
+            flush_workers: std::sync::OnceLock::new(),
+            flush_workers_init: Mutex::new(()),
             coordinator_slots: Arc::new(tokio::sync::Semaphore::new(max_coordinators)),
             metadata_cache,
             spill,
@@ -370,6 +414,28 @@ impl QeRuntime {
         Ok(pool)
     }
 
+    /// Lazily initializes and returns the dedicated L0 flush [`cetra_query::exec::WorkerPool`]
+    /// (`(target_partitions * 3 / 4).clamp(1, 12)`), isolating latency-critical memtable flushes
+    /// from background compaction on `bg_workers`.
+    pub(crate) fn flush_workers(
+        &self,
+    ) -> Result<Arc<cetra_query::exec::WorkerPool>, cetra_query::QueryError> {
+        if let Some(pool) = self.flush_workers.get() {
+            return Ok(Arc::clone(pool));
+        }
+        let _guard = self
+            .flush_workers_init
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(pool) = self.flush_workers.get() {
+            return Ok(Arc::clone(pool));
+        }
+        let count = (self.target_partitions.saturating_mul(3) / 4).clamp(1, 12);
+        let pool = Arc::new(cetra_query::exec::WorkerPool::new(count)?);
+        let _ = self.flush_workers.set(Arc::clone(&pool));
+        Ok(pool)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test() -> Arc<Self> {
         Self::for_test_with_cache(64 << 20)
@@ -404,6 +470,10 @@ impl std::fmt::Debug for QeRuntime {
             .field("admission_used", &self.admission.used())
             .field("workers_initialized", &self.workers.get().is_some())
             .field("bg_workers_initialized", &self.bg_workers.get().is_some())
+            .field(
+                "flush_workers_initialized",
+                &self.flush_workers.get().is_some(),
+            )
             .field(
                 "coordinator_slots_available",
                 &self.coordinator_slots.available_permits(),
@@ -751,6 +821,7 @@ impl Storage {
             Arc::clone(&compactor),
             MediaGc::clone(&media),
             config.compaction.interval,
+            committer.compaction_notify(),
         );
         Ok(Self {
             hard_limit,
@@ -792,6 +863,20 @@ impl Storage {
         self.append(Table::Spans, project, batch).await
     }
 
+    /// Appends a pre-validated, pre-encoded spans batch from [`prepare_spans_batch`].
+    pub async fn append_prepared_spans(
+        &self,
+        prepared: PreparedSpansBatch,
+    ) -> Result<AppendReceipt, AppendError> {
+        let _gate = self.append_gate.read().await;
+        let writer = self.writer(Table::Spans);
+        self.check_append_ready(writer, prepared.project)?;
+        self.check_append_capacity(writer, prepared.bytes)?;
+        writer
+            .append_encoded(prepared.project, prepared.batch, prepared.payload)
+            .await
+    }
+
     /// Appends a scores batch. Same durability rule as [`Self::append_spans`].
     pub async fn append_scores(
         &self,
@@ -799,6 +884,28 @@ impl Storage {
         batch: Batch,
     ) -> Result<AppendReceipt, AppendError> {
         self.append(Table::Scores, project, batch).await
+    }
+
+    /// Returns `true` when appending a batch of `adding_bytes` to the `spans`
+    /// memtable would fail with [`AppendError::Backpressure`].
+    ///
+    /// When `adding_bytes == 0`, returns `true` once `memtable_bytes >= hard_limit`
+    /// (so any non-empty batch would exceed `hard_limit`). Lock-free
+    /// (`AtomicU64::load`); used by ingest frontends to shed load before reading,
+    /// decompressing, decoding, or normalizing OTLP payloads.
+    pub fn spans_backpressured_for(&self, adding_bytes: u64) -> bool {
+        let current = self.spans.shared().memtable_bytes();
+        if adding_bytes == 0 {
+            current >= self.hard_limit
+        } else {
+            current.saturating_add(adding_bytes) > self.hard_limit
+        }
+    }
+
+    /// Sets the atomic `spans` memtable byte counter for server backpressure tests.
+    #[doc(hidden)]
+    pub fn set_spans_memtable_bytes_for_test(&self, bytes: u64) {
+        self.spans.shared().set_memtable_bytes(bytes);
     }
 
     /// Admits a query against the shared admission pool, then returns a
@@ -1395,17 +1502,11 @@ impl Storage {
         }
     }
 
-    async fn append(
+    fn check_append_ready(
         &self,
-        table: Table,
+        writer: &WalWriterHandle,
         project: ProjectId,
-        batch: Batch,
-    ) -> Result<AppendReceipt, AppendError> {
-        // Held until `writer.append` returns, so `drop_project`'s write guard
-        // waits for every in-flight append and holds new ones while it
-        // commits (spec 03 §7).
-        let _gate = self.append_gate.read().await;
-        let writer = self.writer(table);
+    ) -> Result<(), AppendError> {
         if writer.shared().failed() {
             return Err(AppendError::WalFailed);
         }
@@ -1418,13 +1519,37 @@ impl Storage {
         if self.disk.low() {
             return Err(AppendError::DiskFull);
         }
-        validate_batch(table, &project, &batch)?;
-        let bytes = batch.memory_bytes();
+        Ok(())
+    }
+
+    fn check_append_capacity(
+        &self,
+        writer: &WalWriterHandle,
+        bytes: usize,
+    ) -> Result<(), AppendError> {
         let adding = u64::try_from(bytes).unwrap_or(u64::MAX);
         if writer.shared().memtable_bytes().saturating_add(adding) > self.hard_limit {
             return Err(AppendError::Backpressure);
         }
-        writer.append(project, batch, bytes).await
+        Ok(())
+    }
+
+    async fn append(
+        &self,
+        table: Table,
+        project: ProjectId,
+        batch: Batch,
+    ) -> Result<AppendReceipt, AppendError> {
+        // Held until `writer.append` returns, so `drop_project`'s write guard
+        // waits for every in-flight append and holds new ones while it
+        // commits (spec 03 §7).
+        let _gate = self.append_gate.read().await;
+        let writer = self.writer(table);
+        self.check_append_ready(writer, project)?;
+        validate_batch(table, &project, &batch)?;
+        let bytes = batch.memory_bytes();
+        self.check_append_capacity(writer, bytes)?;
+        writer.append(project, batch).await
     }
 
     fn writer(&self, table: Table) -> &WalWriterHandle {
@@ -3790,6 +3915,42 @@ mod tests {
         storage.shutdown().await.unwrap();
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn spans_backpressured_tracks_memtable_hard_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.memtable.hard_limit = ByteSize::mib(16);
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.flush.max_age = Duration::from_secs(60 * 60);
+        let storage = Storage::open(config).await.unwrap();
+        storage.hooks().hold(HookPoint::FlushAfterFreeze);
+
+        let payload = incompressible(1024 * 1024);
+        let mut accepted = 0_i64;
+        let batch_bytes = loop {
+            let batch = spans_named(&[accepted], &payload);
+            let adding = u64::try_from(batch.memory_bytes()).unwrap();
+            match storage.append_spans(project(), batch).await {
+                Ok(_) => accepted += 1,
+                Err(AppendError::Backpressure) => break adding,
+                Err(error) => panic!("{error}"),
+            }
+            assert!(accepted < 64, "backpressure never tripped");
+        };
+        assert!(accepted > 0);
+        assert!(storage.spans_backpressured_for(batch_bytes));
+
+        storage.hooks().release(HookPoint::FlushAfterFreeze);
+        storage.flush_now(Duration::from_secs(30)).await.unwrap();
+        assert!(!storage.spans_backpressured_for(batch_bytes));
+        assert!(!storage.spans_backpressured_for(0));
+        storage
+            .append_spans(project(), spans_at(&[99]))
+            .await
+            .unwrap();
+        storage.shutdown().await.unwrap();
+    }
+
     fn incompressible(len: usize) -> String {
         let mut out = String::with_capacity(len);
         let mut state = 0x1234_5678_u64;
@@ -4696,5 +4857,126 @@ mod tests {
         replay_batch(&mut memtable, 3, dict_batch).unwrap();
         replay_batch(&mut memtable, 4, rle_batch).unwrap();
         assert_eq!(memtable.max_seq(), 4);
+    }
+
+    #[test]
+    fn flush_workers_is_lazy_bounded_to_twelve_and_distinct_from_bg_workers() {
+        let make_runtime = |target_partitions: usize| {
+            QeRuntime::new(
+                Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
+                Arc::new(engine::metadata_cache::MetadataCache::new(64 << 20)),
+                Arc::new(cetra_query::exec::SpillManager::with_fixed_cap(
+                    PathBuf::new(),
+                    0,
+                )),
+                target_partitions,
+                QueryMemory {
+                    initial: 1 << 20,
+                    cap: 64 << 20,
+                    wait: Duration::from_secs(1),
+                },
+            )
+        };
+
+        for (target_partitions, expected_flush, expected_bg) in [(2, 1, 1), (12, 9, 4), (24, 12, 4)]
+        {
+            let runtime = make_runtime(target_partitions);
+            assert!(runtime.flush_workers.get().is_none());
+            assert!(runtime.bg_workers.get().is_none());
+            assert!(format!("{runtime:?}").contains("flush_workers_initialized: false"));
+
+            let flush_pool = runtime.flush_workers().unwrap();
+            assert_eq!(flush_pool.num_workers(), expected_flush);
+            assert!(runtime.flush_workers.get().is_some());
+            assert!(runtime.bg_workers.get().is_none());
+            assert!(format!("{runtime:?}").contains("flush_workers_initialized: true"));
+            assert!(Arc::ptr_eq(&flush_pool, &runtime.flush_workers().unwrap()));
+
+            let bg_pool = runtime.bg_workers().unwrap();
+            assert_eq!(bg_pool.num_workers(), expected_bg);
+            assert!(!Arc::ptr_eq(&flush_pool, &bg_pool));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn append_prepared_spans_matches_append_spans_and_enforces_backpressure_and_drop() {
+        let secret_marker = "secret-prompt-payload-do-not-log";
+        let wrong_err = prepare_spans_batch(other_project(), spans_named(&[1], secret_marker))
+            .expect_err("mismatched project_id must fail validation");
+        assert_eq!(
+            wrong_err,
+            AppendError::InvalidBatch {
+                reason: "batch project_id does not match the project",
+            }
+        );
+
+        let prepared = prepare_spans_batch(project(), spans_named(&[100], secret_marker))
+            .expect("valid spans batch prepares");
+        let debug_output = format!("{prepared:?}");
+        assert!(
+            !debug_output.contains(secret_marker),
+            "Debug must omit payload content: {debug_output}"
+        );
+        assert!(debug_output.contains("PreparedSpansBatch"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = quiet_config_in(dir.path());
+        config.wal.sync = WalSync::Always;
+        config.memtable.hard_limit = ByteSize::mib(16);
+        let storage = Storage::open(config.clone()).await.unwrap();
+
+        let r1 = storage
+            .append_spans(project(), spans_named(&[50], "via-append-spans"))
+            .await
+            .unwrap();
+        let r2 = storage.append_prepared_spans(prepared).await.unwrap();
+        assert_eq!(r1.seq + 1, r2.seq);
+        assert_eq!(r2.rows, 1);
+
+        let names = span_names(
+            storage
+                .query(project(), QueryOptions::new(None, None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            names,
+            vec!["via-append-spans".to_owned(), secret_marker.to_owned()]
+        );
+
+        // Drop without flushing so reopening replays both WAL records (append_spans + append_prepared_spans).
+        drop(storage);
+        let storage = Storage::open(config).await.unwrap();
+        assert_eq!(storage.replayed(Table::Spans), 2);
+        let replayed_names = span_names(
+            storage
+                .query(project(), QueryOptions::new(None, None))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            replayed_names,
+            vec!["via-append-spans".to_owned(), secret_marker.to_owned()]
+        );
+
+        // Backpressure check when batch exceeds hard_limit.
+        let huge = prepare_spans_batch(
+            project(),
+            spans_named(&[200], &"x".repeat(17 * 1024 * 1024)),
+        )
+        .expect("huge batch prepares");
+        let bp_err = storage.append_prepared_spans(huge).await.unwrap_err();
+        assert_eq!(bp_err, AppendError::Backpressure);
+
+        // Dropped project check.
+        storage.drop_project(project()).await.unwrap();
+        let small = prepare_spans_batch(project(), spans_named(&[300], "after-drop"))
+            .expect("small batch prepares");
+        let drop_err = storage.append_prepared_spans(small).await.unwrap_err();
+        assert_eq!(drop_err, AppendError::ProjectDropped);
+
+        storage.shutdown().await.unwrap();
     }
 }

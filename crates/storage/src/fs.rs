@@ -164,6 +164,16 @@ impl Write for File {
         self.inner.write(buf)
     }
 
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        #[cfg(test)]
+        {
+            if let Some(tracked) = &self.tracked {
+                return tracked.write_vectored(&mut self.inner, bufs);
+            }
+        }
+        self.inner.write_vectored(bufs)
+    }
+
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }

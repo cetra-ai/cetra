@@ -62,7 +62,10 @@ pub use meta::StatamFileMeta;
 #[cfg(test)]
 use payload::PayloadWavePlan;
 pub(crate) use payload::StreamingL0Payload;
-use payload::{PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload, ResolvedChunks};
+use payload::{
+    L0FrameCache, L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload,
+    ResolvedChunks,
+};
 use plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan, TouchedMbRows,
     find_time_column,
@@ -440,6 +443,8 @@ pub(super) struct ReaderCaches {
     pub(super) dicts: HashMap<usize, Arc<FileDict>>,
     pub(super) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
     pub(super) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
+    l0_dirs: HashMap<usize, Arc<L0PayloadDir>>,
+    l0_frames: L0FrameCache,
 }
 
 struct P2CandidateFetch {
@@ -527,6 +532,71 @@ impl StatamReader {
             #[cfg(test)]
             pack_prefetch_spawns: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    fn load_l0_dir(&self, rg_idx: usize) -> Result<Arc<L0PayloadDir>, StatamError> {
+        {
+            let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(dir) = caches.l0_dirs.get(&rg_idx) {
+                return Ok(Arc::clone(dir));
+            }
+        }
+        let rg = &self.meta.rg_dir[rg_idx];
+        let region_len = u64::from(rg.l0_payload_len);
+        if region_len < 16 {
+            return Err(StatamError::Corrupt {
+                reason: "truncated L0 payload header",
+            });
+        }
+        let _ =
+            rg.l0_payload_offset
+                .checked_add(region_len)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 payload region end overflow",
+                })?;
+        let init_len = region_len.min(64 * 1024);
+        let init_end =
+            rg.l0_payload_offset
+                .checked_add(init_len)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 dir init range overflow",
+                })?;
+        let init = self.reader.read_range(rg.l0_payload_offset..init_end)?;
+        if init.len() as u64 != init_len {
+            return Err(StatamError::Corrupt {
+                reason: "short read on L0 payload directory",
+            });
+        }
+        let info = L0PayloadDir::parse_header(&init, region_len)?;
+        let dir = if info.frame_blooms_off <= init.len() {
+            L0PayloadDir::parse_tables(&init[..info.frame_blooms_off], &info, region_len)?
+        } else {
+            let tail_start = init_end;
+            let tail_end = rg
+                .l0_payload_offset
+                .checked_add(info.frame_blooms_off as u64)
+                .ok_or(StatamError::BoundsExceeded {
+                    reason: "L0 dir tail range overflow",
+                })?;
+            let remaining = info.frame_blooms_off - init.len();
+            let rest = self.reader.read_range(tail_start..tail_end)?;
+            if rest.len() != remaining {
+                return Err(StatamError::Corrupt {
+                    reason: "short read on L0 payload directory tail",
+                });
+            }
+            let mut combined = Vec::with_capacity(info.frame_blooms_off);
+            combined.extend_from_slice(&init);
+            combined.extend_from_slice(&rest);
+            L0PayloadDir::parse_tables(&combined, &info, region_len)?
+        };
+        let dir = Arc::new(dir);
+        let mut caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = caches
+            .l0_dirs
+            .entry(rg_idx)
+            .or_insert_with(|| Arc::clone(&dir));
+        Ok(Arc::clone(entry))
     }
 
     /// Attaches a default [`TaskExecutor`] used by [`Self::scan`], [`Self::scan_iter`],
@@ -1614,7 +1684,6 @@ impl StatamReader {
             ranges: Vec<(u64, u64)>,
             rg_bytes: u64,
             need_l0_payload: bool,
-            l0_end: u64,
             dict_cols: Vec<usize>,
         }
 
@@ -1675,16 +1744,12 @@ impl StatamReader {
                     }
                 }
             }
-            let l0_end = rg
+            let _ = rg
                 .l0_payload_offset
                 .checked_add(u64::from(rg.l0_payload_len))
                 .ok_or(StatamError::BoundsExceeded {
                     reason: "take_rows L0 payload end overflow",
                 })?;
-            if need_l0_payload {
-                ranges.push((rg.l0_payload_offset, l0_end));
-                rg_bytes = rg_bytes.saturating_add(u64::from(rg.l0_payload_len));
-            }
 
             touched_with_plans.push(TouchedRgPlan {
                 rg_idx,
@@ -1693,7 +1758,6 @@ impl StatamReader {
                 ranges,
                 rg_bytes,
                 need_l0_payload,
-                l0_end,
                 dict_cols,
             });
         }
@@ -1754,7 +1818,7 @@ impl StatamReader {
                 wave_dict_cols.extend_from_slice(&item.dict_cols);
             }
 
-            // Fetch ALL missing lazy dicts + ALL touched mini-blocks + L0 payloads across
+            // Fetch ALL missing lazy dicts + ALL touched mini-blocks across
             // all RGs in this wave in ONE `reader.read_ranges(...)` call (overlapping `.stpk`
             // open-only prefetch on remote readers when a non-ConstNull ExternalPayload is projected).
             let eligible_for_pack_prefetch = has_payload_proj
@@ -1817,7 +1881,6 @@ impl StatamReader {
                 mb_rows: Vec<(usize, Vec<usize>)>,
                 plan: Arc<RgIoPlan>,
                 need_l0_payload: bool,
-                l0_end: u64,
                 active_mbs: Vec<ActiveMiniBlock>,
             }
 
@@ -1874,7 +1937,6 @@ impl StatamReader {
                     mb_rows: item.mb_rows,
                     plan: item.plan,
                     need_l0_payload: item.need_l0_payload,
-                    l0_end: item.l0_end,
                     active_mbs,
                 });
             }
@@ -1968,7 +2030,7 @@ impl StatamReader {
                 rg_idx: usize,
                 mb_rows: Vec<(usize, Vec<usize>)>,
                 plan: Arc<RgIoPlan>,
-                l0_parsed: Option<ParsedL0Payload>,
+                l0_dir: Option<Arc<L0PayloadDir>>,
                 active_mbs: Vec<ActiveMiniBlock>,
                 ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
                 l0_cids: BTreeSet<u32>,
@@ -1987,32 +2049,31 @@ impl StatamReader {
                     return Err(StatamError::Cancelled);
                 }
                 let rg = &self.meta.rg_dir[item.rg_idx];
-                let l0_parsed = if item.need_l0_payload {
-                    block_cache
-                        .get(&(rg.l0_payload_offset, item.l0_end))
-                        .map(|b| ParsedL0Payload::parse(b.clone()))
-                        .transpose()?
-                } else {
-                    None
-                };
                 let (ext_by_pack, l0_cids) =
                     Self::collect_chunk_refs_for_mbs(&item.active_mbs, &proj_payload_cols);
                 for (&pidx, cids) in &ext_by_pack {
                     merged_ext_by_pack.entry(pidx).or_default().extend(cids);
                 }
+                let l0_dir = if item.need_l0_payload && !l0_cids.is_empty() {
+                    Some(self.load_l0_dir(item.rg_idx)?)
+                } else {
+                    None
+                };
+                let l0_src = l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
+                    dir,
+                    rg_idx: item.rg_idx,
+                    l0_offset: rg.l0_payload_offset,
+                });
                 let (l0_chunk_bytes, l0_frame_bytes) = if l0_cids.is_empty() {
                     (0, 0)
                 } else {
-                    let l0 = l0_parsed.as_ref().ok_or(StatamError::Corrupt {
+                    let l0 = l0_src.ok_or(StatamError::Corrupt {
                         reason: "missing L0 local payload region",
                     })?;
                     l0.measure_chunks_bytes(&l0_cids)?
                 };
-                let max_mb_col_decoded_bytes = self.max_mb_col_decoded_bytes(
-                    &item.active_mbs,
-                    &proj_payload_cols,
-                    l0_parsed.as_ref(),
-                )?;
+                let max_mb_col_decoded_bytes =
+                    self.max_mb_col_decoded_bytes(&item.active_mbs, &proj_payload_cols, l0_src)?;
                 total_l0_chunk_bytes = total_l0_chunk_bytes.saturating_add(l0_chunk_bytes);
                 total_l0_frame_bytes = total_l0_frame_bytes.saturating_add(l0_frame_bytes);
                 max_wave_col_decoded_bytes =
@@ -2021,7 +2082,7 @@ impl StatamReader {
                     rg_idx: item.rg_idx,
                     mb_rows: item.mb_rows,
                     plan: item.plan,
-                    l0_parsed,
+                    l0_dir,
                     active_mbs: item.active_mbs,
                     ext_by_pack,
                     l0_cids,
@@ -2049,9 +2110,10 @@ impl StatamReader {
                     })
                     .collect();
                 if !prep.l0_cids.is_empty() {
-                    let l0 = prep.l0_parsed.as_ref().ok_or(StatamError::Corrupt {
+                    let l0 = prep.l0_dir.as_deref().ok_or(StatamError::Corrupt {
                         reason: "missing L0 local payload region",
                     })?;
+                    let rg = &self.meta.rg_dir[prep.rg_idx];
                     let l0_vec: Vec<u32> = prep.l0_cids.into_iter().collect();
                     let mut combined_chunk_bytes = ext_chunk_bytes;
                     let mut combined_frame_bytes = ext_frame_bytes;
@@ -2060,7 +2122,14 @@ impl StatamReader {
                         &mut combined_chunk_bytes,
                         &mut combined_frame_bytes,
                     )?;
-                    let l0_entries = l0.read_chunks_vec(&l0_vec)?;
+                    let l0_entries = l0.read_chunks_from_reader(
+                        self.reader.as_ref(),
+                        &self.caches,
+                        prep.rg_idx,
+                        rg.l0_payload_offset,
+                        self.retained_tail_start,
+                        &l0_vec,
+                    )?;
                     ext_chunks.set_l0(l0_entries);
                 }
                 let res_batches = self.materialize_take_mbs(
@@ -2189,10 +2258,16 @@ impl StatamReader {
                             &mut out_batches,
                             &mut res,
                         )?;
+                        let rg = &self.meta.rg_dir[prep.rg_idx];
+                        let l0_src = prep.l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
+                            dir,
+                            rg_idx: prep.rg_idx,
+                            l0_offset: rg.l0_payload_offset,
+                        });
                         let pwaves = self.split_payload_waves_multi(
                             &prep.active_mbs,
                             &proj_payload_cols,
-                            prep.l0_parsed.as_ref(),
+                            l0_src,
                         )?;
                         let mut slots: Vec<Option<ActiveMiniBlock>> =
                             prep.active_mbs.into_iter().map(Some).collect();
@@ -2241,7 +2316,7 @@ impl StatamReader {
                                 prep.rg_idx,
                                 &mut wave_mbs,
                                 &proj_indices,
-                                prep.l0_parsed.as_ref(),
+                                l0_src,
                                 &empty_pre,
                                 &block_reader,
                                 read_threads,

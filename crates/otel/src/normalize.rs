@@ -94,7 +94,7 @@ pub struct Normalized {
 
 /// Normalize one export request into spans, media, and rejections.
 pub fn normalize(
-    request: &ExportTraceServiceRequest,
+    request: ExportTraceServiceRequest,
     ctx: &IngestContext,
     prices: &crate::cost::PriceTable,
     agents: &AgentContexts,
@@ -107,11 +107,11 @@ pub fn normalize(
     let mut spans = Vec::new();
     let mut tally = Tally::default();
     let mut media = crate::media::MediaSink::new(&ctx.limits);
-    for resource_spans in &request.resource_spans {
+    for resource_spans in request.resource_spans {
         let resource = encode_resource(resource_spans.resource.as_ref());
-        for scope_spans in &resource_spans.scope_spans {
+        for scope_spans in resource_spans.scope_spans {
             let (scope_name, scope_version) = scope_identity(scope_spans.scope.as_ref());
-            for span in &scope_spans.spans {
+            for span in scope_spans.spans {
                 if let Some(built) = accept_span(
                     span,
                     &batch,
@@ -155,15 +155,18 @@ fn encode_resource(resource: Option<&Resource>) -> EncodedResource<'_> {
         .map(|item| item.attributes.as_slice())
         .unwrap_or(&[]);
     let view = ResourceView::new(attrs);
-    let mut warnings = Warnings::default();
-    let mut bag = AttrBag::new(attrs, &mut warnings);
-    let service_name = bag
+    let service_name = view
         .get("service.name")
         .and_then(as_str)
         .map(ToOwned::to_owned);
-    bag.drop_payload("service.name");
+    let mut warnings = Warnings::default();
     let mut truncated = Vec::new();
-    let attributes = bag.into_attributes(&mut warnings, &mut truncated);
+    let attributes = crate::bag::encode_resource_attributes(
+        attrs,
+        Some("service.name"),
+        &mut warnings,
+        &mut truncated,
+    );
     EncodedResource {
         service_name,
         attributes,
@@ -198,7 +201,7 @@ struct Batch<'a> {
 }
 
 fn accept_span(
-    span: &opentelemetry_proto::tonic::trace::v1::Span,
+    mut span: opentelemetry_proto::tonic::trace::v1::Span,
     batch: &Batch<'_>,
     resource: &EncodedResource<'_>,
     scope_name: Option<String>,
@@ -258,12 +261,13 @@ fn accept_span(
         return None;
     }
 
-    let mut warnings = resource.warnings.clone();
+    let mut warnings = resource.warnings;
     let end_time = clamp_end(start_time, end_time, span.end_time_unix_nano, &mut warnings);
     let (mut status, mut status_message) = map_status(span.status.as_ref());
 
     let mut truncated = resource.truncated.clone();
-    let mut bag = AttrBag::new(&span.attributes, &mut warnings);
+    let codex_thread_id = agents::codex_thread_id(agent, &span.attributes);
+    let mut bag = AttrBag::new(&mut span.attributes, &mut warnings);
     crate::conventions::apply_status(&mut bag, &mut status, &mut status_message);
     let scope = scope_name.as_deref().unwrap_or("");
     let conventions = detect(&bag, &span.events, scope);
@@ -272,7 +276,7 @@ fn accept_span(
         None => span_kind(&mut bag, &span.name, scope, &conventions),
     };
     let mut fields = fill(&mut bag, &resource.view, scope, &conventions, &mut warnings);
-    agents::context(agent, &span.attributes, &mut bag, &mut fields, batch.agents);
+    agents::context(agent, codex_thread_id, &mut bag, &mut fields, batch.agents);
     fields.provider = crate::context::endpoint_provider(&bag, span_kind, fields.provider.take());
     let counted = match agents::usage(agent, &span.name, span_kind, &mut bag, &mut warnings) {
         Some(counted) => counted,
@@ -321,6 +325,14 @@ fn accept_span(
     if fields.provider.is_none() {
         fields.provider = priced.provider;
     }
+    let raw_fast_path = (!matches!(
+        agent,
+        Some(agents::CodingAgent::ClaudeCode | agents::CodingAgent::GeminiCli)
+    ))
+    .then_some(payload::RawFastPath {
+        max_attribute_bytes: batch.ctx.limits.max_attribute_bytes,
+        media_min_bytes: batch.ctx.limits.media_min_bytes,
+    });
     let mut assembled = payload::assemble(
         &mut bag,
         &span.events,
@@ -330,6 +342,7 @@ fn accept_span(
         &mut warnings,
         crate::conventions::READERS,
         crate::conventions::REGISTRIES,
+        raw_fast_path,
     );
     agents::payload(
         agent,
@@ -350,7 +363,7 @@ fn accept_span(
     let finish_inputs = agents::finish_inputs(agent, &bag);
     let mut attributes = bag.into_attributes(&mut warnings, &mut truncated);
     let events = encode_events(
-        &span.events,
+        std::mem::take(&mut span.events),
         start_time,
         &mut warnings,
         &mut truncated,
@@ -369,7 +382,7 @@ fn accept_span(
         trace_id,
         span_id,
         parent_span_id: parent_id(&span.parent_span_id),
-        name: span.name.clone(),
+        name: span.name,
         span_kind,
         start_time,
         end_time,
@@ -421,7 +434,10 @@ fn accept_span(
         schema_version: SCHEMA_VERSION,
     };
     payload::write(&mut built, assembled.io);
-    agents::finish(agent, &span.name, span_kind, &finish_inputs, &mut built);
+    if agent.is_some() {
+        let orig_name = built.name.clone();
+        agents::finish(agent, &orig_name, span_kind, &finish_inputs, &mut built);
+    }
     crate::truncate::truncate_columns(&mut built, batch.ctx.limits.max_attribute_bytes);
     Some(built)
 }
@@ -470,14 +486,14 @@ fn parent_id(bytes: &[u8]) -> Option<SpanId> {
 }
 
 fn encode_events(
-    events: &[Event],
+    events: Vec<Event>,
     start_time: i64,
     warnings: &mut Warnings,
     truncated: &mut Vec<String>,
     dropped: &[usize],
 ) -> Vec<SpanEvent> {
     events
-        .iter()
+        .into_iter()
         .enumerate()
         .filter(|(index, _)| !dropped.contains(index))
         .map(|(_, event)| {
@@ -490,7 +506,7 @@ fn encode_events(
             };
             SpanEvent {
                 time,
-                name: event.name.clone(),
+                name: event.name,
                 attributes: encode_attribute_object(&event.attributes, warnings, truncated),
             }
         })
@@ -616,7 +632,7 @@ mod tests {
     #[test]
     fn an_empty_request_rejects_nothing() {
         let normalized = normalize(
-            &ExportTraceServiceRequest::default(),
+            ExportTraceServiceRequest::default(),
             &context(),
             &no_prices(),
             &AgentContexts::default(),
@@ -647,7 +663,7 @@ mod tests {
             }],
         };
         let normalized = normalize(
-            &with_scope,
+            with_scope,
             &context(),
             &no_prices(),
             &AgentContexts::default(),
@@ -725,12 +741,7 @@ mod tests {
                 ..ResourceSpans::default()
             }],
         };
-        let normalized = normalize(
-            &request,
-            &context(),
-            &no_prices(),
-            &AgentContexts::default(),
-        );
+        let normalized = normalize(request, &context(), &no_prices(), &AgentContexts::default());
         assert_eq!(normalized.spans.len(), 2);
         assert_eq!(
             normalized.spans[0].resource_attributes,
@@ -778,7 +789,7 @@ mod tests {
         span.trace_id = vec![1, 2, 3];
         span.span_id = vec![0; 8];
         let normalized = normalize(
-            &request_of(vec![span]),
+            request_of(vec![span]),
             &context(),
             &no_prices(),
             &AgentContexts::default(),
@@ -803,7 +814,7 @@ mod tests {
             code: 9,
         });
         let normalized = normalize(
-            &request_of(vec![span]),
+            request_of(vec![span]),
             &context(),
             &no_prices(),
             &AgentContexts::default(),
@@ -838,7 +849,7 @@ mod tests {
             ..Link::default()
         });
         let normalized = normalize(
-            &request_of(vec![span]),
+            request_of(vec![span]),
             &context(),
             &no_prices(),
             &AgentContexts::default(),
@@ -858,7 +869,7 @@ mod tests {
             string_attribute("gen_ai.request.model", "gpt"),
         ];
         let normalized = normalize(
-            &request_of(vec![span]),
+            request_of(vec![span]),
             &context(),
             &no_prices(),
             &AgentContexts::default(),

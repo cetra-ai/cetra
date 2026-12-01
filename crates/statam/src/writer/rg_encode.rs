@@ -281,7 +281,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         let mut wide_buf = Vec::new();
         let mut l0_local_builder = std::mem::replace(
             &mut self.pending_l0_local,
-            LocalL0PayloadBuilder::new_with_threads(zstd_level, self.options.write_threads),
+            LocalL0PayloadBuilder::new_with_threads(
+                preferred_codec,
+                zstd_level,
+                self.options.write_threads,
+            ),
         );
 
         let core_offset = self.cur_data_offset;
@@ -446,19 +450,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
                     reason: "after_wide offset overflow",
                 })?;
 
-        let l0_bytes = l0_local_builder.finish()?;
-        if l0_bytes.len() > MAX_BATCH_DECODED_BYTES {
-            return Err(StatamError::BoundsExceeded {
-                reason: "row group l0_payload_len exceeds MAX_BATCH_DECODED_BYTES",
-            });
-        }
-        let (l0_payload_offset, l0_payload_len) = if l0_bytes.is_empty() {
+        let l0_finalized = l0_local_builder.finalize()?;
+        let (l0_payload_offset, l0_payload_len) = if l0_finalized.is_empty() {
             (0u64, 0u32)
         } else {
-            let len = u32::try_from(l0_bytes.len()).map_err(|_| StatamError::BoundsExceeded {
-                reason: "l0_payload_len overflows u32",
-            })?;
-            (after_wide, len)
+            (after_wide, l0_finalized.total_len())
         };
 
         self.rg_entries.push(RowGroupEntry {
@@ -479,8 +475,8 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         if !wide_buf.is_empty() {
             self.out.write_all(&wide_buf)?;
         }
-        if !l0_bytes.is_empty() {
-            self.out.write_all(&l0_bytes)?;
+        if !l0_finalized.is_empty() {
+            l0_finalized.write_into(&mut self.out)?;
         }
 
         self.cur_data_offset = after_wide.checked_add(u64::from(l0_payload_len)).ok_or(

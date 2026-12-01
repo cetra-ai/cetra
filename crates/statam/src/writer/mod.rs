@@ -645,8 +645,11 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         out.write_all(&[0u8; FILE_HEADER_LEN])?;
 
         let num_logical = fields.len();
-        let pending_l0_local =
-            LocalL0PayloadBuilder::new_with_threads(options.zstd_level, options.write_threads);
+        let pending_l0_local = LocalL0PayloadBuilder::new_with_threads(
+            l0_payload_codec(options.profile),
+            options.zstd_level,
+            options.write_threads,
+        );
         Ok(Self {
             out,
             start_offset,
@@ -1555,7 +1558,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         if has_partial {
             let mut partial = self.pending_l0_partial.remove(&cidx).unwrap_or_default();
             let fill = (mb_size - partial.len()).min(take);
-            let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
+            let mut dummy_l0 = LocalL0PayloadBuilder::new(
+                l0_payload_codec(self.options.profile),
+                self.options.zstd_level,
+            );
             let rows = self.build_payload_ref_rows(cidx, &fc, offset, fill, &mut dummy_l0)?;
             if self.options.profile == WriteProfile::L1Compact {
                 let base_global_row =
@@ -1605,7 +1611,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         }
 
         while take - pos >= mb_size {
-            let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
+            let mut dummy_l0 = LocalL0PayloadBuilder::new(
+                l0_payload_codec(self.options.profile),
+                self.options.zstd_level,
+            );
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, mb_size, &mut dummy_l0)?;
             if self.options.profile == WriteProfile::L1Compact {
@@ -1651,7 +1660,10 @@ impl<'a, W: Write + Seek, PW: Write + Seek> StatamWriter<'a, W, PW> {
         }
 
         if pos < take {
-            let mut dummy_l0 = LocalL0PayloadBuilder::new(self.options.zstd_level);
+            let mut dummy_l0 = LocalL0PayloadBuilder::new(
+                l0_payload_codec(self.options.profile),
+                self.options.zstd_level,
+            );
             let refs =
                 self.build_payload_ref_rows(cidx, &fc, offset + pos, take - pos, &mut dummy_l0)?;
             if self.options.profile == WriteProfile::L1Compact {
@@ -2187,6 +2199,14 @@ fn classify_locality_group(
         return LocalityGroup::WideRow;
     }
     LocalityGroup::Core
+}
+
+#[inline]
+fn l0_payload_codec(profile: WriteProfile) -> Codec {
+    match profile {
+        WriteProfile::L0Fast => Codec::Lz4,
+        WriteProfile::L1Compact => default_l1_codec(),
+    }
 }
 
 #[cfg(not(miri))]

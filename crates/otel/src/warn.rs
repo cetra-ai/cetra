@@ -3,8 +3,6 @@
 //! Spec 02 rule 18. The normalizer writes the attribute from N4 on.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
-
 /// Recoverable oddity found while normalizing one span.
 ///
 /// Variant order is alphabetical on [`Warning::code`], and `Ord` follows it.
@@ -22,6 +20,31 @@ pub(crate) enum Warning {
 }
 
 impl Warning {
+    const ALL: [Self; 8] = [
+        Self::DuplicateKey,
+        Self::EndBeforeStart,
+        Self::InputExcludesCache,
+        Self::InvalidEventTime,
+        Self::InvalidNumber,
+        Self::InvalidPromptVersion,
+        Self::MaxDepth,
+        Self::PromptVersionWithoutName,
+    ];
+
+    #[inline]
+    const fn bit(self) -> u8 {
+        match self {
+            Self::DuplicateKey => 1 << 0,
+            Self::EndBeforeStart => 1 << 1,
+            Self::InputExcludesCache => 1 << 2,
+            Self::InvalidEventTime => 1 << 3,
+            Self::InvalidNumber => 1 << 4,
+            Self::InvalidPromptVersion => 1 << 5,
+            Self::MaxDepth => 1 << 6,
+            Self::PromptVersionWithoutName => 1 << 7,
+        }
+    }
+
     /// Snake_case code written into the warning attribute.
     pub(crate) fn code(self) -> &'static str {
         match self {
@@ -38,36 +61,43 @@ impl Warning {
 }
 
 /// Deduplicated warnings for one span, in [`Warning`] order.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct Warnings(BTreeSet<Warning>);
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Warnings(u8);
 
 impl Warnings {
+    #[inline]
     pub(crate) fn add(&mut self, warning: Warning) {
-        self.0.insert(warning);
+        self.0 |= warning.bit();
     }
 
+    #[inline]
     pub(crate) fn contains(&self, warning: Warning) -> bool {
-        self.0.contains(&warning)
+        (self.0 & warning.bit()) != 0
     }
 
+    #[inline]
     pub(crate) fn append(&mut self, other: Warnings) {
-        self.0.extend(other.0);
+        self.0 |= other.0;
     }
 
     /// `None` when empty. Otherwise a compact JSON array of codes, sorted.
-    pub(crate) fn to_attribute(&self) -> Option<String> {
-        if self.0.is_empty() {
+    pub(crate) fn to_attribute(self) -> Option<String> {
+        if self.0 == 0 {
             return None;
         }
         // Codes are snake_case identifiers, so they need no JSON escaping.
         let mut out = String::from("[");
-        for (index, warning) in self.0.iter().enumerate() {
-            if index > 0 {
-                out.push(',');
+        let mut first = true;
+        for warning in Warning::ALL {
+            if self.contains(warning) {
+                if !first {
+                    out.push(',');
+                }
+                first = false;
+                out.push('"');
+                out.push_str(warning.code());
+                out.push('"');
             }
-            out.push('"');
-            out.push_str(warning.code());
-            out.push('"');
         }
         out.push(']');
         Some(out)
@@ -123,6 +153,32 @@ mod tests {
         assert_eq!(
             warnings.to_attribute().as_deref(),
             Some("[\"duplicate_key\",\"invalid_number\",\"max_depth\"]")
+        );
+    }
+
+    #[test]
+    fn warnings_u8_bitmask_preserves_order_and_json() {
+        let mut all = Warnings::default();
+        for warning in Warning::ALL {
+            assert!(!all.contains(warning));
+            all.add(warning);
+            assert!(all.contains(warning));
+        }
+        assert_eq!(
+            all.to_attribute().as_deref(),
+            Some(
+                "[\"duplicate_key\",\"end_before_start\",\"input_excludes_cache\",\"invalid_event_time\",\"invalid_number\",\"invalid_prompt_version\",\"max_depth\",\"prompt_version_without_name\"]"
+            )
+        );
+        let mut a = Warnings::default();
+        a.add(Warning::PromptVersionWithoutName);
+        let mut b = Warnings::default();
+        b.add(Warning::DuplicateKey);
+        b.add(Warning::MaxDepth);
+        a.append(b);
+        assert_eq!(
+            a.to_attribute().as_deref(),
+            Some("[\"duplicate_key\",\"max_depth\",\"prompt_version_without_name\"]")
         );
     }
 }

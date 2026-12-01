@@ -14,6 +14,7 @@ use crate::payload::{
     Field, Io, KeyPattern, Payload, ReadContext, non_message_payload, tool_definitions,
 };
 use crate::value::as_str;
+use crate::warn::Warnings;
 
 const MESSAGES: &str = "ai.prompt.messages";
 const PROMPT: &str = "ai.prompt";
@@ -129,12 +130,12 @@ fn raw_output(text: Option<&str>, calls: &Json) -> Json {
 }
 
 fn tools(ctx: &mut ReadContext<'_, '_>) -> Option<Vec<Json>> {
-    let raw = ctx.bag.get(TOOLS)?.clone();
-    if as_str(&raw) == Some("") {
+    let raw = ctx.bag.get(TOOLS)?;
+    if as_str(raw) == Some("") {
         ctx.bag.take_payload(TOOLS);
         return None;
     }
-    let Json::Array(items) = present_json(&raw, ctx.warnings)? else {
+    let Json::Array(items) = present_json(raw, ctx.warnings)? else {
         return None;
     };
     ctx.bag.take_payload(TOOLS);
@@ -146,8 +147,10 @@ fn tools(ctx: &mut ReadContext<'_, '_>) -> Option<Vec<Json>> {
 }
 
 fn finish_reason(ctx: &mut ReadContext<'_, '_>) -> Option<String> {
-    let listed = ctx.bag.get(FINISH_REASONS).cloned();
-    let listed = listed.as_ref().and_then(|value| first_reason(value, ctx));
+    let listed = ctx
+        .bag
+        .get(FINISH_REASONS)
+        .and_then(|value| first_reason(value, ctx.warnings));
     let flat = ctx
         .bag
         .get(FINISH_REASON)
@@ -163,8 +166,8 @@ fn finish_reason(ctx: &mut ReadContext<'_, '_>) -> Option<String> {
     listed.or(flat)
 }
 
-fn first_reason(value: &AnyValue, ctx: &mut ReadContext<'_, '_>) -> Option<String> {
-    let Json::Array(items) = present_json(value, ctx.warnings)? else {
+fn first_reason(value: &AnyValue, warnings: &mut Warnings) -> Option<String> {
+    let Json::Array(items) = present_json(value, warnings)? else {
         return None;
     };
     items.into_iter().find_map(|item| match item {
@@ -178,8 +181,8 @@ fn take_json(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Json> {
         ctx.bag.take_payload(key);
         return None;
     }
-    let value = ctx.bag.take_payload(key)?.clone();
-    present_json(&value, ctx.warnings)
+    let value = ctx.bag.take_payload(key)?;
+    present_json(value, ctx.warnings)
 }
 
 fn take_text(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<String> {
@@ -198,8 +201,8 @@ fn take_rule10(ctx: &mut ReadContext<'_, '_>, key: &str) -> Option<Payload> {
         ctx.bag.take_payload(key);
         return None;
     }
-    let value = ctx.bag.take_payload(key)?.clone();
-    Some(non_message_payload(&value, ctx.warnings))
+    let value = ctx.bag.take_payload(key)?;
+    Some(non_message_payload(value, ctx.warnings))
 }
 
 fn drop_keys(ctx: &mut ReadContext<'_, '_>, keys: &[&str]) {

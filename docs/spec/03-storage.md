@@ -59,7 +59,7 @@ One WAL per table (`spans`, `scores`), each a sequence of segment files. A segme
 
 Each segment starts with an 8-byte header (§ 12): the magic `LWAL`, the format version as a `u16`, and a `u16` of flags that must be 0. The header is written and fsynced when the segment is created, before any record, so no crash leaves a record behind a torn header. Records follow it; offsets in errors count from the start of the file.
 
-Record format. Every integer is little-endian. The outer WAL checksum covers `seq` as 8 little-endian bytes, then `kind` as 1 byte, then the payload. The payload is one `cetra-column` binary batch frame (`CBM1`, `FRAME_VERSION = 1`), carrying a 20-byte frame header (`magic(4) + version(1) + flags(1) + reserved(2) + uncompressed_len(4) + payload_len(4) + crc32c(4)`) and optional LZ4-frame body compression (`FLAG_LZ4 = 0x01`). Both the outer WAL record and inner `CBM1` frame reject payloads longer than `256 MiB` (`MAX_PAYLOAD`) and decoded sizes exceeding `1 GiB` (`MAX_DECODED_BYTES`) symmetrically on encode and decode. Before decoding, the frame reader checks magic, version, flags (`0` or `FLAG_LZ4`), zero reserved bytes, frame CRC-32C, column count (`≤ 1024`), schema/length validity (including `RLE` `run_count ≤ len` and cumulative logical element caps), and the LZ4 expansion-ratio bomb limit (`uncompressed_len ≤ 256 × payload_len + 64`). Decoding never panics on corrupt or truncated frames; any violation is corrupt.
+Record format. Every integer is little-endian. The outer WAL checksum covers `seq` as 8 little-endian bytes, then `kind` as 1 byte, then the payload. The payload is one `cetra-column` binary batch frame (`CBM1`, `FRAME_VERSION = 1`), carrying a 20-byte frame header (`magic(4) + version(1) + flags(1) + reserved(2) + uncompressed_len(4) + payload_len(4) + crc32c(4)`) and optional LZ4-block body compression (`FLAG_LZ4 = 0x01`). Both the outer WAL record and inner `CBM1` frame reject payloads longer than `256 MiB` (`MAX_PAYLOAD`) and decoded sizes exceeding `1 GiB` (`MAX_DECODED_BYTES`) symmetrically on encode and decode. Before decoding, the frame reader checks magic, version, flags (`0` or `FLAG_LZ4`), zero reserved bytes, frame CRC-32C, column count (`≤ 1024`), schema/length validity (including `RLE` `run_count ≤ len` and cumulative logical element caps), and the LZ4 expansion-ratio bomb limit (`uncompressed_len ≤ 256 × payload_len + 64`). Decoding never panics on corrupt or truncated frames; any violation is corrupt.
 
 ```
 u32  payload_len
@@ -67,12 +67,12 @@ u32  crc32c(seq || kind || payload)
 u64  seq            monotonically increasing per table
 u8   kind           1 = row batch; any other value, including the reserved 2, is invalid
 [..] payload        cetra-column CBM1 binary batch frame (one Batch, table schema, already normalized),
-                    with optional LZ4-frame compression
+                    with optional LZ4-block compression
 ```
 
 **Group commit.** Ingest tasks send `(Batch, oneshot ack)` to a single WAL writer task per table over a bounded channel. The writer:
-1. drains everything available (up to 8 MiB or 2 ms after the first item);
-2. writes all records with one `write_all` and calls `fdatasync`;
+1. drains ready items via `try_recv()` before awaiting `wal.group_max_wait` (default 2 ms after the first item), bounded by `wal.group_max_bytes` (default 8 MiB) of WAL wire bytes (`17 B header + encoded payload`);
+2. writes headers and payloads via `write_vectored` (chunked within `MAX_IOV_SLICES`), drops the payload buffers, and calls `fdatasync`;
 3. inserts the batches into the active memtable in `seq` order and publishes a new read state (§4);
 4. completes every ack.
 
@@ -97,7 +97,7 @@ A segment is fsynced before a newer one is created, at rotation and at open, so 
 
 ## 2. Memtable
 
-Per table: `active` (accepting inserts) and at most one `frozen` (being flushed). Each is a map `partition → Vec<MemBatch>` (holding `Arc<cetra_column::Batch>`, time bounds, and lazily cached trace partials) plus byte accounting. Inserts append the WAL'd `Batch` (split by partition) — no row-by-row building, so inserts are cheap.
+Per table: `active` (accepting inserts) and a bounded FIFO queue of `frozen` memtables (pre-frozen when `active` reaches `flush.max_bytes`, capped at 8 entries, so active inserts do not snowball past `flush.max_bytes` while an earlier flush writes). Each is a map `partition → Vec<MemBatch>` (holding `Arc<cetra_column::Batch>`, time bounds, and lazily cached trace partials) plus byte accounting. Inserts append the WAL'd `Batch` (split by partition) — no row-by-row building, so inserts are cheap.
 
 - **Accounting** uses `Batch::memory_bytes()` (the real memory footprint of the `cetra-column` buffers), not the encoded size: small OTLP batches carry a fixed overhead per column.
 - **Coalescing:** when a partition holds more than 64 batches smaller than 1 MiB, they are concatenated into one batch.
@@ -113,11 +113,12 @@ Per table: `active` (accepting inserts) and at most one `frozen` (being flushed)
    - drop the partitions of dropped projects (§7) and those older than the project's retention watermark (§8), then the rows covered by pending deletions (§7). The tombstones and project states are read once per attempt; every output records the highest `deletion_seq` known then. A partition left with no row writes no file, and a flush left with no file commits only `flushed_seq`;
    - drop duplicate `(trace_id, span_id)` rows, keeping the greatest `ingest_time` (spans);
    - sort (spans: `trace_id, start_time`; scores: `created_at`);
-   - for `spans`, also compute the **trace partials** of exactly the rows of that spans file, one per trace, with the merge operator (spec 01 merge rules, D152), for a `traces` file derived from it (§3).
+   - for `spans`, also compute the **trace partials** of exactly the rows of that spans file, one per trace, with the merge operator (spec 01 merge rules, D152), for a `traces` file derived from it (§3);
+   - on local disk, L0 `spans` and `scores` files stream directly into `.<filename>.tmp-<uuidv7>` temp files during Prepare (unlinked via RAII on failure, invalidation, or abort before publish), while L0 `traces` files and S3/remote mode writes encode into in-memory `Bytes`.
 3. **Stage.** One small catalog transaction records every output path in `staged_objects`.
-4. **Write.** Write the files, up to `flush.upload_concurrency` (default 8) at a time. Each file is durable before the next step:
-   - local disk: write to a temp file in the target directory, `sync_all`, rename, fsync the directory;
-   - S3: the PUT or multipart upload has completed.
+4. **Write.** Write or publish the files, up to `flush.upload_concurrency` (default 8) at a time. Each file is durable before the next step:
+   - local disk: `spans` and `scores` temp files streamed during Prepare are durably published (`sync_all`, rename, fsync the directory); in-memory `traces` files use `put_durable` (write to a temp file in the target directory, `sync_all`, rename, fsync the directory);
+   - S3: the `put_durable` PUT or multipart upload has completed.
 
    An upload that fails ambiguously (error, but the object may exist) is retried under a new name; the old name stays staged and GC removes it.
 
@@ -127,12 +128,12 @@ Per table: `active` (accepting inserts) and at most one `frozen` (being flushed)
    - remove the `staged_objects` rows;
    - set `flushed_seq = frozen_max_seq`, compare-and-set (it must be greater than the current value).
 
-   The same commit publishes a read state with the new files and without `frozen`.
-6. **Truncate.** Delete the WAL segments covered by `flushed_seq`, keeping the newest (§1, D120).
+   The same commit publishes a read state with the new files and without the flushed `frozen` entry.
+6. **Truncate.** Rotate and delete the WAL segments covered by `flushed_seq`, keeping the newest (§1, D120). This runs in a background task overlapped with the next flush (at most one in-flight per table, coalescing newer sequences, drained before going idle or shutting down).
 
-Step 5 makes the switch atomic for readers: a query snapshot sees either (frozen, without the new files) or (the new files, without frozen), never both or neither.
+Step 5 makes the switch atomic for readers: a query snapshot sees either (frozen, without the new files) or (the new files, without frozen), never both or neither. After step 4 writes each output, the encoded file bytes are dropped immediately before step 5. When a second frozen entry is queued and trace-anchor state is empty (or for `scores`), the flush also overlaps preparing that next frozen memtable in the background while writing and committing the current one.
 
-A failure in steps 2–5 keeps `frozen` and retries that same view under new file names. The wait starts at 1 s, doubles, and is capped at 60 s, and it resets after an attempt that writes nothing or commits. A shutdown signal ends the wait that is in progress. The two flush tasks then have 30 s together to finish; a task still running is cancelled, and its rows stay in the WAL for the next open. The staged names of a failed attempt stay for GC (§5). A failure of step 6 does not undo the commit: the sequence is remembered and truncation is retried with the same backoff. The task also wakes on a timer (50 ms when no age deadline is sooner), so age and data recovered at startup flush without another append.
+A failure in steps 2–5 keeps the front `frozen` entry and retries that same view under new file names. The wait starts at 1 s, doubles, and is capped at 60 s, and it resets after an attempt that writes nothing or commits. A shutdown signal ends the wait that is in progress. The two flush tasks then have 30 s together to finish; a task still running is cancelled, and its rows stay in the WAL for the next open. The staged names of a failed attempt stay for GC (§5). A failure of step 6 does not undo the commit: the sequence is remembered and truncation is retried with its own independent exponential backoff (1 s to 60 s). The task also wakes on a timer (50 ms when no age deadline is sooner), so age and data recovered at startup flush without another append.
 
 ## 3. Statam files and `.stpk` payload packs
 
@@ -140,7 +141,7 @@ Data files use Cetra's native columnar format `cetra-statam` (`.statam`, magic `
 
 | Setting | Value |
 |---|---|
-| Write profiles | **`L0Fast`** (flush, level 0): self-contained `.statam` (no `.stpk`; large payloads stored inline or in file-local `L0P2` payload frames with per-frame trigram blooms), raw-block LZ4 (`lz4_flex::block`) with incompressibility guard. **`L1Compact`** (compaction, level 1): Zstd level 3 on narrow blocks and `.stpk` frames (with adaptive 64-row Zstd-1/LZ4 `PlainSubchunked` for high-entropy varlen blocks and `SplitInline` mode-3 `PayloadRefs`), flat-map shredding, `CR01` inverted chunk-to-row index (with 1-RTT `ChunkRowHeader` inlined inside the tail read hint), and (for `spans`) an optional 1:1 sibling `.stpk` chunk pack. |
+| Write profiles | **`L0Fast`** (flush, level 0): self-contained `.statam` (no `.stpk`; large payloads stored inline or in file-local `L0P2` payload frames with per-frame trigram blooms), raw-block LZ4 (`lzzzz::lz4`) with incompressibility guard. **`L1Compact`** (compaction, level 1): Zstd level 3 on narrow blocks and `.stpk` frames (with adaptive 64-row Zstd-1/LZ4 `PlainSubchunked` for high-entropy varlen blocks and `SplitInline` mode-3 `PayloadRefs`), flat-map shredding, `CR01` inverted chunk-to-row index (with 1-RTT `ChunkRowHeader` inlined inside the tail read hint), and (for `spans`) an optional 1:1 sibling `.stpk` chunk pack. |
 | Row group (PAX) | target 131,072 rows (`ROW_GROUP_SIZE`) or 64 MiB encoded bytes (hard cap 262,144 rows), grouped into contiguous `Core` + `WideRow` locality groups (plus `ExternalPayload` reference columns) |
 | Mini-block | target 8,192 rows (`MINI_BLOCK_SIZE`), framed (`SB`, 16 B header + CRC-32C) with per-mini-block min/max zone maps (and up to 32 KiB inline payload trigram blooms) |
 | Hot Tail (`footer_size`) | schema metadata (`FileSchemaMeta`), row-group/column/block directories, shredded-map directory, inline hot bloom filters, lazy-index directory (`Bloom`, `Dict`, `NarrowTrigram`, `ChunkRowIndex`, `ChunkRowHeader`), and pack IDs; LZ4-compressed, capped at 1 MiB. `data_files.footer_size` stores `hot_tail_bytes`; remote cold opens fetch `max(footer_size, DEFAULT_TAIL_HINT)` (`DEFAULT_TAIL_HINT = 192 KiB`, clamped to 1 MiB) in 1 ranged GET (covering the `CR01` header prefix at the end of `lazy_data_buf`) |
@@ -273,7 +274,7 @@ A commit that fails with a SQLite I/O error (`SQLITE_IOERR`, `_READ`, `_WRITE`, 
 
 ## 5. Compaction
 
-A background task runs a **compaction pass** every `compaction.interval` (default 30 s). A pass looks at every `(table, project, day)` partition of `spans` and `scores` in the current catalog, picks at most one job per partition, and runs the jobs with at most `compaction.threads` (default `max(1, cores / 4)`) at a time. `traces` files are never compacted on their own: they follow their `spans` files (below).
+A background task runs a **compaction pass** every `compaction.interval` (default 30 s). In addition, L0 catalog commits immediately wake an L0-pressure-only compaction pass (checking only `l0_files` and `l0_bytes`, skipping day close and `l0_age`) whenever `compaction.interval < 1h`. A pass looks at every `(table, project, day)` partition of `spans` and `scores` in the current catalog, picks at most one job per partition, and runs the jobs with at most `compaction.threads` (default `max(1, cores / 4)`) at a time. `traces` files are never compacted on their own: they follow their `spans` files (below).
 
 Times below are wall-clock nanoseconds (`now`). A file's age is `now` minus its `max_ingest_time`.
 
@@ -512,7 +513,7 @@ The model test (`crates/storage/src/model_tests/`, track R M1) checks every read
   - plus about 200 MiB of base.
 
   *Measured (R5.8, pre-QE):* the defaults profile passes at 8 GiB (peak RSS 7.40 GiB) and is killed below it, between 7.75 and 8 GiB. The small-machine profile is `memtable.hard_limit` 128 MiB; `flush.max_bytes` 32 MiB with `upload_concurrency` 2; `compaction.max_memory` 128 MiB with `compaction.threads` 1; `query.max_memory_total` 256 MiB, `query.max_memory` 128 MiB, `query.initial_memory` 16 MiB; `query.metadata_cache_bytes` 64 MiB; `query.target_partitions` 2. The small profile needs about 4 to 4.5 GiB with the glibc allocator: it passed at 4 GiB and was killed at 2 GiB in the first runs, and a rerun on the VM (2026-11-22) was killed at 4 GiB and passed at 4.25 GiB (peak RSS 4.45 GB). Allocator tuning (`MALLOC_ARENA_MAX=2`, 1 MiB trim and mmap thresholds) lowers the minimum to at most 2 GiB. The accounted budgets are a small part of that: the memtable stays at or below 130 MiB and the query pool at about 170 MiB. Most resident memory is outside every budget and grows with ingest. The shipped binary uses mimalloc, which is not measured on this workload (provisional). The unaccounted memory is not located yet (M5-7, `docs/research/storage/hardening.md`). In `cetra-query`, `ExternalSort` participates in `FairSpill` sharing and spills cleanly without a fixed 10 MiB-per-partition reservation. The budgets are not sized from the machine: `Storage::open` logs a warning when they add up to more than the memory limit it detects. The server adds `ingest.max_inflight_bytes` and its own needs (spec 12).
-- **File descriptors:** the engine holds one descriptor for `LOCK`, three for `catalog.db` (the database, `-wal`, `-shm`), one open segment per WAL table (plus one for a moment when a segment is created), and, while they run, up to `flush.upload_concurrency` temp files per table and one per compaction job. A query holds a descriptor per spill file while it is written, and a spill merge opens all of a sort's spill files at once. *Measured (R5.8, soft limit 65,536):* the baseline is 16 to 17 descriptors and the peak under load is 189, with a 128 MiB query cap; 166 of them are spill files, since a merge opens all of a sort's spill files at once. Limits of 256, 128, 64 and 32 run without a panic or a wedge, with clean query and compaction errors; at 32 the WAL fails and a reopen recovers. Opening fails cleanly at 8. The recommended soft limit for the storage is at least 4,096, or the measured peak × 4, whichever is larger. The server's sockets come on top.
+- **File descriptors:** the engine holds one descriptor for `LOCK`, three for `catalog.db` (the database, `-wal`, `-shm`), one open segment per WAL table (plus one for a moment when a segment is created), and, while they run, one open temp file per output partition (`spans`/`scores`) while a local flush is prepared or publishing (plus any speculatively pre-prepared next flush, and up to `flush.upload_concurrency` concurrent in-memory publishes), and one per compaction job. A query holds a descriptor per spill file while it is written, and a spill merge opens all of a sort's spill files at once. *Measured (R5.8, soft limit 65,536):* the baseline is 16 to 17 descriptors and the peak under load is 189, with a 128 MiB query cap; 166 of them are spill files, since a merge opens all of a sort's spill files at once. Limits of 256, 128, 64 and 32 run without a panic or a wedge, with clean query and compaction errors; at 32 the WAL fails and a reopen recovers. Opening fails cleanly at 8. The recommended soft limit for the storage is at least 4,096, or the measured peak × 4, whichever is larger. The server's sockets come on top.
 - **Tested by** `just resources` and `just resources-memory` (track R M5).
 
 ## Durability
@@ -524,8 +525,8 @@ Every write path, what it syncs and in what order. "fsync dir" is an fsync of th
 | Data directory layout | `lib.rs` `prepare_layout`, `ensure_dir` | `mkdir` (or it exists) → fsync parent, at every open | open fails | `the_data_dir_layout_is_durable_after_a_crash_before_its_sync` |
 | Lock | `lib.rs` `lock_dir` | create `LOCK` → `flock` → fsync data dir | open fails | `a_second_open_is_locked_until_shutdown` (the lock; the fsync is not tested) |
 | WAL segment creation | `wal/segment.rs` `SegmentWriter::create` | create the file, write the header, `fdatasync` the file, `fsync` `wal/<table>/` | at open: open fails; at rotation: the writer stops | `a_created_segment_keeps_its_header_through_a_lossy_crash`, `a_lossy_crash_after_an_interval_rotation_reopens`, model (`LossyCrash`), crash children |
-| WAL group, `"always"` | `wal/writer.rs` `IoJob::commit`, `SegmentWriter::sync` | `write_all` → `fdatasync` → memtable → publish → ack | the writer stops; the group stays as written; `WalFailed` | `a_failed_sync_leaves_the_group_and_does_not_sync_again`, `a_failed_sync_group_is_lost_on_power_loss`, model (`LossyCrash`) |
-| WAL group, interval | `wal/writer.rs` `IoJob::commit`, `run` | `write_all` → ack. `fdatasync` at the first group after the interval, at the idle timer, at shutdown, and before rotation | as above | `interval_rotation_syncs_the_old_segment`, `storage_matches_the_model_in_interval_mode` |
+| WAL group, `"always"` | `wal/writer.rs` `IoJob::commit`, `SegmentWriter::sync` | `write_vectored` → `fdatasync` → memtable → publish → ack | the writer stops; the group stays as written; `WalFailed` | `a_failed_sync_leaves_the_group_and_does_not_sync_again`, `a_failed_sync_group_is_lost_on_power_loss`, model (`LossyCrash`) |
+| WAL group, interval | `wal/writer.rs` `IoJob::commit`, `run` | `write_vectored` → ack. `fdatasync` at the first group after the interval, at the idle timer, at shutdown, and before rotation | as above | `interval_rotation_syncs_the_old_segment`, `storage_matches_the_model_in_interval_mode` |
 | WAL rotation | `wal/writer.rs` `IoJob::commit` | `fdatasync` the old segment (interval mode) → create the new one (fsync dir) | the writer stops | `interval_rotation_syncs_the_old_segment` |
 | WAL replay | `wal/replay.rs` `recover_table`, `truncate_tail` | torn tail: `set_len` → fsync the file. A segment shorter than the header that is a prefix of it holds no records: truncated to empty when last, skipped when not. The replayed segment is fsynced at open | open fails | `a_torn_tail_truncates_to_the_last_full_record`, `a_torn_header_is_a_torn_creation`, `reopen_syncs_the_replayed_segment` |
 | Discarded group | `wal/writer.rs` `discard_unacked` | `set_len(mark)` → fsync the file; unlink the new segment → fsync dir | logged; the writer is stopping anyway | `a_discarded_segment_stays_removed_after_a_lossy_crash` |

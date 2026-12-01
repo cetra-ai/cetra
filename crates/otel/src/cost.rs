@@ -7,9 +7,11 @@
 
 use std::sync::Arc;
 
+use foldhash::{HashMap, HashMapExt};
+
 use cetra_core::enums::{CostSource, SpanKind};
 use cetra_core::names::attr;
-use regex::{Regex, RegexBuilder, RegexSet, RegexSetBuilder};
+use regex::{RegexBuilder, RegexSet, RegexSetBuilder};
 use serde::{Deserialize, Serialize};
 
 use crate::bag::AttrBag;
@@ -131,7 +133,13 @@ pub struct PriceRow {
 #[derive(Debug, Clone)]
 pub struct PriceTable {
     rows: Vec<PriceRow>,
-    set: RegexSet,
+    /// Lowercase ASCII literal -> flat row indices in `self.rows` (in ascending index order).
+    exact: HashMap<String, Vec<usize>>,
+    /// Compiled `RegexSet` for rows whose `match_pattern` is not a plain ASCII literal.
+    /// `None` when every row in this layer is exact (including all 3,245 built-in rows).
+    regex_set: Option<RegexSet>,
+    /// Maps each index in `regex_set` back to its index in `self.rows`.
+    regex_indices: Vec<usize>,
     base: Option<Arc<PriceTable>>,
 }
 
@@ -178,8 +186,19 @@ impl PriceTable {
         size_limit: usize,
         base: Option<Arc<PriceTable>>,
     ) -> Result<Self, PriceError> {
-        let mut patterns = Vec::with_capacity(rows.len());
+        let mut exact: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut exact_bytes: usize = 0;
+        let mut regex_patterns = Vec::new();
+        let mut regex_indices = Vec::new();
         for (index, row) in rows.iter().enumerate() {
+            if let Some(literal) = extract_ascii_literal(&row.match_pattern) {
+                exact_bytes = exact_bytes.saturating_add(literal.len());
+                if exact_bytes > size_limit {
+                    return Err(PriceError::TooLarge);
+                }
+                exact.entry(literal).or_default().push(index);
+                continue;
+            }
             // The pattern must be a complete regex on its own. Checking only the
             // wrapped form would accept `x)|(.*`, which wraps to `^(?i:x)|(.*)$`
             // and matches every model.
@@ -192,19 +211,33 @@ impl PriceTable {
                 Err(_) => return Err(PriceError::InvalidPattern { index }),
             }
             let pattern = format!("^(?i:{})$", row.match_pattern);
-            if Regex::new(&pattern).is_err() {
-                return Err(PriceError::InvalidPattern { index });
+            match RegexBuilder::new(&pattern).size_limit(size_limit).build() {
+                Ok(_) => {}
+                Err(regex::Error::CompiledTooBig(_)) => return Err(PriceError::TooLarge),
+                Err(_) => return Err(PriceError::InvalidPattern { index }),
             }
-            patterns.push(pattern);
+            regex_patterns.push(pattern);
+            regex_indices.push(index);
         }
-        let set = RegexSetBuilder::new(patterns)
-            .size_limit(size_limit)
-            .build()
-            .map_err(|err| match err {
-                regex::Error::CompiledTooBig(_) => PriceError::TooLarge,
-                _ => PriceError::InvalidPattern { index: 0 },
-            })?;
-        Ok(Self { rows, set, base })
+        let regex_set = if regex_patterns.is_empty() {
+            None
+        } else {
+            let set = RegexSetBuilder::new(regex_patterns)
+                .size_limit(size_limit.saturating_sub(exact_bytes))
+                .build()
+                .map_err(|err| match err {
+                    regex::Error::CompiledTooBig(_) => PriceError::TooLarge,
+                    _ => PriceError::InvalidPattern { index: 0 },
+                })?;
+            Some(set)
+        };
+        Ok(Self {
+            rows,
+            exact,
+            regex_set,
+            regex_indices,
+            base,
+        })
     }
 
     /// The row that prices `model` for `provider` at `at`, as span costing would pick it.
@@ -212,6 +245,120 @@ impl PriceTable {
     pub fn price_for(&self, model: &str, provider: Option<&str>, at: i64) -> Option<&PriceRow> {
         lookup(self, model, provider, at)
     }
+}
+
+/// If `pattern` is a pure-ASCII regex matching only a single literal string (possibly with
+/// `regex::escape`-style backslash escapes of regex metacharacters), returns that literal
+/// ASCII-lowercased. Returns `None` for any non-ASCII pattern or any regex syntax.
+fn extract_ascii_literal(pattern: &str) -> Option<String> {
+    if !pattern.is_ascii() {
+        return None;
+    }
+    let bytes = pattern.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 1;
+            if i >= bytes.len() {
+                return None;
+            }
+            let escaped = bytes[i];
+            if !is_escapable_meta(escaped) {
+                return None;
+            }
+            out.push((escaped as char).to_ascii_lowercase());
+        } else if is_top_level_meta(b) {
+            return None;
+        } else {
+            out.push((b as char).to_ascii_lowercase());
+        }
+        i += 1;
+    }
+    Some(out)
+}
+
+/// The 18 ASCII characters escaped by `regex::escape` (valid as literal escapes `\X`).
+/// Rejects character classes/assertions like `\d`, `\w`, `\s`, `\n`, `\b`, `\A`, `\z`, `\x`, `\p`.
+const fn is_escapable_meta(b: u8) -> bool {
+    matches!(
+        b,
+        b'\\'
+            | b'.'
+            | b'+'
+            | b'*'
+            | b'?'
+            | b'('
+            | b')'
+            | b'|'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'^'
+            | b'$'
+            | b'#'
+            | b'&'
+            | b'-'
+            | b'~'
+    )
+}
+
+/// The 14 ASCII characters with regex meaning outside `[...]` and without `(?x)`.
+/// `-`, `#`, `&`, and `~` are plain literals at top level in Rust `regex`.
+const fn is_top_level_meta(b: u8) -> bool {
+    matches!(
+        b,
+        b'\\'
+            | b'.'
+            | b'+'
+            | b'*'
+            | b'?'
+            | b'('
+            | b')'
+            | b'|'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'^'
+            | b'$'
+    )
+}
+
+/// Calls `f` with the lowercase ASCII lookup key for `model` if `model` can match a pure-ASCII
+/// `^(?i:literal)$` pattern, avoiding heap allocation for ASCII strings up to 128 bytes.
+fn with_exact_lookup_key<R>(model: &str, f: impl FnOnce(&str) -> R) -> Option<R> {
+    if model.is_ascii() {
+        if model.len() <= 128 {
+            let mut buf = [0u8; 128];
+            for (dst, &src) in buf[..model.len()].iter_mut().zip(model.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            // Invariant: `model.is_ascii()` guarantees every byte in `buf[..model.len()]` is ASCII/UTF-8.
+            let key = std::str::from_utf8(&buf[..model.len()]).ok()?;
+            return Some(f(key));
+        }
+        let owned = model.to_ascii_lowercase();
+        return Some(f(&owned));
+    }
+    if !model
+        .chars()
+        .all(|c| c.is_ascii() || matches!(c, '\u{212A}' | '\u{017F}'))
+    {
+        return None;
+    }
+    let mut folded = String::with_capacity(model.len());
+    for ch in model.chars() {
+        match ch {
+            '\u{212A}' => folded.push('k'),
+            '\u{017F}' => folded.push('s'),
+            c if c.is_ascii() => folded.push(c.to_ascii_lowercase()),
+            _ => return None,
+        }
+    }
+    Some(f(&folded))
 }
 
 /// Built-in price rows from the committed LiteLLM snapshot.
@@ -560,18 +707,34 @@ fn ranked_lookup<'a>(
         ),
         None => (0, None),
     };
-    for index in prices.set.matches(model) {
+    let consider = |index: usize, best: &mut Option<(usize, &'a PriceRow)>| {
         let Some(row) = prices.rows.get(index) else {
-            continue;
+            return;
         };
         if !row_matches(row, provider, start_time) {
-            continue;
+            return;
         }
         let ranked = offset + index;
         let wins =
             best.is_none_or(|(best_index, best_row)| row_beats(row, ranked, best_row, best_index));
         if wins {
-            best = Some((ranked, row));
+            *best = Some((ranked, row));
+        }
+    };
+    if !prices.exact.is_empty() {
+        with_exact_lookup_key(model, |key| {
+            if let Some(indices) = prices.exact.get(key) {
+                for &index in indices {
+                    consider(index, &mut best);
+                }
+            }
+        });
+    }
+    if let Some(ref set) = prices.regex_set {
+        for set_idx in set.matches(model) {
+            if let Some(&index) = prices.regex_indices.get(set_idx) {
+                consider(index, &mut best);
+            }
         }
     }
     best
@@ -838,6 +1001,26 @@ mod tests {
         assert_eq!(err, PriceError::TooLarge);
     }
 
+    #[test]
+    fn regex_and_mixed_tables_enforce_size_limit() {
+        let regex_rows = vec![row("abcdef.*", PriceScope::Builtin, None, 0, 1.0)];
+        let err = PriceTable::compile(regex_rows.clone(), 1, None).expect_err("regex too large");
+        assert_eq!(err, PriceError::TooLarge);
+
+        // The regex compiles on its own under `size_limit`, so failure on the mixed table
+        // comes from subtracting `exact_bytes` from the RegexSet budget.
+        let size_limit = 20_000;
+        assert!(PriceTable::compile(regex_rows, size_limit, None).is_ok());
+
+        let exact_model = "a".repeat(size_limit - 10);
+        let mixed_rows = vec![
+            row(&exact_model, PriceScope::Builtin, None, 0, 1.0),
+            row("abcdef.*", PriceScope::Builtin, None, 0, 2.0),
+        ];
+        let err = PriceTable::compile(mixed_rows, size_limit, None).expect_err("mixed too large");
+        assert_eq!(err, PriceError::TooLarge);
+    }
+
     fn layered(base: Vec<PriceRow>, rows: Vec<PriceRow>) -> PriceTable {
         PriceTable::layered(Arc::new(table(base)), rows).expect("patterns")
     }
@@ -1070,7 +1253,7 @@ mod tests {
         tokens: i64,
     ) -> Priced {
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         apply(
             &mut bag,
             &Charge {
@@ -1267,7 +1450,7 @@ mod tests {
             1.0,
         )]);
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         let priced = apply(
             &mut bag,
             &Charge {
@@ -1307,7 +1490,7 @@ mod tests {
         let usage = usage_input(1_000_000);
         let cost = |provider: Option<&str>, model: Option<&str>, request_model: Option<&str>| {
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&[], &mut warnings);
+            let mut bag = AttrBag::new(&mut [], &mut warnings);
             apply(
                 &mut bag,
                 &Charge {
@@ -1608,12 +1791,12 @@ mod tests {
             usage: &usage,
         };
 
-        let attrs = [string_attr(
+        let mut attrs = [string_attr(
             "langfuse.observation.cost_details",
             r#"{"input":0.25,"output":0.5}"#,
         )];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, Some(0.25));
@@ -1624,9 +1807,9 @@ mod tests {
             Some(Use::Consumed)
         );
 
-        let attrs = [string_attr("langfuse.observation.cost_details", "not-json")];
+        let mut attrs = [string_attr("langfuse.observation.cost_details", "not-json")];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, None);
@@ -1636,7 +1819,7 @@ mod tests {
             Some(Use::Unread)
         );
 
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.cost.total", "1.5"),
             string_attr(
                 "langfuse.observation.cost_details",
@@ -1644,7 +1827,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.total, Some(1.5));
         assert_eq!(priced.source, Some(CostSource::Reported));
@@ -1689,12 +1872,12 @@ mod tests {
             ("bifrost.cost.input", Some(4.65e-6), None, None),
             ("bifrost.cost.output", None, Some(7.2e-6), None),
         ] {
-            let attrs = [double_attr(
+            let mut attrs = [double_attr(
                 key,
                 total.or(input).or(output).expect("a value"),
             )];
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(&attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut attrs, &mut warnings);
             let priced = apply(&mut bag, &charge, &prices, &mut warnings);
             assert_eq!(priced.source, Some(CostSource::Reported), "{key}");
             assert_eq!(priced.input, input, "{key}");
@@ -1729,8 +1912,9 @@ mod tests {
             attrs: &[KeyValue],
             keys: &[&str],
         ) -> (Priced, Vec<Option<Use>>) {
+            let mut owned = attrs.to_vec();
             let mut warnings = Warnings::default();
-            let mut bag = AttrBag::new(attrs, &mut warnings);
+            let mut bag = AttrBag::new(&mut owned, &mut warnings);
             let priced = apply(
                 &mut bag,
                 &Charge {
@@ -1869,7 +2053,7 @@ mod tests {
             usage: &usage,
         };
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&[], &mut warnings);
+        let mut bag = AttrBag::new(&mut [], &mut warnings);
         let computed = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(computed.source, Some(CostSource::Computed));
         assert_eq!(computed.total, Some(9.0));
@@ -1877,13 +2061,13 @@ mod tests {
         // The reported total differs from the table's figure and wins; the
         // parts are LiteLLM's raw token costs, before its discount and margin,
         // so they need not add up to the total (D-IN-16).
-        let attrs = [
+        let mut attrs = [
             double_attr("gen_ai.cost.total_cost", 2.35125e-5),
             double_attr("gen_ai.cost.input_cost", 1.23e-5),
             double_attr("gen_ai.cost.output_cost", 1.02e-5),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let priced = apply(&mut bag, &charge, &prices, &mut warnings);
         assert_eq!(priced.source, Some(CostSource::Reported));
         assert_eq!(priced.input, Some(1.23e-5));
@@ -1891,5 +2075,118 @@ mod tests {
         assert_eq!(priced.total, Some(2.35125e-5));
         let parts = priced.input.expect("input") + priced.output.expect("output");
         assert!((priced.total.expect("total") - parts).abs() > 1e-12);
+    }
+
+    #[test]
+    fn builtin_price_table_uses_only_exact_map_with_zero_regex_rows() {
+        let prices = PriceTable::new(builtin_price_rows()).expect("builtin price table");
+        assert!(prices.regex_set.is_none());
+        assert!(prices.regex_indices.is_empty());
+        assert!(prices.price_for("gpt-4o", Some("openai"), 0).is_some());
+        assert!(prices.price_for("GPT-4O", Some("openai"), 0).is_some());
+    }
+
+    #[test]
+    fn exact_and_regex_rows_rank_identically_to_regex_set() {
+        // Scope tie-break: Project beats Org beats Builtin across exact and regex rows.
+        let scope_table = table(vec![
+            row("gpt-4o.*", PriceScope::Builtin, None, 100, 1.0),
+            row("gpt-4o", PriceScope::Org, None, 0, 2.0),
+            row("gpt-4.*", PriceScope::Project, None, 0, 3.0),
+        ]);
+        assert!(scope_table.regex_set.is_some());
+        assert_eq!(input_price(&scope_table, "gpt-4o", None, 200), Some(3.0));
+
+        // valid_from tie-break among duplicate exact patterns in the same scope.
+        let date_table = table(vec![
+            row("gpt-4o", PriceScope::Builtin, None, 10, 1.0),
+            row("GPT-4O", PriceScope::Builtin, None, 20, 2.0),
+            row(&exact_pattern("gpt-4o"), PriceScope::Builtin, None, 5, 3.0),
+        ]);
+        assert!(date_table.regex_set.is_none());
+        assert_eq!(input_price(&date_table, "gpt-4o", None, 25), Some(2.0));
+        assert_eq!(input_price(&date_table, "gpt-4o", None, 15), Some(1.0));
+        assert_eq!(input_price(&date_table, "gpt-4o", None, 5), Some(3.0));
+
+        // match_pattern.len() tie-break: longer exact (escaped) beats shorter regex, and
+        // longer regex beats shorter unescaped exact.
+        let escaped_longer = exact_pattern("gpt-4.0"); // "gpt-4\\.0" (len 8)
+        let len_table = table(vec![
+            row("gpt-4.*", PriceScope::Builtin, None, 0, 1.0), // len 7
+            row(&escaped_longer, PriceScope::Builtin, None, 0, 2.0), // len 8
+            row("gpt-4o", PriceScope::Builtin, None, 0, 3.0),  // len 6
+            row("gpt-4o.*", PriceScope::Builtin, None, 0, 4.0), // len 8
+        ]);
+        assert_eq!(input_price(&len_table, "gpt-4.0", None, 0), Some(2.0));
+        assert_eq!(input_price(&len_table, "gpt-4o", None, 0), Some(4.0));
+
+        // Lowest flat index tie-break across exact and regex, and across layered tables.
+        let idx_exact_first = table(vec![
+            row("gpt-4o", PriceScope::Builtin, None, 0, 1.0), // len 6, idx 0
+            row("gpt-4.", PriceScope::Builtin, None, 0, 2.0), // len 6, idx 1
+        ]);
+        assert_eq!(input_price(&idx_exact_first, "gpt-4o", None, 0), Some(1.0));
+
+        let idx_regex_first = table(vec![
+            row("gpt-4.", PriceScope::Builtin, None, 0, 2.0), // len 6, idx 0
+            row("gpt-4o", PriceScope::Builtin, None, 0, 1.0), // len 6, idx 1
+        ]);
+        assert_eq!(input_price(&idx_regex_first, "gpt-4o", None, 0), Some(2.0));
+
+        let layered_table = layered(
+            vec![
+                row("gpt-4o", PriceScope::Builtin, None, 0, 1.0),
+                row("gpt-4.*", PriceScope::Builtin, None, 0, 2.0),
+            ],
+            vec![
+                row("gpt-4o", PriceScope::Org, None, 0, 3.0),
+                row("gpt-4o.*", PriceScope::Project, None, 0, 4.0),
+            ],
+        );
+        assert_eq!(input_price(&layered_table, "gpt-4o", None, 0), Some(4.0));
+    }
+
+    #[test]
+    fn exact_literal_handles_long_names_and_unicode_case_fold_kelvin_long_s() {
+        let long_name = format!("{}Model-V1", "a".repeat(130));
+        let long_mixed = format!("{}mODEL-v1", "A".repeat(130));
+        let prices = table(vec![
+            row(&long_name, PriceScope::Builtin, None, 0, 1.0),
+            row("kimi", PriceScope::Builtin, None, 0, 2.0),
+            row("gpt-small", PriceScope::Builtin, None, 0, 3.0),
+        ]);
+        assert!(prices.regex_set.is_none());
+        assert_eq!(input_price(&prices, &long_mixed, None, 0), Some(1.0));
+        assert_eq!(input_price(&prices, "\u{212A}imi", None, 0), Some(2.0));
+        assert_eq!(input_price(&prices, "gpt-\u{017F}mall", None, 0), Some(3.0));
+        assert_eq!(input_price(&prices, "gpt-smäll", None, 0), None);
+
+        let non_ascii = table(vec![row("modèle", PriceScope::Builtin, None, 0, 4.0)]);
+        assert!(non_ascii.regex_set.is_some());
+        assert_eq!(input_price(&non_ascii, "MODÈLE", None, 0), Some(4.0));
+    }
+
+    #[test]
+    fn extract_ascii_literal_rejects_regex_escapes_and_metachars() {
+        for rejected in [
+            r"gpt-\d+", r"gpt\w", "a|b", "foo$", r"foo\", "gpt-4.0", "modèle",
+        ] {
+            assert_eq!(
+                extract_ascii_literal(rejected),
+                None,
+                "expected None for {rejected:?}"
+            );
+        }
+
+        let escaped = exact_pattern("claude-3.5-sonnet:2024+v1");
+        assert_eq!(
+            extract_ascii_literal(&escaped).as_deref(),
+            Some("claude-3.5-sonnet:2024+v1")
+        );
+        assert_eq!(extract_ascii_literal("gpt-4o").as_deref(), Some("gpt-4o"));
+        assert_eq!(
+            extract_ascii_literal("model#1~a&b").as_deref(),
+            Some("model#1~a&b")
+        );
     }
 }

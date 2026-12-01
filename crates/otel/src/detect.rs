@@ -136,7 +136,7 @@ mod tests {
     }
 
     fn detect_in_scope(scope: &str, keys: &[&str]) -> Vec<Convention> {
-        let attrs: Vec<KeyValue> = keys
+        let mut attrs: Vec<KeyValue> = keys
             .iter()
             .map(|key| KeyValue {
                 key: (*key).to_owned(),
@@ -146,12 +146,12 @@ mod tests {
                 ..KeyValue::default()
             })
             .collect();
-        let bag = AttrBag::new(&attrs, &mut Warnings::default());
+        let bag = AttrBag::new(&mut attrs, &mut Warnings::default());
         detect(&bag, &[], scope)
     }
 
     fn detect_event(name: &str) -> Vec<Convention> {
-        let bag = AttrBag::new(&[], &mut Warnings::default());
+        let bag = AttrBag::new(&mut [], &mut Warnings::default());
         let events = [Event {
             name: name.to_owned(),
             ..Event::default()

@@ -13,6 +13,8 @@ workspace = true
 [dependencies]
 base64.workspace = true
 cetra-core.workspace = true
+foldhash.workspace = true
+memchr.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
 regex.workspace = true

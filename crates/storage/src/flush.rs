@@ -6,7 +6,9 @@
 //! new file names. Truncation failure is remembered and retried without
 //! writing the files again.
 
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::io::BufWriter;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -25,17 +27,15 @@ use crate::catalog::{Catalog, CatalogEdit, Committer, FileId, FileMeta, FileTabl
 use crate::dedup;
 use crate::deletion::{Tombstones, applicable, drop_covered_batch, to_tombstone_specs};
 use crate::engine::WorkerPoolExecutor;
-use crate::error::FlushError;
+use crate::error::{FlushError, ObjectError};
 use crate::hooks::{HookPoint, Hooks};
-#[cfg(test)]
-use crate::memtable::MemBatch;
-use crate::memtable::{FrozenView, Memtable, PartitionKey};
-use crate::objects::Objects;
+use crate::memtable::{FrozenView, MemBatch, Memtable, PartitionKey};
+use crate::objects::{Objects, OutputTarget, discard_temp};
 use crate::partials::partials_from_spans_batch;
 use crate::projects::ProjectStates;
 use crate::read_state::{Published, ReadState};
 use crate::statam_io::{
-    WriteParallelism, WrittenFile, write_file_batch, write_file_batch_with_parallel,
+    WriteParallelism, write_file_batch, write_file_batch_to_sink, write_file_batch_with_parallel,
 };
 use crate::wal::writer::{RotateError, WriterShared};
 use crate::wal::{Table, truncate_segments};
@@ -51,9 +51,73 @@ const IDLE_POLL: Duration = Duration::from_millis(50);
 const LARGE_FLUSH_MIN_BYTES: usize = 16 * 1024 * 1024;
 const LARGE_FLUSH_MIN_ROWS: usize = 16_384;
 
+/// Unlinks a local temp file if dropped before ownership moves to [`LocalTempGuard`].
+struct TempPathGuard(Option<PathBuf>);
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            discard_temp(&path);
+        }
+    }
+}
+
+/// RAII guard for a locally streamed temp file; closes `file` and unlinks `target.temp()`
+/// on drop if the flush is discarded, retried, invalidated, or aborted before publish.
+struct LocalTempGuard {
+    inner: Option<(OutputTarget, crate::fs::File)>,
+}
+
+impl LocalTempGuard {
+    fn new(target: OutputTarget, file: crate::fs::File) -> Self {
+        Self {
+            inner: Some((target, file)),
+        }
+    }
+
+    fn take(&mut self) -> Option<(OutputTarget, crate::fs::File)> {
+        self.inner.take()
+    }
+
+    #[cfg(test)]
+    fn temp(&self) -> &std::path::Path {
+        self.inner
+            .as_ref()
+            .expect("temp guard holds an unpublished file")
+            .0
+            .temp()
+    }
+}
+
+impl Drop for LocalTempGuard {
+    fn drop(&mut self) {
+        if let Some((target, file)) = self.inner.take() {
+            drop(file);
+            discard_temp(target.temp());
+        }
+    }
+}
+
+enum PreparedPayload {
+    Memory(Bytes),
+    LocalTemp(LocalTempGuard),
+}
+
+#[cfg(test)]
+impl PreparedPayload {
+    fn read_bytes(&self) -> Bytes {
+        match self {
+            Self::Memory(bytes) => bytes.clone(),
+            Self::LocalTemp(guard) => {
+                Bytes::from(std::fs::read(guard.temp()).expect("read local temp file"))
+            }
+        }
+    }
+}
+
 struct PreparedFile {
     meta: FileMeta,
-    bytes: Bytes,
+    payload: PreparedPayload,
 }
 
 /// Files to stage and write, plus the `(traces, spans)` pairs for the commit.
@@ -80,7 +144,7 @@ struct FlushParams {
     upload_concurrency: usize,
     /// Present only on the spans flush task.
     anchors: Option<Arc<Mutex<Anchors>>>,
-    /// Shared query runtime providing `bg_workers` for large single-partition flushes.
+    /// Shared query runtime providing `flush_workers` for large single-partition flushes.
     qe_runtime: Arc<QeRuntime>,
     stop: watch::Receiver<bool>,
     notify: Arc<Notify>,
@@ -111,7 +175,7 @@ pub(crate) struct FlushStart {
     pub upload_concurrency: usize,
     /// The spans task's anchor state. `None` for scores.
     pub anchors: Option<Arc<Mutex<Anchors>>>,
-    /// Shared query runtime providing `bg_workers` for large single-partition flushes.
+    /// Shared query runtime providing `flush_workers` for large single-partition flushes.
     pub qe_runtime: Arc<QeRuntime>,
 }
 
@@ -182,27 +246,153 @@ pub(crate) fn spawn(start: FlushStart) -> FlushHandle {
     }
 }
 
-async fn run(mut params: FlushParams) {
-    let mut pending: Option<u64> = None;
-    let mut backoff = INITIAL_BACKOFF;
-    loop {
-        if let Some(seq) = pending {
-            match truncate_flushed(&params, seq).await {
-                Ok(()) => pending = None,
-                Err(error) => {
-                    log_truncate(params.table, &error);
-                    sleep_backoff(&mut params.stop, &params.notify, backoff).await;
-                    backoff = next_backoff(backoff);
-                    continue;
-                }
+/// Aborts a spawned child task if the owning flush task is dropped/aborted.
+struct AbortOnDrop<T>(JoinHandle<T>);
+
+impl<T> AbortOnDrop<T> {
+    fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    async fn join(mut self) -> Result<T, tokio::task::JoinError> {
+        (&mut self.0).await
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Speculatively prepared `N+1` flush output, validated against the frozen
+/// partitions and published tombstone/project `Arc` identities before reuse.
+struct PrePrepared {
+    max_seq: u64,
+    partitions: Arc<BTreeMap<PartitionKey, Vec<MemBatch>>>,
+    tombstones: Arc<Tombstones>,
+    projects: Arc<ProjectStates>,
+    handle: AbortOnDrop<Result<Prepared, FlushError>>,
+}
+
+#[derive(Clone)]
+struct TruncateCtx {
+    table: Table,
+    dir: PathBuf,
+    shared: Arc<WriterShared>,
+    hooks: Hooks,
+}
+
+async fn reap_finished_truncate(
+    table: Table,
+    truncate_in_flight: &mut Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)>,
+    pending_truncate: &mut Option<u64>,
+    truncate_backoff: &mut Duration,
+) -> bool {
+    if truncate_in_flight
+        .as_ref()
+        .is_some_and(|(_, handle)| handle.is_finished())
+    {
+        let Some((seq, handle)) = truncate_in_flight.take() else {
+            return false;
+        };
+        match handle.join().await {
+            Ok(Ok(())) => {
+                *truncate_backoff = INITIAL_BACKOFF;
+                false
+            }
+            Ok(Err(error)) => {
+                log_truncate(table, &error);
+                *pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                true
+            }
+            Err(_) => {
+                *pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                true
             }
         }
+    } else {
+        false
+    }
+}
+
+fn maybe_spawn_truncate(
+    ctx: &TruncateCtx,
+    truncate_in_flight: &mut Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)>,
+    pending_truncate: &mut Option<u64>,
+) {
+    if truncate_in_flight.is_none()
+        && let Some(seq) = pending_truncate.take()
+    {
+        let ctx = ctx.clone();
+        let handle = tokio::spawn(async move { truncate_flushed(&ctx, seq).await });
+        *truncate_in_flight = Some((seq, AbortOnDrop(handle)));
+    }
+}
+
+async fn run(mut params: FlushParams) {
+    let mut pre_prepared: Option<PrePrepared> = None;
+    let mut truncate_in_flight: Option<(u64, AbortOnDrop<Result<(), std::io::Error>>)> = None;
+    let mut pending_truncate: Option<u64> = None;
+    let mut backoff = INITIAL_BACKOFF;
+    let mut truncate_backoff = INITIAL_BACKOFF;
+    // Production hooks are `Copy`; tests share one value and have to clone it.
+    #[allow(clippy::clone_on_copy)]
+    let hooks = params.hooks.clone();
+    let truncate_ctx = TruncateCtx {
+        table: params.table,
+        dir: params.dir.clone(),
+        shared: Arc::clone(&params.shared),
+        hooks,
+    };
+    loop {
+        let top_truncate_failed = reap_finished_truncate(
+            params.table,
+            &mut truncate_in_flight,
+            &mut pending_truncate,
+            &mut truncate_backoff,
+        )
+        .await;
         let started = std::time::Instant::now();
-        match flush_once(&params).await {
+        match flush_once(&params, &mut pre_prepared).await {
             Ok(None) => {
                 backoff = INITIAL_BACKOFF;
+                let mut truncate_failed = top_truncate_failed;
+                if let Some((seq, handle)) = truncate_in_flight.take() {
+                    match handle.join().await {
+                        Ok(Ok(())) => {
+                            truncate_backoff = INITIAL_BACKOFF;
+                        }
+                        Ok(Err(error)) => {
+                            log_truncate(params.table, &error);
+                            pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                            truncate_failed = true;
+                        }
+                        Err(_) => {
+                            pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                            truncate_failed = true;
+                        }
+                    }
+                }
+                if !truncate_failed && let Some(seq) = pending_truncate.take() {
+                    match truncate_flushed(&truncate_ctx, seq).await {
+                        Ok(()) => {
+                            truncate_backoff = INITIAL_BACKOFF;
+                        }
+                        Err(error) => {
+                            log_truncate(params.table, &error);
+                            pending_truncate = Some(seq);
+                            truncate_failed = true;
+                        }
+                    }
+                }
                 if stopping(&params.stop) {
                     break;
+                }
+                if truncate_failed {
+                    sleep_backoff(&mut params.stop, &params.notify, truncate_backoff).await;
+                    truncate_backoff = next_backoff(truncate_backoff);
+                    continue;
                 }
                 wait_until_due(&params).await;
             }
@@ -210,13 +400,19 @@ async fn run(mut params: FlushParams) {
                 backoff = INITIAL_BACKOFF;
                 let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
                 params.committer.counters().flush_ok(params.table, nanos);
-                match truncate_flushed(&params, seq).await {
-                    Ok(()) => {}
-                    Err(error) => {
-                        log_truncate(params.table, &error);
-                        pending = Some(seq);
-                    }
-                }
+                pending_truncate = Some(pending_truncate.map_or(seq, |p| p.max(seq)));
+                let _ = reap_finished_truncate(
+                    params.table,
+                    &mut truncate_in_flight,
+                    &mut pending_truncate,
+                    &mut truncate_backoff,
+                )
+                .await;
+                maybe_spawn_truncate(
+                    &truncate_ctx,
+                    &mut truncate_in_flight,
+                    &mut pending_truncate,
+                );
             }
             Err(_) => {
                 params.committer.counters().flush_failed(params.table);
@@ -227,6 +423,21 @@ async fn run(mut params: FlushParams) {
                     && (params.objects.sync_failed() || params.committer.stopped())
                 {
                     break;
+                }
+                let failed = top_truncate_failed
+                    || reap_finished_truncate(
+                        params.table,
+                        &mut truncate_in_flight,
+                        &mut pending_truncate,
+                        &mut truncate_backoff,
+                    )
+                    .await;
+                if !failed {
+                    maybe_spawn_truncate(
+                        &truncate_ctx,
+                        &mut truncate_in_flight,
+                        &mut pending_truncate,
+                    );
                 }
                 sleep_backoff(&mut params.stop, &params.notify, backoff).await;
                 backoff = next_backoff(backoff);
@@ -257,7 +468,7 @@ async fn sleep_backoff(stop: &mut watch::Receiver<bool>, notify: &Notify, backof
 /// A forced flush is due only when there is something to flush (N M2, D-N-18).
 /// Without this check an empty memtable would spin the task.
 fn forced(memtable: &Memtable, shared: &WriterShared) -> bool {
-    // The same emptiness test `Memtable::freeze` makes before it freezes.
+    // The same emptiness test `Memtable::take_front_for_flush` makes before it freezes.
     shared.force_flush() && (memtable.has_frozen() || !memtable.partitions().is_empty())
 }
 
@@ -318,40 +529,48 @@ fn flush_wait(
 }
 
 /// `Some(seq)` was committed. `None` means there was nothing to freeze.
-async fn flush_once(params: &FlushParams) -> Result<Option<u64>, FlushError> {
-    let (fresh, view) = {
+async fn flush_once(
+    params: &FlushParams,
+    pre_prepared: &mut Option<PrePrepared>,
+) -> Result<Option<u64>, FlushError> {
+    let taken = {
         let mut memtable = params
             .shared
             .memtable()
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let triggered = flush_due(&memtable, params);
-        let fresh = !memtable.has_frozen();
-        let view = triggered.then(|| memtable.freeze()).flatten();
-        (fresh && view.is_some(), view)
+        triggered.then(|| memtable.take_front_for_flush()).flatten()
     };
-    let Some(view) = view else {
+    let Some((view, fresh)) = taken else {
+        *pre_prepared = None;
         return Ok(None);
     };
     let span = crate::spans::storage_flush(params.table.name());
-    let result = flush_frozen(params, view, fresh, &span)
+    let result = flush_frozen(params, view, fresh, &span, pre_prepared)
         .instrument(span.clone())
         .await;
     span.record(
         crate::spans::OUTCOME,
         if result.is_ok() { "ok" } else { "error" },
     );
+    if result.is_err() {
+        *pre_prepared = None;
+    }
     result.map(Some)
 }
 
-/// [`flush_once`] after the freeze: prepare, stage, write and commit `view` (`fresh`: this
-/// call froze it). Runs in the `storage.flush` span and records its counts there; returns
-/// the committed sequence.
+/// [`flush_once`] after taking the front frozen view: prepare, speculatively
+/// pre-prepare the next frozen entry if anchor-safe, stage, write, and commit
+/// `view` (`fresh`: this attempt has not fired `FlushAfterFreeze` yet). Runs in
+/// the `storage.flush` span and records its counts there; returns the committed
+/// sequence.
 async fn flush_frozen(
     params: &FlushParams,
     view: FrozenView,
     fresh: bool,
     span: &tracing::Span,
+    pre_prepared: &mut Option<PrePrepared>,
 ) -> Result<u64, FlushError> {
     let state = params.published.load();
     let tombstones = Arc::clone(&state.tombstones);
@@ -366,38 +585,109 @@ async fn flush_frozen(
         }
     }
     let table = params.table;
-    let anchors = params.anchors.clone();
-    let qe_runtime = Arc::clone(&params.qe_runtime);
-    let prepared = match tokio::task::spawn_blocking(move || {
-        prepare(
-            table,
-            &view,
-            anchors.as_deref(),
-            &tombstones,
-            &projects,
-            &qe_runtime,
-        )
-    })
-    .await
+    let prepared = if let Some(pp) = pre_prepared.take()
+        && pp.max_seq == view.max_seq
+        && Arc::ptr_eq(&pp.partitions, &view.partitions)
+        && Arc::ptr_eq(&pp.tombstones, &tombstones)
+        && Arc::ptr_eq(&pp.projects, &projects)
     {
-        Ok(Ok(prepared)) => prepared,
-        Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
-        Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        match pp.handle.join().await {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
+            Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        }
+    } else {
+        let anchors = params.anchors.clone();
+        let objects = Arc::clone(&params.objects);
+        let qe_runtime = Arc::clone(&params.qe_runtime);
+        match tokio::task::spawn_blocking(move || {
+            prepare(
+                table,
+                &view,
+                anchors.as_deref(),
+                &tombstones,
+                &projects,
+                &objects,
+                &qe_runtime,
+            )
+        })
+        .await
+        {
+            Ok(Ok(prepared)) => prepared,
+            Ok(Err(error)) => return Err(log_retry(table, partitions, error)),
+            Err(_) => return Err(log_retry(table, partitions, FlushError::Task)),
+        }
     };
     let Prepared {
         files,
         sources,
         anchor_plan,
     } = prepared;
+    let anchor_safe = match params.table {
+        Table::Scores => true,
+        Table::Spans => {
+            anchor_plan.as_ref().is_none_or(AnchorPlan::is_empty)
+                && params
+                    .anchors
+                    .as_ref()
+                    .is_some_and(|a| a.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        }
+    };
+    if anchor_safe {
+        let next_view = params
+            .shared
+            .memtable()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .peek_second_frozen();
+        if let Some(next_view) = next_view {
+            let next_state = params.published.load();
+            let next_tombstones = Arc::clone(&next_state.tombstones);
+            let next_projects = Arc::clone(&next_state.projects);
+            let next_tombstones_keep = Arc::clone(&next_tombstones);
+            let next_projects_keep = Arc::clone(&next_projects);
+            let next_partitions = Arc::clone(&next_view.partitions);
+            let next_max_seq = next_view.max_seq;
+            let next_anchors = params.anchors.clone();
+            let next_objects = Arc::clone(&params.objects);
+            let next_qe_runtime = Arc::clone(&params.qe_runtime);
+            // `pre_prepare(N+1)` holds `anchors.lock()` across `partition_with_workers` on a
+            // blocking thread (`flush_workers`, never Tokio worker threads), so flush `N`'s
+            // `anchors.lock().commit(plan)` is deadlock-free even on `current_thread` runtimes.
+            let handle = tokio::task::spawn_blocking(move || {
+                prepare(
+                    table,
+                    &next_view,
+                    next_anchors.as_deref(),
+                    &next_tombstones,
+                    &next_projects,
+                    &next_objects,
+                    &next_qe_runtime,
+                )
+            });
+            *pre_prepared = Some(PrePrepared {
+                max_seq: next_max_seq,
+                partitions: next_partitions,
+                tombstones: next_tombstones_keep,
+                projects: next_projects_keep,
+                handle: AbortOnDrop(handle),
+            });
+        }
+    }
     span.record(crate::spans::FILES, crate::spans::count(files.len()));
     span.record(
         crate::spans::BYTES,
-        crate::spans::count(files.iter().map(|file| file.bytes.len()).sum::<usize>()),
+        crate::spans::count(
+            files
+                .iter()
+                .map(|file| usize::try_from(file.meta.size).unwrap_or(usize::MAX))
+                .sum::<usize>(),
+        ),
     );
     // A flush left with no file still commits: every row was covered by a
     // pending deletion (spec 03 §7), and the sequence must advance so the WAL
     // segments it covers can go.
-    if !files.is_empty() {
+    let add = if !files.is_empty() {
         let paths: Vec<String> = files.iter().map(|file| file.meta.path.clone()).collect();
         if let Err(error) = params.committer.stage(&paths).await {
             return Err(log_retry(
@@ -410,16 +700,20 @@ async fn flush_frozen(
         if params.hooks.fail(HookPoint::FlushAfterStage).is_some() {
             return Err(log_retry(params.table, partitions, FlushError::Fault));
         }
-        if let Err(error) = put_all(&params.objects, &files, params.upload_concurrency).await {
-            return Err(log_retry(params.table, partitions, error));
-        }
+        let add = match put_all(&params.objects, files, params.upload_concurrency).await {
+            Ok(add) => add,
+            Err(error) => return Err(log_retry(params.table, partitions, error)),
+        };
         params.hooks.pause(HookPoint::FlushAfterWrite);
         if params.hooks.fail(HookPoint::FlushAfterWrite).is_some() {
             return Err(log_retry(params.table, partitions, FlushError::Fault));
         }
-    }
+        add
+    } else {
+        Vec::new()
+    };
     let edit = CatalogEdit {
-        add: files.into_iter().map(|file| file.meta).collect(),
+        add,
         flushed_seq: Some((params.table, max_seq)),
         sources,
         ..CatalogEdit::default()
@@ -511,15 +805,15 @@ fn flush_write_parallelism(
     {
         return WriteParallelism::default();
     }
-    let Ok(bg_workers) = qe_runtime.bg_workers() else {
+    let Ok(flush_workers) = qe_runtime.flush_workers() else {
         return WriteParallelism::default();
     };
-    if bg_workers.num_workers() <= 1 {
+    if flush_workers.num_workers() <= 1 {
         return WriteParallelism::default();
     }
-    let write_threads = bg_workers.num_workers().clamp(2, 4);
+    let write_threads = flush_workers.num_workers().clamp(2, 12);
     let executor: Arc<dyn TaskExecutor> = Arc::new(WorkerPoolExecutor::new(
-        bg_workers,
+        flush_workers,
         CancelToken::new(),
         write_threads,
     ));
@@ -535,6 +829,7 @@ fn prepare(
     anchors: Option<&Mutex<Anchors>>,
     tombstones: &Tombstones,
     projects: &ProjectStates,
+    objects: &Objects,
     qe_runtime: &QeRuntime,
 ) -> Result<Prepared, FlushError> {
     let file_table = FileTable::from(table);
@@ -545,10 +840,21 @@ fn prepare(
     match table {
         Table::Spans => {
             let anchors = anchors.ok_or_else(|| FlushError::dedup("missing anchor state"))?;
+            let total_batches: usize = view.partitions.values().map(Vec::len).sum();
+            let total_bytes: usize = view
+                .partitions
+                .values()
+                .flat_map(|batches| batches.iter())
+                .fold(0usize, |acc, b| acc.saturating_add(b.bytes));
+            let flush_workers = if total_batches > 1 && total_bytes >= LARGE_FLUSH_MIN_BYTES {
+                qe_runtime.flush_workers().ok()
+            } else {
+                None
+            };
             let (partitions, plan) = anchors
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .partition(view)?;
+                .partition_with_workers(view, flush_workers.as_deref())?;
             anchor_plan = Some(plan);
             let partition_count = partitions.len();
             for partition in partitions {
@@ -580,6 +886,7 @@ fn prepare(
                     batch.num_rows(),
                 );
                 push_spans_files(
+                    objects,
                     &mut files,
                     &mut sources,
                     &partition.key,
@@ -615,11 +922,10 @@ fn prepare(
                     combined.memory_bytes(),
                     combined.num_rows(),
                 );
-                let written =
-                    write_file_batch_with_parallel(file_table, 0, &[Arc::new(combined)], parallel)
-                        .map_err(FlushError::prepare)?;
                 let (path, id) = Objects::table_file_path(file_table, key.project, key.day, 0);
-                files.push(prepared_file(id, file_table, key, path, written, known_seq));
+                let encoded =
+                    encode_l0_table(objects, file_table, &path, Arc::new(combined), parallel)?;
+                files.push(prepared_file(id, file_table, key, path, encoded, known_seq));
             }
         }
     }
@@ -742,8 +1048,74 @@ fn uncovered_rows(
     })
 }
 
+struct EncodedL0 {
+    payload: PreparedPayload,
+    size: u64,
+    rows: u64,
+    footer_size: u64,
+    min_time: i64,
+    max_time: i64,
+    min_ingest_time: i64,
+    max_ingest_time: i64,
+}
+
+fn encode_l0_table(
+    objects: &Objects,
+    table: FileTable,
+    path: &str,
+    batch: Arc<Batch>,
+    parallel: WriteParallelism,
+) -> Result<EncodedL0, FlushError> {
+    if let Some((target, file)) = objects
+        .create_local_output_sync(path)
+        .map_err(FlushError::write)?
+    {
+        let mut path_guard = TempPathGuard(Some(target.temp().to_path_buf()));
+        let buf_writer = BufWriter::with_capacity(1 << 20, file);
+        let streamed = write_file_batch_to_sink(table, 0, &[batch], buf_writer, parallel)
+            .map_err(FlushError::prepare)?;
+        let file = streamed.sink.into_inner().map_err(|e| {
+            FlushError::write(ObjectError::io(
+                "flushing L0 temp file",
+                target.temp(),
+                e.into_error(),
+            ))
+        })?;
+        let size = file
+            .metadata()
+            .map_err(|e| FlushError::write(ObjectError::io("stat L0 temp file", target.temp(), e)))?
+            .len();
+        path_guard.0 = None;
+        Ok(EncodedL0 {
+            payload: PreparedPayload::LocalTemp(LocalTempGuard::new(target, file)),
+            size,
+            rows: streamed.rows,
+            footer_size: streamed.footer_size,
+            min_time: streamed.min_time,
+            max_time: streamed.max_time,
+            min_ingest_time: streamed.min_ingest_time,
+            max_ingest_time: streamed.max_ingest_time,
+        })
+    } else {
+        let written = write_file_batch_with_parallel(table, 0, &[batch], parallel)
+            .map_err(FlushError::prepare)?;
+        let size = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
+        Ok(EncodedL0 {
+            payload: PreparedPayload::Memory(written.bytes),
+            size,
+            rows: written.rows,
+            footer_size: written.footer_size,
+            min_time: written.min_time,
+            max_time: written.max_time,
+            min_ingest_time: written.min_ingest_time,
+            max_ingest_time: written.max_ingest_time,
+        })
+    }
+}
+
 /// Writes a spans file and the traces partials derived from exactly its rows.
 fn push_spans_files(
+    objects: &Objects,
     files: &mut Vec<PreparedFile>,
     sources: &mut Vec<(FileId, FileId)>,
     key: &PartitionKey,
@@ -751,23 +1123,78 @@ fn push_spans_files(
     known_seq: u64,
     parallel: WriteParallelism,
 ) -> Result<(), FlushError> {
-    let batch = Arc::new(batch);
-    let spans_written =
-        write_file_batch_with_parallel(FileTable::Spans, 0, &[Arc::clone(&batch)], parallel)
-            .map_err(FlushError::prepare)?;
-    let partials = partials_from_spans_batch(&batch).map_err(FlushError::partials)?;
-    let traces_written = write_file_batch(FileTable::Traces, 0, &[Arc::new(partials)])
-        .map_err(FlushError::prepare)?;
     let (spans_path, spans_id) =
         Objects::table_file_path(FileTable::Spans, key.project, key.day, 0);
     let (traces_path, traces_id) =
         Objects::table_file_path(FileTable::Traces, key.project, key.day, 0);
+    let batch = Arc::new(batch);
+    let encode_traces = |b: &Arc<Batch>| -> Result<EncodedL0, FlushError> {
+        let partials = partials_from_spans_batch(b).map_err(FlushError::partials)?;
+        let written = write_file_batch(FileTable::Traces, 0, &[Arc::new(partials)])
+            .map_err(FlushError::prepare)?;
+        let size = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
+        Ok(EncodedL0 {
+            payload: PreparedPayload::Memory(written.bytes),
+            size,
+            rows: written.rows,
+            footer_size: written.footer_size,
+            min_time: written.min_time,
+            max_time: written.max_time,
+            min_ingest_time: written.min_ingest_time,
+            max_ingest_time: written.max_ingest_time,
+        })
+    };
+    let (spans_encoded, traces_encoded) = if parallel.write_threads > 1 {
+        std::thread::scope(|scope| {
+            let traces_batch = Arc::clone(&batch);
+            let spawned = std::thread::Builder::new()
+                .name("cetra-flush-traces".to_owned())
+                .spawn_scoped(scope, move || encode_traces(&traces_batch));
+            match spawned {
+                Ok(traces_handle) => {
+                    let spans_res = encode_l0_table(
+                        objects,
+                        FileTable::Spans,
+                        &spans_path,
+                        Arc::clone(&batch),
+                        parallel,
+                    );
+                    let traces_res = match traces_handle.join() {
+                        Ok(res) => res,
+                        Err(_) => Err(FlushError::Task),
+                    };
+                    Ok::<_, FlushError>((spans_res?, traces_res?))
+                }
+                Err(_) => {
+                    let spans_encoded = encode_l0_table(
+                        objects,
+                        FileTable::Spans,
+                        &spans_path,
+                        Arc::clone(&batch),
+                        parallel,
+                    )?;
+                    let traces_encoded = encode_traces(&batch)?;
+                    Ok((spans_encoded, traces_encoded))
+                }
+            }
+        })?
+    } else {
+        let spans_encoded = encode_l0_table(
+            objects,
+            FileTable::Spans,
+            &spans_path,
+            Arc::clone(&batch),
+            parallel,
+        )?;
+        let traces_encoded = encode_traces(&batch)?;
+        (spans_encoded, traces_encoded)
+    };
     files.push(prepared_file(
         spans_id,
         FileTable::Spans,
         key,
         spans_path,
-        spans_written,
+        spans_encoded,
         known_seq,
     ));
     files.push(prepared_file(
@@ -775,7 +1202,7 @@ fn push_spans_files(
         FileTable::Traces,
         key,
         traces_path,
-        traces_written,
+        traces_encoded,
         known_seq,
     ));
     sources.push((traces_id, spans_id));
@@ -787,10 +1214,9 @@ fn prepared_file(
     table: FileTable,
     key: &PartitionKey,
     path: String,
-    written: WrittenFile,
+    encoded: EncodedL0,
     known_seq: u64,
 ) -> PreparedFile {
-    let size = u64::try_from(written.bytes.len()).unwrap_or(u64::MAX);
     PreparedFile {
         meta: FileMeta {
             id,
@@ -799,18 +1225,18 @@ fn prepared_file(
             day: key.day,
             level: 0,
             path,
-            size,
-            footer_size: written.footer_size,
-            rows: written.rows,
-            min_time: written.min_time,
-            max_time: written.max_time,
-            min_ingest_time: written.min_ingest_time,
-            max_ingest_time: written.max_ingest_time,
+            size: encoded.size,
+            footer_size: encoded.footer_size,
+            rows: encoded.rows,
+            min_time: encoded.min_time,
+            max_time: encoded.max_time,
+            min_ingest_time: encoded.min_ingest_time,
+            max_ingest_time: encoded.max_ingest_time,
             fully_merged: false,
             deletions_applied_seq: known_seq,
             pack: None,
         },
-        bytes: written.bytes,
+        payload: encoded.payload,
     }
 }
 
@@ -828,26 +1254,45 @@ fn dedup_spans(batches: &[MemBatch]) -> Result<Batch, FlushError> {
 
 async fn put_all(
     objects: &Arc<Objects>,
-    files: &[PreparedFile],
+    files: Vec<PreparedFile>,
     concurrency: usize,
-) -> Result<(), FlushError> {
+) -> Result<Vec<FileMeta>, FlushError> {
     let concurrency = concurrency.max(1);
-    let mut start = 0;
-    while start < files.len() {
-        let end = (start + concurrency).min(files.len());
-        put_chunk(objects, &files[start..end]).await?;
-        start = end;
+    let mut metas = Vec::with_capacity(files.len());
+    let mut iter = files.into_iter();
+    loop {
+        let chunk: Vec<PreparedFile> = iter.by_ref().take(concurrency).collect();
+        if chunk.is_empty() {
+            break;
+        }
+        metas.extend(put_chunk(objects, chunk).await?);
     }
-    Ok(())
+    Ok(metas)
 }
 
-async fn put_chunk(objects: &Arc<Objects>, files: &[PreparedFile]) -> Result<(), FlushError> {
+async fn put_chunk(
+    objects: &Arc<Objects>,
+    files: Vec<PreparedFile>,
+) -> Result<Vec<FileMeta>, FlushError> {
+    let mut metas = Vec::with_capacity(files.len());
     let mut set = tokio::task::JoinSet::new();
     for file in files {
+        let PreparedFile { meta, payload } = file;
+        let path = meta.path.clone();
+        metas.push(meta);
         let objects = Arc::clone(objects);
-        let path = file.meta.path.clone();
-        let bytes = file.bytes.clone();
-        set.spawn(async move { objects.put_durable(&path, bytes).await });
+        set.spawn(async move {
+            match payload {
+                PreparedPayload::Memory(bytes) => objects.put_durable(&path, bytes).await,
+                PreparedPayload::LocalTemp(mut guard) => {
+                    if let Some((target, file)) = guard.take() {
+                        objects.publish_output(target, file).await.map(|_| ())
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
+        });
     }
     while let Some(joined) = set.join_next().await {
         match joined {
@@ -856,7 +1301,7 @@ async fn put_chunk(objects: &Arc<Objects>, files: &[PreparedFile]) -> Result<(),
             Err(_) => return Err(FlushError::Task),
         }
     }
-    Ok(())
+    Ok(metas)
 }
 
 /// Asks the writer to start a new segment after a committed flush, so that the
@@ -866,18 +1311,15 @@ async fn put_chunk(objects: &Arc<Objects>, files: &[PreparedFile]) -> Result<(),
 /// Best effort. A failed rotation is logged and truncation still runs: it deletes
 /// only segments whose records are all flushed, and the open segment is never one
 /// of them.
-async fn rotate_flushed(params: &FlushParams) {
-    match params.shared.rotate().await {
+async fn rotate_flushed(ctx: &TruncateCtx) {
+    match ctx.shared.rotate().await {
         Ok(_) => {}
         Err(RotateError::Stopped) => {
-            tracing::debug!(
-                table = params.table.name(),
-                "WAL writer stopped; not rotating"
-            );
+            tracing::debug!(table = ctx.table.name(), "WAL writer stopped; not rotating");
         }
         Err(error) => {
             tracing::warn!(
-                table = params.table.name(),
+                table = ctx.table.name(),
                 %error,
                 "WAL rotation failed; the drained segment waits for the next flush"
             );
@@ -885,17 +1327,17 @@ async fn rotate_flushed(params: &FlushParams) {
     }
 }
 
-async fn truncate_flushed(params: &FlushParams, seq: u64) -> Result<(), std::io::Error> {
-    rotate_flushed(params).await;
-    params.hooks.pause(HookPoint::FlushAfterRotate);
-    let dir = params.dir.clone();
+async fn truncate_flushed(ctx: &TruncateCtx, seq: u64) -> Result<(), std::io::Error> {
+    rotate_flushed(ctx).await;
+    ctx.hooks.pause(HookPoint::FlushAfterRotate);
+    let dir = ctx.dir.clone();
     let outcome = tokio::task::spawn_blocking(move || truncate_segments(&dir, seq))
         .await
         .map_err(std::io::Error::other)??;
-    params.hooks.pause(HookPoint::FlushAfterTruncate);
-    if let Some(error) = params.hooks.fail(HookPoint::FlushAfterTruncate) {
+    ctx.hooks.pause(HookPoint::FlushAfterTruncate);
+    if let Some(error) = ctx.hooks.fail(HookPoint::FlushAfterTruncate) {
         tracing::warn!(
-            table = params.table.name(),
+            table = ctx.table.name(),
             deleted = outcome.deleted,
             %error,
             "flush truncate hook failed after the directory was updated"
@@ -1546,5 +1988,353 @@ mod tests {
                 .any(|span| span.fields.get("outcome").map(String::as_str) == Some("error")),
             "no flush span failed: {flushes:?}"
         );
+    }
+
+    #[test]
+    fn large_flush_parallel_spans_and_traces_match_sequential() {
+        use std::sync::Arc;
+
+        use cetra_column::CancelToken;
+        use cetra_core::ids::SpanId;
+
+        use super::{
+            LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS, flush_write_parallelism, push_spans_files,
+        };
+        use crate::engine::WorkerPoolExecutor;
+        use crate::memtable::PartitionKey;
+        use crate::statam_io::WriteParallelism;
+        use crate::test_support::{span_row, span_rows, statam_rows};
+        use crate::{QeRuntime, QueryMemory, engine};
+
+        fn assert_batches_equal(left: &Batch, right: &Batch) {
+            assert_eq!(left.schema().fields(), right.schema().fields());
+            assert_eq!(left.num_rows(), right.num_rows());
+            assert_eq!(left.selection(), right.selection());
+            for col_idx in 0..left.schema().len() {
+                let lc = left.column(col_idx).unwrap();
+                let rc = right.column(col_idx).unwrap();
+                for row in 0..left.num_rows() {
+                    assert_eq!(
+                        lc.get_scalar(row).unwrap(),
+                        rc.get_scalar(row).unwrap(),
+                        "column {col_idx} row {row} differs"
+                    );
+                }
+            }
+        }
+
+        // Verify flush_write_parallelism uses flush_workers up to 12 without touching bg_workers.
+        let runtime = QeRuntime::new(
+            Arc::new(engine::admission::AsyncAdmissionPool::new(64 << 20)),
+            Arc::new(engine::metadata_cache::MetadataCache::new(64 << 20)),
+            Arc::new(cetra_query::exec::SpillManager::with_fixed_cap(
+                std::path::PathBuf::new(),
+                0,
+            )),
+            16,
+            QueryMemory {
+                initial: 1 << 20,
+                cap: 64 << 20,
+                wait: Duration::from_secs(1),
+            },
+        );
+        let par_cfg =
+            flush_write_parallelism(&runtime, 1, LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS);
+        assert_eq!(par_cfg.write_threads, 12);
+        assert!(par_cfg.executor.is_some());
+        assert!(format!("{runtime:?}").contains("bg_workers_initialized: false"));
+
+        let mut spans_vec = Vec::with_capacity(240);
+        let base_ts = at(day(), 12, 0, 0);
+        for trace in (0_u16..60).rev() {
+            for span_idx in (0_u8..4).rev() {
+                let mut s = span_row(
+                    trace,
+                    span_idx,
+                    base_ts + i64::from(trace) * 1_000 + i64::from(span_idx),
+                    base_ts + 500_000 + i64::from(trace) * 10 + i64::from(span_idx),
+                );
+                s.span_id = SpanId::from_bytes([
+                    (trace >> 8) as u8,
+                    trace as u8,
+                    span_idx + 1,
+                    1,
+                    2,
+                    3,
+                    4,
+                    5,
+                ])
+                .unwrap();
+                s.name = format!("span-{trace}-{span_idx}");
+                s.input = Some(format!("input-payload-{trace}-{span_idx}-").repeat(32));
+                spans_vec.push(s);
+            }
+        }
+        let batch = span_rows(&spans_vec);
+        let key = PartitionKey {
+            project: project(),
+            day: day(),
+        };
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let objects = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(crate::objects::Objects::new(
+                &config_in(temp_dir.path()),
+                crate::hooks::Hooks::default(),
+            ))
+            .unwrap();
+
+        let mut seq_files = Vec::new();
+        let mut seq_sources = Vec::new();
+        push_spans_files(
+            &objects,
+            &mut seq_files,
+            &mut seq_sources,
+            &key,
+            batch.clone(),
+            7,
+            WriteParallelism::default(),
+        )
+        .unwrap();
+
+        let pool = runtime.flush_workers().unwrap();
+        let mut par_files = Vec::new();
+        let mut par_sources = Vec::new();
+        push_spans_files(
+            &objects,
+            &mut par_files,
+            &mut par_sources,
+            &key,
+            batch,
+            7,
+            WriteParallelism {
+                write_threads: 4,
+                executor: Some(Arc::new(WorkerPoolExecutor::new(
+                    pool,
+                    CancelToken::new(),
+                    4,
+                ))),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(seq_files.len(), 2);
+        assert_eq!(par_files.len(), 2);
+        assert_eq!(seq_sources.len(), 1);
+        assert_eq!(par_sources.len(), 1);
+        assert_eq!(par_sources[0], (par_files[1].meta.id, par_files[0].meta.id));
+
+        for idx in 0..2 {
+            let sm = &seq_files[idx].meta;
+            let pm = &par_files[idx].meta;
+            assert_eq!(pm.table, sm.table);
+            assert_eq!(pm.rows, sm.rows);
+            assert_eq!(pm.min_time, sm.min_time);
+            assert_eq!(pm.max_time, sm.max_time);
+            assert_eq!(pm.min_ingest_time, sm.min_ingest_time);
+            assert_eq!(pm.max_ingest_time, sm.max_ingest_time);
+            assert_eq!(pm.deletions_applied_seq, sm.deletions_applied_seq);
+
+            let seq_decoded = statam_rows(seq_files[idx].payload.read_bytes(), None);
+            let par_decoded = statam_rows(par_files[idx].payload.read_bytes(), None);
+            assert_batches_equal(&seq_decoded, &par_decoded);
+        }
+    }
+
+    fn temp_files(dir: &Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return found;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(temp_files(&path));
+            } else if crate::objects::is_temp_name(&entry.file_name()) {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn local_flush_streams_via_temp_and_cleans_up_on_stage_fault() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(anchor_config(dir.path())).await.unwrap();
+        let hooks = storage.hooks().clone();
+        hooks.arm_fail(HookPoint::FlushAfterStage);
+        hooks.hold(HookPoint::FlushAfterStage);
+
+        storage
+            .append_spans(
+                project(),
+                crate::test_support::span_rows(&[
+                    crate::test_support::span_row(1, 0, ingest(), ingest()),
+                    crate::test_support::span_row(2, 0, ingest(), ingest()),
+                ]),
+            )
+            .await
+            .unwrap();
+        wait_for_pause(&hooks, HookPoint::FlushAfterStage).await;
+
+        let objects_dir = dir.path().join("objects");
+        assert!(
+            !temp_files(&objects_dir).is_empty(),
+            "spans L0 flush streams into a temp file before staging"
+        );
+
+        hooks.hold(HookPoint::FlushAfterWrite);
+        hooks.release(HookPoint::FlushAfterStage);
+        wait_until("failed flush cleans up temp files", || {
+            temp_files(&objects_dir).is_empty()
+        })
+        .await;
+        assert!(
+            storage.catalog_files(Table::Spans).is_empty(),
+            "failed flush did not commit"
+        );
+
+        hooks.release(HookPoint::FlushAfterWrite);
+        storage.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        assert!(hooks.hits(HookPoint::FlushAfterStage) >= 2);
+        assert!(temp_files(&objects_dir).is_empty());
+        assert_eq!(storage.catalog_files(Table::Spans).len(), 1);
+
+        let query = storage
+            .query(project(), QueryOptions::new(None, None))
+            .await
+            .unwrap();
+        let ctx = QueryContext::new(query, None).unwrap();
+        let counted = rows(&ctx, "SELECT count(*) AS n FROM spans").await;
+        assert_eq!(counted[0]["n"].as_i64().unwrap(), 2);
+
+        storage.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pipelined_flush_drains_multiple_prefrozen_memtables_and_deletes_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.memtable.hard_limit = ByteSize::mib(64);
+        let storage = Storage::open(config).await.unwrap();
+        let hooks = storage.hooks().clone();
+        hooks.hold(HookPoint::FlushAfterFreeze);
+
+        let large_input = "x".repeat(1024 * 1024);
+        let mut expected_traces = Vec::new();
+        for trace in 1_u16..=3 {
+            let mut row = crate::test_support::span_row(trace, 0, ingest(), ingest());
+            row.input = Some(large_input.clone());
+            expected_traces.push(*row.trace_id.as_bytes());
+            storage
+                .append_spans(project(), crate::test_support::span_rows(&[row]))
+                .await
+                .unwrap();
+        }
+        wait_for_pause(&hooks, HookPoint::FlushAfterFreeze).await;
+
+        hooks.release(HookPoint::FlushAfterFreeze);
+        storage.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let query = storage
+            .query(project(), QueryOptions::new(None, None))
+            .await
+            .unwrap();
+        let ctx = QueryContext::new(query, None).unwrap();
+        let counted = rows(&ctx, "SELECT count(*) AS n FROM spans").await;
+        assert_eq!(counted[0]["n"].as_i64().unwrap(), 3);
+
+        let mut actual_traces = Vec::new();
+        for file in storage.catalog_files(Table::Spans) {
+            actual_traces.extend(trace_ids_of(&object_rows(dir.path(), &file)));
+        }
+        actual_traces.sort();
+        expected_traces.sort();
+        assert_eq!(actual_traces, expected_traces);
+
+        let wal_dir = dir.path().join("wal").join("spans");
+        wait_until("WAL drained", || {
+            wal_names(&wal_dir) == vec![crate::wal::segment_name(4)]
+        })
+        .await;
+
+        storage.shutdown().await.unwrap();
+
+        let entries: Vec<String> = wal_names(&wal_dir);
+        assert_eq!(
+            entries.len(),
+            1,
+            "only the empty open segment remains: {entries:?}"
+        );
+        assert_eq!(
+            std::fs::read(wal_dir.join(&entries[0])).unwrap(),
+            crate::wal::segment::segment_header()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn pre_prepared_is_discarded_when_deletion_registers_between_flushes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = config_in(dir.path());
+        config.flush.max_bytes = ByteSize::mib(1);
+        config.memtable.hard_limit = ByteSize::mib(64);
+        config.flush.max_age = Duration::from_secs(3_600);
+        let storage = Storage::open(config).await.unwrap();
+        let hooks = storage.hooks().clone();
+        hooks.hold(HookPoint::FlushAfterFreeze);
+
+        let large_input = "x".repeat(1024 * 1024);
+        let mut row1 = crate::test_support::span_row(1, 0, ingest(), ingest());
+        row1.input = Some(large_input.clone());
+        storage
+            .append_spans(project(), crate::test_support::span_rows(&[row1]))
+            .await
+            .unwrap();
+        wait_for_pause(&hooks, HookPoint::FlushAfterFreeze).await;
+
+        let mut row2 = crate::test_support::span_row(2, 0, ingest(), ingest());
+        row2.input = Some(large_input);
+        let row3 = crate::test_support::span_row(3, 0, ingest(), ingest());
+        storage
+            .append_spans(project(), crate::test_support::span_rows(&[row2, row3]))
+            .await
+            .unwrap();
+
+        hooks.hold(HookPoint::FlushAfterWrite);
+        hooks.release(HookPoint::FlushAfterFreeze);
+        wait_for_pause(&hooks, HookPoint::FlushAfterWrite).await;
+
+        storage
+            .register_deletion(traces_deletion(&[2], ingest()))
+            .await
+            .unwrap();
+
+        hooks.release(HookPoint::FlushAfterWrite);
+        storage.flush_now(Duration::from_secs(15)).await.unwrap();
+
+        let mut flushed_traces = Vec::new();
+        for file in storage.catalog_files(Table::Spans) {
+            flushed_traces.extend(trace_ids_of(&object_rows(dir.path(), &file)));
+        }
+        let trace1 = *crate::test_support::span_row(1, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        let trace2 = *crate::test_support::span_row(2, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        let trace3 = *crate::test_support::span_row(3, 0, 0, 0)
+            .trace_id
+            .as_bytes();
+        assert!(flushed_traces.contains(&trace1), "trace 1 must be flushed");
+        assert!(!flushed_traces.contains(&trace2), "trace 2 must be dropped");
+        assert!(flushed_traces.contains(&trace3), "trace 3 must be flushed");
+        assert_eq!(flushed_traces.len(), 2);
+
+        storage.shutdown().await.unwrap();
     }
 }

@@ -48,22 +48,13 @@ pub(crate) enum Decoded {
     },
 }
 
-/// Appends one record to `out`.
-///
-/// The batch frame is written into its own buffer, then the outer 17-byte header
-/// and payload are appended. A payload over [`MAX_PAYLOAD`], or a batch whose
-/// decoded size exceeds `MAX_DECODED_BYTES`, is rejected and `out` is unchanged.
-pub(crate) fn encode(seq: u64, batch: &Batch, out: &mut Vec<u8>) -> Result<(), WalError> {
-    encode_within(seq, batch, out, cetra_column::frame::MAX_DECODED_BYTES)
+/// Encodes `batch` into its sequence-independent WAL payload bytes (flat-only columnar frame),
+/// enforcing `MAX_DECODED_BYTES` and `MAX_PAYLOAD`.
+pub(crate) fn encode_payload(batch: &Batch) -> Result<Vec<u8>, WalError> {
+    encode_payload_within(batch, cetra_column::frame::MAX_DECODED_BYTES)
 }
 
-/// [`encode`] with the decoded-size cap as a parameter, so a test can use a small one.
-fn encode_within(
-    seq: u64,
-    batch: &Batch,
-    out: &mut Vec<u8>,
-    max_decoded: u32,
-) -> Result<(), WalError> {
+fn encode_payload_within(batch: &Batch, max_decoded: u32) -> Result<Vec<u8>, WalError> {
     if !batch.columns().iter().all(|c| is_all_flat(c)) {
         return Err(WalError::InvalidPayload {
             reason: "non-flat column encoding in WAL record",
@@ -82,13 +73,52 @@ fn encode_within(
             reason: "payload exceeds 256MiB",
         });
     }
-    let crc = checksum(seq, KIND_BATCH, &payload);
+    Ok(payload)
+}
+
+/// Encodes the 17-byte WAL record header (`len`, `crc32c(seq, kind, payload)`, `seq`, `kind`).
+/// Caller guarantees `payload.len() <= MAX_PAYLOAD`.
+pub(crate) fn encode_header(seq: u64, payload: &[u8]) -> [u8; HEADER_LEN] {
+    let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+    let crc = checksum(seq, KIND_BATCH, payload);
+    let mut hdr = [0u8; HEADER_LEN];
+    hdr[0..4].copy_from_slice(&len.to_le_bytes());
+    hdr[4..8].copy_from_slice(&crc.to_le_bytes());
+    hdr[8..16].copy_from_slice(&seq.to_le_bytes());
+    hdr[16] = KIND_BATCH;
+    hdr
+}
+
+/// Appends the 17-byte WAL record header (`len`, `crc32c(seq, kind, payload)`, `seq`, `kind`)
+/// followed by `payload` to `out`. Caller guarantees `payload.len() <= MAX_PAYLOAD`.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn append_framed(seq: u64, payload: &[u8], out: &mut Vec<u8>) {
+    let hdr = encode_header(seq, payload);
     out.reserve(HEADER_LEN + payload.len());
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(&crc.to_le_bytes());
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.push(KIND_BATCH);
-    out.extend_from_slice(&payload);
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(payload);
+}
+
+/// Appends one record to `out`.
+///
+/// The batch frame is written into its own buffer, then the outer 17-byte header
+/// and payload are appended. A payload over [`MAX_PAYLOAD`], or a batch whose
+/// decoded size exceeds `MAX_DECODED_BYTES`, is rejected and `out` is unchanged.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn encode(seq: u64, batch: &Batch, out: &mut Vec<u8>) -> Result<(), WalError> {
+    encode_within(seq, batch, out, cetra_column::frame::MAX_DECODED_BYTES)
+}
+
+/// [`encode`] with the decoded-size cap as a parameter, so a test can use a small one.
+#[cfg(any(test, fuzzing))]
+fn encode_within(
+    seq: u64,
+    batch: &Batch,
+    out: &mut Vec<u8>,
+    max_decoded: u32,
+) -> Result<(), WalError> {
+    let payload = encode_payload_within(batch, max_decoded)?;
+    append_framed(seq, &payload, out);
     Ok(())
 }
 
@@ -187,12 +217,7 @@ fn is_all_flat(col: &Column) -> bool {
 #[cfg(any(test, fuzzing))]
 pub(crate) fn push_framed(buf: &mut Vec<u8>, seq: u64, payload: &[u8]) {
     // A capped length fails the length check on decode; it never panics.
-    let len = u32::try_from(payload.len()).unwrap_or(u32::MAX);
-    buf.extend_from_slice(&len.to_le_bytes());
-    buf.extend_from_slice(&checksum(seq, KIND_BATCH, payload).to_le_bytes());
-    buf.extend_from_slice(&seq.to_le_bytes());
-    buf.push(KIND_BATCH);
-    buf.extend_from_slice(payload);
+    append_framed(seq, payload, buf);
 }
 
 fn checksum(seq: u64, kind: u8, payload: &[u8]) -> u32 {
@@ -393,6 +418,20 @@ mod tests {
     }
 
     #[test]
+    fn encode_payload_and_append_framed_match_encode_byte_for_byte() {
+        for (seq, batch) in [(1, spans_batch()), (7, scores_batch())] {
+            let mut a = Vec::new();
+            encode(seq, &batch, &mut a).unwrap();
+
+            let mut b = Vec::new();
+            let payload = encode_payload(&batch).unwrap();
+            append_framed(seq, &payload, &mut b);
+
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
     fn several_records_decode_in_order() {
         let batch = spans_batch();
         let mut buf = Vec::new();
@@ -585,11 +624,9 @@ mod tests {
     fn decode_frame_body(frame: &[u8]) -> Vec<u8> {
         let flags = frame[5];
         let payload = &frame[cetra_column::frame::FRAME_HEADER_LEN..];
+        let uncompressed_len = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
         if flags & cetra_column::frame::FLAG_LZ4 != 0 {
-            let mut decoder = lz4_flex::frame::FrameDecoder::new(payload);
-            let mut body = Vec::new();
-            std::io::Read::read_to_end(&mut decoder, &mut body).unwrap();
-            body
+            lz4_flex::block::decompress(payload, uncompressed_len).unwrap()
         } else {
             payload.to_vec()
         }

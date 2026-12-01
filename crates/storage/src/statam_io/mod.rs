@@ -4,7 +4,7 @@
 pub(crate) mod io;
 
 use std::io::{Cursor, Seek, Write};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
 use cetra_column::{
@@ -133,8 +133,139 @@ impl Bounds {
 pub(crate) struct WriteParallelism {
     /// Worker thread budget (`0` or `1` = sequential `1T`).
     pub(crate) write_threads: usize,
-    /// Optional pluggable [`TaskExecutor`] (e.g. backed by `bg_workers`).
+    /// Optional pluggable [`TaskExecutor`] (e.g. backed by `bg_workers` or `flush_workers`).
     pub(crate) executor: Option<Arc<dyn TaskExecutor>>,
+}
+
+const PARALLEL_TAKE_MIN_ROWS: usize = 4_096;
+
+fn non_payload_avg_row_bytes(table: FileTable, batch: &Batch) -> usize {
+    let num_rows = batch.num_rows().max(1);
+    let total_non_payload_bytes =
+        match table {
+            FileTable::Spans => batch.schema().fields().iter().zip(batch.columns()).fold(
+                0usize,
+                |acc, (field, col)| {
+                    let col_bytes = if matches!(
+                        field.name.as_str(),
+                        spans::INPUT
+                            | spans::OUTPUT
+                            | spans::SYSTEM_INSTRUCTIONS
+                            | spans::TOOL_DEFINITIONS
+                    ) {
+                        num_rows.saturating_mul(12)
+                    } else {
+                        col.memory_bytes()
+                    };
+                    acc.saturating_add(col_bytes)
+                },
+            ),
+            FileTable::Traces | FileTable::Scores => batch.memory_bytes(),
+        };
+    total_non_payload_bytes / num_rows
+}
+
+/// Metadata returned after streaming a Statam file into an external writer `W`.
+#[derive(Debug)]
+pub(crate) struct StreamedFile<W> {
+    pub(crate) sink: W,
+    pub(crate) rows: u64,
+    pub(crate) footer_size: u64,
+    pub(crate) min_time: i64,
+    pub(crate) max_time: i64,
+    pub(crate) min_ingest_time: i64,
+    pub(crate) max_ingest_time: i64,
+}
+
+struct PreparedBatch {
+    sorted: Batch,
+    mini_block_size: Option<usize>,
+}
+
+fn prepare_sorted_batch(
+    table: FileTable,
+    level: u8,
+    batches: &[Arc<Batch>],
+    parallel: &WriteParallelism,
+) -> Result<PreparedBatch, FileWriteError> {
+    if level > 1 {
+        return Err(FileWriteError::invalid("level must be 0 or 1"));
+    }
+    let col_schema = table.column_schema();
+    let mut non_empty: Vec<&Batch> = Vec::new();
+    for batch in batches {
+        if batch.schema().fields() != col_schema.fields() {
+            return Err(FileWriteError::invalid("batch schema"));
+        }
+        if batch.num_rows() > 0 {
+            non_empty.push(batch.as_ref());
+        }
+    }
+    if non_empty.is_empty() {
+        return Err(FileWriteError::invalid("empty batch"));
+    }
+
+    let combined_owned;
+    let combined: &Batch = if non_empty.len() == 1 {
+        non_empty[0]
+    } else {
+        combined_owned = Batch::concat(Arc::clone(&col_schema), &non_empty, None)
+            .map_err(FileWriteError::from_column)?;
+        &combined_owned
+    };
+    let sorted = sort_batch_with_parallel(table, combined, parallel)?;
+    let avg_row_bytes = non_payload_avg_row_bytes(table, &sorted);
+    let mini_block_size = if avg_row_bytes > 1024 {
+        Some(((1 << 20) / avg_row_bytes).clamp(64, 8_192))
+    } else {
+        None
+    };
+    Ok(PreparedBatch {
+        sorted,
+        mini_block_size,
+    })
+}
+
+fn write_prepared_to_sink<W: Write + Seek + Send>(
+    table: FileTable,
+    level: u8,
+    prepared: &PreparedBatch,
+    sink: W,
+    parallel: WriteParallelism,
+) -> Result<StreamedFile<W>, FileWriteError> {
+    let mut writer = BatchFileWriter::new_with_pack_and_mb(
+        table,
+        level,
+        sink,
+        None::<ChunkPackBuilder<Cursor<Vec<u8>>>>,
+        prepared.mini_block_size,
+        parallel,
+    )?;
+    writer.write(&prepared.sorted)?;
+    let (sink, summary, _pack) = writer.finish()?;
+    Ok(StreamedFile {
+        sink,
+        rows: summary.rows,
+        footer_size: summary.footer_size,
+        min_time: summary.min_time,
+        max_time: summary.max_time,
+        min_ingest_time: summary.min_ingest_time,
+        max_ingest_time: summary.max_ingest_time,
+    })
+}
+
+/// Encodes `batches` into `sink` (e.g. `BufWriter<fs::File>`) with `parallel` write threads.
+///
+/// CPU-bound and blocking: call from `spawn_blocking`.
+pub(crate) fn write_file_batch_to_sink<W: Write + Seek + Send>(
+    table: FileTable,
+    level: u8,
+    batches: &[Arc<Batch>],
+    sink: W,
+    parallel: WriteParallelism,
+) -> Result<StreamedFile<W>, FileWriteError> {
+    let prepared = prepare_sorted_batch(table, level, batches, &parallel)?;
+    write_prepared_to_sink(table, level, &prepared, sink, parallel)
 }
 
 /// Sorts, encodes, and returns one self-contained Statam file from `cetra_column::Batch` inputs.
@@ -157,51 +288,23 @@ pub(crate) fn write_file_batch_with_parallel(
     batches: &[Arc<Batch>],
     parallel: WriteParallelism,
 ) -> Result<WrittenFile, FileWriteError> {
-    if level > 1 {
-        return Err(FileWriteError::invalid("level must be 0 or 1"));
-    }
-    let col_schema = table.column_schema();
-    let mut non_empty: Vec<&Batch> = Vec::new();
-    for batch in batches {
-        if batch.schema().fields() != col_schema.fields() {
-            return Err(FileWriteError::invalid("batch schema"));
-        }
-        if batch.num_rows() > 0 {
-            non_empty.push(batch.as_ref());
-        }
-    }
-    if non_empty.is_empty() {
-        return Err(FileWriteError::invalid("empty batch"));
-    }
-
-    let combined = Batch::concat(Arc::clone(&col_schema), &non_empty, None)
-        .map_err(FileWriteError::from_column)?;
-    let sorted = sort_batch(table, &combined)?;
-    let avg_row_bytes = sorted.memory_bytes() / sorted.num_rows().max(1);
-    let mini_block_size = if avg_row_bytes > 1024 {
-        Some(((1 << 20) / avg_row_bytes).clamp(64, 8_192))
-    } else {
-        None
-    };
-    let mut writer = BatchFileWriter::new_with_pack_and_mb(
+    let prepared = prepare_sorted_batch(table, level, batches, &parallel)?;
+    let initial_cap = (prepared.sorted.memory_bytes() / 2).clamp(64 * 1024, 256 * 1024 * 1024);
+    let streamed = write_prepared_to_sink(
         table,
         level,
-        Cursor::new(Vec::new()),
-        None::<ChunkPackBuilder<Cursor<Vec<u8>>>>,
-        mini_block_size,
+        &prepared,
+        Cursor::new(Vec::with_capacity(initial_cap)),
         parallel,
     )?;
-    writer.write(&sorted)?;
-    let (cursor, summary, _pack) = writer.finish()?;
-    let bytes = Bytes::from(cursor.into_inner());
     Ok(WrittenFile {
-        bytes,
-        rows: summary.rows,
-        footer_size: summary.footer_size,
-        min_time: summary.min_time,
-        max_time: summary.max_time,
-        min_ingest_time: summary.min_ingest_time,
-        max_ingest_time: summary.max_ingest_time,
+        bytes: Bytes::from(streamed.sink.into_inner()),
+        rows: streamed.rows,
+        footer_size: streamed.footer_size,
+        min_time: streamed.min_time,
+        max_time: streamed.max_time,
+        min_ingest_time: streamed.min_ingest_time,
+        max_ingest_time: streamed.max_ingest_time,
     })
 }
 
@@ -302,7 +405,7 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
         if let Some(mb) = mini_block_size {
             opts.mini_block_size = mb;
         }
-        opts.write_threads = parallel.write_threads.clamp(1, 4);
+        opts.write_threads = parallel.write_threads.clamp(1, 12);
         opts.executor = parallel.executor;
         let writer = StatamWriter::new_with_owned_pack(sink, Arc::clone(&col_schema), opts, pack)
             .map_err(FileWriteError::statam)?;
@@ -375,11 +478,20 @@ impl<W: Write + Seek + Send, PW: Write + Seek + Send + 'static> BatchFileWriter<
     }
 }
 
+#[cfg(test)]
 fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> {
+    sort_batch_with_parallel(table, batch, &WriteParallelism::default())
+}
+
+fn sort_batch_with_parallel(
+    table: FileTable,
+    batch: &Batch,
+    parallel: &WriteParallelism,
+) -> Result<Batch, FileWriteError> {
     let schema = batch.schema();
     let names = sort_columns(table);
-    let mut keys = Vec::with_capacity(names.len());
-    let mut key_cols = Vec::with_capacity(names.len());
+    let mut col_indices = Vec::with_capacity(names.len());
+    let mut col_refs = Vec::with_capacity(names.len());
     for name in names {
         let idx = schema
             .index_of(name)
@@ -387,24 +499,142 @@ fn sort_batch(table: FileTable, batch: &Batch) -> Result<Batch, FileWriteError> 
         let col = batch
             .column(idx)
             .ok_or_else(|| FileWriteError::invalid("missing column"))?;
-        let dt = col.data_type();
-        keys.push(SortKey {
-            expr: Expr::Column {
-                index: idx,
-                name: (*name).to_owned(),
-                data_type: dt,
-            },
-            descending: false,
-            nulls_first: false,
-        });
-        key_cols.push(col.clone());
+        col_indices.push(idx);
+        col_refs.push(col);
     }
 
     let mut phys_indices = batch
         .selection()
         .to_indices(batch.raw_len())
         .map_err(FileWriteError::from_column)?;
-    phys_indices.sort_by(|&a, &b| compare_rows(&key_cols, &keys, a as usize, b as usize));
+
+    let mut used_fast = false;
+    match (table, col_refs.as_slice()) {
+        (FileTable::Spans, [Column::Flat(trace_flat), Column::Flat(time_flat)])
+            if trace_flat.nulls().is_none() && time_flat.nulls().is_none() =>
+        {
+            if let (FlatData::FixedBytes16(traces), FlatData::TimestampNs { values: times, .. }) =
+                (trace_flat.data(), time_flat.data())
+            {
+                phys_indices.sort_by(|&a, &b| {
+                    let (ai, bi) = (a as usize, b as usize);
+                    traces[ai]
+                        .cmp(&traces[bi])
+                        .then_with(|| times[ai].cmp(&times[bi]))
+                });
+                used_fast = true;
+            }
+        }
+        (FileTable::Traces, [Column::Flat(time_flat), Column::Flat(trace_flat)])
+            if time_flat.nulls().is_none() && trace_flat.nulls().is_none() =>
+        {
+            if let (FlatData::TimestampNs { values: times, .. }, FlatData::FixedBytes16(traces)) =
+                (time_flat.data(), trace_flat.data())
+            {
+                phys_indices.sort_by(|&a, &b| {
+                    let (ai, bi) = (a as usize, b as usize);
+                    times[ai]
+                        .cmp(&times[bi])
+                        .then_with(|| traces[ai].cmp(&traces[bi]))
+                });
+                used_fast = true;
+            }
+        }
+        (FileTable::Scores, [Column::Flat(time_flat)]) if time_flat.nulls().is_none() => {
+            if let FlatData::TimestampNs { values: times, .. } = time_flat.data() {
+                phys_indices.sort_by(|&a, &b| times[a as usize].cmp(&times[b as usize]));
+                used_fast = true;
+            }
+        }
+        _ => {}
+    }
+    if !used_fast {
+        let mut keys = Vec::with_capacity(names.len());
+        let mut key_cols = Vec::with_capacity(names.len());
+        for (&idx, (&name, &col)) in col_indices.iter().zip(names.iter().zip(col_refs.iter())) {
+            keys.push(SortKey {
+                expr: Expr::Column {
+                    index: idx,
+                    name: name.to_owned(),
+                    data_type: col.data_type(),
+                },
+                descending: false,
+                nulls_first: false,
+            });
+            key_cols.push(col.clone());
+        }
+        phys_indices.sort_by(|&a, &b| compare_rows(&key_cols, &keys, a as usize, b as usize));
+    }
+
+    if phys_indices.len() == batch.raw_len()
+        && phys_indices
+            .iter()
+            .enumerate()
+            .all(|(i, &idx)| idx as usize == i)
+    {
+        return if matches!(batch.selection(), Selection::All) {
+            Ok(batch.clone())
+        } else {
+            batch
+                .with_selection(Selection::All)
+                .map_err(FileWriteError::from_column)
+        };
+    }
+
+    if parallel.write_threads > 1
+        && phys_indices.len() >= PARALLEL_TAKE_MIN_ROWS
+        && let Some(exec) = &parallel.executor
+    {
+        let indices = Arc::new(phys_indices);
+        let num_cols = batch.columns().len();
+        let mut col_order: Vec<usize> = (0..num_cols).collect();
+        col_order.sort_by(|&a, &b| {
+            batch.columns()[b]
+                .memory_bytes()
+                .cmp(&batch.columns()[a].memory_bytes())
+        });
+        type SortSlot = Mutex<Option<Result<Column, cetra_column::ColumnError>>>;
+        let out_cols: Arc<Vec<SortSlot>> =
+            Arc::new((0..num_cols).map(|_| Mutex::new(None)).collect());
+        let tasks: Vec<Box<dyn FnOnce() + Send + 'static>> = col_order
+            .into_iter()
+            .map(|col_idx| -> Box<dyn FnOnce() + Send + 'static> {
+                let col = Arc::clone(&batch.columns()[col_idx]);
+                let indices = Arc::clone(&indices);
+                let out_cols = Arc::clone(&out_cols);
+                Box::new(move || {
+                    let res = col.take(&indices, None).map(Column::Flat);
+                    *out_cols[col_idx]
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) = Some(res);
+                })
+            })
+            .collect();
+        if exec.run_batch(tasks).is_ok() {
+            let mut new_cols = Vec::with_capacity(num_cols);
+            let mut missing = false;
+            for slot in out_cols.iter() {
+                let item = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+                match item {
+                    Some(Ok(col)) => new_cols.push(col),
+                    Some(Err(err)) => return Err(FileWriteError::from_column(err)),
+                    None => {
+                        missing = true;
+                        break;
+                    }
+                }
+            }
+            if !missing {
+                return Batch::try_new_all(Arc::clone(batch.schema()), new_cols, indices.len())
+                    .map_err(FileWriteError::from_column);
+            }
+        }
+        return batch
+            .with_selection(Selection::Indices((*indices).clone()))
+            .and_then(|reordered| reordered.compact(None))
+            .map_err(FileWriteError::from_column);
+    }
+
     batch
         .with_selection(Selection::Indices(phys_indices))
         .and_then(|reordered| reordered.compact(None))
@@ -1165,5 +1395,248 @@ mod tests {
         let total: usize = batches.iter().map(Batch::num_rows).sum();
         assert_eq!(total, 2, "only traces with last_ingest_time >= 2000");
         assert_eq!(batches[0].schema().len(), 4);
+    }
+
+    #[test]
+    fn sort_batch_fast_path_matches_generic_for_spans_traces_scores() {
+        use cetra_column::{DictColumn, FlatColumn};
+        use cetra_core::ids::SpanId;
+        use cetra_core::schema::spans;
+
+        fn col_strings(batch: &Batch, col_name: &str) -> Vec<String> {
+            let col = batch.column_by_name(col_name).unwrap();
+            (0..batch.num_rows())
+                .map(|row| match col.get_scalar(row).unwrap() {
+                    ScalarValue::Utf8(s) => s,
+                    other => panic!("expected utf8, got {other:?}"),
+                })
+                .collect()
+        }
+
+        fn make_dict_fallback(table: FileTable, batch: &Batch) -> Batch {
+            let first_sort_col = sort_columns(table)[0];
+            let col_idx = batch.schema().index_of(first_sort_col).unwrap();
+            let flat = match batch.column(col_idx).unwrap() {
+                Column::Flat(flat) => flat.clone(),
+                other => panic!("expected flat sort column, got {other:?}"),
+            };
+            let codes: Vec<u32> = (0..batch.raw_len() as u32).collect();
+            let mut cols = batch.columns().to_vec();
+            cols[col_idx] = Arc::new(Column::Dict(
+                DictColumn::try_new(flat, codes, None).unwrap(),
+            ));
+            Batch::try_new_shared(
+                Arc::clone(batch.schema()),
+                cols,
+                batch.raw_len(),
+                batch.selection().clone(),
+            )
+            .unwrap()
+        }
+
+        // Wraps a flat sort column with an explicit `Some(Bitmap)` (false only on masked-out rows,
+        // since `FlatColumn::try_new` normalizes all-ones to `None`) so `nulls().is_some()`.
+        fn make_flat_null_bitmap_fallback(table: FileTable, batch: &Batch, mask: &[bool]) -> Batch {
+            let first_sort_col = sort_columns(table)[0];
+            let col_idx = batch.schema().index_of(first_sort_col).unwrap();
+            let flat = match batch.column(col_idx).unwrap() {
+                Column::Flat(flat) => flat,
+                other => panic!("expected flat sort column, got {other:?}"),
+            };
+            let flat_with_nulls =
+                FlatColumn::try_new(flat.data().clone(), Some(Bitmap::from_bools(mask))).unwrap();
+            assert!(
+                flat_with_nulls.nulls().is_some(),
+                "expected non-normalized nulls bitmap to bypass fast path"
+            );
+            let mut cols = batch.columns().to_vec();
+            cols[col_idx] = Arc::new(Column::Flat(flat_with_nulls));
+            Batch::try_new_shared(
+                Arc::clone(batch.schema()),
+                cols,
+                batch.raw_len(),
+                batch.selection().clone(),
+            )
+            .unwrap()
+        }
+
+        fn assert_sort_variants(
+            table: FileTable,
+            unsorted: &Batch,
+            name_col: &str,
+            expected_all: &[&str],
+            mask: &[bool],
+            expected_masked: &[&str],
+        ) {
+            let expected_all: Vec<String> = expected_all.iter().map(|s| (*s).to_owned()).collect();
+            let expected_masked: Vec<String> =
+                expected_masked.iter().map(|s| (*s).to_owned()).collect();
+
+            // 1. Unsorted -> fast path vs generic path.
+            let fast_sorted = sort_batch(table, unsorted).unwrap();
+            assert!(matches!(fast_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&fast_sorted, name_col), expected_all);
+
+            let generic_input = make_dict_fallback(table, unsorted);
+            let generic_sorted = sort_batch(table, &generic_input).unwrap();
+            assert!(matches!(generic_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&generic_sorted, name_col), expected_all);
+
+            // 2. Already sorted -> zero-copy Selection::All.
+            let already = sort_batch(table, &fast_sorted).unwrap();
+            assert!(matches!(already.selection(), Selection::All));
+            assert_eq!(col_strings(&already, name_col), expected_all);
+
+            // 3. All-ones Selection::Mask on already-sorted batch -> normalized to Selection::All.
+            let all_ones = fast_sorted
+                .with_selection(Selection::Mask(Bitmap::from_bools(&vec![
+                    true;
+                    fast_sorted
+                        .raw_len()
+                ])))
+                .unwrap();
+            let sorted_all_ones = sort_batch(table, &all_ones).unwrap();
+            assert!(matches!(sorted_all_ones.selection(), Selection::All));
+            assert_eq!(col_strings(&sorted_all_ones, name_col), expected_all);
+
+            // 4. Partial Selection::Mask on unsorted batch -> normalized to Selection::All.
+            let masked = unsorted
+                .with_selection(Selection::Mask(Bitmap::from_bools(mask)))
+                .unwrap();
+            let fast_masked = sort_batch(table, &masked).unwrap();
+            assert!(matches!(fast_masked.selection(), Selection::All));
+            assert_eq!(col_strings(&fast_masked, name_col), expected_masked);
+
+            let generic_masked = make_dict_fallback(table, &masked);
+            let generic_masked_sorted = sort_batch(table, &generic_masked).unwrap();
+            assert!(matches!(generic_masked_sorted.selection(), Selection::All));
+            assert_eq!(
+                col_strings(&generic_masked_sorted, name_col),
+                expected_masked
+            );
+
+            // 5. Flat sort column with `nulls().is_some()` falls back to `compare_rows`.
+            let flat_nulls_masked = make_flat_null_bitmap_fallback(table, &masked, mask);
+            let flat_nulls_sorted = sort_batch(table, &flat_nulls_masked).unwrap();
+            assert!(matches!(flat_nulls_sorted.selection(), Selection::All));
+            assert_eq!(col_strings(&flat_nulls_sorted, name_col), expected_masked);
+        }
+
+        let span_with_name = |trace: u16, span: u8, start: i64, name: &str| {
+            let mut s = span_row(trace, span, start, start + 1);
+            s.span_id = SpanId::from_bytes([span + 1; 8]).unwrap();
+            s.name = name.to_owned();
+            s
+        };
+
+        // Spans: sort by (trace_id, start_time), preserving input order on ties.
+        let spans_unsorted = span_rows(&[
+            span_with_name(2, 1, 100, "t2-100"),
+            span_with_name(1, 2, 50, "t1-50-first"),
+            span_with_name(1, 3, 50, "t1-50-second"),
+            span_with_name(1, 1, 20, "t1-20"),
+        ]);
+        assert_sort_variants(
+            FileTable::Spans,
+            &spans_unsorted,
+            spans::NAME,
+            &["t1-20", "t1-50-first", "t1-50-second", "t2-100"],
+            &[true, false, true, true],
+            &["t1-20", "t1-50-second", "t2-100"],
+        );
+
+        // Traces: sort by (start_time, trace_id), preserving input order on ties.
+        let tr1 = trace_batch(&[
+            span_with_name(2, 1, 50, "t2-50"),
+            span_with_name(3, 1, 20, "t3-20"),
+        ]);
+        let tr2 = trace_batch(&[span_with_name(1, 1, 50, "t1-50-first")]);
+        let tr3 = trace_batch(&[span_with_name(1, 2, 50, "t1-50-second")]);
+        let traces_unsorted =
+            Batch::concat(FileTable::Traces.column_schema(), &[&tr1, &tr2, &tr3], None).unwrap();
+        assert_sort_variants(
+            FileTable::Traces,
+            &traces_unsorted,
+            traces::NAME,
+            &["t3-20", "t1-50-first", "t1-50-second", "t2-50"],
+            &[true, true, false, true],
+            &["t3-20", "t1-50-second", "t2-50"],
+        );
+
+        // Scores: sort by created_at, preserving input order on ties.
+        let scores_unsorted = score_rows(&[
+            score_row(1, 0, 200, 1, 1, false, "c200"),
+            score_row(2, 0, 100, 1, 1, false, "c100-first"),
+            score_row(3, 0, 100, 1, 1, false, "c100-second"),
+            score_row(4, 0, 50, 1, 1, false, "c50"),
+        ]);
+        assert_sort_variants(
+            FileTable::Scores,
+            &scores_unsorted,
+            scores::NAME,
+            &["c50", "c100-first", "c100-second", "c200"],
+            &[true, false, true, true],
+            &["c50", "c100-second", "c200"],
+        );
+    }
+
+    #[test]
+    fn non_payload_avg_row_bytes_excludes_spans_payloads() {
+        let input_payload = "i".repeat(16 * 1024);
+        let output_payload = "o".repeat(16 * 1024);
+        let spans_vec: Vec<_> = (0_u16..8)
+            .map(|i| {
+                let mut s = span_row(i, 0, 1_000 + i64::from(i), 2_000 + i64::from(i));
+                s.input = Some(input_payload.clone());
+                s.output = Some(output_payload.clone());
+                s
+            })
+            .collect();
+        let batch = span_rows(&spans_vec);
+        let num_rows = batch.num_rows();
+        assert!(batch.memory_bytes() / num_rows > 16_000);
+        assert!(non_payload_avg_row_bytes(FileTable::Spans, &batch) < 1024);
+    }
+
+    #[test]
+    fn sort_batch_parallel_take_matches_sequential() {
+        use cetra_core::ids::SpanId;
+        use cetra_query::exec::WorkerPool;
+
+        use crate::engine::WorkerPoolExecutor;
+
+        let rows = 5_000_u16;
+        assert!(usize::from(rows) >= PARALLEL_TAKE_MIN_ROWS);
+        let spans_vec: Vec<_> = (0..rows)
+            .rev()
+            .map(|i| {
+                let mut s = span_row(i, 0, 1_000_000 - i64::from(i), 2_000_000 + i64::from(i));
+                s.span_id = SpanId::from_bytes(u64::from(i + 1).to_be_bytes()).unwrap();
+                s.name = format!("span-{i}");
+                s.input = Some(format!("input-{i}"));
+                s
+            })
+            .collect();
+        let batch = span_rows(&spans_vec);
+
+        let seq = sort_batch(FileTable::Spans, &batch).unwrap();
+        let pool = Arc::new(WorkerPool::new(4).unwrap());
+        let parallel = WriteParallelism {
+            write_threads: 4,
+            executor: Some(Arc::new(WorkerPoolExecutor::new(
+                pool,
+                CancelToken::new(),
+                4,
+            ))),
+        };
+        let par = sort_batch_with_parallel(FileTable::Spans, &batch, &parallel).unwrap();
+
+        assert_eq!(par.schema().fields(), seq.schema().fields());
+        assert_eq!(par.num_rows(), seq.num_rows());
+        assert_eq!(par.selection(), seq.selection());
+        assert_eq!(par.columns().len(), seq.columns().len());
+        for (col_idx, (lc, rc)) in seq.columns().iter().zip(par.columns()).enumerate() {
+            assert!(lc == rc, "column {col_idx} differs");
+        }
     }
 }

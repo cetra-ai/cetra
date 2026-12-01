@@ -233,7 +233,7 @@ mod tests {
         }
     }
 
-    fn read_span(attrs: &[KeyValue]) -> (crate::payload::Io, AttrBag<'_>) {
+    fn read_span(attrs: &mut [KeyValue]) -> (crate::payload::Io, AttrBag<'_>) {
         let mut warnings = Warnings::default();
         let mut bag = AttrBag::new(attrs, &mut warnings);
         let io = read(&mut ReadContext {
@@ -243,19 +243,20 @@ mod tests {
             scope: "",
             conventions: &[],
             warnings: &mut warnings,
+            raw_fast_path: None,
         });
         (io, bag)
     }
 
     #[test]
     fn finish_reason_is_lifted_onto_the_message() {
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.completion.0.role", "assistant"),
             string_attr("gen_ai.completion.0.content", "Paris."),
             string_attr("gen_ai.completion.0.finish_reason", "stop"),
             string_attr("traceloop.entity.output", r#"{"output":"ignored"}"#),
         ];
-        let (io, bag) = read_span(&attrs);
+        let (io, bag) = read_span(&mut attrs);
         let Payload::Messages(messages) = io.output.expect("messages") else {
             panic!("output is messages");
         };
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn entity_json_is_stored_without_unwrapping() {
-        let (io, _) = read_span(&[
+        let (io, _) = read_span(&mut [
             string_attr(
                 "traceloop.entity.input",
                 r#"{"args":[],"kwargs":{"question":"capital"}}"#,
@@ -287,7 +288,7 @@ mod tests {
 
     #[test]
     fn functions_keep_index_order_and_parse_parameters() {
-        let attrs = [
+        let mut attrs = [
             string_attr("llm.request.functions.2.name", "later"),
             string_attr("llm.request.functions.0.name", "lookup"),
             string_attr("llm.request.functions.0.description", "Look up a city"),
@@ -297,7 +298,7 @@ mod tests {
             ),
             string_attr("llm.request.functions.1.description", ""),
         ];
-        let (io, bag) = read_span(&attrs);
+        let (io, bag) = read_span(&mut attrs);
         assert_eq!(
             io.tool_definitions,
             Some(vec![
@@ -318,14 +319,14 @@ mod tests {
 
     #[test]
     fn a_prompt_without_a_role_is_raw_json_and_an_error_code() {
-        let (io, _) = read_span(&[string_attr("gen_ai.prompt.0.content", "hello")]);
+        let (io, _) = read_span(&mut [string_attr("gen_ai.prompt.0.content", "hello")]);
         assert_eq!(io.input, Some(Payload::Json(json!([{"content": "hello"}]))));
         assert_eq!(io.errors, ["messages:openllmetry:input"]);
     }
 
     #[test]
     fn a_completion_without_a_role_is_an_assistant_message() {
-        let (io, _) = read_span(&[string_attr("gen_ai.completion.0.content", "Paris.")]);
+        let (io, _) = read_span(&mut [string_attr("gen_ai.completion.0.content", "Paris.")]);
         let Payload::Messages(messages) = io.output.expect("messages") else {
             panic!("output is messages");
         };
@@ -340,7 +341,7 @@ mod tests {
     fn a_completion_function_call_is_a_tool_call_after_any_text_part() {
         // LiteLLM's tool turn: the call is only in the flattened keys, with no
         // role (D-IN-25).
-        let attrs = [
+        let mut attrs = [
             string_attr("gen_ai.completion.0.content", "Let me check."),
             string_attr("gen_ai.completion.0.function_call.name", "get_weather"),
             string_attr(
@@ -348,7 +349,7 @@ mod tests {
                 r#"{"city":"Paris"}"#,
             ),
         ];
-        let (io, _) = read_span(&attrs);
+        let (io, _) = read_span(&mut attrs);
         let Payload::Messages(messages) = io.output.expect("messages") else {
             panic!("output is messages");
         };
@@ -359,7 +360,7 @@ mod tests {
         assert!(io.errors.is_empty());
 
         // Without the arguments key the call has none.
-        let (io, _) = read_span(&[string_attr(
+        let (io, _) = read_span(&mut [string_attr(
             "gen_ai.completion.0.function_call.name",
             "get_weather",
         )]);
@@ -373,7 +374,7 @@ mod tests {
 
         // A call without a name is not lifted and stays in `extra`: the
         // message converts and nothing fails.
-        let (io, _) = read_span(&[string_attr(
+        let (io, _) = read_span(&mut [string_attr(
             "gen_ai.completion.0.function_call.arguments",
             r#"{"city":"Paris"}"#,
         )]);
@@ -409,7 +410,7 @@ mod tests {
         // Both conventions on one span (D-IN-25): GenAI's empty assistant
         // output wins, and the OpenLLMetry reader converts the flattened
         // completion keys too, so no error code reaches `cetra.normalize_error`.
-        let attrs = [
+        let mut attrs = [
             string_attr(
                 "gen_ai.output.messages",
                 r#"[{"role":"assistant","parts":[],"finish_reason":"tool_calls"}]"#,
@@ -421,7 +422,7 @@ mod tests {
             ),
         ];
         let mut warnings = Warnings::default();
-        let mut bag = AttrBag::new(&attrs, &mut warnings);
+        let mut bag = AttrBag::new(&mut attrs, &mut warnings);
         let assembled = assemble(
             &mut bag,
             &[],
@@ -431,6 +432,7 @@ mod tests {
             &mut warnings,
             READERS,
             REGISTRIES,
+            None,
         );
         let Payload::Messages(messages) = assembled.io.output.expect("output") else {
             panic!("output is messages");

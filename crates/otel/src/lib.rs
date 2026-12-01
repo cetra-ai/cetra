@@ -5,6 +5,7 @@
 
 mod agents;
 mod bag;
+mod canonical;
 mod context;
 mod conventions;
 mod convert;

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use cetra_column::{
     Batch, Bitmap, Column, ColumnError, DataType, EventsData, FlatColumn, FlatData, LinksData,
-    MapData, Utf8Data,
+    MapData, Utf8Data, Utf8DataBuilder,
 };
 use uuid::Uuid;
 
@@ -116,69 +116,151 @@ struct SpanColumns {
 impl SpanColumns {
     fn new(spans: &[Span]) -> Self {
         let rows = spans.len();
-        let input_bytes = sum_len(spans, |span| span.input.as_deref());
-        let output_bytes = sum_len(spans, |span| span.output.as_deref());
-        let metadata_bytes = map_bytes(spans.iter().map(|span| &span.metadata));
-        let attribute_bytes = map_bytes(spans.iter().map(|span| &span.attributes));
-        let resource_bytes = map_bytes(spans.iter().map(|span| &span.resource_attributes));
+        let mut name_bytes = 0usize;
+        let mut status_message_bytes = 0usize;
+        let mut service_name_bytes = 0usize;
+        let mut session_id_bytes = 0usize;
+        let mut user_id_bytes = 0usize;
+        let mut environment_bytes = 0usize;
+        let mut release_bytes = 0usize;
+        let mut tag_items = 0usize;
+        let mut tag_bytes = 0usize;
+        let mut metadata_entries = 0usize;
+        let mut metadata_key_bytes = 0usize;
+        let mut metadata_val_bytes = 0usize;
+        let mut provider_bytes = 0usize;
+        let mut request_model_bytes = 0usize;
+        let mut response_model_bytes = 0usize;
+        let mut model_bytes = 0usize;
+        let mut prompt_name_bytes = 0usize;
+        let mut operation_bytes = 0usize;
+        let mut request_params_bytes = 0usize;
+        let mut input_bytes = 0usize;
+        let mut output_bytes = 0usize;
+        let mut input_preview_bytes = 0usize;
+        let mut output_preview_bytes = 0usize;
+        let mut system_instructions_bytes = 0usize;
+        let mut tool_definitions_bytes = 0usize;
+        let mut attr_entries = 0usize;
+        let mut attr_key_bytes = 0usize;
+        let mut attr_val_bytes = 0usize;
+        let mut res_entries = 0usize;
+        let mut res_key_bytes = 0usize;
+        let mut res_val_bytes = 0usize;
+        let mut scope_name_bytes = 0usize;
+        let mut scope_version_bytes = 0usize;
+        let mut event_cap = 0usize;
+        let mut event_name_bytes = 0usize;
+        let mut event_attr_bytes = 0usize;
+        let mut link_cap = 0usize;
+        let mut link_attr_bytes = 0usize;
+        let mut media_items = 0usize;
+        let mut media_bytes = 0usize;
+        let mut truncated_items = 0usize;
+        let mut truncated_bytes = 0usize;
+        let mut convention_items = 0usize;
+        let mut convention_bytes = 0usize;
+
+        for span in spans {
+            name_bytes += span.name.len();
+            status_message_bytes += span.status_message.as_deref().map_or(0, str::len);
+            service_name_bytes += span.service_name.as_deref().map_or(0, str::len);
+            session_id_bytes += span.session_id.as_deref().map_or(0, str::len);
+            user_id_bytes += span.user_id.as_deref().map_or(0, str::len);
+            environment_bytes += span.environment.as_deref().map_or(0, str::len);
+            release_bytes += span.release.as_deref().map_or(0, str::len);
+            tag_items += span.tags.len();
+            for tag in &span.tags {
+                tag_bytes += tag.len();
+            }
+            metadata_entries += span.metadata.len();
+            for (k, v) in &span.metadata {
+                metadata_key_bytes += k.len();
+                metadata_val_bytes += v.len();
+            }
+            provider_bytes += span.provider.as_deref().map_or(0, str::len);
+            request_model_bytes += span.request_model.as_deref().map_or(0, str::len);
+            response_model_bytes += span.response_model.as_deref().map_or(0, str::len);
+            model_bytes += span
+                .response_model
+                .as_deref()
+                .or(span.request_model.as_deref())
+                .map_or(0, str::len);
+            prompt_name_bytes += span.prompt_name.as_deref().map_or(0, str::len);
+            operation_bytes += span.operation.as_deref().map_or(0, str::len);
+            request_params_bytes += span.request_params.as_deref().map_or(0, str::len);
+            input_bytes += span.input.as_deref().map_or(0, str::len);
+            output_bytes += span.output.as_deref().map_or(0, str::len);
+            input_preview_bytes += span.input_preview.as_deref().map_or(0, str::len);
+            output_preview_bytes += span.output_preview.as_deref().map_or(0, str::len);
+            system_instructions_bytes += span.system_instructions.as_deref().map_or(0, str::len);
+            tool_definitions_bytes += span.tool_definitions.as_deref().map_or(0, str::len);
+            attr_entries += span.attributes.len();
+            for (k, v) in &span.attributes {
+                attr_key_bytes += k.len();
+                attr_val_bytes += v.len();
+            }
+            res_entries += span.resource_attributes.len();
+            for (k, v) in &span.resource_attributes {
+                res_key_bytes += k.len();
+                res_val_bytes += v.len();
+            }
+            scope_name_bytes += span.scope_name.as_deref().map_or(0, str::len);
+            scope_version_bytes += span.scope_version.as_deref().map_or(0, str::len);
+            event_cap += span.events.len();
+            for ev in &span.events {
+                event_name_bytes += ev.name.len();
+                event_attr_bytes += ev.attributes.as_deref().map_or(0, str::len);
+            }
+            link_cap += span.links.len();
+            for link in &span.links {
+                link_attr_bytes += link.attributes.as_deref().map_or(0, str::len);
+            }
+            media_items += span.media_refs.len();
+            for m in &span.media_refs {
+                media_bytes += m.len();
+            }
+            truncated_items += span.truncated.len();
+            for t in &span.truncated {
+                truncated_bytes += t.len();
+            }
+            convention_items += span.conventions.len();
+            for c in &span.conventions {
+                convention_bytes += c.as_str().len();
+            }
+        }
+
         Self {
             project_id: Utf8Builder::new(rows, rows * 36, false),
             trace_id: FixedBytes16Builder::new(rows, false),
             span_id: FixedBytes8Builder::new(rows, false),
             parent_span_id: FixedBytes8Builder::new(rows, true),
-            name: Utf8Builder::new(rows, sum_len(spans, |span| Some(span.name.as_str())), false),
+            name: Utf8Builder::new(rows, name_bytes, false),
             span_kind: Utf8Builder::new(rows, rows * 16, false),
             start_time: TimestampBuilder::new(rows),
             end_time: TimestampBuilder::new(rows),
             duration_ns: I64Builder::new(rows, false),
             status: Utf8Builder::new(rows, rows * 8, false),
-            status_message: Utf8Builder::new(
+            status_message: Utf8Builder::new(rows, status_message_bytes, true),
+            service_name: Utf8Builder::new(rows, service_name_bytes, true),
+            session_id: Utf8Builder::new(rows, session_id_bytes, true),
+            user_id: Utf8Builder::new(rows, user_id_bytes, true),
+            environment: Utf8Builder::new(rows, environment_bytes, true),
+            release: Utf8Builder::new(rows, release_bytes, true),
+            tags: Utf8ListBuilder::new(rows, tag_items, tag_bytes),
+            metadata: MapBuilder::new(
                 rows,
-                sum_len(spans, |span| span.status_message.as_deref()),
-                true,
+                metadata_entries,
+                metadata_key_bytes,
+                metadata_val_bytes,
             ),
-            service_name: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.service_name.as_deref()),
-                true,
-            ),
-            session_id: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.session_id.as_deref()),
-                true,
-            ),
-            user_id: Utf8Builder::new(rows, sum_len(spans, |span| span.user_id.as_deref()), true),
-            environment: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.environment.as_deref()),
-                true,
-            ),
-            release: Utf8Builder::new(rows, sum_len(spans, |span| span.release.as_deref()), true),
-            tags: Utf8ListBuilder::new(rows),
-            metadata: MapBuilder::new(rows, metadata_bytes.0, metadata_bytes.1),
-            provider: Utf8Builder::new(rows, sum_len(spans, |span| span.provider.as_deref()), true),
-            request_model: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.request_model.as_deref()),
-                true,
-            ),
-            response_model: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.response_model.as_deref()),
-                true,
-            ),
-            model: Utf8Builder::new(rows, 0, true),
-            prompt_name: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.prompt_name.as_deref()),
-                true,
-            ),
+            provider: Utf8Builder::new(rows, provider_bytes, true),
+            request_model: Utf8Builder::new(rows, request_model_bytes, true),
+            response_model: Utf8Builder::new(rows, response_model_bytes, true),
+            model: Utf8Builder::new(rows, model_bytes, true),
+            prompt_name: Utf8Builder::new(rows, prompt_name_bytes, true),
             prompt_version: I64Builder::new(rows, true),
-            operation: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.operation.as_deref()),
-                true,
-            ),
+            operation: Utf8Builder::new(rows, operation_bytes, true),
             input_tokens: I64Builder::new(rows, true),
             output_tokens: I64Builder::new(rows, true),
             cache_read_tokens: I64Builder::new(rows, true),
@@ -190,52 +272,24 @@ impl SpanColumns {
             cost_total: F64Builder::new(rows),
             cost_source: Utf8Builder::new(rows, rows * 8, true),
             ttft_ns: I64Builder::new(rows, true),
-            request_params: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.request_params.as_deref()),
-                true,
-            ),
+            request_params: Utf8Builder::new(rows, request_params_bytes, true),
             input: Utf8Builder::new(rows, input_bytes, true),
             input_format: Utf8Builder::new(rows, rows * 8, true),
             output: Utf8Builder::new(rows, output_bytes, true),
             output_format: Utf8Builder::new(rows, rows * 8, true),
-            input_preview: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.input_preview.as_deref()),
-                true,
-            ),
-            output_preview: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.output_preview.as_deref()),
-                true,
-            ),
-            system_instructions: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.system_instructions.as_deref()),
-                true,
-            ),
-            tool_definitions: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.tool_definitions.as_deref()),
-                true,
-            ),
-            attributes: MapBuilder::new(rows, attribute_bytes.0, attribute_bytes.1),
-            resource_attributes: MapBuilder::new(rows, resource_bytes.0, resource_bytes.1),
-            scope_name: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.scope_name.as_deref()),
-                true,
-            ),
-            scope_version: Utf8Builder::new(
-                rows,
-                sum_len(spans, |span| span.scope_version.as_deref()),
-                true,
-            ),
-            events: EventsBuilder::new(rows),
-            links: LinksBuilder::new(rows),
-            media_refs: Utf8ListBuilder::new(rows),
-            truncated: Utf8ListBuilder::new(rows),
-            conventions: Utf8ListBuilder::new(rows),
+            input_preview: Utf8Builder::new(rows, input_preview_bytes, true),
+            output_preview: Utf8Builder::new(rows, output_preview_bytes, true),
+            system_instructions: Utf8Builder::new(rows, system_instructions_bytes, true),
+            tool_definitions: Utf8Builder::new(rows, tool_definitions_bytes, true),
+            attributes: MapBuilder::new(rows, attr_entries, attr_key_bytes, attr_val_bytes),
+            resource_attributes: MapBuilder::new(rows, res_entries, res_key_bytes, res_val_bytes),
+            scope_name: Utf8Builder::new(rows, scope_name_bytes, true),
+            scope_version: Utf8Builder::new(rows, scope_version_bytes, true),
+            events: EventsBuilder::new(rows, event_cap, event_name_bytes, event_attr_bytes),
+            links: LinksBuilder::new(rows, link_cap, link_attr_bytes),
+            media_refs: Utf8ListBuilder::new(rows, media_items, media_bytes),
+            truncated: Utf8ListBuilder::new(rows, truncated_items, truncated_bytes),
+            conventions: Utf8ListBuilder::new(rows, convention_items, convention_bytes),
             ingest_time: TimestampBuilder::new(rows),
             schema_version: I64Builder::new(rows, false),
         }
@@ -244,7 +298,7 @@ impl SpanColumns {
     fn append(&mut self, span: &Span) -> Result<(), CoreError> {
         // No assertions on the producer's invariants (payload with its format, end after
         // start): spans can be read back from disk, and input must never panic (AGENTS.md).
-        self.project_id.append(&span.project_id.to_string())?;
+        self.project_id.append_uuid(span.project_id.as_uuid())?;
         self.trace_id.append(*span.trace_id.as_bytes());
         self.span_id.append(*span.span_id.as_bytes());
         self.parent_span_id
@@ -415,32 +469,46 @@ struct ScoreColumns {
 impl ScoreColumns {
     fn new(scores: &[Score]) -> Self {
         let rows = scores.len();
-        let metadata_bytes = map_bytes(scores.iter().map(|score| &score.metadata));
+        let mut session_id_bytes = 0usize;
+        let mut user_id_bytes = 0usize;
+        let mut name_bytes = 0usize;
+        let mut value_str_bytes = 0usize;
+        let mut reason_bytes = 0usize;
+        let mut metadata_entries = 0usize;
+        let mut metadata_key_bytes = 0usize;
+        let mut metadata_val_bytes = 0usize;
+
+        for score in scores {
+            session_id_bytes += match &score.target {
+                ScoreTarget::Session { session_id } => session_id.len(),
+                ScoreTarget::Span { .. } | ScoreTarget::Trace { .. } => {
+                    score.session_id.as_deref().map_or(0, str::len)
+                }
+            };
+            user_id_bytes += score.user_id.as_deref().map_or(0, str::len);
+            name_bytes += score.name.len();
+            value_str_bytes += score.value.value_str().map_or(0, str::len);
+            reason_bytes += score.reason.as_deref().map_or(0, str::len);
+            metadata_entries += score.metadata.len();
+            for (k, v) in &score.metadata {
+                metadata_key_bytes += k.len();
+                metadata_val_bytes += v.len();
+            }
+        }
+
         Self {
             project_id: Utf8Builder::new(rows, rows * 36, false),
             score_id: Utf8Builder::new(rows, rows * 36, false),
             target: Utf8Builder::new(rows, rows * 8, false),
             trace_id: FixedBytes16Builder::new(rows, true),
             span_id: FixedBytes8Builder::new(rows, true),
-            session_id: Utf8Builder::new(
-                rows,
-                sum_len(scores, |score| score.session_id.as_deref()),
-                true,
-            ),
-            user_id: Utf8Builder::new(
-                rows,
-                sum_len(scores, |score| score.user_id.as_deref()),
-                true,
-            ),
-            name: Utf8Builder::new(
-                rows,
-                sum_len(scores, |score| Some(score.name.as_str())),
-                false,
-            ),
+            session_id: Utf8Builder::new(rows, session_id_bytes, true),
+            user_id: Utf8Builder::new(rows, user_id_bytes, true),
+            name: Utf8Builder::new(rows, name_bytes, false),
             data_type: Utf8Builder::new(rows, rows * 12, false),
             value_num: F64Builder::new(rows),
-            value_str: Utf8Builder::new(rows, 0, true),
-            reason: Utf8Builder::new(rows, sum_len(scores, |score| score.reason.as_deref()), true),
+            value_str: Utf8Builder::new(rows, value_str_bytes, true),
+            reason: Utf8Builder::new(rows, reason_bytes, true),
             source: Utf8Builder::new(rows, rows * 12, false),
             evaluator_id: Utf8Builder::new(rows, rows * 36, true),
             rule_id: Utf8Builder::new(rows, rows * 36, true),
@@ -448,16 +516,21 @@ impl ScoreColumns {
             dataset_item_id: Utf8Builder::new(rows, rows * 36, true),
             queue_id: Utf8Builder::new(rows, rows * 36, true),
             author_user_id: Utf8Builder::new(rows, rows * 36, true),
-            metadata: MapBuilder::new(rows, metadata_bytes.0, metadata_bytes.1),
+            metadata: MapBuilder::new(
+                rows,
+                metadata_entries,
+                metadata_key_bytes,
+                metadata_val_bytes,
+            ),
             created_at: TimestampBuilder::new(rows),
             updated_at: TimestampBuilder::new(rows),
-            deleted: BoolBuilder::new(),
+            deleted: BoolBuilder::new(rows),
             ingest_time: TimestampBuilder::new(rows),
         }
     }
 
     fn append(&mut self, score: &Score) -> Result<(), CoreError> {
-        self.project_id.append(&score.project_id.to_string())?;
+        self.project_id.append_uuid(score.project_id.as_uuid())?;
         self.score_id.append_uuid(score.score_id)?;
         self.target.append(score.target.kind().as_str())?;
         match &score.target {
@@ -530,35 +603,20 @@ impl ScoreColumns {
 }
 
 struct Utf8Builder {
-    offsets: Vec<u32>,
-    bytes: Vec<u8>,
+    data: Utf8DataBuilder,
     nulls: Option<Bitmap>,
 }
 
 impl Utf8Builder {
     fn new(rows: usize, byte_cap: usize, nullable: bool) -> Self {
-        let mut offsets = Vec::with_capacity(rows + 1);
-        offsets.push(0);
         Self {
-            offsets,
-            bytes: Vec::with_capacity(byte_cap),
-            nulls: nullable.then(|| Bitmap::new_zeroed(0)),
+            data: Utf8DataBuilder::with_capacity(rows, byte_cap),
+            nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
 
     fn append(&mut self, value: &str) -> Result<(), CoreError> {
-        let next_len = self
-            .bytes
-            .len()
-            .checked_add(value.len())
-            .ok_or(ColumnError::Overflow {
-                reason: "utf8 byte length overflow",
-            })?;
-        let next_u32 = u32::try_from(next_len).map_err(|_| ColumnError::Overflow {
-            reason: "utf8 byte length exceeds u32::MAX",
-        })?;
-        self.bytes.extend_from_slice(value.as_bytes());
-        self.offsets.push(next_u32);
+        self.data.push(value)?;
         if let Some(nulls) = &mut self.nulls {
             nulls.push(true);
         }
@@ -569,8 +627,7 @@ impl Utf8Builder {
         match value {
             Some(s) => self.append(s),
             None => {
-                let end = *self.offsets.last().unwrap_or(&0);
-                self.offsets.push(end);
+                self.data.push_empty();
                 if let Some(nulls) = &mut self.nulls {
                     nulls.push(false);
                 }
@@ -592,13 +649,16 @@ impl Utf8Builder {
         }
     }
 
-    fn finish_data(self) -> Result<(Utf8Data, Option<Bitmap>), CoreError> {
-        let data = Utf8Data::try_new(self.offsets, self.bytes)?;
-        Ok((data, self.nulls))
+    fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    fn finish_data(self) -> (Utf8Data, Option<Bitmap>) {
+        (self.data.finish(), self.nulls)
     }
 
     fn finish(self) -> Result<Column, CoreError> {
-        let (data, nulls) = self.finish_data()?;
+        let (data, nulls) = self.finish_data();
         FlatColumn::try_new(FlatData::Utf8(data), nulls)
             .map(Column::Flat)
             .map_err(CoreError::from)
@@ -614,7 +674,7 @@ impl FixedBytes8Builder {
     fn new(rows: usize, nullable: bool) -> Self {
         Self {
             values: Vec::with_capacity(rows),
-            nulls: nullable.then(|| Bitmap::new_zeroed(0)),
+            nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
 
@@ -655,7 +715,7 @@ impl FixedBytes16Builder {
     fn new(rows: usize, nullable: bool) -> Self {
         Self {
             values: Vec::with_capacity(rows),
-            nulls: nullable.then(|| Bitmap::new_zeroed(0)),
+            nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
 
@@ -717,7 +777,7 @@ impl I64Builder {
     fn new(rows: usize, nullable: bool) -> Self {
         Self {
             values: Vec::with_capacity(rows),
-            nulls: nullable.then(|| Bitmap::new_zeroed(0)),
+            nulls: nullable.then(|| Bitmap::with_capacity(rows)),
         }
     }
 
@@ -756,7 +816,7 @@ impl F64Builder {
     fn new(rows: usize) -> Self {
         Self {
             values: Vec::with_capacity(rows),
-            nulls: Bitmap::new_zeroed(0),
+            nulls: Bitmap::with_capacity(rows),
         }
     }
 
@@ -785,9 +845,9 @@ struct BoolBuilder {
 }
 
 impl BoolBuilder {
-    fn new() -> Self {
+    fn new(rows: usize) -> Self {
         Self {
-            values: Bitmap::new_zeroed(0),
+            values: Bitmap::with_capacity(rows),
         }
     }
 
@@ -808,12 +868,12 @@ struct Utf8ListBuilder {
 }
 
 impl Utf8ListBuilder {
-    fn new(rows: usize) -> Self {
+    fn new(rows: usize, item_cap: usize, byte_cap: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
             offsets,
-            values: Utf8Builder::new(rows, 0, false),
+            values: Utf8Builder::new(item_cap, byte_cap, false),
         }
     }
 
@@ -828,7 +888,7 @@ impl Utf8ListBuilder {
         for item in items {
             self.values.append(item)?;
         }
-        let count = self.values.offsets.len() - 1;
+        let count = self.values.len();
         let end = u32::try_from(count).map_err(|_| ColumnError::Overflow {
             reason: "list items exceed u32::MAX",
         })?;
@@ -837,7 +897,7 @@ impl Utf8ListBuilder {
     }
 
     fn finish(self) -> Result<Column, CoreError> {
-        let (data, _) = self.values.finish_data()?;
+        let (data, _) = self.values.finish_data();
         let child = FlatColumn::try_new(FlatData::Utf8(data), None)?;
         let list = FlatColumn::try_new(
             FlatData::List {
@@ -858,13 +918,13 @@ struct MapBuilder {
 }
 
 impl MapBuilder {
-    fn new(rows: usize, key_bytes: usize, value_bytes: usize) -> Self {
+    fn new(rows: usize, entry_cap: usize, key_bytes: usize, value_bytes: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
             offsets,
-            keys: Utf8Builder::new(rows, key_bytes, false),
-            values: Utf8Builder::new(rows, value_bytes, false),
+            keys: Utf8Builder::new(entry_cap, key_bytes, false),
+            values: Utf8Builder::new(entry_cap, value_bytes, false),
         }
     }
 
@@ -873,7 +933,7 @@ impl MapBuilder {
             self.keys.append(key)?;
             self.values.append(value)?;
         }
-        let count = self.keys.offsets.len() - 1;
+        let count = self.keys.len();
         let end = u32::try_from(count).map_err(|_| ColumnError::Overflow {
             reason: "map entries exceed u32::MAX",
         })?;
@@ -882,8 +942,8 @@ impl MapBuilder {
     }
 
     fn finish(self) -> Result<Column, CoreError> {
-        let (keys, _) = self.keys.finish_data()?;
-        let (values, _) = self.values.finish_data()?;
+        let (keys, _) = self.keys.finish_data();
+        let (values, _) = self.values.finish_data();
         let map_data = MapData::try_new(self.offsets, keys, values, None)?;
         FlatColumn::try_new(FlatData::MapUtf8(Box::new(map_data)), None)
             .map(Column::Flat)
@@ -899,14 +959,14 @@ struct EventsBuilder {
 }
 
 impl EventsBuilder {
-    fn new(rows: usize) -> Self {
+    fn new(rows: usize, event_cap: usize, name_bytes: usize, attr_bytes: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
             offsets,
-            times: Vec::new(),
-            names: Utf8Builder::new(0, 0, false),
-            attributes: Utf8Builder::new(0, 0, true),
+            times: Vec::with_capacity(event_cap),
+            names: Utf8Builder::new(event_cap, name_bytes, false),
+            attributes: Utf8Builder::new(event_cap, attr_bytes, true),
         }
     }
 
@@ -924,8 +984,8 @@ impl EventsBuilder {
     }
 
     fn finish(self) -> Result<Column, CoreError> {
-        let (names, _) = self.names.finish_data()?;
-        let (attributes, attribute_nulls) = self.attributes.finish_data()?;
+        let (names, _) = self.names.finish_data();
+        let (attributes, attribute_nulls) = self.attributes.finish_data();
         let events_data =
             EventsData::try_new(self.offsets, self.times, names, attributes, attribute_nulls)?;
         FlatColumn::try_new(FlatData::Events(Box::new(events_data)), None)
@@ -942,14 +1002,14 @@ struct LinksBuilder {
 }
 
 impl LinksBuilder {
-    fn new(rows: usize) -> Self {
+    fn new(rows: usize, link_cap: usize, attr_bytes: usize) -> Self {
         let mut offsets = Vec::with_capacity(rows + 1);
         offsets.push(0);
         Self {
             offsets,
-            trace_ids: Vec::new(),
-            span_ids: Vec::new(),
-            attributes: Utf8Builder::new(0, 0, true),
+            trace_ids: Vec::with_capacity(link_cap),
+            span_ids: Vec::with_capacity(link_cap),
+            attributes: Utf8Builder::new(link_cap, attr_bytes, true),
         }
     }
 
@@ -967,7 +1027,7 @@ impl LinksBuilder {
     }
 
     fn finish(self) -> Result<Column, CoreError> {
-        let (attributes, attribute_nulls) = self.attributes.finish_data()?;
+        let (attributes, attribute_nulls) = self.attributes.finish_data();
         let links_data = LinksData::try_new(
             self.offsets,
             self.trace_ids,
@@ -979,22 +1039,6 @@ impl LinksBuilder {
             .map(Column::Flat)
             .map_err(CoreError::from)
     }
-}
-
-fn sum_len<'a, T>(rows: &'a [T], field: impl Fn(&'a T) -> Option<&'a str>) -> usize {
-    rows.iter().filter_map(field).map(str::len).sum()
-}
-
-fn map_bytes<'a>(maps: impl Iterator<Item = &'a BTreeMap<String, String>>) -> (usize, usize) {
-    let mut keys = 0;
-    let mut values = 0;
-    for map in maps {
-        for (key, value) in map {
-            keys += key.len();
-            values += value.len();
-        }
-    }
-    (keys, values)
 }
 
 #[cfg(test)]
