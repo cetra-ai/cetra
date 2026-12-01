@@ -68,7 +68,7 @@ export function UserOverview({
             <UserMetadata metadata={user.metadata} />
           </OverviewCard>
         </div>
-        <h2 className="text-caption text-muted-foreground uppercase">Usage</h2>
+        <h2 className="text-caption font-medium text-muted-foreground">Usage</h2>
         <WidgetGrid
           widgets={USER_OVERVIEW.widgets}
           editing={false}
@@ -92,8 +92,11 @@ function OverviewCard({
   children: ReactNode;
 }) {
   return (
-    <section aria-label={label} className="rounded-md border p-3 text-body">
-      <h2 className="mb-2 text-caption text-muted-foreground uppercase">{title}</h2>
+    <section
+      aria-label={label}
+      className="rounded-lg border bg-card text-card-foreground card-elevated p-4 text-body"
+    >
+      <h2 className="mb-2 text-caption font-medium text-muted-foreground">{title}</h2>
       {children}
     </section>
   );

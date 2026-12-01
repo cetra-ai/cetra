@@ -5,9 +5,9 @@ import { formatCost, formatDuration, formatTimestamp, instantNs } from "@/lib/fo
 import { useTimeZone } from "@/lib/settings";
 import { type BarGeometry, barClipPath, labelPlacement } from "@/lib/timeline";
 
-// The labels are 10px mono text, about 6px a character, with a small gap to the bar.
-const LABEL_CHAR_PX = 6;
-const LABEL_GAP_PX = 4;
+// The labels are mono text, about 7.5px a character in JetBrains Mono, with a small gap to the bar.
+const LABEL_CHAR_PX = 7.5;
+const LABEL_GAP_PX = 6;
 
 /** A bar's label: its duration, then its cost when it has one. */
 export function barLabel(span: { duration_ns: number; cost_total?: number }): string {
@@ -27,6 +27,7 @@ export function SpanBar({
   timelineWidth,
   traceStartNs,
   selfNs,
+  enterDelayMs,
   onDoubleClick,
 }: {
   span: Schema<"TreeSpan">["span"];
@@ -36,6 +37,7 @@ export function SpanBar({
   traceStartNs: number;
   /** The span's duration minus the time its children cover. */
   selfNs?: number;
+  enterDelayMs?: number;
   onDoubleClick: () => void;
 }) {
   const zone = useTimeZone();
@@ -65,14 +67,17 @@ export function SpanBar({
             tabIndex={-1}
             aria-label={`Timeline ${span.name}`}
             className={cn(
-              "absolute top-1/2 h-[18px] -translate-y-1/2 rounded-[4px] border-0 p-0",
+              "absolute top-1/2 h-[18px] -translate-y-1/2 rounded-[4px] border p-0 transition-[filter] duration-150 group-hover/row:brightness-110",
               colorClass,
-              span.status === "error" && "outline outline-1 outline-status-error",
+              span.status === "error" &&
+                "border-status-error/55 bg-status-error/18 shadow-[inset_2.5px_0_0_var(--status-error)]",
+              enterDelayMs !== undefined && "timeline-bar-enter",
             )}
             style={{
               left: `${bar.leftPct}%`,
               width: `${bar.widthPct}%`,
               clipPath: barClipPath(bar),
+              ...(enterDelayMs !== undefined ? { animationDelay: `${enterDelayMs}ms` } : {}),
             }}
             onDoubleClick={(event) => {
               event.stopPropagation();
@@ -101,9 +106,14 @@ export function SpanBar({
         data-placement={placement}
         className={cn(
           "pointer-events-none absolute top-1/2 -translate-y-1/2 font-mono text-caption whitespace-pre tabular-nums",
-          placement === "inside" ? "font-medium text-background" : "text-muted-foreground",
+          placement === "inside" ? "font-medium text-foreground" : "text-muted-foreground",
+          enterDelayMs !== undefined && "timeline-label-enter",
         )}
-        style={labelStyle}
+        style={
+          enterDelayMs !== undefined
+            ? { ...labelStyle, animationDelay: `${enterDelayMs + 90}ms` }
+            : labelStyle
+        }
       >
         {label}
       </span>

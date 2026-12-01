@@ -12,12 +12,9 @@ import { type ScoreTone, toneOf } from "@/lib/score-tone";
 import { decodeValue, scoreText } from "@/lib/user-identity";
 
 // Written out in full so Tailwind finds every class in this file.
-const SESSIONS_TINT =
-  "border-[color-mix(in_oklab,var(--chart-1)_40%,transparent)] [&>svg]:text-[var(--chart-1)]";
-const TOKENS_TINT =
-  "border-[color-mix(in_oklab,var(--chart-4)_40%,transparent)] [&>svg]:text-[var(--chart-4)]";
-const COST_TINT =
-  "border-[color-mix(in_oklab,var(--chart-2)_40%,transparent)] [&>svg]:text-[var(--chart-2)]";
+const SESSIONS_TINT = "[&>svg]:text-[var(--chart-1)]";
+const TOKENS_TINT = "[&>svg]:text-[var(--chart-4)]";
+const COST_TINT = "[&>svg]:text-[var(--chart-2)]";
 const MUTED_COUNT = "[&_.num]:text-muted-foreground";
 
 /**
@@ -77,7 +74,7 @@ export function UserChips({
           label="Error rate"
           className={cn(
             user.error_trace_count > 0 &&
-              "border-status-error/40 bg-status-error/10 text-status-error",
+              "rounded-full border border-status-error/40 bg-status-error/10 px-1.5 py-0.5 text-status-error",
           )}
         >
           {formatPercent(user.error_trace_count / user.trace_count)}

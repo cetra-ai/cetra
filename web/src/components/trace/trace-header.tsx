@@ -119,7 +119,10 @@ export function TraceHeader({
 
   return (
     <TooltipProvider>
-      <section aria-label="Trace" className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
+      <section
+        aria-label="Trace"
+        className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3"
+      >
         {/* When the name and the actions don't fit on one line, the actions wrap below the name
             (and among themselves in a narrow column) instead of running past the edge; the name is
             truncated only when it doesn't fit on a line of its own. */}

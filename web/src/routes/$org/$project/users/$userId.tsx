@@ -155,8 +155,8 @@ function UserPage() {
           }}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <div className="shrink-0 px-4 pt-2">
-            <TabsList>
+          <div className="shrink-0 border-b px-4">
+            <TabsList variant="line" className="h-8">
               <TabsTrigger value="overview">Overview</TabsTrigger>
               <TabsTrigger value="sessions">
                 Sessions ({sessions.length === 100 ? "100+" : sessions.length})
@@ -244,7 +244,7 @@ function UserHeader({
   }
 
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <Link
           to="/$org/$project/users"

@@ -171,7 +171,7 @@ function SessionHeader({
   const canAnnotateSession = canAnnotate(data.role);
   const ret = useListReturn("sessions");
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <BackLink
           fallback={
@@ -252,7 +252,7 @@ function SessionHeader({
         {session.error_count > 0 ? (
           <button
             type="button"
-            className="focus-ring inline-flex items-center gap-1 rounded-md border border-status-error/40 px-1.5 py-0.5 text-body text-status-error disabled:opacity-50"
+            className="focus-ring inline-flex items-center gap-1 rounded-full border border-status-error/40 bg-status-error/10 px-1.5 py-0.5 text-body text-status-error disabled:opacity-50"
             disabled={!onShowErrors}
             onClick={onShowErrors}
           >

@@ -34,7 +34,7 @@ export function SpanHeader({ span, detached }: { span: HeaderSpan; detached: boo
     detail.request_model !== detail.response_model;
 
   return (
-    <header className="flex shrink-0 flex-col gap-2 border-b px-4 py-3">
+    <header className="flex shrink-0 flex-col gap-2 border-b bg-surface/40 px-4 py-3">
       <div className="flex min-w-0 items-center gap-2">
         <KindIcon kind={span.span_kind} />
         <div className="flex min-w-0 flex-col">
