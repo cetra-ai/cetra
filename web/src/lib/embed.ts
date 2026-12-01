@@ -1,0 +1,66 @@
+/** Message posted by the parent marketing site to navigate the embedded router in-place. */
+export const EMBED_NAVIGATE_EVENT = "cetra:navigate" as const;
+
+/** Message posted by the embedded app after its router resolves a location. */
+export const EMBED_READY_EVENT = "cetra:embed-ready" as const;
+
+export type EmbedParentMessage = {
+  type: typeof EMBED_NAVIGATE_EVENT;
+  to: string;
+};
+
+export type EmbedChildMessage = {
+  type: typeof EMBED_READY_EVENT;
+  href: string;
+};
+
+/**
+ * Compile-time guard: true only in `demo` builds and local dev/test runs (`MODE !== "server"`).
+ * Statically `false` in `vite build` (`MODE === "production"`), so Vite dead-code-eliminates
+ * embed-only branches from `web/dist/`.
+ */
+export const EMBED_ALLOWED: boolean =
+  import.meta.env.MODE === "demo" || (import.meta.env.DEV && import.meta.env.MODE !== "server");
+
+let latched: boolean | undefined;
+
+/**
+ * Returns `true` when running inside a marketing embed (`?embed=1`) in an allowed build mode.
+ * Latched on first call so subsequent router navigations that clear query params keep embed mode.
+ */
+export function isEmbedMode(): boolean {
+  if (!EMBED_ALLOWED) {
+    return false;
+  }
+  if (latched === undefined) {
+    latched =
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("embed") === "1";
+  }
+  return latched;
+}
+
+/** Resets or overrides the latched embed mode state (for unit tests only). */
+export function resetEmbedModeForTests(override?: boolean): void {
+  latched = override;
+}
+
+/**
+ * Validates that a `cetra:navigate` target is a bounded same-origin relative path
+ * without protocol-relative (`//`), backslash-escape (`/\`), or control characters.
+ */
+export function isSafeEmbedTarget(to: unknown): to is string {
+  if (typeof to !== "string" || to.length === 0 || to.length > 2048) {
+    return false;
+  }
+  if (!to.startsWith("/") || to.startsWith("//") || to.startsWith("/\\")) {
+    return false;
+  }
+  for (let i = 0; i < to.length; i += 1) {
+    const code = to.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
