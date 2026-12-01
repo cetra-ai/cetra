@@ -1,6 +1,7 @@
 //! Concrete Statam file I/O adapters (`io`, `BatchFileWriter`,
 //! `write_file_batch`, and low-level maintenance readers/verifiers).
 
+pub(crate) mod convert;
 pub(crate) mod io;
 
 use std::io::{Cursor, Seek, Write};

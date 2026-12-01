@@ -115,7 +115,12 @@ impl EngineError {
             EngineErrorKind::Format
         } else if matches!(err, cetra_format::FormatError::MemoryExceeded) {
             EngineErrorKind::ResourcesExhausted
-        } else if matches!(err, cetra_format::FormatError::Column(_)) {
+        } else if matches!(
+            err,
+            cetra_format::FormatError::Column(_)
+                | cetra_format::FormatError::InvalidBatch { .. }
+                | cetra_format::FormatError::Overflow { .. }
+        ) {
             EngineErrorKind::Column
         } else {
             EngineErrorKind::Internal
@@ -1373,6 +1378,9 @@ impl FileWriteError {
                 cetra_format::FormatError::Column(_) => "column",
                 cetra_format::FormatError::Cancelled => "cancelled",
                 cetra_format::FormatError::MemoryExceeded => "memory_exceeded",
+                cetra_format::FormatError::InvalidUtf8 => "invalid_utf8",
+                cetra_format::FormatError::InvalidBatch { reason } => reason,
+                cetra_format::FormatError::Overflow { reason } => reason,
             },
         }
     }

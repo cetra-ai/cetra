@@ -1,0 +1,5423 @@
+//! Decoupled neutral columnar buffers, encodings, and batches for `cetra-format`.
+
+use std::cmp::Ordering;
+use std::fmt;
+use std::sync::Arc;
+
+use crate::bitmap::Bitmap;
+use crate::error::FormatError;
+use crate::hooks::MemoryBudget;
+use crate::types::{
+    EventItem, FormatSchema, Interval, LinkItem, MAX_NESTING_DEPTH, PhysicalType, ScalarValue,
+};
+
+const MAX_FIXED_BINARY_WIDTH: u32 = 65_536;
+
+enum FlatPiece<'a> {
+    Borrowed(&'a DecodedFlatColumn),
+    Owned(DecodedFlatColumn),
+}
+
+impl FlatPiece<'_> {
+    fn as_flat(&self) -> &DecodedFlatColumn {
+        match self {
+            Self::Borrowed(f) => f,
+            Self::Owned(f) => f,
+        }
+    }
+}
+
+fn checked_mul_bytes(a: usize, b: usize, reason: &'static str) -> Result<usize, FormatError> {
+    a.checked_mul(b).ok_or(FormatError::Overflow { reason })
+}
+
+fn checked_add_bytes(a: usize, b: usize, reason: &'static str) -> Result<usize, FormatError> {
+    a.checked_add(b).ok_or(FormatError::Overflow { reason })
+}
+
+fn checked_u32(val: usize, reason: &'static str) -> Result<u32, FormatError> {
+    u32::try_from(val).map_err(|_| FormatError::Overflow { reason })
+}
+
+fn fixed_take_bytes(
+    row_count: usize,
+    elem_bytes: usize,
+    nulls_bytes: usize,
+) -> Result<usize, FormatError> {
+    let data_bytes = checked_mul_bytes(row_count, elem_bytes, "take byte size overflow")?;
+    checked_add_bytes(data_bytes, nulls_bytes, "take byte size overflow")
+}
+
+fn varlen_take_bytes(
+    offsets: &[u32],
+    indices: &[u32],
+    out_nulls: Option<&Bitmap>,
+    nulls_bytes: usize,
+    overflow_reason: &'static str,
+    u32_reason: &'static str,
+) -> Result<(usize, usize), FormatError> {
+    let mut total_bytes: usize = 0;
+    match out_nulls {
+        None => {
+            for &idx in indices {
+                let row = idx as usize;
+                let item_len = (offsets[row + 1] - offsets[row]) as usize;
+                total_bytes = checked_add_bytes(total_bytes, item_len, overflow_reason)?;
+            }
+        }
+        Some(mask) => {
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if mask.get(out_pos) {
+                    let row = idx as usize;
+                    let item_len = (offsets[row + 1] - offsets[row]) as usize;
+                    total_bytes = checked_add_bytes(total_bytes, item_len, overflow_reason)?;
+                }
+            }
+        }
+    }
+    let _ = checked_u32(total_bytes, u32_reason)?;
+    let offsets_bytes = checked_mul_bytes(
+        checked_add_bytes(indices.len(), 1, overflow_reason)?,
+        4,
+        overflow_reason,
+    )?;
+    let data_bytes = checked_add_bytes(offsets_bytes, total_bytes, overflow_reason)?;
+    let out_bytes = checked_add_bytes(data_bytes, nulls_bytes, overflow_reason)?;
+    Ok((out_bytes, total_bytes))
+}
+
+fn rollback_budget<B: MemoryBudget + ?Sized>(budget: Option<&mut B>, before: usize) {
+    let Some(b) = budget else {
+        return;
+    };
+    let cur = b.size();
+    if cur > before {
+        b.shrink(cur - before);
+    }
+}
+
+fn reconcile_budget<B: MemoryBudget + ?Sized>(
+    budget: Option<&mut B>,
+    before: usize,
+    target_bytes: usize,
+) -> Result<(), FormatError> {
+    let Some(b) = budget else {
+        return Ok(());
+    };
+    let Some(target) = before.checked_add(target_bytes) else {
+        rollback_budget(Some(b), before);
+        return Err(FormatError::Overflow {
+            reason: "budget byte total overflow",
+        });
+    };
+    match target.cmp(&b.size()) {
+        Ordering::Greater => {
+            if let Err(err) = b.try_grow(target - b.size()) {
+                rollback_budget(Some(b), before);
+                return Err(err);
+            }
+        }
+        Ordering::Less => {
+            b.shrink(b.size() - target);
+        }
+        Ordering::Equal => {}
+    }
+    Ok(())
+}
+
+fn validate_offsets(offsets: &[u32], expected_end: usize) -> Result<(), FormatError> {
+    if offsets.is_empty() {
+        return Err(FormatError::InvalidBatch {
+            reason: "offsets cannot be empty",
+        });
+    }
+    if offsets[0] != 0 {
+        return Err(FormatError::InvalidBatch {
+            reason: "first offset must be 0",
+        });
+    }
+    for w in offsets.windows(2) {
+        if w[0] > w[1] {
+            return Err(FormatError::InvalidBatch {
+                reason: "offsets must be monotonic",
+            });
+        }
+    }
+    let Some(&last) = offsets.last() else {
+        return Err(FormatError::InvalidBatch {
+            reason: "offsets cannot be empty",
+        });
+    };
+    if last as usize != expected_end {
+        return Err(FormatError::InvalidBatch {
+            reason: "last offset does not match buffer length",
+        });
+    }
+    Ok(())
+}
+
+fn normalize_nulls(
+    nulls: Option<Bitmap>,
+    expected_len: usize,
+) -> Result<Option<Bitmap>, FormatError> {
+    match nulls {
+        Some(bm) => {
+            if bm.len() != expected_len {
+                return Err(FormatError::InvalidBatch {
+                    reason: "nulls bitmap length mismatch",
+                });
+            }
+            if bm.all_ones() {
+                Ok(None)
+            } else {
+                Ok(Some(bm))
+            }
+        }
+        None => Ok(None),
+    }
+}
+
+fn slice_optional_bitmap(
+    bm: Option<&Bitmap>,
+    offset: usize,
+    len: usize,
+) -> Result<Option<Bitmap>, FormatError> {
+    match bm {
+        Some(b) => {
+            let s = b.slice(offset, len)?;
+            if s.all_ones() { Ok(None) } else { Ok(Some(s)) }
+        }
+        None => Ok(None),
+    }
+}
+
+fn concat_bitmaps(parts: &[(usize, Option<&Bitmap>)], total_len: usize) -> Option<Bitmap> {
+    let any_some = parts.iter().any(|(_, bm)| bm.is_some());
+    if !any_some {
+        return None;
+    }
+    let mut out = Bitmap::new_ones(total_len);
+    let mut pos = 0usize;
+    for &(len, bm) in parts {
+        if let Some(b) = bm {
+            for i in 0..len {
+                if !b.get(i) {
+                    let _ = out.set(pos + i, false);
+                }
+            }
+        }
+        pos += len;
+    }
+    if out.all_ones() { None } else { Some(out) }
+}
+
+/// Contiguous unvalidated UTF-8 byte buffer (`offsets.len() == len + 1`, `offsets[0] == 0`,
+/// monotonic, `*offsets.last() as usize == bytes.len()`).
+///
+/// Privacy-safe `Debug` prints only row count and byte length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RawUtf8Buffer {
+    offsets: Vec<u32>,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for RawUtf8Buffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RawUtf8Buffer")
+            .field("len", &self.len())
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl RawUtf8Buffer {
+    /// Validates offset monotonicity and exact end byte length (without scanning UTF-8).
+    pub fn try_new(offsets: Vec<u32>, bytes: Vec<u8>) -> Result<Self, FormatError> {
+        validate_offsets(&offsets, bytes.len())?;
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Builds from an iterator of string slices (fails with `Overflow` if total bytes `> u32::MAX`).
+    pub fn try_from_slices<'a>(
+        values: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = vec![0u32];
+        let mut bytes = Vec::new();
+        for s in values {
+            let next_len = bytes
+                .len()
+                .checked_add(s.len())
+                .ok_or(FormatError::Overflow {
+                    reason: "utf8 byte length overflow",
+                })?;
+            let next_u32 = checked_u32(next_len, "utf8 byte length exceeds u32::MAX")?;
+            bytes.extend_from_slice(s.as_bytes());
+            offsets.push(next_u32);
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Empty raw UTF-8 buffer (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Number of rows (`offsets.len() - 1`).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Row offsets (`len + 1` elements).
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Contiguous raw bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Raw bytes at `row`, or `None` if out of bounds.
+    #[inline]
+    pub fn get_bytes(&self, row: usize) -> Option<&[u8]> {
+        let start = *self.offsets.get(row)? as usize;
+        let end = *self.offsets.get(row + 1)? as usize;
+        self.bytes.get(start..end)
+    }
+
+    /// Slices `offset..offset + len`, rebasing offsets to start at 0.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "utf8 slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let byte_start = base as usize;
+        let byte_end = self.offsets[offset + len] as usize;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let bytes = self.bytes[byte_start..byte_end].to_vec();
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits an empty entry.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_bytes: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let item_len = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_bytes = total_bytes
+                    .checked_add(item_len)
+                    .ok_or(FormatError::Overflow {
+                        reason: "utf8 take byte length overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_bytes, "utf8 take byte length exceeds u32::MAX")?;
+        self.take_checked(indices, null_mask, total_bytes)
+    }
+
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut bytes = Vec::with_capacity(total_bytes);
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let row = idx as usize;
+                    let start = self.offsets[row] as usize;
+                    let end = self.offsets[row + 1] as usize;
+                    bytes.extend_from_slice(&self.bytes[start..end]);
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let row = idx as usize;
+                        let start = self.offsets[row] as usize;
+                        let end = self.offsets[row + 1] as usize;
+                        bytes.extend_from_slice(&self.bytes[start..end]);
+                    }
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Deterministic logical bytes (`offsets.len() * 4 + bytes.len()`).
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4 + self.bytes.len()
+    }
+
+    /// Consumes `RawUtf8Buffer` into `(offsets, bytes)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>) {
+        (self.offsets, self.bytes)
+    }
+
+    /// Validates UTF-8 and offset char boundaries in a single pass, converting zero-copy to [`Utf8Buffer`].
+    pub fn validate_utf8(self) -> Result<Utf8Buffer, FormatError> {
+        Utf8Buffer::try_new(self.offsets, self.bytes)
+    }
+
+    pub(crate) fn check_utf8(&self) -> Result<(), FormatError> {
+        let is_ascii = self.bytes.is_ascii();
+        let s = std::str::from_utf8(&self.bytes).map_err(|_| FormatError::InvalidUtf8)?;
+        if !is_ascii {
+            for &o in &self.offsets {
+                if !s.is_char_boundary(o as usize) {
+                    return Err(FormatError::InvalidUtf8);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn concat_raw_parts(parts: &[(&[u32], &[u8])]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|(o, _)| o.len().saturating_sub(1)).sum();
+        let total_bytes = parts.iter().try_fold(0usize, |acc, (_, b)| {
+            acc.checked_add(b.len()).ok_or(FormatError::Overflow {
+                reason: "utf8 concat byte length overflow",
+            })
+        })?;
+        let _ = checked_u32(total_bytes, "utf8 concat byte length exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut bytes = Vec::with_capacity(total_bytes);
+        for &(part_off, part_bytes) in parts {
+            let base = bytes.len() as u32;
+            bytes.extend_from_slice(part_bytes);
+            for &o in &part_off[1..] {
+                offsets.push(base + o);
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let raw_parts: Vec<(&[u32], &[u8])> =
+            parts.iter().map(|p| (p.offsets(), p.bytes())).collect();
+        Self::concat_raw_parts(&raw_parts)
+    }
+}
+
+/// Contiguous validated UTF-8 string buffer (`offsets.len() == len + 1`, `offsets[0] == 0`,
+/// monotonic, `*offsets.last() as usize == bytes.len()`, valid UTF-8 and every offset is a char boundary).
+///
+/// Privacy-safe `Debug` prints only row count and total byte length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Utf8Buffer {
+    offsets: Vec<u32>,
+    bytes: String,
+}
+
+impl fmt::Debug for Utf8Buffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Utf8Buffer")
+            .field("len", &self.len())
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl Utf8Buffer {
+    /// Validates UTF-8, offset monotonicity, exact end byte length, and UTF-8 char boundaries on every offset.
+    pub fn try_new(offsets: Vec<u32>, bytes: Vec<u8>) -> Result<Self, FormatError> {
+        validate_offsets(&offsets, bytes.len())?;
+        let is_ascii = bytes.is_ascii();
+        let s = String::from_utf8(bytes).map_err(|_| FormatError::InvalidUtf8)?;
+        if !is_ascii {
+            for &o in &offsets {
+                if !s.is_char_boundary(o as usize) {
+                    return Err(FormatError::InvalidUtf8);
+                }
+            }
+        }
+        Ok(Self { offsets, bytes: s })
+    }
+
+    /// Builds from an iterator of string slices (fails with `Overflow` if total bytes `> u32::MAX`).
+    pub fn try_from_slices<'a>(
+        values: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = vec![0u32];
+        let mut bytes = String::new();
+        for s in iter_values(values) {
+            let next_len = bytes
+                .len()
+                .checked_add(s.len())
+                .ok_or(FormatError::Overflow {
+                    reason: "utf8 byte length overflow",
+                })?;
+            let next_u32 = checked_u32(next_len, "utf8 byte length exceeds u32::MAX")?;
+            bytes.push_str(s);
+            offsets.push(next_u32);
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Wraps already-valid UTF-8 `String` zero-copy, validating monotonic `offsets`,
+    /// `offsets[0] == 0`, `offsets.last() == bytes.len()`, and `bytes.is_char_boundary(off)`
+    /// at every offset (no full UTF-8 rescan).
+    pub fn try_from_string(offsets: Vec<u32>, bytes: String) -> Result<Self, FormatError> {
+        validate_offsets(&offsets, bytes.len())?;
+        if !bytes.is_ascii() {
+            for &o in &offsets {
+                if !bytes.is_char_boundary(o as usize) {
+                    return Err(FormatError::InvalidUtf8);
+                }
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Empty string buffer (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            bytes: String::new(),
+        }
+    }
+
+    /// Number of rows (`offsets.len() - 1`).
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Row offsets (`len + 1` elements).
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Contiguous UTF-8 bytes as `&str`.
+    pub fn bytes(&self) -> &str {
+        &self.bytes
+    }
+
+    /// String slice at `row`, or `None` if out of bounds.
+    #[inline]
+    pub fn get(&self, row: usize) -> Option<&str> {
+        let start = *self.offsets.get(row)? as usize;
+        let end = *self.offsets.get(row + 1)? as usize;
+        self.bytes.get(start..end)
+    }
+
+    /// Raw UTF-8 bytes at `row`, or `None` if out of bounds.
+    #[inline]
+    pub fn get_bytes(&self, row: usize) -> Option<&[u8]> {
+        let start = *self.offsets.get(row)? as usize;
+        let end = *self.offsets.get(row + 1)? as usize;
+        self.bytes.as_bytes().get(start..end)
+    }
+
+    /// Slices `offset..offset + len`, rebasing offsets to start at 0.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "utf8 slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let byte_start = base as usize;
+        let byte_end = self.offsets[offset + len] as usize;
+        let slice_str = self
+            .bytes
+            .get(byte_start..byte_end)
+            .ok_or(FormatError::InvalidUtf8)?;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let mut bytes = String::with_capacity(slice_str.len());
+        bytes.push_str(slice_str);
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits `""`.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_bytes: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let item_len = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_bytes = total_bytes
+                    .checked_add(item_len)
+                    .ok_or(FormatError::Overflow {
+                        reason: "utf8 take byte length overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_bytes, "utf8 take byte length exceeds u32::MAX")?;
+        self.take_checked(indices, null_mask, total_bytes)
+    }
+
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut bytes = String::with_capacity(total_bytes);
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let row = idx as usize;
+                    let start = self.offsets[row] as usize;
+                    let end = self.offsets[row + 1] as usize;
+                    let s = self.bytes.get(start..end).ok_or(FormatError::InvalidUtf8)?;
+                    bytes.push_str(s);
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let row = idx as usize;
+                        let start = self.offsets[row] as usize;
+                        let end = self.offsets[row + 1] as usize;
+                        let s = self.bytes.get(start..end).ok_or(FormatError::InvalidUtf8)?;
+                        bytes.push_str(s);
+                    }
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Deterministic logical bytes (`offsets.len() * 4 + bytes.len()`).
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4 + self.bytes.len()
+    }
+
+    /// Consumes `Utf8Buffer` into raw `(offsets, utf8_bytes)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>) {
+        (self.offsets, self.bytes.into_bytes())
+    }
+
+    /// Consumes `Utf8Buffer` into validated `(offsets, String)` zero-copy.
+    pub fn into_string_parts(self) -> (Vec<u32>, String) {
+        (self.offsets, self.bytes)
+    }
+
+    /// Zero-copy downgrade to [`RawUtf8Buffer`] (no offset re-validation).
+    pub fn into_raw(self) -> RawUtf8Buffer {
+        RawUtf8Buffer {
+            offsets: self.offsets,
+            bytes: self.bytes.into_bytes(),
+        }
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
+        let total_bytes = parts.iter().try_fold(0usize, |acc, p| {
+            acc.checked_add(p.bytes.len()).ok_or(FormatError::Overflow {
+                reason: "utf8 concat byte length overflow",
+            })
+        })?;
+        let _ = checked_u32(total_bytes, "utf8 concat byte length exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut bytes = String::with_capacity(total_bytes);
+        for part in parts {
+            let base = bytes.len() as u32;
+            bytes.push_str(&part.bytes);
+            for &o in &part.offsets[1..] {
+                offsets.push(base + o);
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+}
+
+fn iter_values<'a>(values: impl IntoIterator<Item = &'a str>) -> impl Iterator<Item = &'a str> {
+    values.into_iter()
+}
+
+/// Contiguous binary buffer (`offsets.len() == len + 1`, `offsets[0] == 0`, monotonic,
+/// `*offsets.last() as usize == bytes.len()`).
+///
+/// Privacy-safe `Debug` prints only row count and byte length.
+#[derive(Clone, PartialEq, Eq)]
+pub struct BinaryBuffer {
+    offsets: Vec<u32>,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for BinaryBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BinaryBuffer")
+            .field("len", &self.len())
+            .field("bytes_len", &self.bytes.len())
+            .finish()
+    }
+}
+
+impl BinaryBuffer {
+    /// Validates offset monotonicity and exact end byte length.
+    pub fn try_new(offsets: Vec<u32>, bytes: Vec<u8>) -> Result<Self, FormatError> {
+        validate_offsets(&offsets, bytes.len())?;
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Builds from an iterator of byte slices.
+    pub fn try_from_slices<'a>(
+        values: impl IntoIterator<Item = &'a [u8]>,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = vec![0u32];
+        let mut bytes = Vec::new();
+        for b in values {
+            let next_len = bytes
+                .len()
+                .checked_add(b.len())
+                .ok_or(FormatError::Overflow {
+                    reason: "binary byte length overflow",
+                })?;
+            let next_u32 = checked_u32(next_len, "binary byte length exceeds u32::MAX")?;
+            bytes.extend_from_slice(b);
+            offsets.push(next_u32);
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Empty binary buffer (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            bytes: Vec::new(),
+        }
+    }
+
+    /// Number of rows.
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Row offsets (`len + 1` elements).
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Contiguous raw bytes.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Byte slice at `row`, or `None` if out of bounds.
+    pub fn get(&self, row: usize) -> Option<&[u8]> {
+        if row >= self.len() {
+            return None;
+        }
+        let start = self.offsets[row] as usize;
+        let end = self.offsets[row + 1] as usize;
+        Some(&self.bytes[start..end])
+    }
+
+    /// Slices `offset..offset + len`, rebasing offsets to 0.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "binary slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let byte_start = base as usize;
+        let byte_end = self.offsets[offset + len] as usize;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let bytes = self.bytes[byte_start..byte_end].to_vec();
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits empty bytes.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_bytes: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let item_len = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_bytes = total_bytes
+                    .checked_add(item_len)
+                    .ok_or(FormatError::Overflow {
+                        reason: "binary take byte length overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_bytes, "binary take byte length exceeds u32::MAX")?;
+        self.take_checked(indices, null_mask, total_bytes)
+    }
+
+    fn take_checked(
+        &self,
+        indices: &[u32],
+        null_mask: Option<&Bitmap>,
+        total_bytes: usize,
+    ) -> Result<Self, FormatError> {
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut bytes = Vec::with_capacity(total_bytes);
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let row = idx as usize;
+                    let start = self.offsets[row] as usize;
+                    let end = self.offsets[row + 1] as usize;
+                    let slice = self
+                        .bytes
+                        .get(start..end)
+                        .ok_or(FormatError::InvalidBatch {
+                            reason: "binary offset out of bounds",
+                        })?;
+                    bytes.extend_from_slice(slice);
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let row = idx as usize;
+                        let start = self.offsets[row] as usize;
+                        let end = self.offsets[row + 1] as usize;
+                        let slice =
+                            self.bytes
+                                .get(start..end)
+                                .ok_or(FormatError::InvalidBatch {
+                                    reason: "binary offset out of bounds",
+                                })?;
+                        bytes.extend_from_slice(slice);
+                    }
+                    offsets.push(bytes.len() as u32);
+                }
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+
+    /// Deterministic logical bytes (`offsets.len() * 4 + bytes.len()`).
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4 + self.bytes.len()
+    }
+
+    /// Consumes `BinaryBuffer` into `(offsets, bytes)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, Vec<u8>) {
+        (self.offsets, self.bytes)
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
+        let total_bytes = parts.iter().try_fold(0usize, |acc, p| {
+            acc.checked_add(p.bytes.len()).ok_or(FormatError::Overflow {
+                reason: "binary concat byte length overflow",
+            })
+        })?;
+        let _ = checked_u32(total_bytes, "binary concat byte length exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut bytes = Vec::with_capacity(total_bytes);
+        for part in parts {
+            let base = bytes.len() as u32;
+            bytes.extend_from_slice(&part.bytes);
+            for &o in &part.offsets[1..] {
+                offsets.push(base + o);
+            }
+        }
+        Ok(Self { offsets, bytes })
+    }
+}
+
+/// Contiguous fixed-width binary buffer (`width in 1..=65_536`, `bytes.len() % width == 0`).
+///
+/// Privacy-safe `Debug` prints only width and row count.
+#[derive(Clone, PartialEq, Eq)]
+pub struct FixedBinaryBuffer {
+    width: u32,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for FixedBinaryBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FixedBinaryBuffer")
+            .field("width", &self.width)
+            .field("len", &self.len())
+            .finish()
+    }
+}
+
+impl FixedBinaryBuffer {
+    /// Wraps raw flat bytes zero-copy; rejects `width == 0 || width > 65_536` or
+    /// `!bytes.len().is_multiple_of(width as usize)` with `FormatError::InvalidBatch`.
+    pub fn try_new(width: u32, bytes: Vec<u8>) -> Result<Self, FormatError> {
+        if width == 0 || width > MAX_FIXED_BINARY_WIDTH {
+            return Err(FormatError::InvalidBatch {
+                reason: "fixed binary width out of range (1..=65536)",
+            });
+        }
+        if !bytes.len().is_multiple_of(width as usize) {
+            return Err(FormatError::InvalidBatch {
+                reason: "fixed binary length is not a multiple of width",
+            });
+        }
+        Ok(Self { width, bytes })
+    }
+
+    /// Empty fixed binary buffer; rejects `width == 0 || width > 65_536` with `FormatError::InvalidBatch`.
+    pub fn try_empty(width: u32) -> Result<Self, FormatError> {
+        Self::try_new(width, Vec::new())
+    }
+
+    /// Element width in bytes.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Number of rows.
+    pub fn len(&self) -> usize {
+        self.bytes.len() / self.width as usize
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+
+    /// Underlying flat byte slice.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Element slice at `row`, or `None` if out of bounds.
+    pub fn get(&self, row: usize) -> Option<&[u8]> {
+        if row >= self.len() {
+            return None;
+        }
+        let w = self.width as usize;
+        let start = row * w;
+        Some(&self.bytes[start..start + w])
+    }
+
+    /// Consumes the buffer and returns the flat `Vec<u8>` zero-copy.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.bytes
+    }
+
+    /// Slices `offset..offset + len`.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "fixed binary slice out of bounds",
+            });
+        }
+        let w = self.width as usize;
+        let bytes = self.bytes[offset * w..(offset + len) * w].to_vec();
+        Ok(Self {
+            width: self.width,
+            bytes,
+        })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits zeroed bytes.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let src_len = self.len();
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) && (idx as usize) >= src_len {
+                return Err(FormatError::InvalidBatch {
+                    reason: "take index out of bounds",
+                });
+            }
+        }
+        Ok(self.take_checked(indices, null_mask))
+    }
+
+    fn take_checked(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Self {
+        let w = self.width as usize;
+        let mut bytes = Vec::with_capacity(indices.len().saturating_mul(w));
+        match null_mask {
+            None => {
+                for &idx in indices {
+                    let start = idx as usize * w;
+                    bytes.extend_from_slice(&self.bytes[start..start + w]);
+                }
+            }
+            Some(mask) => {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if mask.get(out_pos) {
+                        let start = idx as usize * w;
+                        bytes.extend_from_slice(&self.bytes[start..start + w]);
+                    } else {
+                        bytes.resize(bytes.len() + w, 0);
+                    }
+                }
+            }
+        }
+        Self {
+            width: self.width,
+            bytes,
+        }
+    }
+
+    /// Deterministic logical heap bytes (`bytes.len()`).
+    pub fn memory_bytes(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+/// Contiguous string-to-nullable-string map column (`offsets.len() == len + 1`,
+/// `*offsets.last() as usize == keys.len() == values.len()`).
+///
+/// Privacy-safe `Debug` prints only counts and byte sizes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MapUtf8Buffer {
+    offsets: Vec<u32>,
+    keys: RawUtf8Buffer,
+    values: RawUtf8Buffer,
+    value_nulls: Option<Bitmap>,
+}
+
+impl fmt::Debug for MapUtf8Buffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MapUtf8Buffer")
+            .field("len", &self.len())
+            .field("entry_count", &self.entry_count())
+            .field("keys_bytes", &self.keys.bytes().len())
+            .field("values_bytes", &self.values.bytes().len())
+            .field("has_value_nulls", &self.value_nulls.is_some())
+            .finish()
+    }
+}
+
+impl MapUtf8Buffer {
+    /// Validates offsets, equal key/value entry counts, and optional `value_nulls` length
+    /// (normalizing all-ones to `None`).
+    pub fn try_new(
+        offsets: Vec<u32>,
+        keys: RawUtf8Buffer,
+        values: RawUtf8Buffer,
+        value_nulls: Option<Bitmap>,
+    ) -> Result<Self, FormatError> {
+        if keys.len() != values.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "map keys and values length mismatch",
+            });
+        }
+        validate_offsets(&offsets, keys.len())?;
+        let value_nulls = normalize_nulls(value_nulls, keys.len())?;
+        Ok(Self {
+            offsets,
+            keys,
+            values,
+            value_nulls,
+        })
+    }
+
+    /// Empty map column (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            keys: RawUtf8Buffer::empty(),
+            values: RawUtf8Buffer::empty(),
+            value_nulls: None,
+        }
+    }
+
+    /// Number of map rows.
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Total entries across all rows.
+    pub fn entry_count(&self) -> usize {
+        self.keys.len()
+    }
+
+    /// Row offsets into `keys` and `values`.
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Non-null map keys.
+    pub fn keys(&self) -> &RawUtf8Buffer {
+        &self.keys
+    }
+
+    /// Map values (empty slice at null positions).
+    pub fn values(&self) -> &RawUtf8Buffer {
+        &self.values
+    }
+
+    /// Validity bitmap for `values` (`1` = valid, `0` = null).
+    pub fn value_nulls(&self) -> Option<&Bitmap> {
+        self.value_nulls.as_ref()
+    }
+
+    /// Slices `offset..offset + len`.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "map slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let entry_start = base as usize;
+        let entry_end = self.offsets[offset + len] as usize;
+        let entry_len = entry_end - entry_start;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let keys = self.keys.slice(entry_start, entry_len)?;
+        let values = self.values.slice(entry_start, entry_len)?;
+        let value_nulls = slice_optional_bitmap(self.value_nulls.as_ref(), entry_start, entry_len)?;
+        Ok(Self {
+            offsets,
+            keys,
+            values,
+            value_nulls,
+        })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits an empty map.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_entries: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let count = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_entries = total_entries
+                    .checked_add(count)
+                    .ok_or(FormatError::Overflow {
+                        reason: "map take entry count overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_entries, "map take entry count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut entry_indices = Vec::with_capacity(total_entries);
+        let mut val_nulls = self
+            .value_nulls
+            .as_ref()
+            .map(|_| Bitmap::new_ones(total_entries));
+        let mut out_entry = 0usize;
+
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_some_and(|m| !m.get(out_pos)) {
+                offsets.push(entry_indices.len() as u32);
+            } else {
+                let row = idx as usize;
+                let start = self.offsets[row] as usize;
+                let end = self.offsets[row + 1] as usize;
+                for src in start..end {
+                    entry_indices.push(src as u32);
+                    if let (Some(src_bm), Some(dst_bm)) = (&self.value_nulls, &mut val_nulls)
+                        && !src_bm.get(src)
+                    {
+                        let _ = dst_bm.set(out_entry, false);
+                    }
+                    out_entry += 1;
+                }
+                offsets.push(entry_indices.len() as u32);
+            }
+        }
+
+        let value_nulls = val_nulls.filter(|bm| !bm.all_ones());
+        let keys = self.keys.take(&entry_indices, None)?;
+        let values = self.values.take(&entry_indices, value_nulls.as_ref())?;
+        Ok(Self {
+            offsets,
+            keys,
+            values,
+            value_nulls,
+        })
+    }
+
+    /// Deterministic logical bytes.
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4
+            + self.keys.memory_bytes()
+            + self.values.memory_bytes()
+            + self.value_nulls.as_ref().map_or(0, Bitmap::memory_bytes)
+    }
+
+    /// Consumes `MapUtf8Buffer` into `(offsets, keys, values, value_nulls)` zero-copy.
+    pub fn into_parts(self) -> (Vec<u32>, RawUtf8Buffer, RawUtf8Buffer, Option<Bitmap>) {
+        (self.offsets, self.keys, self.values, self.value_nulls)
+    }
+
+    fn get_validated(&self, row: usize) -> Result<Vec<(String, Option<String>)>, FormatError> {
+        let start = self.offsets[row] as usize;
+        let end = self.offsets[row + 1] as usize;
+        let mut out = Vec::with_capacity(end - start);
+        for idx in start..end {
+            let k_bytes = self.keys.get_bytes(idx).ok_or(FormatError::InvalidBatch {
+                reason: "map key index out of bounds",
+            })?;
+            let k = std::str::from_utf8(k_bytes)
+                .map_err(|_| FormatError::InvalidUtf8)?
+                .to_owned();
+            let v = if self.value_nulls.as_ref().is_some_and(|bm| !bm.get(idx)) {
+                None
+            } else {
+                let v_bytes = self
+                    .values
+                    .get_bytes(idx)
+                    .ok_or(FormatError::InvalidBatch {
+                        reason: "map value index out of bounds",
+                    })?;
+                Some(
+                    std::str::from_utf8(v_bytes)
+                        .map_err(|_| FormatError::InvalidUtf8)?
+                        .to_owned(),
+                )
+            };
+            out.push((k, v));
+        }
+        Ok(out)
+    }
+
+    fn row_eq(&self, row_a: usize, other: &Self, row_b: usize) -> bool {
+        let sa = self.offsets[row_a] as usize;
+        let ea = self.offsets[row_a + 1] as usize;
+        let sb = other.offsets[row_b] as usize;
+        let eb = other.offsets[row_b + 1] as usize;
+        if ea - sa != eb - sb {
+            return false;
+        }
+        for k in 0..(ea - sa) {
+            let ia = sa + k;
+            let ib = sb + k;
+            if self.keys.get_bytes(ia) != other.keys.get_bytes(ib) {
+                return false;
+            }
+            let na = self.value_nulls.as_ref().is_some_and(|bm| !bm.get(ia));
+            let nb = other.value_nulls.as_ref().is_some_and(|bm| !bm.get(ib));
+            if na != nb {
+                return false;
+            }
+            if !na && self.values.get_bytes(ia) != other.values.get_bytes(ib) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
+        let total_entries = parts.iter().try_fold(0usize, |acc, p| {
+            acc.checked_add(p.entry_count())
+                .ok_or(FormatError::Overflow {
+                    reason: "map concat entry count overflow",
+                })
+        })?;
+        let _ = checked_u32(total_entries, "map concat entry count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut running = 0u32;
+        for part in parts {
+            for &o in &part.offsets[1..] {
+                offsets.push(running + o);
+            }
+            running += part.entry_count() as u32;
+        }
+        let keys_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.keys).collect();
+        let val_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.values).collect();
+        let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
+            .iter()
+            .map(|p| (p.entry_count(), p.value_nulls.as_ref()))
+            .collect();
+        let keys = RawUtf8Buffer::concat(&keys_parts)?;
+        let values = RawUtf8Buffer::concat(&val_parts)?;
+        let value_nulls = concat_bitmaps(&null_parts, total_entries);
+        Ok(Self {
+            offsets,
+            keys,
+            values,
+            value_nulls,
+        })
+    }
+}
+
+/// Typed `spans.events` column (`offsets.len() == len + 1`,
+/// `*offsets.last() as usize == times.len() == names.len() == attributes.len()`).
+///
+/// Privacy-safe `Debug` prints only counts and byte sizes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EventsBuffer {
+    offsets: Vec<u32>,
+    times: Vec<i64>,
+    names: RawUtf8Buffer,
+    attributes: RawUtf8Buffer,
+    attribute_nulls: Option<Bitmap>,
+}
+
+impl fmt::Debug for EventsBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventsBuffer")
+            .field("len", &self.len())
+            .field("event_count", &self.event_count())
+            .field("names_bytes", &self.names.bytes().len())
+            .field("attributes_bytes", &self.attributes.bytes().len())
+            .field("has_attribute_nulls", &self.attribute_nulls.is_some())
+            .finish()
+    }
+}
+
+impl EventsBuffer {
+    /// Validates offsets, equal child lengths, and optional `attribute_nulls`
+    /// (normalizing all-ones to `None`).
+    pub fn try_new(
+        offsets: Vec<u32>,
+        times: Vec<i64>,
+        names: RawUtf8Buffer,
+        attributes: RawUtf8Buffer,
+        attribute_nulls: Option<Bitmap>,
+    ) -> Result<Self, FormatError> {
+        if times.len() != names.len() || names.len() != attributes.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "events child buffer length mismatch",
+            });
+        }
+        validate_offsets(&offsets, times.len())?;
+        let attribute_nulls = normalize_nulls(attribute_nulls, times.len())?;
+        Ok(Self {
+            offsets,
+            times,
+            names,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Empty events column (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            times: Vec::new(),
+            names: RawUtf8Buffer::empty(),
+            attributes: RawUtf8Buffer::empty(),
+            attribute_nulls: None,
+        }
+    }
+
+    /// Number of span rows.
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Total event items across all rows.
+    pub fn event_count(&self) -> usize {
+        self.times.len()
+    }
+
+    /// Row offsets into child event arrays.
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Event timestamps (UTC ns).
+    pub fn times(&self) -> &[i64] {
+        &self.times
+    }
+
+    /// Event names.
+    pub fn names(&self) -> &RawUtf8Buffer {
+        &self.names
+    }
+
+    /// Event attributes JSON strings.
+    pub fn attributes(&self) -> &RawUtf8Buffer {
+        &self.attributes
+    }
+
+    /// Validity bitmap for `attributes`.
+    pub fn attribute_nulls(&self) -> Option<&Bitmap> {
+        self.attribute_nulls.as_ref()
+    }
+
+    /// Slices `offset..offset + len`.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "events slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let start = base as usize;
+        let end = self.offsets[offset + len] as usize;
+        let count = end - start;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let times = self.times[start..end].to_vec();
+        let names = self.names.slice(start, count)?;
+        let attributes = self.attributes.slice(start, count)?;
+        let attribute_nulls = slice_optional_bitmap(self.attribute_nulls.as_ref(), start, count)?;
+        Ok(Self {
+            offsets,
+            times,
+            names,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits an empty event list.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_events: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let count = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_events = total_events
+                    .checked_add(count)
+                    .ok_or(FormatError::Overflow {
+                        reason: "events take count overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_events, "events take count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut item_indices = Vec::with_capacity(total_events);
+        let mut times = Vec::with_capacity(total_events);
+        let mut attr_nulls = self
+            .attribute_nulls
+            .as_ref()
+            .map(|_| Bitmap::new_ones(total_events));
+        let mut out_ev = 0usize;
+
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_some_and(|m| !m.get(out_pos)) {
+                offsets.push(item_indices.len() as u32);
+            } else {
+                let row = idx as usize;
+                let start = self.offsets[row] as usize;
+                let end = self.offsets[row + 1] as usize;
+                for src in start..end {
+                    item_indices.push(src as u32);
+                    times.push(self.times[src]);
+                    if let (Some(src_bm), Some(dst_bm)) = (&self.attribute_nulls, &mut attr_nulls)
+                        && !src_bm.get(src)
+                    {
+                        let _ = dst_bm.set(out_ev, false);
+                    }
+                    out_ev += 1;
+                }
+                offsets.push(item_indices.len() as u32);
+            }
+        }
+
+        let attribute_nulls = attr_nulls.filter(|bm| !bm.all_ones());
+        let names = self.names.take(&item_indices, None)?;
+        let attributes = self
+            .attributes
+            .take(&item_indices, attribute_nulls.as_ref())?;
+        Ok(Self {
+            offsets,
+            times,
+            names,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Deterministic logical bytes.
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4
+            + self.times.len() * 8
+            + self.names.memory_bytes()
+            + self.attributes.memory_bytes()
+            + self
+                .attribute_nulls
+                .as_ref()
+                .map_or(0, Bitmap::memory_bytes)
+    }
+
+    /// Consumes `EventsBuffer` into `(offsets, times, names, attributes, attribute_nulls)` zero-copy.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<u32>,
+        Vec<i64>,
+        RawUtf8Buffer,
+        RawUtf8Buffer,
+        Option<Bitmap>,
+    ) {
+        (
+            self.offsets,
+            self.times,
+            self.names,
+            self.attributes,
+            self.attribute_nulls,
+        )
+    }
+
+    fn get_validated(&self, row: usize) -> Result<Vec<EventItem>, FormatError> {
+        let start = self.offsets[row] as usize;
+        let end = self.offsets[row + 1] as usize;
+        let mut out = Vec::with_capacity(end - start);
+        for idx in start..end {
+            let name_bytes = self.names.get_bytes(idx).ok_or(FormatError::InvalidBatch {
+                reason: "events name index out of bounds",
+            })?;
+            let name = std::str::from_utf8(name_bytes)
+                .map_err(|_| FormatError::InvalidUtf8)?
+                .to_owned();
+            let attributes = if self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(idx)) {
+                None
+            } else {
+                let attr_bytes =
+                    self.attributes
+                        .get_bytes(idx)
+                        .ok_or(FormatError::InvalidBatch {
+                            reason: "events attribute index out of bounds",
+                        })?;
+                Some(
+                    std::str::from_utf8(attr_bytes)
+                        .map_err(|_| FormatError::InvalidUtf8)?
+                        .to_owned(),
+                )
+            };
+            out.push(EventItem {
+                time: self.times[idx],
+                name,
+                attributes,
+            });
+        }
+        Ok(out)
+    }
+
+    fn row_eq(&self, row_a: usize, other: &Self, row_b: usize) -> bool {
+        let sa = self.offsets[row_a] as usize;
+        let ea = self.offsets[row_a + 1] as usize;
+        let sb = other.offsets[row_b] as usize;
+        let eb = other.offsets[row_b + 1] as usize;
+        if ea - sa != eb - sb {
+            return false;
+        }
+        for k in 0..(ea - sa) {
+            let ia = sa + k;
+            let ib = sb + k;
+            if self.times[ia] != other.times[ib]
+                || self.names.get_bytes(ia) != other.names.get_bytes(ib)
+            {
+                return false;
+            }
+            let na = self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ia));
+            let nb = other.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ib));
+            if na != nb {
+                return false;
+            }
+            if !na && self.attributes.get_bytes(ia) != other.attributes.get_bytes(ib) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
+        let total_events = parts.iter().try_fold(0usize, |acc, p| {
+            acc.checked_add(p.event_count())
+                .ok_or(FormatError::Overflow {
+                    reason: "events concat count overflow",
+                })
+        })?;
+        let _ = checked_u32(total_events, "events concat count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut times = Vec::with_capacity(total_events);
+        let mut running = 0u32;
+        for part in parts {
+            for &o in &part.offsets[1..] {
+                offsets.push(running + o);
+            }
+            running += part.event_count() as u32;
+            times.extend_from_slice(&part.times);
+        }
+        let name_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.names).collect();
+        let attr_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.attributes).collect();
+        let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
+            .iter()
+            .map(|p| (p.event_count(), p.attribute_nulls.as_ref()))
+            .collect();
+        let names = RawUtf8Buffer::concat(&name_parts)?;
+        let attributes = RawUtf8Buffer::concat(&attr_parts)?;
+        let attribute_nulls = concat_bitmaps(&null_parts, total_events);
+        Ok(Self {
+            offsets,
+            times,
+            names,
+            attributes,
+            attribute_nulls,
+        })
+    }
+}
+
+/// Typed `spans.links` column (`offsets.len() == len + 1`,
+/// `*offsets.last() as usize == trace_ids.len() == span_ids.len() == attributes.len()`).
+///
+/// Privacy-safe `Debug` prints only counts and byte sizes.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LinksBuffer {
+    offsets: Vec<u32>,
+    trace_ids: FixedBinaryBuffer,
+    span_ids: FixedBinaryBuffer,
+    attributes: RawUtf8Buffer,
+    attribute_nulls: Option<Bitmap>,
+}
+
+impl fmt::Debug for LinksBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinksBuffer")
+            .field("len", &self.len())
+            .field("link_count", &self.link_count())
+            .field("attributes_bytes", &self.attributes.bytes().len())
+            .field("has_attribute_nulls", &self.attribute_nulls.is_some())
+            .finish()
+    }
+}
+
+impl LinksBuffer {
+    /// Validates `trace_ids.width() == 16`, `span_ids.width() == 8`, equal child lengths,
+    /// monotonic `offsets`, and `attribute_nulls` (`FormatError::InvalidBatch`).
+    pub fn try_new(
+        offsets: Vec<u32>,
+        trace_ids: FixedBinaryBuffer,
+        span_ids: FixedBinaryBuffer,
+        attributes: RawUtf8Buffer,
+        attribute_nulls: Option<Bitmap>,
+    ) -> Result<Self, FormatError> {
+        if trace_ids.width() != 16 {
+            return Err(FormatError::InvalidBatch {
+                reason: "links trace_ids width must be 16",
+            });
+        }
+        if span_ids.width() != 8 {
+            return Err(FormatError::InvalidBatch {
+                reason: "links span_ids width must be 8",
+            });
+        }
+        if trace_ids.len() != span_ids.len() || span_ids.len() != attributes.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "links child buffer length mismatch",
+            });
+        }
+        validate_offsets(&offsets, trace_ids.len())?;
+        let attribute_nulls = normalize_nulls(attribute_nulls, trace_ids.len())?;
+        Ok(Self {
+            offsets,
+            trace_ids,
+            span_ids,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Empty links column (0 rows).
+    pub fn empty() -> Self {
+        Self {
+            offsets: vec![0],
+            trace_ids: FixedBinaryBuffer {
+                width: 16,
+                bytes: Vec::new(),
+            },
+            span_ids: FixedBinaryBuffer {
+                width: 8,
+                bytes: Vec::new(),
+            },
+            attributes: RawUtf8Buffer::empty(),
+            attribute_nulls: None,
+        }
+    }
+
+    /// Number of span rows.
+    pub fn len(&self) -> usize {
+        self.offsets.len().saturating_sub(1)
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Total link items across all rows.
+    pub fn link_count(&self) -> usize {
+        self.trace_ids.len()
+    }
+
+    /// Row offsets into child link arrays.
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    /// Linked 16-byte trace IDs.
+    pub fn trace_ids(&self) -> &FixedBinaryBuffer {
+        &self.trace_ids
+    }
+
+    /// Linked 8-byte span IDs.
+    pub fn span_ids(&self) -> &FixedBinaryBuffer {
+        &self.span_ids
+    }
+
+    /// Link attributes JSON strings.
+    pub fn attributes(&self) -> &RawUtf8Buffer {
+        &self.attributes
+    }
+
+    /// Validity bitmap for `attributes`.
+    pub fn attribute_nulls(&self) -> Option<&Bitmap> {
+        self.attribute_nulls.as_ref()
+    }
+
+    /// Slices `offset..offset + len`.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "links slice out of bounds",
+            });
+        }
+        let base = self.offsets[offset];
+        let start = base as usize;
+        let end = self.offsets[offset + len] as usize;
+        let count = end - start;
+        let offsets = self.offsets[offset..=offset + len]
+            .iter()
+            .map(|&o| o - base)
+            .collect();
+        let trace_ids = self.trace_ids.slice(start, count)?;
+        let span_ids = self.span_ids.slice(start, count)?;
+        let attributes = self.attributes.slice(start, count)?;
+        let attribute_nulls = slice_optional_bitmap(self.attribute_nulls.as_ref(), start, count)?;
+        Ok(Self {
+            offsets,
+            trace_ids,
+            span_ids,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
+    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
+    /// and emits an empty link list.
+    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
+        if let Some(mask) = null_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+        let mut total_links: usize = 0;
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_none_or(|m| m.get(out_pos)) {
+                let row = idx as usize;
+                if row >= self.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                let count = (self.offsets[row + 1] - self.offsets[row]) as usize;
+                total_links = total_links
+                    .checked_add(count)
+                    .ok_or(FormatError::Overflow {
+                        reason: "links take count overflow",
+                    })?;
+            }
+        }
+        let _ = checked_u32(total_links, "links take count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(indices.len() + 1);
+        offsets.push(0);
+        let mut item_indices = Vec::with_capacity(total_links);
+        let mut trace_bytes = Vec::with_capacity(total_links * 16);
+        let mut span_bytes = Vec::with_capacity(total_links * 8);
+        let mut attr_nulls = self
+            .attribute_nulls
+            .as_ref()
+            .map(|_| Bitmap::new_ones(total_links));
+        let mut out_lk = 0usize;
+
+        for (out_pos, &idx) in indices.iter().enumerate() {
+            if null_mask.is_some_and(|m| !m.get(out_pos)) {
+                offsets.push(item_indices.len() as u32);
+            } else {
+                let row = idx as usize;
+                let start = self.offsets[row] as usize;
+                let end = self.offsets[row + 1] as usize;
+                trace_bytes.extend_from_slice(&self.trace_ids.bytes()[start * 16..end * 16]);
+                span_bytes.extend_from_slice(&self.span_ids.bytes()[start * 8..end * 8]);
+                for src in start..end {
+                    item_indices.push(src as u32);
+                    if let (Some(src_bm), Some(dst_bm)) = (&self.attribute_nulls, &mut attr_nulls)
+                        && !src_bm.get(src)
+                    {
+                        let _ = dst_bm.set(out_lk, false);
+                    }
+                    out_lk += 1;
+                }
+                offsets.push(item_indices.len() as u32);
+            }
+        }
+
+        let trace_ids = FixedBinaryBuffer {
+            width: 16,
+            bytes: trace_bytes,
+        };
+        let span_ids = FixedBinaryBuffer {
+            width: 8,
+            bytes: span_bytes,
+        };
+        let attribute_nulls = attr_nulls.filter(|bm| !bm.all_ones());
+        let attributes = self
+            .attributes
+            .take(&item_indices, attribute_nulls.as_ref())?;
+        Ok(Self {
+            offsets,
+            trace_ids,
+            span_ids,
+            attributes,
+            attribute_nulls,
+        })
+    }
+
+    /// Deterministic logical bytes.
+    pub fn memory_bytes(&self) -> usize {
+        self.offsets.len() * 4
+            + self.trace_ids.memory_bytes()
+            + self.span_ids.memory_bytes()
+            + self.attributes.memory_bytes()
+            + self
+                .attribute_nulls
+                .as_ref()
+                .map_or(0, Bitmap::memory_bytes)
+    }
+
+    /// Consumes `LinksBuffer` into
+    /// `(offsets, trace_ids, span_ids, attributes, attribute_nulls)` zero-copy.
+    pub fn into_parts(
+        self,
+    ) -> (
+        Vec<u32>,
+        FixedBinaryBuffer,
+        FixedBinaryBuffer,
+        RawUtf8Buffer,
+        Option<Bitmap>,
+    ) {
+        (
+            self.offsets,
+            self.trace_ids,
+            self.span_ids,
+            self.attributes,
+            self.attribute_nulls,
+        )
+    }
+
+    fn get_validated(&self, row: usize) -> Result<Vec<LinkItem>, FormatError> {
+        let start = self.offsets[row] as usize;
+        let end = self.offsets[row + 1] as usize;
+        let mut out = Vec::with_capacity(end - start);
+        for idx in start..end {
+            let trace_slice = self.trace_ids.get(idx).ok_or(FormatError::InvalidBatch {
+                reason: "links trace_id index out of bounds",
+            })?;
+            let trace_id: [u8; 16] =
+                trace_slice
+                    .try_into()
+                    .map_err(|_| FormatError::InvalidBatch {
+                        reason: "links trace_id width mismatch",
+                    })?;
+            let span_slice = self.span_ids.get(idx).ok_or(FormatError::InvalidBatch {
+                reason: "links span_id index out of bounds",
+            })?;
+            let span_id: [u8; 8] =
+                span_slice
+                    .try_into()
+                    .map_err(|_| FormatError::InvalidBatch {
+                        reason: "links span_id width mismatch",
+                    })?;
+            let attributes = if self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(idx)) {
+                None
+            } else {
+                let attr_bytes =
+                    self.attributes
+                        .get_bytes(idx)
+                        .ok_or(FormatError::InvalidBatch {
+                            reason: "links attribute index out of bounds",
+                        })?;
+                Some(
+                    std::str::from_utf8(attr_bytes)
+                        .map_err(|_| FormatError::InvalidUtf8)?
+                        .to_owned(),
+                )
+            };
+            out.push(LinkItem {
+                trace_id,
+                span_id,
+                attributes,
+            });
+        }
+        Ok(out)
+    }
+
+    fn row_eq(&self, row_a: usize, other: &Self, row_b: usize) -> bool {
+        let sa = self.offsets[row_a] as usize;
+        let ea = self.offsets[row_a + 1] as usize;
+        let sb = other.offsets[row_b] as usize;
+        let eb = other.offsets[row_b + 1] as usize;
+        if ea - sa != eb - sb {
+            return false;
+        }
+        for k in 0..(ea - sa) {
+            let ia = sa + k;
+            let ib = sb + k;
+            if self.trace_ids.get(ia) != other.trace_ids.get(ib)
+                || self.span_ids.get(ia) != other.span_ids.get(ib)
+            {
+                return false;
+            }
+            let na = self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ia));
+            let nb = other.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ib));
+            if na != nb {
+                return false;
+            }
+            if !na && self.attributes.get_bytes(ia) != other.attributes.get_bytes(ib) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
+        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
+        let total_links = parts.iter().try_fold(0usize, |acc, p| {
+            acc.checked_add(p.link_count())
+                .ok_or(FormatError::Overflow {
+                    reason: "links concat count overflow",
+                })
+        })?;
+        let _ = checked_u32(total_links, "links concat count exceeds u32::MAX")?;
+
+        let mut offsets = Vec::with_capacity(total_rows + 1);
+        offsets.push(0);
+        let mut trace_bytes = Vec::with_capacity(total_links * 16);
+        let mut span_bytes = Vec::with_capacity(total_links * 8);
+        let mut running = 0u32;
+        for part in parts {
+            for &o in &part.offsets[1..] {
+                offsets.push(running + o);
+            }
+            running += part.link_count() as u32;
+            trace_bytes.extend_from_slice(part.trace_ids.bytes());
+            span_bytes.extend_from_slice(part.span_ids.bytes());
+        }
+        let attr_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.attributes).collect();
+        let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
+            .iter()
+            .map(|p| (p.link_count(), p.attribute_nulls.as_ref()))
+            .collect();
+        let attributes = RawUtf8Buffer::concat(&attr_parts)?;
+        let attribute_nulls = concat_bitmaps(&null_parts, total_links);
+        Ok(Self {
+            offsets,
+            trace_ids: FixedBinaryBuffer {
+                width: 16,
+                bytes: trace_bytes,
+            },
+            span_ids: FixedBinaryBuffer {
+                width: 8,
+                bytes: span_bytes,
+            },
+            attributes,
+            attribute_nulls,
+        })
+    }
+}
+
+/// Typed flat values buffer (one variant per [`PhysicalType`], plus [`Self::Utf8Raw`] for single-pass
+/// mini-block UTF-8 decoding).
+#[derive(Clone, PartialEq)]
+pub enum DecodedFlat {
+    /// All-null column of `len` rows.
+    Null(usize),
+    /// Packed boolean values.
+    Bool(Bitmap),
+    /// 64-bit integers.
+    Int64(Vec<i64>),
+    /// 64-bit floats.
+    Float64(Vec<f64>),
+    /// Fixed-precision 128-bit decimals.
+    Decimal128 {
+        /// Unscaled 128-bit values.
+        values: Vec<i128>,
+        /// Precision (`1..=38`).
+        precision: u8,
+        /// Scale.
+        scale: i8,
+    },
+    /// Nanosecond timestamps.
+    TimestampNs {
+        /// Nanoseconds since epoch.
+        values: Vec<i64>,
+        /// True when UTC-zoned.
+        utc: bool,
+    },
+    /// Days since Unix epoch.
+    Date32(Vec<i32>),
+    /// Calendar intervals.
+    Interval(Vec<Interval>),
+    /// Raw unvalidated UTF-8 bytes emitted by mini-block decoders for single-pass validation at the consumer.
+    Utf8Raw(RawUtf8Buffer),
+    /// Validated UTF-8 (used by `FileDict` and public neutral callers after `validate_utf8`).
+    Utf8(Utf8Buffer),
+    /// Variable-width binary.
+    Binary(BinaryBuffer),
+    /// 8-byte fixed binary (`width == 8`).
+    FixedBytes8(FixedBinaryBuffer),
+    /// 16-byte fixed binary (`width == 16`).
+    FixedBytes16(FixedBinaryBuffer),
+    /// Homogeneous list (`offsets.len() == len + 1`, `values.len() == *offsets.last() as usize`).
+    List {
+        /// Element type.
+        item_type: PhysicalType,
+        /// Row boundaries into `values`.
+        offsets: Vec<u32>,
+        /// Child values column (may itself be `Flat`, `Const`, `Dict` or `Rle`).
+        values: Box<DecodedColumn>,
+    },
+    /// String-to-nullable-string maps.
+    MapUtf8(Box<MapUtf8Buffer>),
+    /// Span events.
+    Events(Box<EventsBuffer>),
+    /// Span links.
+    Links(Box<LinksBuffer>),
+}
+
+impl fmt::Debug for DecodedFlat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Null(len) => f.debug_struct("Null").field("len", len).finish(),
+            Self::Bool(bm) => f.debug_struct("Bool").field("len", &bm.len()).finish(),
+            Self::Int64(v) => f.debug_struct("Int64").field("len", &v.len()).finish(),
+            Self::Float64(v) => f.debug_struct("Float64").field("len", &v.len()).finish(),
+            Self::Decimal128 {
+                values,
+                precision,
+                scale,
+            } => f
+                .debug_struct("Decimal128")
+                .field("len", &values.len())
+                .field("precision", precision)
+                .field("scale", scale)
+                .finish(),
+            Self::TimestampNs { values, utc } => f
+                .debug_struct("TimestampNs")
+                .field("len", &values.len())
+                .field("utc", utc)
+                .finish(),
+            Self::Date32(v) => f.debug_struct("Date32").field("len", &v.len()).finish(),
+            Self::Interval(v) => f.debug_struct("Interval").field("len", &v.len()).finish(),
+            Self::Utf8Raw(u) => f.debug_tuple("Utf8Raw").field(u).finish(),
+            Self::Utf8(u) => f.debug_tuple("Utf8").field(u).finish(),
+            Self::Binary(b) => f.debug_tuple("Binary").field(b).finish(),
+            Self::FixedBytes8(v) => f.debug_tuple("FixedBytes8").field(v).finish(),
+            Self::FixedBytes16(v) => f.debug_tuple("FixedBytes16").field(v).finish(),
+            Self::List {
+                item_type,
+                offsets,
+                values,
+            } => f
+                .debug_struct("List")
+                .field("item_type", item_type)
+                .field("len", &offsets.len().saturating_sub(1))
+                .field("values", values)
+                .finish(),
+            Self::MapUtf8(m) => f.debug_tuple("MapUtf8").field(m).finish(),
+            Self::Events(e) => f.debug_tuple("Events").field(e).finish(),
+            Self::Links(l) => f.debug_tuple("Links").field(l).finish(),
+        }
+    }
+}
+
+impl DecodedFlat {
+    /// Logical row count.
+    #[inline]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Null(n) => *n,
+            Self::Bool(bm) => bm.len(),
+            Self::Int64(v) => v.len(),
+            Self::Float64(v) => v.len(),
+            Self::Decimal128 { values, .. } => values.len(),
+            Self::TimestampNs { values, .. } => values.len(),
+            Self::Date32(v) => v.len(),
+            Self::Interval(v) => v.len(),
+            Self::Utf8Raw(u) => u.len(),
+            Self::Utf8(u) => u.len(),
+            Self::Binary(b) => b.len(),
+            Self::FixedBytes8(v) => v.len(),
+            Self::FixedBytes16(v) => v.len(),
+            Self::List { offsets, .. } => offsets.len().saturating_sub(1),
+            Self::MapUtf8(m) => m.len(),
+            Self::Events(e) => e.len(),
+            Self::Links(l) => l.len(),
+        }
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Zero-scan `(offsets, raw_bytes)` view for both [`Self::Utf8`] and [`Self::Utf8Raw`].
+    pub fn as_utf8_raw_parts(&self) -> Option<(&[u32], &[u8])> {
+        match self {
+            Self::Utf8(u) => Some((u.offsets(), u.bytes().as_bytes())),
+            Self::Utf8Raw(u) => Some((u.offsets(), u.bytes())),
+            _ => None,
+        }
+    }
+
+    fn data_type(&self) -> PhysicalType {
+        match self {
+            Self::Null(_) => PhysicalType::Null,
+            Self::Bool(_) => PhysicalType::Bool,
+            Self::Int64(_) => PhysicalType::Int64,
+            Self::Float64(_) => PhysicalType::Float64,
+            Self::Decimal128 {
+                precision, scale, ..
+            } => PhysicalType::Decimal128 {
+                precision: *precision,
+                scale: *scale,
+            },
+            Self::TimestampNs { utc, .. } => PhysicalType::TimestampNs { utc: *utc },
+            Self::Date32(_) => PhysicalType::Date32,
+            Self::Interval(_) => PhysicalType::Interval,
+            Self::Utf8Raw(_) | Self::Utf8(_) => PhysicalType::Utf8,
+            Self::Binary(_) => PhysicalType::Binary,
+            Self::FixedBytes8(_) => PhysicalType::FixedBytes8,
+            Self::FixedBytes16(_) => PhysicalType::FixedBytes16,
+            Self::List { item_type, .. } => PhysicalType::List(Box::new(item_type.clone())),
+            Self::MapUtf8(_) => PhysicalType::MapUtf8,
+            Self::Events(_) => PhysicalType::Events,
+            Self::Links(_) => PhysicalType::Links,
+        }
+    }
+
+    fn empty(dt: &PhysicalType) -> Self {
+        match dt {
+            PhysicalType::Null => Self::Null(0),
+            PhysicalType::Bool => Self::Bool(Bitmap::new_zeroed(0)),
+            PhysicalType::Int64 => Self::Int64(Vec::new()),
+            PhysicalType::Float64 => Self::Float64(Vec::new()),
+            PhysicalType::Decimal128 { precision, scale } => Self::Decimal128 {
+                values: Vec::new(),
+                precision: *precision,
+                scale: *scale,
+            },
+            PhysicalType::TimestampNs { utc } => Self::TimestampNs {
+                values: Vec::new(),
+                utc: *utc,
+            },
+            PhysicalType::Date32 => Self::Date32(Vec::new()),
+            PhysicalType::Interval => Self::Interval(Vec::new()),
+            PhysicalType::Utf8 => Self::Utf8(Utf8Buffer::empty()),
+            PhysicalType::Binary => Self::Binary(BinaryBuffer::empty()),
+            PhysicalType::FixedBytes8 => Self::FixedBytes8(FixedBinaryBuffer {
+                width: 8,
+                bytes: Vec::new(),
+            }),
+            PhysicalType::FixedBytes16 => Self::FixedBytes16(FixedBinaryBuffer {
+                width: 16,
+                bytes: Vec::new(),
+            }),
+            PhysicalType::List(inner) => Self::List {
+                item_type: (**inner).clone(),
+                offsets: vec![0],
+                values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(inner))),
+            },
+            PhysicalType::MapUtf8 => Self::MapUtf8(Box::new(MapUtf8Buffer::empty())),
+            PhysicalType::Events => Self::Events(Box::new(EventsBuffer::empty())),
+            PhysicalType::Links => Self::Links(Box::new(LinksBuffer::empty())),
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Null(_) => 0,
+            Self::Bool(bm) => bm.memory_bytes(),
+            Self::Int64(v) => v.len() * 8,
+            Self::Float64(v) => v.len() * 8,
+            Self::Decimal128 { values, .. } => values.len() * 16,
+            Self::TimestampNs { values, .. } => values.len() * 8,
+            Self::Date32(v) => v.len() * 4,
+            Self::Interval(v) => v.len() * size_of::<Interval>(),
+            Self::Utf8Raw(u) => u.memory_bytes(),
+            Self::Utf8(u) => u.memory_bytes(),
+            Self::Binary(b) => b.memory_bytes(),
+            Self::FixedBytes8(v) => v.memory_bytes(),
+            Self::FixedBytes16(v) => v.memory_bytes(),
+            Self::List {
+                offsets, values, ..
+            } => offsets.len() * 4 + values.memory_bytes(),
+            Self::MapUtf8(m) => m.memory_bytes(),
+            Self::Events(e) => e.memory_bytes(),
+            Self::Links(l) => l.memory_bytes(),
+        }
+    }
+}
+
+/// Uncompressed column with an optional validity bitmap (`1` = valid, `0` = null).
+#[derive(Clone, PartialEq)]
+pub struct DecodedFlatColumn {
+    data: DecodedFlat,
+    nulls: Option<Bitmap>,
+}
+
+impl fmt::Debug for DecodedFlatColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedFlatColumn")
+            .field("data", &self.data)
+            .field("has_nulls", &self.has_nulls())
+            .finish()
+    }
+}
+
+impl DecodedFlatColumn {
+    /// Validates all container invariants (`Decimal128` precision/scale, `FixedBytes8`/`16` widths,
+    /// `List` offsets/child type/nesting depth, `nulls` length) and normalizes all-ones `nulls`
+    /// and `DecodedFlat::Null` to `nulls: None`.
+    pub fn try_new(data: DecodedFlat, nulls: Option<Bitmap>) -> Result<Self, FormatError> {
+        data.data_type().validate(MAX_NESTING_DEPTH)?;
+        match &data {
+            DecodedFlat::FixedBytes8(buf) if buf.width() != 8 => {
+                return Err(FormatError::InvalidBatch {
+                    reason: "FixedBytes8 buffer width must be 8",
+                });
+            }
+            DecodedFlat::FixedBytes16(buf) if buf.width() != 16 => {
+                return Err(FormatError::InvalidBatch {
+                    reason: "FixedBytes16 buffer width must be 16",
+                });
+            }
+            DecodedFlat::List {
+                item_type,
+                offsets,
+                values,
+            } => {
+                validate_offsets(offsets, values.len())?;
+                if values.data_type() != *item_type {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "list child column type does not match item_type",
+                    });
+                }
+                values.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+            }
+            _ => {}
+        }
+        let len = data.len();
+        let normalized_nulls = if matches!(data, DecodedFlat::Null(_)) {
+            if let Some(bm) = nulls
+                && bm.len() != len
+            {
+                return Err(FormatError::InvalidBatch {
+                    reason: "nulls bitmap length mismatch",
+                });
+            }
+            None
+        } else {
+            normalize_nulls(nulls, len)?
+        };
+        Ok(Self {
+            data,
+            nulls: normalized_nulls,
+        })
+    }
+
+    /// Empty flat column (0 rows) for `dt`.
+    pub fn empty(dt: &PhysicalType) -> Self {
+        Self {
+            data: DecodedFlat::empty(dt),
+            nulls: None,
+        }
+    }
+
+    /// All-null flat column of `len` rows; normalizes `len == 0` and `PhysicalType::Null` to
+    /// `nulls: None` so `all_nulls(dt, 0) == empty(dt)`.
+    pub fn all_nulls(dt: &PhysicalType, len: usize) -> Self {
+        if len == 0 {
+            return Self::empty(dt);
+        }
+        if matches!(dt, PhysicalType::Null) {
+            return Self {
+                data: DecodedFlat::Null(len),
+                nulls: None,
+            };
+        }
+        let data = match dt {
+            PhysicalType::Null => DecodedFlat::Null(len),
+            PhysicalType::Bool => DecodedFlat::Bool(Bitmap::new_zeroed(len)),
+            PhysicalType::Int64 => DecodedFlat::Int64(vec![0; len]),
+            PhysicalType::Float64 => DecodedFlat::Float64(vec![0.0; len]),
+            PhysicalType::Decimal128 { precision, scale } => DecodedFlat::Decimal128 {
+                values: vec![0; len],
+                precision: *precision,
+                scale: *scale,
+            },
+            PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
+                values: vec![0; len],
+                utc: *utc,
+            },
+            PhysicalType::Date32 => DecodedFlat::Date32(vec![0; len]),
+            PhysicalType::Interval => DecodedFlat::Interval(vec![Interval::default(); len]),
+            PhysicalType::Utf8 => DecodedFlat::Utf8(Utf8Buffer {
+                offsets: vec![0; len + 1],
+                bytes: String::new(),
+            }),
+            PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer {
+                offsets: vec![0; len + 1],
+                bytes: Vec::new(),
+            }),
+            PhysicalType::FixedBytes8 => DecodedFlat::FixedBytes8(FixedBinaryBuffer {
+                width: 8,
+                bytes: vec![0; len * 8],
+            }),
+            PhysicalType::FixedBytes16 => DecodedFlat::FixedBytes16(FixedBinaryBuffer {
+                width: 16,
+                bytes: vec![0; len * 16],
+            }),
+            PhysicalType::List(inner) => DecodedFlat::List {
+                item_type: (**inner).clone(),
+                offsets: vec![0; len + 1],
+                values: Box::new(DecodedColumn::Flat(Self::empty(inner))),
+            },
+            PhysicalType::MapUtf8 => DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer {
+                offsets: vec![0; len + 1],
+                keys: RawUtf8Buffer::empty(),
+                values: RawUtf8Buffer::empty(),
+                value_nulls: None,
+            })),
+            PhysicalType::Events => DecodedFlat::Events(Box::new(EventsBuffer {
+                offsets: vec![0; len + 1],
+                times: Vec::new(),
+                names: RawUtf8Buffer::empty(),
+                attributes: RawUtf8Buffer::empty(),
+                attribute_nulls: None,
+            })),
+            PhysicalType::Links => DecodedFlat::Links(Box::new(LinksBuffer {
+                offsets: vec![0; len + 1],
+                trace_ids: FixedBinaryBuffer {
+                    width: 16,
+                    bytes: Vec::new(),
+                },
+                span_ids: FixedBinaryBuffer {
+                    width: 8,
+                    bytes: Vec::new(),
+                },
+                attributes: RawUtf8Buffer::empty(),
+                attribute_nulls: None,
+            })),
+        };
+        Self {
+            data,
+            nulls: Some(Bitmap::new_zeroed(len)),
+        }
+    }
+
+    fn validate_with_depth(&self, max_depth: usize) -> Result<(), FormatError> {
+        self.data_type().validate(max_depth)?;
+        if let DecodedFlat::List { values, .. } = &self.data {
+            if max_depth == 0 {
+                return Err(FormatError::InvalidBatch {
+                    reason: "exceeded maximum nesting depth",
+                });
+            }
+            values.validate_with_depth(max_depth - 1)?;
+        }
+        Ok(())
+    }
+
+    /// Underlying flat values buffer.
+    pub fn data(&self) -> &DecodedFlat {
+        &self.data
+    }
+
+    /// Optional validity bitmap (`1` = valid, `0` = null).
+    #[inline]
+    pub fn nulls(&self) -> Option<&Bitmap> {
+        self.nulls.as_ref()
+    }
+
+    /// Row count.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.data.len()
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.data.is_empty()
+    }
+
+    /// True if at least one row in `0..len` is null.
+    pub fn has_nulls(&self) -> bool {
+        if matches!(self.data, DecodedFlat::Null(n) if n > 0) {
+            return true;
+        }
+        self.nulls.as_ref().is_some_and(|bm| !bm.all_ones())
+    }
+
+    /// True iff `row < self.len()` and that row is null.
+    #[inline]
+    pub fn is_null(&self, row: usize) -> bool {
+        if row >= self.len() {
+            return false;
+        }
+        if matches!(self.data, DecodedFlat::Null(_)) {
+            return true;
+        }
+        self.nulls.as_ref().is_some_and(|bm| !bm.get(row))
+    }
+
+    /// Concrete [`PhysicalType`].
+    pub fn data_type(&self) -> PhysicalType {
+        self.data.data_type()
+    }
+
+    /// Deterministic logical heap bytes.
+    pub fn memory_bytes(&self) -> usize {
+        self.data.memory_bytes() + self.nulls.as_ref().map_or(0, Bitmap::memory_bytes)
+    }
+
+    /// Slices `offset..offset + len`.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "flat column slice out of bounds",
+            });
+        }
+        let data = match &self.data {
+            DecodedFlat::Null(_) => DecodedFlat::Null(len),
+            DecodedFlat::Bool(bm) => DecodedFlat::Bool(bm.slice(offset, len)?),
+            DecodedFlat::Int64(v) => DecodedFlat::Int64(v[offset..offset + len].to_vec()),
+            DecodedFlat::Float64(v) => DecodedFlat::Float64(v[offset..offset + len].to_vec()),
+            DecodedFlat::Decimal128 {
+                values,
+                precision,
+                scale,
+            } => DecodedFlat::Decimal128 {
+                values: values[offset..offset + len].to_vec(),
+                precision: *precision,
+                scale: *scale,
+            },
+            DecodedFlat::TimestampNs { values, utc } => DecodedFlat::TimestampNs {
+                values: values[offset..offset + len].to_vec(),
+                utc: *utc,
+            },
+            DecodedFlat::Date32(v) => DecodedFlat::Date32(v[offset..offset + len].to_vec()),
+            DecodedFlat::Interval(v) => DecodedFlat::Interval(v[offset..offset + len].to_vec()),
+            DecodedFlat::Utf8Raw(u) => DecodedFlat::Utf8Raw(u.slice(offset, len)?),
+            DecodedFlat::Utf8(u) => DecodedFlat::Utf8(u.slice(offset, len)?),
+            DecodedFlat::Binary(b) => DecodedFlat::Binary(b.slice(offset, len)?),
+            DecodedFlat::FixedBytes8(v) => DecodedFlat::FixedBytes8(v.slice(offset, len)?),
+            DecodedFlat::FixedBytes16(v) => DecodedFlat::FixedBytes16(v.slice(offset, len)?),
+            DecodedFlat::List {
+                item_type,
+                offsets,
+                values,
+            } => {
+                let base = offsets[offset];
+                let child_start = base as usize;
+                let child_end = offsets[offset + len] as usize;
+                let new_values = values.slice(child_start, child_end - child_start)?;
+                let new_offsets = offsets[offset..=offset + len]
+                    .iter()
+                    .map(|&o| o - base)
+                    .collect();
+                DecodedFlat::List {
+                    item_type: item_type.clone(),
+                    offsets: new_offsets,
+                    values: Box::new(new_values),
+                }
+            }
+            DecodedFlat::MapUtf8(m) => DecodedFlat::MapUtf8(Box::new(m.slice(offset, len)?)),
+            DecodedFlat::Events(e) => DecodedFlat::Events(Box::new(e.slice(offset, len)?)),
+            DecodedFlat::Links(l) => DecodedFlat::Links(Box::new(l.slice(offset, len)?)),
+        };
+        let nulls = slice_optional_bitmap(self.nulls.as_ref(), offset, len)?;
+        Ok(Self { data, nulls })
+    }
+
+    /// Snapshots `budget.size()`, pre-checks estimated output bytes BEFORE allocating,
+    /// rolls back via `shrink` on any error, and reconciles to exact `out.memory_bytes()` on `Ok`.
+    pub fn take(
+        &self,
+        indices: &[u32],
+        budget: Option<&mut dyn MemoryBudget>,
+    ) -> Result<Self, FormatError> {
+        self.take_with_mask(indices, None, budget)
+    }
+
+    pub(crate) fn take_with_mask<B: MemoryBudget + ?Sized>(
+        &self,
+        indices: &[u32],
+        valid_mask: Option<&Bitmap>,
+        mut budget: Option<&mut B>,
+    ) -> Result<Self, FormatError> {
+        let before = budget.as_ref().map_or(0, |b| b.size());
+        match self.take_with_mask_inner(indices, valid_mask, budget.as_deref_mut(), before) {
+            Ok(out) => {
+                reconcile_budget(budget, before, out.memory_bytes())?;
+                Ok(out)
+            }
+            Err(err) => {
+                rollback_budget(budget, before);
+                Err(err)
+            }
+        }
+    }
+
+    fn take_with_mask_inner<B: MemoryBudget + ?Sized>(
+        &self,
+        indices: &[u32],
+        valid_mask: Option<&Bitmap>,
+        mut budget: Option<&mut B>,
+        before: usize,
+    ) -> Result<Self, FormatError> {
+        if let Some(mask) = valid_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
+
+        let src_len = self.len();
+        let src_nulls = self.nulls.as_ref();
+
+        let any_null = match (valid_mask, src_nulls) {
+            (None, None) => {
+                if indices.iter().any(|&idx| (idx as usize) >= src_len) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "take index out of bounds",
+                    });
+                }
+                if matches!(self.data, DecodedFlat::Null(_)) {
+                    return Ok(Self {
+                        data: DecodedFlat::Null(indices.len()),
+                        nulls: None,
+                    });
+                }
+                false
+            }
+            _ => {
+                let mut any_null = false;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_some_and(|m| !m.get(out_pos)) {
+                        any_null = true;
+                    } else {
+                        let row = idx as usize;
+                        if row >= src_len {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "take index out of bounds",
+                            });
+                        }
+                        if src_nulls.is_some_and(|bm| !bm.get(row)) {
+                            any_null = true;
+                        }
+                    }
+                }
+                if matches!(self.data, DecodedFlat::Null(_)) {
+                    return Ok(Self {
+                        data: DecodedFlat::Null(indices.len()),
+                        nulls: None,
+                    });
+                }
+                any_null
+            }
+        };
+
+        let nulls_bytes = if any_null {
+            indices.len().div_ceil(64) * 8
+        } else {
+            0
+        };
+        let out_nulls = if any_null {
+            reconcile_budget(budget.as_deref_mut(), before, nulls_bytes)?;
+            let mut out_valid = Bitmap::new_ones(indices.len());
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if valid_mask.is_some_and(|m| !m.get(out_pos))
+                    || src_nulls.is_some_and(|bm| !bm.get(idx as usize))
+                {
+                    let _ = out_valid.set(out_pos, false);
+                }
+            }
+            Some(out_valid)
+        } else {
+            None
+        };
+
+        let data = match &self.data {
+            DecodedFlat::Null(_) => {
+                return Ok(Self {
+                    data: DecodedFlat::Null(indices.len()),
+                    nulls: None,
+                });
+            }
+            DecodedFlat::Bool(src) => {
+                let out_bytes = checked_add_bytes(
+                    indices.len().div_ceil(64) * 8,
+                    nulls_bytes,
+                    "bool take byte size overflow",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                let mut bm = Bitmap::new_zeroed(indices.len());
+                match out_nulls.as_ref() {
+                    None => {
+                        for (out_pos, &idx) in indices.iter().enumerate() {
+                            if src.get(idx as usize) {
+                                let _ = bm.set(out_pos, true);
+                            }
+                        }
+                    }
+                    Some(mask) => {
+                        for (out_pos, &idx) in indices.iter().enumerate() {
+                            if mask.get(out_pos) && src.get(idx as usize) {
+                                let _ = bm.set(out_pos, true);
+                            }
+                        }
+                    }
+                }
+                DecodedFlat::Bool(bm)
+            }
+            DecodedFlat::Int64(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Int64(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Float64(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Float64(gather_fixed(src, indices, out_nulls.as_ref(), 0.0))
+            }
+            DecodedFlat::Decimal128 {
+                values,
+                precision,
+                scale,
+            } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Decimal128 {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    precision: *precision,
+                    scale: *scale,
+                }
+            }
+            DecodedFlat::TimestampNs { values, utc } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::TimestampNs {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    utc: *utc,
+                }
+            }
+            DecodedFlat::Date32(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Date32(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Interval(src) => {
+                let out_bytes =
+                    fixed_take_bytes(indices.len(), size_of::<Interval>(), nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Interval(gather_fixed(
+                    src,
+                    indices,
+                    out_nulls.as_ref(),
+                    Interval::default(),
+                ))
+            }
+            DecodedFlat::FixedBytes8(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::FixedBytes8(src.take_checked(indices, out_nulls.as_ref()))
+            }
+            DecodedFlat::FixedBytes16(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::FixedBytes16(src.take_checked(indices, out_nulls.as_ref()))
+            }
+            DecodedFlat::Utf8Raw(u) => {
+                let (out_bytes, total_bytes) = varlen_take_bytes(
+                    &u.offsets,
+                    indices,
+                    out_nulls.as_ref(),
+                    nulls_bytes,
+                    "utf8 take byte length overflow",
+                    "utf8 take byte length exceeds u32::MAX",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                let gathered = u.take_checked(indices, out_nulls.as_ref(), total_bytes)?;
+                DecodedFlat::Utf8Raw(gathered)
+            }
+            DecodedFlat::Utf8(u) => {
+                let (out_bytes, total_bytes) = varlen_take_bytes(
+                    &u.offsets,
+                    indices,
+                    out_nulls.as_ref(),
+                    nulls_bytes,
+                    "utf8 take byte length overflow",
+                    "utf8 take byte length exceeds u32::MAX",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                let gathered = u.take_checked(indices, out_nulls.as_ref(), total_bytes)?;
+                DecodedFlat::Utf8(gathered)
+            }
+            DecodedFlat::Binary(b) => {
+                let (out_bytes, total_bytes) = varlen_take_bytes(
+                    &b.offsets,
+                    indices,
+                    out_nulls.as_ref(),
+                    nulls_bytes,
+                    "binary take byte length overflow",
+                    "binary take byte length exceeds u32::MAX",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                let gathered = b.take_checked(indices, out_nulls.as_ref(), total_bytes)?;
+                DecodedFlat::Binary(gathered)
+            }
+            DecodedFlat::List {
+                item_type,
+                offsets,
+                values,
+            } => {
+                let mut total_child = 0usize;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_none_or(|m| m.get(out_pos)) {
+                        let row = idx as usize;
+                        let count = (offsets[row + 1] - offsets[row]) as usize;
+                        total_child = checked_add_bytes(
+                            total_child,
+                            count,
+                            "list take child count overflow",
+                        )?;
+                    }
+                }
+                let _ = checked_u32(total_child, "list take child count exceeds u32::MAX")?;
+                let offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(indices.len(), 1, "list take offsets overflow")?,
+                    4,
+                    "list take offsets overflow",
+                )?;
+                let child_indices_bytes =
+                    checked_mul_bytes(total_child, 4, "list take child indices overflow")?;
+                let pre_bytes = checked_add_bytes(
+                    checked_add_bytes(offsets_bytes, nulls_bytes, "list take bytes overflow")?,
+                    child_indices_bytes,
+                    "list take bytes overflow",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, pre_bytes)?;
+
+                let mut out_offsets = Vec::with_capacity(indices.len() + 1);
+                out_offsets.push(0);
+                let mut child_indices = Vec::with_capacity(total_child);
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_some_and(|m| !m.get(out_pos)) {
+                        out_offsets.push(child_indices.len() as u32);
+                    } else {
+                        let row = idx as usize;
+                        let start = offsets[row];
+                        let end = offsets[row + 1];
+                        for c in start..end {
+                            child_indices.push(c);
+                        }
+                        out_offsets.push(child_indices.len() as u32);
+                    }
+                }
+                let out_values = values.take_inner(&child_indices, budget)?;
+                DecodedFlat::List {
+                    item_type: item_type.clone(),
+                    offsets: out_offsets,
+                    values: Box::new(out_values),
+                }
+            }
+            DecodedFlat::MapUtf8(m) => {
+                let mut total_entries = 0usize;
+                let mut keys_bytes = 0usize;
+                let mut values_bytes = 0usize;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
+                        let row = idx as usize;
+                        let start = m.offsets[row] as usize;
+                        let end = m.offsets[row + 1] as usize;
+                        total_entries = checked_add_bytes(
+                            total_entries,
+                            end - start,
+                            "map take entry count overflow",
+                        )?;
+                        keys_bytes = checked_add_bytes(
+                            keys_bytes,
+                            (m.keys.offsets[end] - m.keys.offsets[start]) as usize,
+                            "utf8 take byte length overflow",
+                        )?;
+                        if let Some(vn) = &m.value_nulls {
+                            for src in start..end {
+                                if vn.get(src) {
+                                    values_bytes = checked_add_bytes(
+                                        values_bytes,
+                                        (m.values.offsets[src + 1] - m.values.offsets[src])
+                                            as usize,
+                                        "utf8 take byte length overflow",
+                                    )?;
+                                }
+                            }
+                        } else {
+                            values_bytes = checked_add_bytes(
+                                values_bytes,
+                                (m.values.offsets[end] - m.values.offsets[start]) as usize,
+                                "utf8 take byte length overflow",
+                            )?;
+                        }
+                    }
+                }
+                let _ = checked_u32(total_entries, "map take entry count exceeds u32::MAX")?;
+                let _ = checked_u32(keys_bytes, "utf8 take byte length exceeds u32::MAX")?;
+                let _ = checked_u32(values_bytes, "utf8 take byte length exceeds u32::MAX")?;
+
+                let row_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(indices.len(), 1, "map take offsets overflow")?,
+                    4,
+                    "map take offsets overflow",
+                )?;
+                let entry_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(total_entries, 1, "map take entry offsets overflow")?,
+                    4,
+                    "map take entry offsets overflow",
+                )?;
+                let val_nulls_bytes = if m.value_nulls.is_some() {
+                    total_entries.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                let scratch_bytes =
+                    checked_mul_bytes(total_entries, 4, "map take entry indices overflow")?;
+                let mut reserve_bytes =
+                    checked_add_bytes(row_offsets_bytes, nulls_bytes, "map take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    entry_offsets_bytes,
+                    "map take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, keys_bytes, "map take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    entry_offsets_bytes,
+                    "map take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, values_bytes, "map take bytes overflow")?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, val_nulls_bytes, "map take bytes overflow")?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, scratch_bytes, "map take bytes overflow")?;
+                reconcile_budget(budget.as_deref_mut(), before, reserve_bytes)?;
+
+                let gathered = m.take(indices, out_nulls.as_ref())?;
+                DecodedFlat::MapUtf8(Box::new(gathered))
+            }
+            DecodedFlat::Events(e) => {
+                let mut total_events = 0usize;
+                let mut names_bytes = 0usize;
+                let mut attrs_bytes = 0usize;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
+                        let row = idx as usize;
+                        let start = e.offsets[row] as usize;
+                        let end = e.offsets[row + 1] as usize;
+                        total_events = checked_add_bytes(
+                            total_events,
+                            end - start,
+                            "events take count overflow",
+                        )?;
+                        names_bytes = checked_add_bytes(
+                            names_bytes,
+                            (e.names.offsets[end] - e.names.offsets[start]) as usize,
+                            "utf8 take byte length overflow",
+                        )?;
+                        if let Some(an) = &e.attribute_nulls {
+                            for src in start..end {
+                                if an.get(src) {
+                                    attrs_bytes = checked_add_bytes(
+                                        attrs_bytes,
+                                        (e.attributes.offsets[src + 1] - e.attributes.offsets[src])
+                                            as usize,
+                                        "utf8 take byte length overflow",
+                                    )?;
+                                }
+                            }
+                        } else {
+                            attrs_bytes = checked_add_bytes(
+                                attrs_bytes,
+                                (e.attributes.offsets[end] - e.attributes.offsets[start]) as usize,
+                                "utf8 take byte length overflow",
+                            )?;
+                        }
+                    }
+                }
+                let _ = checked_u32(total_events, "events take count exceeds u32::MAX")?;
+                let _ = checked_u32(names_bytes, "utf8 take byte length exceeds u32::MAX")?;
+                let _ = checked_u32(attrs_bytes, "utf8 take byte length exceeds u32::MAX")?;
+
+                let row_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(indices.len(), 1, "events take offsets overflow")?,
+                    4,
+                    "events take offsets overflow",
+                )?;
+                let times_bytes = checked_mul_bytes(total_events, 8, "events take times overflow")?;
+                let item_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(total_events, 1, "events take item offsets overflow")?,
+                    4,
+                    "events take item offsets overflow",
+                )?;
+                let attr_nulls_bytes = if e.attribute_nulls.is_some() {
+                    total_events.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                let scratch_bytes =
+                    checked_mul_bytes(total_events, 4, "events take item indices overflow")?;
+                let mut reserve_bytes = checked_add_bytes(
+                    row_offsets_bytes,
+                    nulls_bytes,
+                    "events take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, times_bytes, "events take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    item_offsets_bytes,
+                    "events take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, names_bytes, "events take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    item_offsets_bytes,
+                    "events take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, attrs_bytes, "events take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    attr_nulls_bytes,
+                    "events take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, scratch_bytes, "events take bytes overflow")?;
+                reconcile_budget(budget.as_deref_mut(), before, reserve_bytes)?;
+
+                let gathered = e.take(indices, out_nulls.as_ref())?;
+                DecodedFlat::Events(Box::new(gathered))
+            }
+            DecodedFlat::Links(l) => {
+                let mut total_links = 0usize;
+                let mut attrs_bytes = 0usize;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
+                        let row = idx as usize;
+                        let start = l.offsets[row] as usize;
+                        let end = l.offsets[row + 1] as usize;
+                        total_links = checked_add_bytes(
+                            total_links,
+                            end - start,
+                            "links take count overflow",
+                        )?;
+                        if let Some(an) = &l.attribute_nulls {
+                            for src in start..end {
+                                if an.get(src) {
+                                    attrs_bytes = checked_add_bytes(
+                                        attrs_bytes,
+                                        (l.attributes.offsets[src + 1] - l.attributes.offsets[src])
+                                            as usize,
+                                        "utf8 take byte length overflow",
+                                    )?;
+                                }
+                            }
+                        } else {
+                            attrs_bytes = checked_add_bytes(
+                                attrs_bytes,
+                                (l.attributes.offsets[end] - l.attributes.offsets[start]) as usize,
+                                "utf8 take byte length overflow",
+                            )?;
+                        }
+                    }
+                }
+                let _ = checked_u32(total_links, "links take count exceeds u32::MAX")?;
+                let _ = checked_u32(attrs_bytes, "utf8 take byte length exceeds u32::MAX")?;
+
+                let row_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(indices.len(), 1, "links take offsets overflow")?,
+                    4,
+                    "links take offsets overflow",
+                )?;
+                let trace_ids_bytes =
+                    checked_mul_bytes(total_links, 16, "links take trace_ids overflow")?;
+                let span_ids_bytes =
+                    checked_mul_bytes(total_links, 8, "links take span_ids overflow")?;
+                let item_offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(total_links, 1, "links take item offsets overflow")?,
+                    4,
+                    "links take item offsets overflow",
+                )?;
+                let attr_nulls_bytes = if l.attribute_nulls.is_some() {
+                    total_links.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                let scratch_bytes =
+                    checked_mul_bytes(total_links, 4, "links take item indices overflow")?;
+                let mut reserve_bytes =
+                    checked_add_bytes(row_offsets_bytes, nulls_bytes, "links take bytes overflow")?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, trace_ids_bytes, "links take bytes overflow")?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, span_ids_bytes, "links take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    item_offsets_bytes,
+                    "links take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, attrs_bytes, "links take bytes overflow")?;
+                reserve_bytes = checked_add_bytes(
+                    reserve_bytes,
+                    attr_nulls_bytes,
+                    "links take bytes overflow",
+                )?;
+                reserve_bytes =
+                    checked_add_bytes(reserve_bytes, scratch_bytes, "links take bytes overflow")?;
+                reconcile_budget(budget, before, reserve_bytes)?;
+
+                let gathered = l.take(indices, out_nulls.as_ref())?;
+                DecodedFlat::Links(Box::new(gathered))
+            }
+        };
+
+        Ok(Self {
+            data,
+            nulls: out_nulls,
+        })
+    }
+
+    /// Extracts row `row` as a [`ScalarValue`], validating single-row UTF-8 for
+    /// `Utf8Raw`, `MapUtf8`, `Events`, and `Links`.
+    pub fn get_scalar(&self, row: usize) -> Result<ScalarValue, FormatError> {
+        if row >= self.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "row index out of bounds",
+            });
+        }
+        if self.is_null(row) {
+            return Ok(ScalarValue::Null(self.data_type()));
+        }
+        match &self.data {
+            DecodedFlat::Null(_) => Ok(ScalarValue::Null(PhysicalType::Null)),
+            DecodedFlat::Bool(bm) => Ok(ScalarValue::Bool(bm.get(row))),
+            DecodedFlat::Int64(v) => Ok(ScalarValue::Int64(v[row])),
+            DecodedFlat::Float64(v) => Ok(ScalarValue::Float64(v[row])),
+            DecodedFlat::Decimal128 {
+                values,
+                precision,
+                scale,
+            } => Ok(ScalarValue::Decimal128 {
+                value: values[row],
+                precision: *precision,
+                scale: *scale,
+            }),
+            DecodedFlat::TimestampNs { values, utc } => Ok(ScalarValue::TimestampNs {
+                value: values[row],
+                utc: *utc,
+            }),
+            DecodedFlat::Date32(v) => Ok(ScalarValue::Date32(v[row])),
+            DecodedFlat::Interval(v) => Ok(ScalarValue::Interval(v[row])),
+            DecodedFlat::Utf8Raw(u) => {
+                let bytes = u.get_bytes(row).ok_or(FormatError::InvalidBatch {
+                    reason: "utf8 row out of bounds",
+                })?;
+                let s = std::str::from_utf8(bytes).map_err(|_| FormatError::InvalidUtf8)?;
+                Ok(ScalarValue::Utf8(s.to_owned()))
+            }
+            DecodedFlat::Utf8(u) => {
+                let s = u.get(row).ok_or(FormatError::InvalidBatch {
+                    reason: "utf8 row out of bounds",
+                })?;
+                Ok(ScalarValue::Utf8(s.to_owned()))
+            }
+            DecodedFlat::Binary(b) => {
+                let bytes = b.get(row).ok_or(FormatError::InvalidBatch {
+                    reason: "binary row out of bounds",
+                })?;
+                Ok(ScalarValue::Binary(bytes.to_vec()))
+            }
+            DecodedFlat::FixedBytes8(v) => {
+                let slice = v.get(row).ok_or(FormatError::InvalidBatch {
+                    reason: "fixed binary row out of bounds",
+                })?;
+                let arr: [u8; 8] = slice.try_into().map_err(|_| FormatError::InvalidBatch {
+                    reason: "FixedBytes8 width mismatch",
+                })?;
+                Ok(ScalarValue::FixedBytes8(arr))
+            }
+            DecodedFlat::FixedBytes16(v) => {
+                let slice = v.get(row).ok_or(FormatError::InvalidBatch {
+                    reason: "fixed binary row out of bounds",
+                })?;
+                let arr: [u8; 16] = slice.try_into().map_err(|_| FormatError::InvalidBatch {
+                    reason: "FixedBytes16 width mismatch",
+                })?;
+                Ok(ScalarValue::FixedBytes16(arr))
+            }
+            DecodedFlat::List {
+                item_type,
+                offsets,
+                values,
+            } => {
+                let start = offsets[row] as usize;
+                let end = offsets[row + 1] as usize;
+                let mut items = Vec::with_capacity(end - start);
+                for idx in start..end {
+                    items.push(values.get_scalar(idx)?);
+                }
+                Ok(ScalarValue::List {
+                    item_type: item_type.clone(),
+                    values: items,
+                })
+            }
+            DecodedFlat::MapUtf8(m) => Ok(ScalarValue::MapUtf8(m.get_validated(row)?)),
+            DecodedFlat::Events(e) => Ok(ScalarValue::Events(e.get_validated(row)?)),
+            DecodedFlat::Links(l) => Ok(ScalarValue::Links(l.get_validated(row)?)),
+        }
+    }
+
+    /// NaN-aware, null-slot-ignoring semantic equality (treats `Utf8` and `Utf8Raw` as equal
+    /// whenever their offsets and raw byte slices match).
+    pub fn semantic_eq(&self, other: &Self) -> bool {
+        if self.data_type() != other.data_type() || self.len() != other.len() {
+            return false;
+        }
+        for row in 0..self.len() {
+            let null_a = self.is_null(row);
+            let null_b = other.is_null(row);
+            if null_a != null_b {
+                return false;
+            }
+            if null_a {
+                continue;
+            }
+            let eq = match (&self.data, &other.data) {
+                (DecodedFlat::Null(_), DecodedFlat::Null(_)) => true,
+                (DecodedFlat::Bool(a), DecodedFlat::Bool(b)) => a.get(row) == b.get(row),
+                (DecodedFlat::Int64(a), DecodedFlat::Int64(b)) => a[row] == b[row],
+                (DecodedFlat::Float64(a), DecodedFlat::Float64(b)) => {
+                    let x = a[row];
+                    let y = b[row];
+                    (x.is_nan() && y.is_nan()) || x == y
+                }
+                (
+                    DecodedFlat::Decimal128 { values: a, .. },
+                    DecodedFlat::Decimal128 { values: b, .. },
+                ) => a[row] == b[row],
+                (
+                    DecodedFlat::TimestampNs { values: a, .. },
+                    DecodedFlat::TimestampNs { values: b, .. },
+                ) => a[row] == b[row],
+                (DecodedFlat::Date32(a), DecodedFlat::Date32(b)) => a[row] == b[row],
+                (DecodedFlat::Interval(a), DecodedFlat::Interval(b)) => a[row] == b[row],
+                (a, b) if a.as_utf8_raw_parts().is_some() && b.as_utf8_raw_parts().is_some() => {
+                    let Some((oa, ba)) = a.as_utf8_raw_parts() else {
+                        return false;
+                    };
+                    let Some((ob, bb)) = b.as_utf8_raw_parts() else {
+                        return false;
+                    };
+                    let slice_a = &ba[oa[row] as usize..oa[row + 1] as usize];
+                    let slice_b = &bb[ob[row] as usize..ob[row + 1] as usize];
+                    slice_a == slice_b
+                }
+                (DecodedFlat::Binary(a), DecodedFlat::Binary(b)) => a.get(row) == b.get(row),
+                (DecodedFlat::FixedBytes8(a), DecodedFlat::FixedBytes8(b)) => {
+                    a.get(row) == b.get(row)
+                }
+                (DecodedFlat::FixedBytes16(a), DecodedFlat::FixedBytes16(b)) => {
+                    a.get(row) == b.get(row)
+                }
+                (
+                    DecodedFlat::List {
+                        offsets: oa,
+                        values: va,
+                        ..
+                    },
+                    DecodedFlat::List {
+                        offsets: ob,
+                        values: vb,
+                        ..
+                    },
+                ) => {
+                    let sa = oa[row] as usize;
+                    let ea = oa[row + 1] as usize;
+                    let sb = ob[row] as usize;
+                    let eb = ob[row + 1] as usize;
+                    if ea - sa != eb - sb {
+                        false
+                    } else {
+                        (0..(ea - sa)).all(|k| {
+                            matches!(
+                                (va.get_scalar(sa + k), vb.get_scalar(sb + k)),
+                                (Ok(xa), Ok(xb)) if xa.semantic_eq(&xb)
+                            )
+                        })
+                    }
+                }
+                (DecodedFlat::MapUtf8(a), DecodedFlat::MapUtf8(b)) => a.row_eq(row, b, row),
+                (DecodedFlat::Events(a), DecodedFlat::Events(b)) => a.row_eq(row, b, row),
+                (DecodedFlat::Links(a), DecodedFlat::Links(b)) => a.row_eq(row, b, row),
+                _ => false,
+            };
+            if !eq {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Consumes `DecodedFlatColumn` into `(data, nulls)` zero-copy.
+    pub fn into_parts(self) -> (DecodedFlat, Option<Bitmap>) {
+        (self.data, self.nulls)
+    }
+
+    fn validate_utf8(self) -> Result<Self, FormatError> {
+        let data = match self.data {
+            DecodedFlat::Utf8Raw(raw) => DecodedFlat::Utf8(raw.validate_utf8()?),
+            DecodedFlat::List {
+                item_type,
+                offsets,
+                values,
+            } => DecodedFlat::List {
+                item_type,
+                offsets,
+                values: Box::new(values.validate_utf8()?),
+            },
+            DecodedFlat::MapUtf8(m) => {
+                m.keys().check_utf8()?;
+                m.values().check_utf8()?;
+                DecodedFlat::MapUtf8(m)
+            }
+            DecodedFlat::Events(e) => {
+                e.names().check_utf8()?;
+                e.attributes().check_utf8()?;
+                DecodedFlat::Events(e)
+            }
+            DecodedFlat::Links(l) => {
+                l.attributes().check_utf8()?;
+                DecodedFlat::Links(l)
+            }
+            other => other,
+        };
+        Ok(Self {
+            data,
+            nulls: self.nulls,
+        })
+    }
+
+    fn concat(
+        data_type: &PhysicalType,
+        parts: &[&Self],
+        total_rows: usize,
+    ) -> Result<Self, FormatError> {
+        let sum_rows: usize = parts.iter().try_fold(0usize, |acc, p| {
+            checked_add_bytes(acc, p.len(), "concat row count overflow")
+        })?;
+        if sum_rows != total_rows {
+            return Err(FormatError::InvalidBatch {
+                reason: "concat total_rows mismatch",
+            });
+        }
+
+        if matches!(data_type, PhysicalType::Null) {
+            for p in parts {
+                if !matches!(p.data(), DecodedFlat::Null(_)) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "concat column data type mismatch",
+                    });
+                }
+            }
+            return Ok(Self {
+                data: DecodedFlat::Null(total_rows),
+                nulls: None,
+            });
+        }
+
+        let has_nulls = parts
+            .iter()
+            .any(|p| p.nulls().is_some_and(|bm| !bm.all_ones()));
+        let nulls = if has_nulls {
+            let null_parts: Vec<(usize, Option<&Bitmap>)> =
+                parts.iter().map(|p| (p.len(), p.nulls())).collect();
+            concat_bitmaps(&null_parts, total_rows)
+        } else {
+            None
+        };
+
+        let data = match data_type {
+            PhysicalType::Null => DecodedFlat::Null(total_rows),
+            PhysicalType::Bool => {
+                let mut bm = Bitmap::new_zeroed(total_rows);
+                let mut pos = 0usize;
+                for p in parts {
+                    let DecodedFlat::Bool(src) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    for i in 0..p.len() {
+                        if src.get(i) {
+                            let _ = bm.set(pos + i, true);
+                        }
+                    }
+                    pos += p.len();
+                }
+                DecodedFlat::Bool(bm)
+            }
+            PhysicalType::Int64 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Int64(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Int64(out)
+            }
+            PhysicalType::Float64 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Float64(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Float64(out)
+            }
+            PhysicalType::Decimal128 { precision, scale } => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Decimal128 {
+                            values,
+                            precision: pp,
+                            scale: ps,
+                        } if pp == precision && ps == scale => out.extend_from_slice(values),
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::Decimal128 {
+                    values: out,
+                    precision: *precision,
+                    scale: *scale,
+                }
+            }
+            PhysicalType::TimestampNs { utc } => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::TimestampNs { values, utc: pu } if pu == utc => {
+                            out.extend_from_slice(values);
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::TimestampNs {
+                    values: out,
+                    utc: *utc,
+                }
+            }
+            PhysicalType::Date32 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Date32(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Date32(out)
+            }
+            PhysicalType::Interval => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Interval(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Interval(out)
+            }
+            PhysicalType::Utf8 => {
+                let mut any_raw = false;
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Utf8(_) => {}
+                        DecodedFlat::Utf8Raw(_) => any_raw = true,
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                if any_raw {
+                    let raw_parts: Vec<(&[u32], &[u8])> = parts
+                        .iter()
+                        .filter_map(|p| p.data().as_utf8_raw_parts())
+                        .collect();
+                    DecodedFlat::Utf8Raw(RawUtf8Buffer::concat_raw_parts(&raw_parts)?)
+                } else {
+                    let mut u_parts = Vec::with_capacity(parts.len());
+                    for p in parts {
+                        let DecodedFlat::Utf8(u) = p.data() else {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        };
+                        u_parts.push(u);
+                    }
+                    DecodedFlat::Utf8(Utf8Buffer::concat(&u_parts)?)
+                }
+            }
+            PhysicalType::Binary => {
+                let mut b_parts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let DecodedFlat::Binary(b) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    b_parts.push(b);
+                }
+                DecodedFlat::Binary(BinaryBuffer::concat(&b_parts)?)
+            }
+            PhysicalType::FixedBytes8 => {
+                let mut bytes = Vec::with_capacity(total_rows * 8);
+                for p in parts {
+                    let DecodedFlat::FixedBytes8(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    bytes.extend_from_slice(v.bytes());
+                }
+                DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
+            }
+            PhysicalType::FixedBytes16 => {
+                let mut bytes = Vec::with_capacity(total_rows * 16);
+                for p in parts {
+                    let DecodedFlat::FixedBytes16(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    bytes.extend_from_slice(v.bytes());
+                }
+                DecodedFlat::FixedBytes16(FixedBinaryBuffer { width: 16, bytes })
+            }
+            PhysicalType::List(inner) => {
+                let mut total_child = 0usize;
+                let mut child_cols = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let DecodedFlat::List {
+                        item_type, values, ..
+                    } = p.data()
+                    else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    if item_type != inner.as_ref() {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    }
+                    total_child = checked_add_bytes(
+                        total_child,
+                        values.len(),
+                        "list concat child length overflow",
+                    )?;
+                    child_cols.push(values.as_ref());
+                }
+                let _ = checked_u32(total_child, "list concat child length exceeds u32::MAX")?;
+                let mut offsets = Vec::with_capacity(total_rows + 1);
+                offsets.push(0);
+                let mut running = 0u32;
+                for p in parts {
+                    if let DecodedFlat::List {
+                        offsets: p_off,
+                        values,
+                        ..
+                    } = p.data()
+                    {
+                        for &o in &p_off[1..] {
+                            offsets.push(running + o);
+                        }
+                        running += values.len() as u32;
+                    }
+                }
+                let mut flat_children: Vec<FlatPiece<'_>> = Vec::with_capacity(child_cols.len());
+                for col in &child_cols {
+                    let piece = match col {
+                        DecodedColumn::Flat(fc) => FlatPiece::Borrowed(fc),
+                        other => FlatPiece::Owned(other.materialize()?),
+                    };
+                    flat_children.push(piece);
+                }
+                let child_refs: Vec<&Self> = flat_children.iter().map(FlatPiece::as_flat).collect();
+                let merged_child = Self::concat(inner, &child_refs, total_child)?;
+                DecodedFlat::List {
+                    item_type: (**inner).clone(),
+                    offsets,
+                    values: Box::new(DecodedColumn::Flat(merged_child)),
+                }
+            }
+            PhysicalType::MapUtf8 => {
+                let mut m_parts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let DecodedFlat::MapUtf8(m) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    m_parts.push(m.as_ref());
+                }
+                DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer::concat(&m_parts)?))
+            }
+            PhysicalType::Events => {
+                let mut e_parts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let DecodedFlat::Events(e) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    e_parts.push(e.as_ref());
+                }
+                DecodedFlat::Events(Box::new(EventsBuffer::concat(&e_parts)?))
+            }
+            PhysicalType::Links => {
+                let mut l_parts = Vec::with_capacity(parts.len());
+                for p in parts {
+                    let DecodedFlat::Links(l) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    l_parts.push(l.as_ref());
+                }
+                DecodedFlat::Links(Box::new(LinksBuffer::concat(&l_parts)?))
+            }
+        };
+
+        Ok(Self { data, nulls })
+    }
+}
+
+fn gather_fixed<T: Copy>(
+    src: &[T],
+    indices: &[u32],
+    out_nulls: Option<&Bitmap>,
+    zero: T,
+) -> Vec<T> {
+    let mut out = Vec::with_capacity(indices.len());
+    match out_nulls {
+        None => {
+            for &idx in indices {
+                out.push(src[idx as usize]);
+            }
+        }
+        Some(mask) => {
+            for (out_pos, &idx) in indices.iter().enumerate() {
+                if mask.get(out_pos) {
+                    out.push(src[idx as usize]);
+                } else {
+                    out.push(zero);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Dictionary-encoded column (`values` holds distinct entries; every non-null `codes[i] < values.len()`).
+#[derive(Clone, PartialEq)]
+pub struct DecodedDictColumn {
+    values: Arc<DecodedFlatColumn>,
+    codes: Vec<u32>,
+    nulls: Option<Bitmap>,
+}
+
+impl fmt::Debug for DecodedDictColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedDictColumn")
+            .field("len", &self.len())
+            .field("dict_len", &self.values.len())
+            .field("has_code_nulls", &self.nulls.is_some())
+            .field("values", &self.values)
+            .finish()
+    }
+}
+
+impl DecodedDictColumn {
+    /// Normalizes all-ones `nulls` to `None`, rejects `nulls.len() != codes.len()`,
+    /// and rejects any non-null `code as usize >= values.len()`.
+    pub fn try_new(
+        values: Arc<DecodedFlatColumn>,
+        codes: Vec<u32>,
+        nulls: Option<Bitmap>,
+    ) -> Result<Self, FormatError> {
+        let nulls = normalize_nulls(nulls, codes.len())?;
+        let dict_len = values.len();
+        for (row, &code) in codes.iter().enumerate() {
+            if nulls.as_ref().is_none_or(|bm| bm.get(row)) && (code as usize) >= dict_len {
+                return Err(FormatError::InvalidBatch {
+                    reason: "dictionary code out of bounds",
+                });
+            }
+        }
+        Ok(Self {
+            values,
+            codes,
+            nulls,
+        })
+    }
+
+    /// Dictionary values table.
+    pub fn values(&self) -> &Arc<DecodedFlatColumn> {
+        &self.values
+    }
+
+    /// Dictionary codes (one per row).
+    pub fn codes(&self) -> &[u32] {
+        &self.codes
+    }
+
+    /// Optional code-level validity bitmap (`1` = valid, `0` = null).
+    pub fn nulls(&self) -> Option<&Bitmap> {
+        self.nulls.as_ref()
+    }
+
+    /// True iff `self.nulls.is_some()` or any referenced dictionary entry is null.
+    pub fn has_nulls(&self) -> bool {
+        self.nulls.is_some()
+            || (self.values.has_nulls()
+                && self.codes.iter().any(|&c| self.values.is_null(c as usize)))
+    }
+
+    /// True iff `row < self.len()` and either code is null or `values.is_null(codes[row])`.
+    pub fn is_null(&self, row: usize) -> bool {
+        if row >= self.codes.len() {
+            return false;
+        }
+        if self.nulls.as_ref().is_some_and(|bm| !bm.get(row)) {
+            return true;
+        }
+        self.values.is_null(self.codes[row] as usize)
+    }
+
+    /// Row count (`codes.len()`).
+    pub fn len(&self) -> usize {
+        self.codes.len()
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.codes.is_empty()
+    }
+
+    /// Consumes `DecodedDictColumn` into `(values, codes, nulls)` zero-copy.
+    pub fn into_parts(self) -> (Arc<DecodedFlatColumn>, Vec<u32>, Option<Bitmap>) {
+        (self.values, self.codes, self.nulls)
+    }
+
+    fn data_type(&self) -> PhysicalType {
+        self.values.data_type()
+    }
+
+    fn get_scalar(&self, row: usize) -> Result<ScalarValue, FormatError> {
+        if row >= self.codes.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "row index out of bounds",
+            });
+        }
+        if self.nulls.as_ref().is_some_and(|bm| !bm.get(row)) {
+            return Ok(ScalarValue::Null(self.data_type()));
+        }
+        self.values.get_scalar(self.codes[row] as usize)
+    }
+
+    fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "dict column slice out of bounds",
+            });
+        }
+        let codes = self.codes[offset..offset + len].to_vec();
+        let nulls = slice_optional_bitmap(self.nulls.as_ref(), offset, len)?;
+        Ok(Self {
+            values: Arc::clone(&self.values),
+            codes,
+            nulls,
+        })
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.values.memory_bytes()
+            + self.codes.len() * 4
+            + self.nulls.as_ref().map_or(0, Bitmap::memory_bytes)
+    }
+}
+
+/// Run-length encoded column (`run_ends.len() == values.len()`; when non-empty,
+/// `run_ends[0] > 0` and `run_ends` is strictly increasing).
+#[derive(Clone, PartialEq)]
+pub struct DecodedRleColumn {
+    values: Arc<DecodedFlatColumn>,
+    run_ends: Vec<u32>,
+}
+
+impl fmt::Debug for DecodedRleColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedRleColumn")
+            .field("len", &self.len())
+            .field("run_count", &self.run_ends.len())
+            .field("values", &self.values)
+            .finish()
+    }
+}
+
+impl DecodedRleColumn {
+    /// Validates `run_ends.len() == values.len()`, `run_ends[0] > 0` when non-empty,
+    /// and strictly increasing `run_ends`.
+    pub fn try_new(
+        values: Arc<DecodedFlatColumn>,
+        run_ends: Vec<u32>,
+    ) -> Result<Self, FormatError> {
+        if run_ends.len() != values.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "rle run_ends length must match values length",
+            });
+        }
+        if let Some(&first) = run_ends.first() {
+            if first == 0 {
+                return Err(FormatError::InvalidBatch {
+                    reason: "rle first run_end must be greater than 0",
+                });
+            }
+            for w in run_ends.windows(2) {
+                if w[0] >= w[1] {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "rle run_ends must be strictly increasing",
+                    });
+                }
+            }
+        }
+        Ok(Self { values, run_ends })
+    }
+
+    /// One value per run (null runs encoded via `values.nulls()`).
+    pub fn values(&self) -> &Arc<DecodedFlatColumn> {
+        &self.values
+    }
+
+    /// Exclusive end row index of each run.
+    pub fn run_ends(&self) -> &[u32] {
+        &self.run_ends
+    }
+
+    /// True if any run is null.
+    pub fn has_nulls(&self) -> bool {
+        self.values.has_nulls()
+    }
+
+    /// Materializes the RLE column into a flat column.
+    pub fn materialize(&self) -> Result<DecodedFlatColumn, FormatError> {
+        let mut indices = Vec::with_capacity(self.len());
+        let mut prev = 0u32;
+        for (run_idx, &end) in self.run_ends.iter().enumerate() {
+            let count = (end - prev) as usize;
+            indices.resize(indices.len() + count, run_idx as u32);
+            prev = end;
+        }
+        self.values.take(&indices, None)
+    }
+
+    /// Logical row count.
+    pub fn len(&self) -> usize {
+        self.run_ends.last().copied().unwrap_or(0) as usize
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Consumes `DecodedRleColumn` into `(values, run_ends)` zero-copy.
+    pub fn into_parts(self) -> (Arc<DecodedFlatColumn>, Vec<u32>) {
+        (self.values, self.run_ends)
+    }
+
+    fn data_type(&self) -> PhysicalType {
+        self.values.data_type()
+    }
+
+    fn is_null(&self, row: usize) -> bool {
+        if row >= self.len() {
+            return false;
+        }
+        let run_idx = self.run_ends.partition_point(|&end| (end as usize) <= row);
+        self.values.is_null(run_idx)
+    }
+
+    fn get_scalar(&self, row: usize) -> Result<ScalarValue, FormatError> {
+        if row >= self.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "row index out of bounds",
+            });
+        }
+        let run_idx = self.run_ends.partition_point(|&end| (end as usize) <= row);
+        self.values.get_scalar(run_idx)
+    }
+
+    fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
+            return Err(FormatError::InvalidBatch {
+                reason: "rle column slice out of bounds",
+            });
+        }
+        if len == 0 {
+            return Ok(Self {
+                values: Arc::new(DecodedFlatColumn::empty(&self.data_type())),
+                run_ends: Vec::new(),
+            });
+        }
+        let end_row = offset + len;
+        let first_run = self
+            .run_ends
+            .partition_point(|&end| (end as usize) <= offset);
+        let last_run = self
+            .run_ends
+            .partition_point(|&end| (end as usize) < end_row);
+        let run_count = last_run - first_run + 1;
+        let new_values = self.values.slice(first_run, run_count)?;
+        let new_run_ends = self.run_ends[first_run..=last_run]
+            .iter()
+            .map(|&re| ((re as usize).min(end_row) - offset) as u32)
+            .collect();
+        Ok(Self {
+            values: Arc::new(new_values),
+            run_ends: new_run_ends,
+        })
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.values.memory_bytes() + self.run_ends.len() * 4
+    }
+}
+
+/// One column in a [`DecodedBatch`].
+#[derive(Clone, PartialEq)]
+pub enum DecodedColumn {
+    /// Flat uncompressed buffers.
+    Flat(DecodedFlatColumn),
+    /// Single value repeated `len` times.
+    Const {
+        /// Repeated scalar value.
+        value: ScalarValue,
+        /// Logical row count.
+        len: usize,
+    },
+    /// Dictionary-encoded values.
+    Dict(DecodedDictColumn),
+    /// Run-length encoded values.
+    Rle(DecodedRleColumn),
+}
+
+impl fmt::Debug for DecodedColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flat(c) => f.debug_tuple("Flat").field(c).finish(),
+            Self::Const { value, len } => f
+                .debug_struct("Const")
+                .field("value", value)
+                .field("len", len)
+                .finish(),
+            Self::Dict(d) => f.debug_tuple("Dict").field(d).finish(),
+            Self::Rle(r) => f.debug_tuple("Rle").field(r).finish(),
+        }
+    }
+}
+
+impl DecodedColumn {
+    /// Validates `len <= u32::MAX` and `value.data_type().validate(MAX_NESTING_DEPTH)`
+    /// (plus nested scalar/decimal bounds).
+    pub fn try_new_const(value: ScalarValue, len: usize) -> Result<Self, FormatError> {
+        if len > u32::MAX as usize {
+            return Err(FormatError::Overflow {
+                reason: "const column length exceeds u32::MAX",
+            });
+        }
+        value.data_type().validate(MAX_NESTING_DEPTH)?;
+        value.validate(MAX_NESTING_DEPTH)?;
+        Ok(Self::Const { value, len })
+    }
+
+    /// Empty flat column (0 rows) for `dt`.
+    pub fn empty(dt: &PhysicalType) -> Self {
+        Self::Flat(DecodedFlatColumn::empty(dt))
+    }
+
+    /// All-null flat column of `len` rows (`nulls(dt, 0) == empty(dt)`).
+    pub fn nulls(dt: &PhysicalType, len: usize) -> Self {
+        Self::Flat(DecodedFlatColumn::all_nulls(dt, len))
+    }
+
+    fn validate_with_depth(&self, max_depth: usize) -> Result<(), FormatError> {
+        match self {
+            Self::Flat(f) => f.validate_with_depth(max_depth),
+            Self::Const { value, .. } => value.validate(max_depth),
+            Self::Dict(d) => d.values.validate_with_depth(max_depth),
+            Self::Rle(r) => r.values.validate_with_depth(max_depth),
+        }
+    }
+
+    /// Logical row count.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Flat(f) => f.len(),
+            Self::Const { len, .. } => *len,
+            Self::Dict(d) => d.len(),
+            Self::Rle(r) => r.len(),
+        }
+    }
+
+    /// True when `len() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// True if at least one row in `0..len` is null.
+    pub fn has_nulls(&self) -> bool {
+        match self {
+            Self::Flat(f) => f.has_nulls(),
+            Self::Const { value, len } => *len > 0 && value.is_null(),
+            Self::Dict(d) => d.has_nulls(),
+            Self::Rle(r) => r.has_nulls(),
+        }
+    }
+
+    /// True iff `row < self.len()` and that row is null.
+    pub fn is_null(&self, row: usize) -> bool {
+        match self {
+            Self::Flat(f) => f.is_null(row),
+            Self::Const { value, len } => row < *len && value.is_null(),
+            Self::Dict(d) => d.is_null(row),
+            Self::Rle(r) => r.is_null(row),
+        }
+    }
+
+    /// Concrete [`PhysicalType`].
+    pub fn data_type(&self) -> PhysicalType {
+        match self {
+            Self::Flat(f) => f.data_type(),
+            Self::Const { value, .. } => value.data_type(),
+            Self::Dict(d) => d.data_type(),
+            Self::Rle(r) => r.data_type(),
+        }
+    }
+
+    /// Slices `offset..offset + len` (`Const` is `O(1)`).
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        match self {
+            Self::Flat(f) => Ok(Self::Flat(f.slice(offset, len)?)),
+            Self::Const {
+                value,
+                len: cur_len,
+            } => {
+                if offset.checked_add(len).is_none_or(|end| end > *cur_len) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "const column slice out of bounds",
+                    });
+                }
+                Ok(Self::Const {
+                    value: value.clone(),
+                    len,
+                })
+            }
+            Self::Dict(d) => Ok(Self::Dict(d.slice(offset, len)?)),
+            Self::Rle(r) => Ok(Self::Rle(r.slice(offset, len)?)),
+        }
+    }
+
+    /// Materializes `self` into a [`DecodedFlatColumn`].
+    pub fn materialize(&self) -> Result<DecodedFlatColumn, FormatError> {
+        match self {
+            Self::Flat(f) => Ok(f.clone()),
+            Self::Const { value, len } => {
+                value.validate(MAX_NESTING_DEPTH)?;
+                let one = flat_from_scalar_one(value)?;
+                let indices = vec![0u32; *len];
+                one.take(&indices, None)
+            }
+            Self::Dict(d) => {
+                if let Some(code_nulls) = d.nulls() {
+                    let mut indices = Vec::with_capacity(d.len());
+                    for (i, &code) in d.codes().iter().enumerate() {
+                        if code_nulls.get(i) {
+                            indices.push(code);
+                        } else {
+                            indices.push(0);
+                        }
+                    }
+                    d.values()
+                        .take_with_mask::<dyn MemoryBudget>(&indices, Some(code_nulls), None)
+                } else {
+                    d.values().take(d.codes(), None)
+                }
+            }
+            Self::Rle(r) => r.materialize(),
+        }
+    }
+
+    /// Preserves `Const` (`O(1)` length change, checking `indices` in bounds);
+    /// materializes `Flat`/`Dict`/`Rle` into `DecodedColumn::Flat(...)` using the same
+    /// snapshot/pre-check/rollback/reconcile `budget` contract as [`DecodedFlatColumn::take`].
+    pub fn take(
+        &self,
+        indices: &[u32],
+        budget: Option<&mut dyn MemoryBudget>,
+    ) -> Result<Self, FormatError> {
+        self.take_inner(indices, budget)
+    }
+
+    fn take_inner<B: MemoryBudget + ?Sized>(
+        &self,
+        indices: &[u32],
+        mut budget: Option<&mut B>,
+    ) -> Result<Self, FormatError> {
+        let before = budget.as_ref().map_or(0, |b| b.size());
+        match self {
+            Self::Flat(f) => Ok(Self::Flat(f.take_with_mask(indices, None, budget)?)),
+            Self::Const { value, len } => {
+                if let Err(err) = value.validate(MAX_NESTING_DEPTH) {
+                    rollback_budget(budget, before);
+                    return Err(err);
+                }
+                for &idx in indices {
+                    if (idx as usize) >= *len {
+                        rollback_budget(budget, before);
+                        return Err(FormatError::InvalidBatch {
+                            reason: "take index out of bounds",
+                        });
+                    }
+                }
+                reconcile_budget(budget, before, value.heap_bytes())?;
+                Ok(Self::Const {
+                    value: value.clone(),
+                    len: indices.len(),
+                })
+            }
+            Self::Dict(d) => {
+                for &idx in indices {
+                    if (idx as usize) >= d.len() {
+                        rollback_budget(budget, before);
+                        return Err(FormatError::InvalidBatch {
+                            reason: "take index out of bounds",
+                        });
+                    }
+                }
+                let idx_bytes =
+                    match checked_mul_bytes(indices.len(), 4, "dict take scratch overflow") {
+                        Ok(b) => b,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
+                let mask_bytes = if d.nulls().is_some() {
+                    indices.len().div_ceil(64) * 8
+                } else {
+                    0
+                };
+                let scratch_bytes =
+                    match checked_add_bytes(idx_bytes, mask_bytes, "dict take scratch overflow") {
+                        Ok(b) => b,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
+                if let Err(err) = reconcile_budget(budget.as_deref_mut(), before, scratch_bytes) {
+                    rollback_budget(budget, before);
+                    return Err(err);
+                }
+
+                let mut dict_indices = Vec::with_capacity(indices.len());
+                let out = if let Some(code_nulls) = d.nulls() {
+                    let mut mask = Bitmap::new_ones(indices.len());
+                    for (out_pos, &idx) in indices.iter().enumerate() {
+                        let row = idx as usize;
+                        if code_nulls.get(row) {
+                            dict_indices.push(d.codes()[row]);
+                        } else {
+                            let _ = mask.set(out_pos, false);
+                            dict_indices.push(0);
+                        }
+                    }
+                    let res = d.values().take_with_mask(
+                        &dict_indices,
+                        Some(&mask),
+                        budget.as_deref_mut(),
+                    );
+                    drop(mask);
+                    res
+                } else {
+                    for &idx in indices {
+                        dict_indices.push(d.codes()[idx as usize]);
+                    }
+                    d.values()
+                        .take_with_mask(&dict_indices, None, budget.as_deref_mut())
+                };
+                drop(dict_indices);
+                let out = match out {
+                    Ok(c) => c,
+                    Err(err) => {
+                        rollback_budget(budget, before);
+                        return Err(err);
+                    }
+                };
+                reconcile_budget(budget, before, out.memory_bytes())?;
+                Ok(Self::Flat(out))
+            }
+            Self::Rle(r) => {
+                for &idx in indices {
+                    if (idx as usize) >= r.len() {
+                        rollback_budget(budget, before);
+                        return Err(FormatError::InvalidBatch {
+                            reason: "take index out of bounds",
+                        });
+                    }
+                }
+                let scratch_bytes =
+                    match checked_mul_bytes(indices.len(), 4, "rle take scratch overflow") {
+                        Ok(b) => b,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
+                if let Err(err) = reconcile_budget(budget.as_deref_mut(), before, scratch_bytes) {
+                    rollback_budget(budget, before);
+                    return Err(err);
+                }
+
+                let mut run_indices = Vec::with_capacity(indices.len());
+                for &idx in indices {
+                    let row = idx as usize;
+                    let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
+                    run_indices.push(run_idx as u32);
+                }
+                let out = match r
+                    .values()
+                    .take_with_mask(&run_indices, None, budget.as_deref_mut())
+                {
+                    Ok(c) => c,
+                    Err(err) => {
+                        rollback_budget(budget, before);
+                        return Err(err);
+                    }
+                };
+                drop(run_indices);
+                reconcile_budget(budget, before, out.memory_bytes())?;
+                Ok(Self::Flat(out))
+            }
+        }
+    }
+
+    /// Extracts row `row` as a [`ScalarValue`].
+    pub fn get_scalar(&self, row: usize) -> Result<ScalarValue, FormatError> {
+        match self {
+            Self::Flat(f) => f.get_scalar(row),
+            Self::Const { value, len } => {
+                if row >= *len {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "row index out of bounds",
+                    });
+                }
+                Ok(value.clone())
+            }
+            Self::Dict(d) => d.get_scalar(row),
+            Self::Rle(r) => r.get_scalar(row),
+        }
+    }
+
+    /// NaN-aware, encoding-independent semantic equality across `0..len`
+    /// (treating `Utf8` and `Utf8Raw` as equal whenever their byte slices match).
+    pub fn semantic_eq(&self, other: &Self) -> bool {
+        if self.data_type() != other.data_type() || self.len() != other.len() {
+            return false;
+        }
+        match (self, other) {
+            (Self::Flat(a), Self::Flat(b)) => a.semantic_eq(b),
+            (Self::Const { value: a, len: la }, Self::Const { value: b, .. }) => {
+                *la == 0 || a.semantic_eq(b)
+            }
+            _ => (0..self.len()).all(|row| {
+                matches!(
+                    (self.get_scalar(row), other.get_scalar(row)),
+                    (Ok(a), Ok(b)) if a.semantic_eq(&b)
+                )
+            }),
+        }
+    }
+
+    /// Deterministic logical heap bytes.
+    pub fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Flat(f) => f.memory_bytes(),
+            Self::Const { value, .. } => value.heap_bytes(),
+            Self::Dict(d) => d.memory_bytes(),
+            Self::Rle(r) => r.memory_bytes(),
+        }
+    }
+
+    fn validate_utf8(self) -> Result<Self, FormatError> {
+        match self {
+            Self::Flat(f) => Ok(Self::Flat(f.validate_utf8()?)),
+            Self::Const { value, len } => Ok(Self::Const { value, len }),
+            Self::Dict(d) => {
+                let (values, codes, nulls) = d.into_parts();
+                let values = validate_flat_arc(values)?;
+                Ok(Self::Dict(DecodedDictColumn {
+                    values,
+                    codes,
+                    nulls,
+                }))
+            }
+            Self::Rle(r) => {
+                let (values, run_ends) = r.into_parts();
+                let values = validate_flat_arc(values)?;
+                Ok(Self::Rle(DecodedRleColumn { values, run_ends }))
+            }
+        }
+    }
+}
+
+fn validate_flat_arc(arc: Arc<DecodedFlatColumn>) -> Result<Arc<DecodedFlatColumn>, FormatError> {
+    match Arc::try_unwrap(arc) {
+        Ok(fc) => Ok(Arc::new(fc.validate_utf8()?)),
+        Err(shared) => Ok(Arc::new(shared.as_ref().clone().validate_utf8()?)),
+    }
+}
+
+fn flat_from_scalar_one(value: &ScalarValue) -> Result<DecodedFlatColumn, FormatError> {
+    flat_from_scalar_slice(&value.data_type(), std::slice::from_ref(value))
+}
+
+fn flat_from_scalar_slice(
+    data_type: &PhysicalType,
+    values: &[ScalarValue],
+) -> Result<DecodedFlatColumn, FormatError> {
+    data_type.validate(MAX_NESTING_DEPTH)?;
+    let len = values.len();
+    let mut nulls = Bitmap::new_ones(len);
+    for (i, v) in values.iter().enumerate() {
+        if v.is_null() {
+            if v.data_type() != *data_type {
+                return Err(FormatError::InvalidBatch {
+                    reason: "null scalar data type mismatch",
+                });
+            }
+            let _ = nulls.set(i, false);
+        } else if v.data_type() != *data_type {
+            return Err(FormatError::InvalidBatch {
+                reason: "scalar data type mismatch",
+            });
+        }
+    }
+    let nulls_opt = if matches!(data_type, PhysicalType::Null) || nulls.all_ones() {
+        None
+    } else {
+        Some(nulls)
+    };
+
+    let data = match data_type {
+        PhysicalType::Null => DecodedFlat::Null(len),
+        PhysicalType::Bool => {
+            let mut bm = Bitmap::new_zeroed(len);
+            for (i, v) in values.iter().enumerate() {
+                if let ScalarValue::Bool(b) = v
+                    && *b
+                {
+                    let _ = bm.set(i, true);
+                }
+            }
+            DecodedFlat::Bool(bm)
+        }
+        PhysicalType::Int64 => DecodedFlat::Int64(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Int64(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Float64 => DecodedFlat::Float64(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Float64(x) => *x,
+                    _ => 0.0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Decimal128 { precision, scale } => DecodedFlat::Decimal128 {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Decimal128 { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            precision: *precision,
+            scale: *scale,
+        },
+        PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::TimestampNs { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            utc: *utc,
+        },
+        PhysicalType::Date32 => DecodedFlat::Date32(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Date32(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Interval => DecodedFlat::Interval(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Interval(x) => *x,
+                    _ => Interval::default(),
+                })
+                .collect(),
+        ),
+        PhysicalType::Utf8 => DecodedFlat::Utf8(Utf8Buffer::try_from_slices(values.iter().map(
+            |v| match v {
+                ScalarValue::Utf8(s) => s.as_str(),
+                _ => "",
+            },
+        ))?),
+        PhysicalType::Binary => DecodedFlat::Binary(BinaryBuffer::try_from_slices(
+            values.iter().map(|v| match v {
+                ScalarValue::Binary(b) => b.as_slice(),
+                _ => &[],
+            }),
+        )?),
+        PhysicalType::FixedBytes8 => {
+            let mut bytes = Vec::with_capacity(len * 8);
+            for v in values {
+                match v {
+                    ScalarValue::FixedBytes8(b) => bytes.extend_from_slice(b),
+                    _ => bytes.extend_from_slice(&[0u8; 8]),
+                }
+            }
+            DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
+        }
+        PhysicalType::FixedBytes16 => {
+            let mut bytes = Vec::with_capacity(len * 16);
+            for v in values {
+                match v {
+                    ScalarValue::FixedBytes16(b) => bytes.extend_from_slice(b),
+                    _ => bytes.extend_from_slice(&[0u8; 16]),
+                }
+            }
+            DecodedFlat::FixedBytes16(FixedBinaryBuffer { width: 16, bytes })
+        }
+        PhysicalType::List(inner) => {
+            let mut offsets = Vec::with_capacity(len + 1);
+            offsets.push(0);
+            let mut child_scalars = Vec::new();
+            for v in values {
+                if let ScalarValue::List { values: items, .. } = v {
+                    child_scalars.extend(items.iter().cloned());
+                }
+                let end = checked_u32(child_scalars.len(), "list scalar length exceeds u32::MAX")?;
+                offsets.push(end);
+            }
+            let child_col = flat_from_scalar_slice(inner, &child_scalars)?;
+            DecodedFlat::List {
+                item_type: (**inner).clone(),
+                offsets,
+                values: Box::new(DecodedColumn::Flat(child_col)),
+            }
+        }
+        PhysicalType::MapUtf8 => {
+            let mut offsets = Vec::with_capacity(len + 1);
+            offsets.push(0);
+            let mut keys = Vec::new();
+            let mut vals = Vec::new();
+            let mut val_valid = Vec::new();
+            for v in values {
+                if let ScalarValue::MapUtf8(entries) = v {
+                    for (k, mv) in entries {
+                        keys.push(k.as_str());
+                        vals.push(mv.as_deref().unwrap_or(""));
+                        val_valid.push(mv.is_some());
+                    }
+                }
+                let end = checked_u32(keys.len(), "map scalar entries exceed u32::MAX")?;
+                offsets.push(end);
+            }
+            let keys_data = RawUtf8Buffer::try_from_slices(keys)?;
+            let vals_data = RawUtf8Buffer::try_from_slices(vals)?;
+            let val_nulls = Bitmap::from_bools(&val_valid);
+            let map = MapUtf8Buffer::try_new(offsets, keys_data, vals_data, Some(val_nulls))?;
+            DecodedFlat::MapUtf8(Box::new(map))
+        }
+        PhysicalType::Events => {
+            let mut offsets = Vec::with_capacity(len + 1);
+            offsets.push(0);
+            let mut times = Vec::new();
+            let mut names = Vec::new();
+            let mut attrs = Vec::new();
+            let mut attr_valid = Vec::new();
+            for v in values {
+                if let ScalarValue::Events(evs) = v {
+                    for ev in evs {
+                        times.push(ev.time);
+                        names.push(ev.name.as_str());
+                        attrs.push(ev.attributes.as_deref().unwrap_or(""));
+                        attr_valid.push(ev.attributes.is_some());
+                    }
+                }
+                let end = checked_u32(times.len(), "events scalar count exceeds u32::MAX")?;
+                offsets.push(end);
+            }
+            let names_data = RawUtf8Buffer::try_from_slices(names)?;
+            let attrs_data = RawUtf8Buffer::try_from_slices(attrs)?;
+            let attr_nulls = Bitmap::from_bools(&attr_valid);
+            let events =
+                EventsBuffer::try_new(offsets, times, names_data, attrs_data, Some(attr_nulls))?;
+            DecodedFlat::Events(Box::new(events))
+        }
+        PhysicalType::Links => {
+            let mut offsets = Vec::with_capacity(len + 1);
+            offsets.push(0);
+            let mut trace_bytes = Vec::new();
+            let mut span_bytes = Vec::new();
+            let mut attrs = Vec::new();
+            let mut attr_valid = Vec::new();
+            let mut link_count = 0usize;
+            for v in values {
+                if let ScalarValue::Links(lks) = v {
+                    for lk in lks {
+                        trace_bytes.extend_from_slice(&lk.trace_id);
+                        span_bytes.extend_from_slice(&lk.span_id);
+                        attrs.push(lk.attributes.as_deref().unwrap_or(""));
+                        attr_valid.push(lk.attributes.is_some());
+                        link_count += 1;
+                    }
+                }
+                let end = checked_u32(link_count, "links scalar count exceeds u32::MAX")?;
+                offsets.push(end);
+            }
+            let attrs_data = RawUtf8Buffer::try_from_slices(attrs)?;
+            let attr_nulls = Bitmap::from_bools(&attr_valid);
+            let links = LinksBuffer::try_new(
+                offsets,
+                FixedBinaryBuffer {
+                    width: 16,
+                    bytes: trace_bytes,
+                },
+                FixedBinaryBuffer {
+                    width: 8,
+                    bytes: span_bytes,
+                },
+                attrs_data,
+                Some(attr_nulls),
+            )?;
+            DecodedFlat::Links(Box::new(links))
+        }
+    };
+
+    DecodedFlatColumn::try_new(data, nulls_opt)
+}
+
+/// Active row filter attached to a [`DecodedBatch`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Selection {
+    /// Every row `0..raw_len` is active in natural order.
+    All,
+    /// Bit `i == 1` means row `i` is active.
+    Mask(Bitmap),
+    /// Active row indices.
+    Indices(Vec<u32>),
+}
+
+impl Selection {
+    /// True when every row `0..raw_len` is active in natural order.
+    pub fn is_all(&self, raw_len: usize) -> bool {
+        match self {
+            Self::All => true,
+            Self::Mask(m) => m.len() == raw_len && m.all_ones(),
+            Self::Indices(idx) => {
+                if idx.len() != raw_len {
+                    return false;
+                }
+                idx.iter().enumerate().all(|(i, &v)| v as usize == i)
+            }
+        }
+    }
+
+    pub(crate) fn validate(&self, raw_len: usize) -> Result<(), FormatError> {
+        if raw_len > u32::MAX as usize {
+            return Err(FormatError::Overflow {
+                reason: "raw length exceeds u32::MAX",
+            });
+        }
+        match self {
+            Self::All => Ok(()),
+            Self::Mask(m) => {
+                if m.len() != raw_len {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "selection mask length does not match raw length",
+                    });
+                }
+                Ok(())
+            }
+            Self::Indices(idx) => {
+                for &i in idx {
+                    if (i as usize) >= raw_len {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "selection index out of bounds",
+                        });
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn active_len(&self, raw_len: usize) -> usize {
+        match self {
+            Self::All => raw_len,
+            Self::Mask(m) => m.count_ones(),
+            Self::Indices(idx) => idx.len(),
+        }
+    }
+
+    fn to_indices(&self, raw_len: usize) -> Result<Vec<u32>, FormatError> {
+        self.validate(raw_len)?;
+        match self {
+            Self::All => Ok((0..raw_len as u32).collect()),
+            Self::Mask(m) => Ok(m.iter_ones().map(|i| i as u32).collect()),
+            Self::Indices(idx) => Ok(idx.clone()),
+        }
+    }
+
+    fn slice(&self, raw_len: usize, offset: usize, len: usize) -> Result<Self, FormatError> {
+        self.validate(raw_len)?;
+        if offset.checked_add(len).is_none_or(|end| end > raw_len) {
+            return Err(FormatError::InvalidBatch {
+                reason: "selection slice out of bounds",
+            });
+        }
+        match self {
+            Self::All => Ok(Self::All),
+            Self::Mask(m) => Ok(Self::Mask(m.slice(offset, len)?)),
+            Self::Indices(idx) => {
+                let end = offset + len;
+                let sliced: Vec<u32> = idx
+                    .iter()
+                    .copied()
+                    .filter_map(|i| {
+                        let iu = i as usize;
+                        if iu >= offset && iu < end {
+                            Some((iu - offset) as u32)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                Ok(Self::Indices(sliced))
+            }
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        match self {
+            Self::All => 0,
+            Self::Mask(m) => m.memory_bytes(),
+            Self::Indices(v) => v.len() * 4,
+        }
+    }
+}
+
+struct SeenPtrs<T: Copy + PartialEq> {
+    inline: [T; 64],
+    inline_len: usize,
+    overflow: Vec<T>,
+}
+
+impl<T: Copy + PartialEq> SeenPtrs<T> {
+    fn new(zero: T) -> Self {
+        Self {
+            inline: [zero; 64],
+            inline_len: 0,
+            overflow: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, ptr: T) -> bool {
+        if self.inline[..self.inline_len].contains(&ptr) || self.overflow.contains(&ptr) {
+            return false;
+        }
+        if self.inline_len < self.inline.len() {
+            self.inline[self.inline_len] = ptr;
+            self.inline_len += 1;
+        } else {
+            self.overflow.push(ptr);
+        }
+        true
+    }
+}
+
+fn dedup_flat_column_bytes(
+    fc: &DecodedFlatColumn,
+    seen_flats: &mut SeenPtrs<*const DecodedFlatColumn>,
+) -> Result<usize, FormatError> {
+    if let DecodedFlat::List {
+        offsets, values, ..
+    } = fc.data()
+    {
+        let offsets_bytes = offsets.len().checked_mul(4).ok_or(FormatError::Overflow {
+            reason: "list column byte total overflow",
+        })?;
+        let nulls_bytes = fc.nulls().map_or(0, Bitmap::memory_bytes);
+        let child_bytes = dedup_column_bytes(values, seen_flats)?;
+        return offsets_bytes
+            .checked_add(nulls_bytes)
+            .and_then(|s| s.checked_add(child_bytes))
+            .ok_or(FormatError::Overflow {
+                reason: "batch column byte total overflow",
+            });
+    }
+    Ok(fc.memory_bytes())
+}
+
+fn dedup_column_bytes(
+    col: &DecodedColumn,
+    seen_flats: &mut SeenPtrs<*const DecodedFlatColumn>,
+) -> Result<usize, FormatError> {
+    match col {
+        DecodedColumn::Flat(fc) => dedup_flat_column_bytes(fc, seen_flats),
+        DecodedColumn::Const { value, .. } => Ok(value.heap_bytes()),
+        DecodedColumn::Dict(d) => {
+            let codes_bytes = d
+                .codes()
+                .len()
+                .checked_mul(4)
+                .ok_or(FormatError::Overflow {
+                    reason: "dict column byte total overflow",
+                })?;
+            let base = codes_bytes
+                .checked_add(d.nulls().map_or(0, Bitmap::memory_bytes))
+                .ok_or(FormatError::Overflow {
+                    reason: "dict column byte total overflow",
+                })?;
+            if seen_flats.insert(Arc::as_ptr(d.values())) {
+                base.checked_add(dedup_flat_column_bytes(d.values(), seen_flats)?)
+                    .ok_or(FormatError::Overflow {
+                        reason: "batch column byte total overflow",
+                    })
+            } else {
+                Ok(base)
+            }
+        }
+        DecodedColumn::Rle(r) => {
+            let base = r
+                .run_ends()
+                .len()
+                .checked_mul(4)
+                .ok_or(FormatError::Overflow {
+                    reason: "rle column byte total overflow",
+                })?;
+            if seen_flats.insert(Arc::as_ptr(r.values())) {
+                base.checked_add(dedup_flat_column_bytes(r.values(), seen_flats)?)
+                    .ok_or(FormatError::Overflow {
+                        reason: "batch column byte total overflow",
+                    })
+            } else {
+                Ok(base)
+            }
+        }
+    }
+}
+
+fn validate_non_null_fields(
+    schema: &FormatSchema,
+    columns: &[Arc<DecodedColumn>],
+    selection: &Selection,
+) -> Result<(), FormatError> {
+    for (field, col) in schema.fields().iter().zip(columns) {
+        if !field.nullable && col.has_nulls() {
+            let has_active_null = match selection {
+                Selection::All => true,
+                Selection::Mask(m) => m.iter_ones().any(|r| col.is_null(r)),
+                Selection::Indices(idx) => idx.iter().any(|&r| col.is_null(r as usize)),
+            };
+            if has_active_null {
+                return Err(FormatError::InvalidBatch {
+                    reason: "null value in non-nullable column",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Decoded columnar batch of rows with an attached [`Selection`] filter.
+#[derive(Clone, PartialEq)]
+pub struct DecodedBatch {
+    schema: Arc<FormatSchema>,
+    columns: Vec<Arc<DecodedColumn>>,
+    raw_len: usize,
+    selection: Selection,
+}
+
+impl fmt::Debug for DecodedBatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedBatch")
+            .field("schema", &self.schema)
+            .field("columns", &self.columns)
+            .field("raw_len", &self.raw_len)
+            .field("selection", &self.selection)
+            .finish()
+    }
+}
+
+impl DecodedBatch {
+    /// Wraps each [`DecodedColumn`] in `Arc::new` and validates all batch invariants.
+    pub fn try_new(
+        schema: Arc<FormatSchema>,
+        columns: Vec<DecodedColumn>,
+        raw_len: usize,
+        selection: Selection,
+    ) -> Result<Self, FormatError> {
+        let shared = columns.into_iter().map(Arc::new).collect();
+        Self::try_new_shared(schema, shared, raw_len, selection)
+    }
+
+    /// Zero-copy shared-column variant taking `Vec<Arc<DecodedColumn>>`.
+    ///
+    /// Validates `raw_len <= u32::MAX`, `columns.len() == schema.len()`, each `col.len() == raw_len`,
+    /// `col.data_type() == field.data_type`, `selection` bounds, and checks `!field.nullable`
+    /// only on active rows per `selection`.
+    pub fn try_new_shared(
+        schema: Arc<FormatSchema>,
+        columns: Vec<Arc<DecodedColumn>>,
+        raw_len: usize,
+        selection: Selection,
+    ) -> Result<Self, FormatError> {
+        if raw_len > u32::MAX as usize {
+            return Err(FormatError::Overflow {
+                reason: "batch raw_len exceeds u32::MAX",
+            });
+        }
+        if columns.len() != schema.len() {
+            return Err(FormatError::InvalidBatch {
+                reason: "column count does not match schema",
+            });
+        }
+        selection.validate(raw_len)?;
+        for (field, col) in schema.fields().iter().zip(&columns) {
+            if col.len() != raw_len {
+                return Err(FormatError::InvalidBatch {
+                    reason: "column length does not match batch raw_len",
+                });
+            }
+            if col.data_type() != field.data_type {
+                return Err(FormatError::InvalidBatch {
+                    reason: "column data type does not match schema field",
+                });
+            }
+            col.validate_with_depth(MAX_NESTING_DEPTH)?;
+        }
+        validate_non_null_fields(&schema, &columns, &selection)?;
+        Ok(Self {
+            schema,
+            columns,
+            raw_len,
+            selection,
+        })
+    }
+
+    /// Convenience constructor with `Selection::All`.
+    ///
+    /// Explicit `raw_len` is required so 0-column (`COUNT(*)`) batches with `raw_len > 0` work.
+    pub fn try_new_all(
+        schema: Arc<FormatSchema>,
+        columns: Vec<DecodedColumn>,
+        raw_len: usize,
+    ) -> Result<Self, FormatError> {
+        Self::try_new(schema, columns, raw_len, Selection::All)
+    }
+
+    /// Creates an empty batch (0 rows, empty flat column per field, `Selection::All`).
+    pub fn empty(schema: Arc<FormatSchema>) -> Self {
+        let columns = schema
+            .fields()
+            .iter()
+            .map(|f| Arc::new(DecodedColumn::empty(&f.data_type)))
+            .collect();
+        Self {
+            schema,
+            columns,
+            raw_len: 0,
+            selection: Selection::All,
+        }
+    }
+
+    /// Concatenates batches with identical schemas into one compacted `Selection::All` batch.
+    ///
+    /// Supports mixed `Utf8` + `Utf8Raw` (and `Const(Utf8)` + `Utf8Raw`), emitting `Utf8` only
+    /// when all inputs are validated `Utf8`/`Const(Utf8)` and `Utf8Raw` whenever any input is
+    /// `Utf8Raw`.
+    pub fn concat(
+        schema: Arc<FormatSchema>,
+        batches: &[&DecodedBatch],
+    ) -> Result<Self, FormatError> {
+        for b in batches {
+            if b.schema().as_ref() != schema.as_ref() {
+                return Err(FormatError::InvalidBatch {
+                    reason: "schema mismatch in DecodedBatch::concat",
+                });
+            }
+        }
+
+        let mut total_rows = 0usize;
+        for b in batches {
+            total_rows = total_rows
+                .checked_add(b.num_rows())
+                .ok_or(FormatError::Overflow {
+                    reason: "concat row count overflow",
+                })?;
+        }
+        if total_rows > u32::MAX as usize {
+            return Err(FormatError::Overflow {
+                reason: "concat row count exceeds u32::MAX",
+            });
+        }
+
+        if total_rows == 0 {
+            return Ok(Self::empty(schema));
+        }
+
+        let mut batch_indices: Vec<Option<Vec<u32>>> = Vec::with_capacity(batches.len());
+        let mut active_batches: Vec<&DecodedBatch> = Vec::with_capacity(batches.len());
+        for b in batches {
+            if b.num_rows() == 0 {
+                continue;
+            }
+            if b.selection.is_all(b.raw_len) {
+                batch_indices.push(None);
+            } else {
+                batch_indices.push(Some(b.selection.to_indices(b.raw_len)?));
+            }
+            active_batches.push(b);
+        }
+
+        let mut new_cols = Vec::with_capacity(schema.len());
+        for (col_idx, field) in schema.fields().iter().enumerate() {
+            let mut pieces: Vec<FlatPiece<'_>> = Vec::with_capacity(active_batches.len());
+            for (b, maybe_idx) in active_batches.iter().zip(&batch_indices) {
+                let col = b.columns[col_idx].as_ref();
+                let piece = match (maybe_idx, col) {
+                    (None, DecodedColumn::Flat(fc)) => FlatPiece::Borrowed(fc),
+                    (None, other) => FlatPiece::Owned(other.materialize()?),
+                    (Some(idx), other) => match other.take(idx, None)? {
+                        DecodedColumn::Flat(fc) => FlatPiece::Owned(fc),
+                        other_taken => FlatPiece::Owned(other_taken.materialize()?),
+                    },
+                };
+                pieces.push(piece);
+            }
+            let flat_refs: Vec<&DecodedFlatColumn> =
+                pieces.iter().map(FlatPiece::as_flat).collect();
+            let merged = DecodedFlatColumn::concat(&field.data_type, &flat_refs, total_rows)?;
+            new_cols.push(DecodedColumn::Flat(merged));
+        }
+
+        Self::try_new_all(schema, new_cols, total_rows)
+    }
+
+    /// Slices physical rows `offset..offset + len`, slicing `selection` accordingly and
+    /// deduplicating shared `Arc<DecodedColumn>` handles.
+    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
+        self.selection.validate(self.raw_len)?;
+        if offset.checked_add(len).is_none_or(|end| end > self.raw_len) {
+            return Err(FormatError::InvalidBatch {
+                reason: "selection slice out of bounds",
+            });
+        }
+        let new_sel = self.selection.slice(self.raw_len, offset, len)?;
+        let mut seen_inline: [(*const DecodedColumn, usize); 64] = [(std::ptr::null(), 0); 64];
+        let mut seen_inline_len = 0usize;
+        let mut seen_overflow: Vec<(*const DecodedColumn, usize)> = Vec::new();
+        let mut new_cols: Vec<Arc<DecodedColumn>> = Vec::with_capacity(self.columns.len());
+
+        for col in &self.columns {
+            let ptr = Arc::as_ptr(col);
+            let existing_idx = seen_inline[..seen_inline_len]
+                .iter()
+                .find_map(|&(p, idx)| (p == ptr).then_some(idx))
+                .or_else(|| {
+                    seen_overflow
+                        .iter()
+                        .find_map(|&(p, idx)| (p == ptr).then_some(idx))
+                });
+            if let Some(idx) = existing_idx {
+                new_cols.push(Arc::clone(&new_cols[idx]));
+                continue;
+            }
+            let sliced = Arc::new(col.slice(offset, len)?);
+            let out_idx = new_cols.len();
+            if seen_inline_len < seen_inline.len() {
+                seen_inline[seen_inline_len] = (ptr, out_idx);
+                seen_inline_len += 1;
+            } else {
+                seen_overflow.push((ptr, out_idx));
+            }
+            new_cols.push(sliced);
+        }
+
+        Self::try_new_shared(Arc::clone(&self.schema), new_cols, len, new_sel)
+    }
+
+    /// Active row count after applying `selection`.
+    pub fn num_rows(&self) -> usize {
+        self.selection.active_len(self.raw_len)
+    }
+
+    /// True when `num_rows() == 0`.
+    pub fn is_empty(&self) -> bool {
+        self.num_rows() == 0
+    }
+
+    /// Physical row count before applying `selection`.
+    pub fn raw_len(&self) -> usize {
+        self.raw_len
+    }
+
+    /// Batch schema.
+    pub fn schema(&self) -> &Arc<FormatSchema> {
+        &self.schema
+    }
+
+    /// Column at index `idx`.
+    pub fn column(&self, idx: usize) -> Option<&DecodedColumn> {
+        self.columns.get(idx).map(Arc::as_ref)
+    }
+
+    /// Shared `Arc<DecodedColumn>` handle at index `idx`.
+    pub fn column_arc(&self, idx: usize) -> Option<&Arc<DecodedColumn>> {
+        self.columns.get(idx)
+    }
+
+    /// Column by exact field name.
+    pub fn column_by_name(&self, name: &str) -> Option<&DecodedColumn> {
+        self.schema.index_of(name).and_then(|idx| self.column(idx))
+    }
+
+    /// All columns in schema order.
+    pub fn columns(&self) -> &[Arc<DecodedColumn>] {
+        &self.columns
+    }
+
+    /// Active selection vector.
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Replaces `selection` after validating against `raw_len` and non-null field constraints,
+    /// sharing underlying `Arc<DecodedColumn>` handles with zero buffer copying.
+    pub fn with_selection(&self, selection: Selection) -> Result<Self, FormatError> {
+        selection.validate(self.raw_len)?;
+        validate_non_null_fields(&self.schema, &self.columns, &selection)?;
+        Ok(Self {
+            schema: Arc::clone(&self.schema),
+            columns: self.columns.clone(),
+            raw_len: self.raw_len,
+            selection,
+        })
+    }
+
+    /// Materializes active rows (`Selection::All`, `raw_len == num_rows()`).
+    pub fn compact(&self) -> Result<Self, FormatError> {
+        if self.selection.is_all(self.raw_len) {
+            return Ok(Self {
+                schema: Arc::clone(&self.schema),
+                columns: self.columns.clone(),
+                raw_len: self.raw_len,
+                selection: Selection::All,
+            });
+        }
+        let indices = self.selection.to_indices(self.raw_len)?;
+        let mut new_cols = Vec::with_capacity(self.columns.len());
+        for col in &self.columns {
+            new_cols.push(col.take(&indices, None)?);
+        }
+        Self::try_new_all(Arc::clone(&self.schema), new_cols, indices.len())
+    }
+
+    /// Deduplicates shared `Arc<DecodedColumn>` and `Arc<DecodedFlatColumn>` pointers across
+    /// `Dict`/`Rle` and includes `Selection` bytes.
+    pub fn memory_bytes(&self) -> usize {
+        let mut total = 0usize;
+        let mut seen_cols: SeenPtrs<*const DecodedColumn> = SeenPtrs::new(std::ptr::null());
+        let mut seen_flats: SeenPtrs<*const DecodedFlatColumn> = SeenPtrs::new(std::ptr::null());
+        for col in &self.columns {
+            if seen_cols.insert(Arc::as_ptr(col)) {
+                let col_bytes = dedup_column_bytes(col, &mut seen_flats).unwrap_or(usize::MAX);
+                total = total.saturating_add(col_bytes);
+            }
+        }
+        self.selection.memory_bytes().saturating_add(total)
+    }
+
+    /// Consumes this batch and returns `(schema, columns, raw_len, selection)` zero-copy.
+    pub fn into_parts(self) -> (Arc<FormatSchema>, Vec<Arc<DecodedColumn>>, usize, Selection) {
+        (self.schema, self.columns, self.raw_len, self.selection)
+    }
+
+    /// Recursively converts `DecodedFlat::Utf8Raw` → `DecodedFlat::Utf8` (through `List`,
+    /// `Dict::values`, `Rle::values`) and validates UTF-8 in place on `RawUtf8Buffer` fields
+    /// inside `MapUtf8Buffer`, `EventsBuffer`, and `LinksBuffer`.
+    pub fn validate_utf8(self) -> Result<Self, FormatError> {
+        let mut validated = Vec::with_capacity(self.columns.len());
+        for col_arc in self.columns {
+            let col = match Arc::try_unwrap(col_arc) {
+                Ok(c) => c,
+                Err(shared) => shared.as_ref().clone(),
+            };
+            validated.push(Arc::new(col.validate_utf8()?));
+        }
+        Ok(Self {
+            schema: self.schema,
+            columns: validated,
+            raw_len: self.raw_len,
+            selection: self.selection,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hooks::FixedMemoryBudget;
+    use crate::types::FormatField;
+
+    #[test]
+    fn raw_utf8_and_scalar_debug_hide_payload_bytes() {
+        let raw = RawUtf8Buffer::try_from_slices(["secret_prompt_1", "secret_prompt_2"]).unwrap();
+        let utf8 = Utf8Buffer::try_from_slices(["secret_answer_1"]).unwrap();
+        let bin = BinaryBuffer::try_from_slices([b"secret_blob".as_slice()]).unwrap();
+        let fb = FixedBinaryBuffer::try_new(8, b"secret8!".to_vec()).unwrap();
+        let map = MapUtf8Buffer::try_new(
+            vec![0, 1],
+            RawUtf8Buffer::try_from_slices(["secret_key"]).unwrap(),
+            RawUtf8Buffer::try_from_slices(["secret_val"]).unwrap(),
+            None,
+        )
+        .unwrap();
+        let evs = EventsBuffer::try_new(
+            vec![0, 1],
+            vec![42],
+            RawUtf8Buffer::try_from_slices(["secret_event"]).unwrap(),
+            RawUtf8Buffer::try_from_slices(["secret_attr"]).unwrap(),
+            None,
+        )
+        .unwrap();
+        let lks = LinksBuffer::try_new(
+            vec![0, 1],
+            FixedBinaryBuffer::try_new(16, b"secret16_traceid".to_vec()).unwrap(),
+            FixedBinaryBuffer::try_new(8, b"secret8!".to_vec()).unwrap(),
+            RawUtf8Buffer::try_from_slices(["secret_link_attr"]).unwrap(),
+            None,
+        )
+        .unwrap();
+
+        let flat_col = DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(raw.clone()), None).unwrap();
+        let scalar = flat_col.get_scalar(0).unwrap();
+
+        for dbg in [
+            format!("{raw:?}"),
+            format!("{utf8:?}"),
+            format!("{bin:?}"),
+            format!("{fb:?}"),
+            format!("{map:?}"),
+            format!("{evs:?}"),
+            format!("{lks:?}"),
+            format!("{flat_col:?}"),
+            format!("{scalar:?}"),
+        ] {
+            assert!(!dbg.contains("secret"), "payload leaked in debug: {dbg}");
+        }
+    }
+
+    #[test]
+    fn mixed_utf8_and_utf8_raw_semantic_eq_and_concat() {
+        let schema =
+            FormatSchema::try_new_arc(vec![FormatField::new("text", PhysicalType::Utf8, true)])
+                .unwrap();
+
+        let utf8_buf = Utf8Buffer::try_from_slices(["alpha", "beta"]).unwrap();
+        let raw_buf = RawUtf8Buffer::try_from_slices(["alpha", "beta"]).unwrap();
+
+        let col_utf8 = DecodedFlatColumn::try_new(DecodedFlat::Utf8(utf8_buf), None).unwrap();
+        let col_raw = DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(raw_buf), None).unwrap();
+        assert!(col_utf8.semantic_eq(&col_raw));
+        assert!(col_raw.semantic_eq(&col_utf8));
+
+        let b_utf8 =
+            DecodedBatch::try_new_all(Arc::clone(&schema), vec![DecodedColumn::Flat(col_utf8)], 2)
+                .unwrap();
+        let b_raw =
+            DecodedBatch::try_new_all(Arc::clone(&schema), vec![DecodedColumn::Flat(col_raw)], 2)
+                .unwrap();
+        let b_const = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![DecodedColumn::try_new_const(ScalarValue::Utf8("gamma".into()), 1).unwrap()],
+            1,
+        )
+        .unwrap();
+
+        // Pure validated inputs stay DecodedFlat::Utf8
+        let merged_clean = DecodedBatch::concat(Arc::clone(&schema), &[&b_utf8, &b_const]).unwrap();
+        assert!(matches!(
+            merged_clean.column(0).unwrap(),
+            DecodedColumn::Flat(fc) if matches!(fc.data(), DecodedFlat::Utf8(_))
+        ));
+
+        // Mixed Utf8 + Utf8Raw + Const(Utf8) emits DecodedFlat::Utf8Raw
+        let merged_mixed =
+            DecodedBatch::concat(Arc::clone(&schema), &[&b_const, &b_raw, &b_utf8]).unwrap();
+        assert_eq!(merged_mixed.num_rows(), 5);
+        assert!(matches!(
+            merged_mixed.column(0).unwrap(),
+            DecodedColumn::Flat(fc) if matches!(fc.data(), DecodedFlat::Utf8Raw(_))
+        ));
+
+        let validated = merged_mixed.validate_utf8().unwrap();
+        assert!(matches!(
+            validated.column(0).unwrap(),
+            DecodedColumn::Flat(fc) if matches!(fc.data(), DecodedFlat::Utf8(_))
+        ));
+
+        // Invalid UTF-8 in Utf8Raw fails on single-row get_scalar and validate_utf8
+        let bad_raw = RawUtf8Buffer::try_new(vec![0, 2], vec![0xFF, 0xFE]).unwrap();
+        let bad_col = DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(bad_raw), None).unwrap();
+        assert!(matches!(
+            bad_col.get_scalar(0),
+            Err(FormatError::InvalidUtf8)
+        ));
+        let bad_batch =
+            DecodedBatch::try_new_all(Arc::clone(&schema), vec![DecodedColumn::Flat(bad_col)], 1)
+                .unwrap();
+        assert!(matches!(
+            bad_batch.validate_utf8(),
+            Err(FormatError::InvalidUtf8)
+        ));
+    }
+
+    #[test]
+    fn decoded_column_all_encodings_slice_take_concat_roundtrip() {
+        // 0-column (COUNT(*)) batch with raw_len > 0
+        let empty_schema = FormatSchema::try_new_arc(vec![]).unwrap();
+        let count_batch = DecodedBatch::try_new_all(Arc::clone(&empty_schema), vec![], 5).unwrap();
+        assert_eq!(count_batch.raw_len(), 5);
+        assert_eq!(count_batch.num_rows(), 5);
+        assert_eq!(count_batch.slice(1, 3).unwrap().num_rows(), 3);
+        let count_concat =
+            DecodedBatch::concat(Arc::clone(&empty_schema), &[&count_batch, &count_batch]).unwrap();
+        assert_eq!(count_concat.num_rows(), 10);
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("flat_i64", PhysicalType::Int64, true),
+            FormatField::new("const_str", PhysicalType::Utf8, false),
+            FormatField::new("dict_str", PhysicalType::Utf8, true),
+            FormatField::new("rle_f64", PhysicalType::Float64, false),
+            FormatField::new(
+                "list_i64",
+                PhysicalType::List(Box::new(PhysicalType::Int64)),
+                true,
+            ),
+        ])
+        .unwrap();
+
+        let c0 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Int64(vec![10, 20, 30, 40]),
+                Some(Bitmap::from_bools(&[true, false, true, true])),
+            )
+            .unwrap(),
+        );
+        let c1 = DecodedColumn::try_new_const(ScalarValue::Utf8("ok".into()), 4).unwrap();
+        let dict_vals = Arc::new(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8(Utf8Buffer::try_from_slices(["x", "y"]).unwrap()),
+                None,
+            )
+            .unwrap(),
+        );
+        let c2 = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(
+                dict_vals,
+                vec![0, 1, 0, 1],
+                Some(Bitmap::from_bools(&[true, false, true, true])),
+            )
+            .unwrap(),
+        );
+        let rle_vals = Arc::new(
+            DecodedFlatColumn::try_new(DecodedFlat::Float64(vec![1.5, f64::NAN]), None).unwrap(),
+        );
+        let c3 = DecodedColumn::Rle(DecodedRleColumn::try_new(rle_vals, vec![2, 4]).unwrap());
+        let list_child =
+            DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2, 3]), None).unwrap();
+        let c4 = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: PhysicalType::Int64,
+                    offsets: vec![0, 2, 2, 3, 3],
+                    values: Box::new(DecodedColumn::Flat(list_child)),
+                },
+                Some(Bitmap::from_bools(&[true, false, true, true])),
+            )
+            .unwrap(),
+        );
+
+        let batch =
+            DecodedBatch::try_new_all(Arc::clone(&schema), vec![c0, c1, c2, c3, c4], 4).unwrap();
+
+        // Take preserves Const and materializes Flat/Dict/Rle
+        let mut budget = FixedMemoryBudget::new(1024 * 1024);
+        let taken_const = batch
+            .column(1)
+            .unwrap()
+            .take(&[3, 0], Some(&mut budget))
+            .unwrap();
+        assert!(matches!(taken_const, DecodedColumn::Const { len: 2, .. }));
+        assert_eq!(budget.size(), 2);
+
+        // Tight budget rolls back cleanly on MemoryExceeded
+        let mut tight_budget = FixedMemoryBudget::new(8);
+        let err = batch
+            .column(0)
+            .unwrap()
+            .take(&[0, 1, 2, 3], Some(&mut tight_budget))
+            .unwrap_err();
+        assert!(matches!(err, FormatError::MemoryExceeded));
+        assert_eq!(tight_budget.size(), 0);
+
+        // Slice + Selection + Compact + Concat
+        let filtered = batch
+            .with_selection(Selection::Mask(Bitmap::from_bools(&[
+                true, false, false, true,
+            ])))
+            .unwrap();
+        assert_eq!(filtered.num_rows(), 2);
+        let compacted = filtered.compact().unwrap();
+        assert_eq!(compacted.num_rows(), 2);
+        assert!(matches!(
+            compacted.column(1).unwrap(),
+            DecodedColumn::Const { len: 2, .. }
+        ));
+        let sliced = batch.slice(1, 2).unwrap();
+        assert_eq!(sliced.num_rows(), 2);
+        let merged = DecodedBatch::concat(Arc::clone(&schema), &[&compacted, &sliced]).unwrap();
+        assert_eq!(merged.num_rows(), 4);
+        assert_eq!(merged.selection(), &Selection::All);
+
+        // all_nulls(dt, 0) == empty(dt)
+        assert_eq!(
+            DecodedFlatColumn::all_nulls(&PhysicalType::Utf8, 0),
+            DecodedFlatColumn::empty(&PhysicalType::Utf8)
+        );
+        assert_eq!(
+            DecodedFlatColumn::all_nulls(&PhysicalType::Null, 3).nulls(),
+            None
+        );
+    }
+}

@@ -87,6 +87,24 @@ pub enum FormatError {
     /// Operation exceeded its memory `Reservation` budget.
     #[error("format memory limit exceeded")]
     MemoryExceeded,
+
+    /// Invalid UTF-8 bytes or non-char-boundary offset in string data.
+    #[error("invalid utf-8 in format data")]
+    InvalidUtf8,
+
+    /// Schema, column length, type, or invariant mismatch.
+    #[error("invalid column or batch: {reason}")]
+    InvalidBatch {
+        /// Static diagnostic reason (never payload bytes).
+        reason: &'static str,
+    },
+
+    /// Value out of range for a target type or offset width.
+    #[error("value overflow: {reason}")]
+    Overflow {
+        /// Static diagnostic reason.
+        reason: &'static str,
+    },
 }
 
 impl FormatError {
@@ -106,7 +124,8 @@ impl FormatError {
             | Self::BoundsExceeded { .. }
             | Self::ChecksumMismatch { .. }
             | Self::MissingPack { .. }
-            | Self::SchemaMismatch { .. } => true,
+            | Self::SchemaMismatch { .. }
+            | Self::InvalidUtf8 => true,
             Self::Io(err) => matches!(
                 err.kind(),
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::UnexpectedEof
@@ -115,7 +134,9 @@ impl FormatError {
             | Self::Cancelled
             | Self::MemoryExceeded
             | Self::EncryptionRequired
-            | Self::Column(_) => false,
+            | Self::Column(_)
+            | Self::InvalidBatch { .. }
+            | Self::Overflow { .. } => false,
         }
     }
 }
@@ -164,6 +185,18 @@ mod tests {
         assert!(!col_err.is_store_error());
         assert!(!col_err.is_corrupt());
 
+        let invalid_batch = FormatError::InvalidBatch {
+            reason: "length mismatch",
+        };
+        assert!(!invalid_batch.is_store_error());
+        assert!(!invalid_batch.is_corrupt());
+
+        let overflow = FormatError::Overflow {
+            reason: "offset overflow",
+        };
+        assert!(!overflow.is_store_error());
+        assert!(!overflow.is_corrupt());
+
         let corrupt_variants = [
             FormatError::Corrupt {
                 reason: "bad magic",
@@ -177,6 +210,7 @@ mod tests {
             FormatError::ChecksumMismatch { context: "block" },
             FormatError::MissingPack { pack_id: [7u8; 16] },
             FormatError::SchemaMismatch { reason: "mismatch" },
+            FormatError::InvalidUtf8,
             FormatError::Io(io::Error::new(io::ErrorKind::NotFound, "gone")),
             FormatError::Io(io::Error::new(io::ErrorKind::UnexpectedEof, "eof")),
         ];

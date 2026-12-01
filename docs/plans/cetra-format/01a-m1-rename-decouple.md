@@ -786,8 +786,8 @@ pub struct DecodedFlatColumn { data: DecodedFlat, nulls: Option<Bitmap> }
 impl DecodedFlatColumn {
     pub fn try_new(data: DecodedFlat, nulls: Option<Bitmap>) -> Result<Self, FormatError>;
     pub fn empty(dt: &PhysicalType) -> Self;
-    /// Normalizes `len == 0` and `PhysicalType::Null` to `nulls: None` so `nulls(dt, 0) == empty(dt)`.
-    pub fn nulls(dt: &PhysicalType, len: usize) -> Self;
+    /// Normalizes `len == 0` and `PhysicalType::Null` to `nulls: None` so `all_nulls(dt, 0) == empty(dt)`.
+    pub fn all_nulls(dt: &PhysicalType, len: usize) -> Self;
     pub fn data(&self) -> &DecodedFlat;
     pub fn nulls(&self) -> Option<&Bitmap>;
     pub fn len(&self) -> usize;

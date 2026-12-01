@@ -1,14 +1,18 @@
 //! Cetra columnar storage format (`.cetra`), `.ctpk` chunk packs, and range I/O.
 
+pub mod bitmap;
 pub mod codec;
+pub mod column;
 pub mod error;
 pub mod format;
 pub mod gdpr;
+pub mod hooks;
 pub mod io;
 pub(crate) mod parallel;
 pub mod payload;
 pub mod reader;
 pub mod simd;
+pub mod types;
 pub mod writer;
 
 /// Fuzz entry points. Not part of the public API.
@@ -16,6 +20,7 @@ pub mod writer;
 #[cfg(any(test, fuzzing))]
 pub mod fuzz_entry;
 
+pub use bitmap::Bitmap;
 pub use codec::{
     DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, EncodedMiniBlock, FSST_SUBCHUNK_ROWS, FsstBlockView,
     FsstTable, ShreddedMapBlocks, ShreddedSubCol, WriteProfile, ZoneMapSummary, ZonePred,
@@ -23,6 +28,11 @@ pub use codec::{
     decode_shredded_subcol, decode_single_map_key, encode_mini_block,
     encode_shredded_residual_block, encode_shredded_subcol, select_shredded_keys, shred_map,
     unshred_map, zone_map_always_matches, zone_map_may_match,
+};
+pub use column::{
+    BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
+    DecodedRleColumn, EventsBuffer, FixedBinaryBuffer, LinksBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    Selection, Utf8Buffer,
 };
 pub use error::FormatError;
 pub use format::{
@@ -46,6 +56,7 @@ pub use gdpr::{
 };
 #[doc(hidden)]
 pub use gdpr::{extract_rg_non_payload_and_refs, repack_l1_cetra_preserving_packs};
+pub use hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
 pub use io::{
     FileReader, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
     SimulatedS3Reader, SliceReader, simulate_wave_latency_ms,
@@ -68,4 +79,7 @@ pub use reader::{
     TimeRange, TopKSpec,
 };
 pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
+pub use types::{
+    EventItem, FormatField, FormatSchema, Interval, LinkItem, PhysicalType, ScalarValue,
+};
 pub use writer::{CetraWriter, L0_LOCAL_PACK_IDX, WriteOptions, WriteStats};
