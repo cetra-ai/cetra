@@ -1,0 +1,55 @@
+[package]
+name = "cetra-format"
+description = "Cetra open columnar storage format (.cetra), content-addressed chunk packs (.ctpk), and indexed range I/O"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.88"
+publish = false # flipped to `true` in Phase 1.4b when `cetra-column` is removed
+license = "Apache-2.0"
+repository.workspace = true
+readme = "README.md"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+large_futures = "warn"
+needless_pass_by_value = "warn"
+redundant_clone = "warn"
+semicolon_if_nothing_returned = "warn"
+inefficient_to_string = "warn"
+
+[dependencies]
+cetra-column.workspace = true
+crc32c.workspace = true
+lz4_flex.workspace = true
+zstd = { workspace = true, features = ["zdict_builder"] }
+blake3.workspace = true
+memchr.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+arrow = { workspace = true, features = ["prettyprint"] }
+flate2.workspace = true
+parquet = { workspace = true, features = ["arrow", "zstd", "lz4", "snap", "flate2-zlib-rs"] }
+proptest.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "cetra_bench"
+test = false

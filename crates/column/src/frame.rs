@@ -113,7 +113,7 @@ const MAX_ENCODE_SCRATCH_RETAIN: usize = 4 * 1024 * 1024;
 ///
 /// Ephemeral WAL segments are deleted right after flush and never read by queries or
 /// compaction, so acceleration `3` trades ~8–10% extra temporary WAL bytes for ~25–30%
-/// lower LZ4 CPU while `.statam` data files stay at `crate::lz4::ACCEL_DEFAULT` (`1`).
+/// lower LZ4 CPU while `.cetra` data files stay at `crate::lz4::ACCEL_DEFAULT` (`1`).
 const LZ4_FAST_ACCEL: i32 = 3;
 
 struct EncodeScratch {

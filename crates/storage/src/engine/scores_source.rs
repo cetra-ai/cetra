@@ -24,9 +24,9 @@ use crate::objects::StorageIo;
 use crate::verify::Suspects;
 use crate::wal::Table;
 
+use super::cetra_source::CetraSource;
 use super::mem_source::MemtableSource;
 use super::metadata_cache::MetadataCache;
-use super::statam_source::StatamSource;
 use super::{
     HashPartitionedSortSink, TimeBounds, cap_partitions, claim_shared_limit, extract_time_bounds,
     handoff_res, read_bool_at, read_str_at, reconcile_res, rollback_res,
@@ -266,7 +266,7 @@ impl ScanSource for ScoresSource {
 
         let mut raw_streams: Vec<Box<dyn PartitionStream>> = Vec::new();
         if !self.files.is_empty() {
-            let statam_src = Arc::new(StatamSource::new(
+            let statam_src = Arc::new(CetraSource::new(
                 self.io.clone(),
                 FileTable::Scores,
                 Arc::clone(&self.schema),

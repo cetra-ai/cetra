@@ -1,6 +1,6 @@
 [package]
 name = "cetra-storage"
-description = "WAL, Statam storage, catalog, compaction, and queries"
+description = "WAL, cetra-format storage, catalog, compaction, and queries"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,7 +14,7 @@ workspace = true
 cetra-column.workspace = true
 cetra-core.workspace = true
 cetra-query.workspace = true
-cetra-statam.workspace = true
+cetra-format.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 bytesize.workspace = true

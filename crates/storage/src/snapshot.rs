@@ -1100,7 +1100,7 @@ mod tests {
         let traces_id = crate::catalog::FileId::new_v7();
         let pack_id = [0x42_u8; 16];
         // Choose keys where pack_path sorts strictly BEFORE spans_path and traces_path sorts last.
-        let pack_path = format!("tables/spans/project={p}/day=2026-06-01/0-aaa-pack.stpk");
+        let pack_path = format!("tables/spans/project={p}/day=2026-06-01/000-aaa-pack.ctpk");
         let spans_path = format!("tables/spans/project={p}/day=2026-06-01/1-zzz-spans.parquet");
         let traces_path = format!("tables/traces/project={p}/day=2026-06-01/1-traces.parquet");
         let spans = crate::catalog::FileMeta {

@@ -1,6 +1,6 @@
 //! The streaming k-way merge of one time slice (spec 03 § During a merge).
 //!
-//! Inputs are sorted runs (one `StatamSource` stream per input file, ordered
+//! Inputs are sorted runs (one `CetraSource` stream per input file, ordered
 //! by `file.id` ascending), merged via a k-way min-heap with one active batch
 //! per input in memory under `compaction.max_memory`. Duplicates are collapsed
 //! per group (a trace for spans, a `created_at` value for scores), so a group
@@ -27,11 +27,11 @@ use cetra_query::{BinaryOp, EvalContext, Expr, QueryError};
 use crate::catalog::{FileMeta, FileTable};
 use crate::compaction::slice::Slice;
 use crate::dedup;
-use crate::engine::statam_source::StatamSource;
+use crate::engine::cetra_source::CetraSource;
 use crate::error::CompactionError;
+use crate::format_io::{BatchFileWriter, sort_columns, time_column};
 use crate::objects::StorageIo;
 use crate::partials::partials_from_spans_batch;
-use crate::statam_io::{BatchFileWriter, sort_columns, time_column};
 use crate::verify::Suspects;
 
 /// Process-wide settings of the merge, built once at open (M4.6) and by tests.
@@ -209,10 +209,10 @@ pub(crate) async fn merge_slice<
         metrics: ExecMetrics::new(),
     };
 
-    // Open one independent `StatamSource` stream per input file in `file.id` ascending order.
+    // Open one independent `CetraSource` stream per input file in `file.id` ascending order.
     let mut raw_streams: Vec<(usize, Box<dyn PartitionStream>)> = Vec::with_capacity(files.len());
     for (input_index, file) in files.iter().enumerate() {
-        let partitions = StatamSource::new(
+        let partitions = CetraSource::new(
             ctx.io.clone(),
             table,
             Arc::clone(&schema),
@@ -1178,12 +1178,12 @@ mod tests {
         WalConfig,
     };
     use crate::error::CompactionError;
+    use crate::format_io::{BatchFileWriter, write_file_batch};
     use crate::hooks::Hooks;
     use crate::objects::{Objects, StorageIo};
     use crate::partials::partials_from_spans_batch;
     use crate::reads::columns::{bool_at, i64_at, require_col, string_at, time_at};
-    use crate::statam_io::{BatchFileWriter, write_file_batch};
-    use crate::test_support::{span_row, span_rows, statam_rows};
+    use crate::test_support::{cetra_rows, span_row, span_rows};
     use crate::verify::may_be_corrupt;
 
     fn project() -> ProjectId {
@@ -1276,7 +1276,7 @@ mod tests {
         let mut buffer = Vec::new();
         file.read_to_end(&mut buffer).unwrap();
         (
-            statam_rows(bytes::Bytes::from(buffer), None),
+            cetra_rows(bytes::Bytes::from(buffer), None),
             merged
                 .partials
                 .into_iter()

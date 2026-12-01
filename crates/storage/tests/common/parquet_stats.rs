@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use cetra_statam::{FileReader, StatamFileMeta};
+use cetra_format::{CetraFileMeta, FileReader};
 use sqlx::ConnectOptions;
 
 /// Bytes of a column: `uncompressed` is the encoded block size before outer codec.
@@ -16,7 +16,7 @@ pub(crate) struct Sizes {
 }
 
 /// Per level ("L0", "L1"), per logical column name: sums over every block of
-/// the given `.statam` files (paths relative to `objects_dir`).
+/// the given `.cetra` files (paths relative to `objects_dir`).
 pub(crate) fn column_sizes(
     objects_dir: &Path,
     files: &[(u8, String)],
@@ -24,7 +24,7 @@ pub(crate) fn column_sizes(
     let mut out: BTreeMap<String, BTreeMap<String, Sizes>> = BTreeMap::new();
     for (level, path) in files {
         let reader = FileReader::open(objects_dir.join(path)).map_err(|error| error.to_string())?;
-        let meta = StatamFileMeta::read_from(&reader, None).map_err(|error| error.to_string())?;
+        let meta = CetraFileMeta::read_from(&reader, None).map_err(|error| error.to_string())?;
         let level_sizes = out.entry(format!("L{level}")).or_default();
         let fields = meta.schema_meta.schema.fields();
         for col in &meta.col_dir {

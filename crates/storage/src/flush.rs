@@ -16,7 +16,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use cetra_column::{Batch, CancelToken, Column, DataType, FlatData, ScalarValue, Selection};
 use cetra_core::ids::ProjectId;
-use cetra_statam::TaskExecutor;
+use cetra_format::TaskExecutor;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -28,15 +28,15 @@ use crate::dedup;
 use crate::deletion::{Tombstones, applicable, drop_covered_batch, to_tombstone_specs};
 use crate::engine::WorkerPoolExecutor;
 use crate::error::{FlushError, ObjectError};
+use crate::format_io::{
+    WriteParallelism, write_file_batch, write_file_batch_to_sink, write_file_batch_with_parallel,
+};
 use crate::hooks::{HookPoint, Hooks};
 use crate::memtable::{FrozenView, MemBatch, Memtable, PartitionKey};
 use crate::objects::{Objects, OutputTarget, discard_temp};
 use crate::partials::partials_from_spans_batch;
 use crate::projects::ProjectStates;
 use crate::read_state::{Published, ReadState};
-use crate::statam_io::{
-    WriteParallelism, write_file_batch, write_file_batch_to_sink, write_file_batch_with_parallel,
-};
 use crate::wal::writer::{RotateError, WriterShared};
 use crate::wal::{Table, truncate_segments};
 
@@ -2001,9 +2001,9 @@ mod tests {
             LARGE_FLUSH_MIN_BYTES, LARGE_FLUSH_MIN_ROWS, flush_write_parallelism, push_spans_files,
         };
         use crate::engine::WorkerPoolExecutor;
+        use crate::format_io::WriteParallelism;
         use crate::memtable::PartitionKey;
-        use crate::statam_io::WriteParallelism;
-        use crate::test_support::{span_row, span_rows, statam_rows};
+        use crate::test_support::{cetra_rows, span_row, span_rows};
         use crate::{QeRuntime, QueryMemory, engine};
 
         fn assert_batches_equal(left: &Batch, right: &Batch) {
@@ -2138,8 +2138,8 @@ mod tests {
             assert_eq!(pm.max_ingest_time, sm.max_ingest_time);
             assert_eq!(pm.deletions_applied_seq, sm.deletions_applied_seq);
 
-            let seq_decoded = statam_rows(seq_files[idx].payload.read_bytes(), None);
-            let par_decoded = statam_rows(par_files[idx].payload.read_bytes(), None);
+            let seq_decoded = cetra_rows(seq_files[idx].payload.read_bytes(), None);
+            let par_decoded = cetra_rows(par_files[idx].payload.read_bytes(), None);
             assert_batches_equal(&seq_decoded, &par_decoded);
         }
     }

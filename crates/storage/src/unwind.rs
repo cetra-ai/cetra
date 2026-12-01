@@ -4,17 +4,17 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cetra_statam::StatamError;
+use cetra_format::FormatError;
 
 /// The error a caught decoder panic becomes.
-pub(crate) fn decoder_panicked() -> StatamError {
-    StatamError::Corrupt {
+pub(crate) fn decoder_panicked() -> FormatError {
+    FormatError::Corrupt {
         reason: "decoder panicked",
     }
 }
 
 /// Runs `f`, turning a panic into `Err(decoder_panicked())`.
-pub(crate) fn guard_sync<T>(f: impl FnOnce() -> Result<T, StatamError>) -> Result<T, StatamError> {
+pub(crate) fn guard_sync<T>(f: impl FnOnce() -> Result<T, FormatError>) -> Result<T, FormatError> {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err(decoder_panicked()))
 }
 
@@ -160,8 +160,8 @@ mod tests {
 
     #[test]
     fn guard_sync_turns_a_panic_into_an_error() {
-        let result: Result<(), StatamError> =
-            guard_sync(|| -> Result<(), StatamError> { panic!("boom") });
+        let result: Result<(), FormatError> =
+            guard_sync(|| -> Result<(), FormatError> { panic!("boom") });
         assert!(matches!(result, Err(ref error) if error.to_string().contains("decoder panicked")));
     }
 
@@ -214,7 +214,7 @@ mod tests {
         let mut anchors = Anchors::new(DAY_NS);
         let result = runtime().block_on(anchors.rebuild_file(&meta, io, 0));
         assert!(
-            matches!(result, Err(AnchorError::Statam(ref error)) if !error.is_store_error()),
+            matches!(result, Err(AnchorError::Format(ref error)) if !error.is_store_error()),
             "expected a decode error, got {result:?}"
         );
     }

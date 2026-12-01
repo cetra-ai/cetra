@@ -403,7 +403,7 @@ fn column_sizes_reads_statam_metadata() {
 
     use crate::common::parquet_stats::column_sizes;
     use cetra_column::{Batch, Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
-    use cetra_statam::{StatamWriter, TableKind, WriteOptions, WriteProfile};
+    use cetra_format::{CetraWriter, TableKind, WriteOptions, WriteProfile};
 
     let dir = tempfile::tempdir().unwrap();
     let schema = Schema::try_new_arc(vec![Field::new("input", DataType::Utf8, true)]).unwrap();
@@ -419,8 +419,8 @@ fn column_sizes_reads_statam_metadata() {
     );
     let batch = Batch::try_new_all(Arc::clone(&schema), vec![col], values.len()).unwrap();
     let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
-    let mut writer = StatamWriter::new(
-        File::create(dir.path().join("0.statam")).unwrap(),
+    let mut writer = CetraWriter::new(
+        File::create(dir.path().join("0.cetra")).unwrap(),
         schema,
         opts,
         None,
@@ -429,7 +429,7 @@ fn column_sizes_reads_statam_metadata() {
     writer.write_batch(&batch).unwrap();
     writer.finish().unwrap();
 
-    let sizes = column_sizes(dir.path(), &[(1, "0.statam".to_owned())]).unwrap();
+    let sizes = column_sizes(dir.path(), &[(1, "0.cetra".to_owned())]).unwrap();
     let input = sizes["L1"]["input"];
     assert!(
         input.uncompressed > 0,

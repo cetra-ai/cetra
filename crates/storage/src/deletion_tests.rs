@@ -725,10 +725,10 @@ async fn explain_redacts_tombstone_pii_and_shows_count() {
     storage.shutdown().await.unwrap();
 }
 
-/// Byte-level 0-byte GDPR proof across `.statam`, `.stpk`, and `<data_dir>/cache/` (`ReadCache`),
+/// Byte-level 0-byte GDPR proof across `.cetra`, `.ctpk`, and `<data_dir>/cache/` (`ReadCache`),
 /// verifying Decision 2A immediate cache eviction and streaming pack erasure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
+async fn gdpr_erasure_purges_payload_from_format_stpk_and_read_cache() {
     use object_store::ObjectStoreExt;
     use object_store::memory::InMemory;
     use object_store::path::Path as ObjectPath;
@@ -762,7 +762,7 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
     s2.input = Some(format!("{secret_kept} ").repeat(120));
     s2.input_preview = Some(secret_kept.to_owned());
 
-    // Flush two L0 files, then compact to L1 so a sibling `.stpk` pack is created.
+    // Flush two L0 files, then compact to L1 so a sibling `.ctpk` pack is created.
     storage
         .append_spans(project(), span_rows(&[s1]))
         .await
@@ -781,10 +781,10 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
     assert_eq!(l1_files[0].level, 1);
     assert!(
         l1_files[0].pack.is_some(),
-        "L1 spans with >4 KiB payloads must own a sibling .stpk pack"
+        "L1 spans with >4 KiB payloads must own a sibling .ctpk pack"
     );
 
-    // Warm ReadCache for `spans` (`.statam` + `.stpk`) AND `traces` (`user_id` + `input_preview`)
+    // Warm ReadCache for `spans` (`.cetra` + `.ctpk`) AND `traces` (`user_id` + `input_preview`)
     // before GDPR deletion.
     let before = rows(&context(&storage).await, "SELECT input FROM spans").await;
     assert_eq!(before.len(), 2);
@@ -811,7 +811,7 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
         .collect();
     assert!(
         cached_before.len() >= 3,
-        "expected spans .statam, .stpk, and traces .statam in ReadCache; got {cached_before:?}"
+        "expected spans .cetra, .ctpk, and traces .cetra in ReadCache; got {cached_before:?}"
     );
 
     // Register user deletion and apply deletions (triggers streaming GDPR single-file rewrite + Decision 2A cache eviction).
@@ -835,7 +835,7 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
         "{del_report:?}"
     );
 
-    // Verify new active L1 file + sibling `.stpk` pack exist and contain ZERO bytes of `secret_erased`.
+    // Verify new active L1 file + sibling `.ctpk` pack exist and contain ZERO bytes of `secret_erased`.
     let after_files = storage.catalog_files(Table::Spans);
     assert_eq!(after_files.len(), 1);
     let active = &after_files[0];
@@ -851,12 +851,12 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
         !statam_bytes
             .windows(secret_erased.len())
             .any(|w| w == secret_erased.as_bytes()),
-        "erased secret leaked into rewritten .statam"
+        "erased secret leaked into rewritten .cetra"
     );
     let new_pack = active
         .pack
         .as_ref()
-        .expect("kept user payload still lives in rewritten sibling .stpk pack");
+        .expect("kept user payload still lives in rewritten sibling .ctpk pack");
     let pack_bytes = inner
         .get(&ObjectPath::from(new_pack.path.as_str()))
         .await
@@ -868,10 +868,10 @@ async fn gdpr_erasure_purges_payload_from_statam_stpk_and_read_cache() {
         !pack_bytes
             .windows(secret_erased.len())
             .any(|w| w == secret_erased.as_bytes()),
-        "erased secret leaked into rewritten .stpk"
+        "erased secret leaked into rewritten .ctpk"
     );
 
-    // Verify every replaced ReadCache entry (spans `.statam`, `.stpk`, and `traces` `.statam`)
+    // Verify every replaced ReadCache entry (spans `.cetra`, `.ctpk`, and `traces` `.cetra`)
     // was evicted immediately (Decision 2A / D-ST-3) and ZERO bytes of erased PII remain.
     for old_name in &cached_before {
         assert!(

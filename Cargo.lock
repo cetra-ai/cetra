@@ -1056,6 +1056,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cetra-format"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "blake3",
+ "bytes",
+ "cetra-column",
+ "crc32c",
+ "flate2",
+ "lz4_flex",
+ "memchr",
+ "parquet",
+ "proptest",
+ "rand 0.10.4",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zstd 0.14.4",
+]
+
+[[package]]
 name = "cetra-license-tool"
 version = "0.1.0-rc.4"
 dependencies = [
@@ -1190,27 +1211,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cetra-statam"
-version = "0.1.0-rc.4"
-dependencies = [
- "arrow",
- "blake3",
- "bytes",
- "cetra-column",
- "crc32c",
- "flate2",
- "lz4_flex",
- "memchr",
- "parquet",
- "proptest",
- "rand 0.10.4",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "zstd 0.14.4",
-]
-
-[[package]]
 name = "cetra-storage"
 version = "0.1.0-rc.4"
 dependencies = [
@@ -1220,8 +1220,8 @@ dependencies = [
  "bytesize",
  "cetra-column",
  "cetra-core",
+ "cetra-format",
  "cetra-query",
- "cetra-statam",
  "chrono",
  "crc32c",
  "flate2",

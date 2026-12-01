@@ -49,6 +49,7 @@ pub(crate) mod engine;
 pub mod error;
 pub(crate) mod flush;
 pub(crate) mod format;
+pub(crate) mod format_io;
 pub(crate) mod fs;
 pub(crate) mod gc;
 mod maintenance;
@@ -63,7 +64,6 @@ mod reads;
 mod snapshot;
 pub(crate) mod spans;
 mod sql;
-pub(crate) mod statam_io;
 pub(crate) mod unwind;
 pub(crate) mod verify;
 mod views;
@@ -2250,7 +2250,7 @@ mod tests {
     use crate::objects::PutSizes;
     use crate::partials::partials_from_spans_batch;
     use crate::reads::columns::{active_rows, i64_at, require_col, string_at};
-    use crate::test_support::{Call, ChaosStore, score_rows, span_row, span_rows, statam_rows};
+    use crate::test_support::{Call, ChaosStore, cetra_rows, score_rows, span_row, span_rows};
     use crate::views::QueryContext;
     use crate::wal::segment::SEGMENT_HEADER_LEN;
     use crate::wal::{parse_segment_name, segment_name, spans_at, spans_keyed, spans_named};
@@ -2415,7 +2415,7 @@ mod tests {
     /// Reads one Statam object back with the sync reader.
     fn read_parquet(dir: &Path, path: &str) -> Batch {
         let bytes = std::fs::read(dir.join("objects").join(path)).unwrap();
-        statam_rows(bytes::Bytes::from(bytes), None)
+        cetra_rows(bytes::Bytes::from(bytes), None)
     }
 
     /// Compares two batches column by column.

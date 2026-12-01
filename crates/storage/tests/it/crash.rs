@@ -28,7 +28,7 @@ use cetra_core::batch::spans_to_batch;
 use cetra_core::enums::{SpanKind, SpanStatus};
 use cetra_core::ids::{ProjectId, SpanId, TraceId};
 use cetra_core::span::Span;
-use cetra_statam::{FileReader as StatamFileReader, ScanRequest, StatamReader};
+use cetra_format::{CetraReader, FileReader as StatamFileReader, ScanRequest};
 use cetra_storage::config::{
     CompactionConfig, FlushConfig, GcConfig, MemtableConfig, QueryConfig, S3Config, StorageConfig,
     WalConfig, WalSync,
@@ -688,7 +688,7 @@ fn scan_statam_columns(
         StatamFileReader::open(dir.join("objects").join(path))
             .map_err(|error| format!("{path}: {error}"))?,
     );
-    let reader = StatamReader::open(rr, None).map_err(|error| format!("{path}: {error}"))?;
+    let reader = CetraReader::open(rr, None).map_err(|error| format!("{path}: {error}"))?;
     let schema = reader.meta().schema();
     let mut proj = Vec::with_capacity(columns.len());
     for name in columns {

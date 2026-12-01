@@ -518,7 +518,7 @@ impl Anchors {
         io: StorageIo,
         since: i64,
     ) -> Result<usize, AnchorError> {
-        let batches = crate::statam_io::read_trace_anchors(&io, file, since).await?;
+        let batches = crate::format_io::read_trace_anchors(&io, file, since).await?;
         let mut rows = 0_usize;
         for batch in &batches {
             rows = rows.saturating_add(batch.num_rows());

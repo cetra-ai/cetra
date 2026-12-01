@@ -300,7 +300,7 @@ pub(crate) fn parquet_meta(table: FileTable, size: u64, footer_size: u64) -> Fil
         project: project(),
         day: seed_day(),
         level: 0,
-        path: format!("tables/{}/fuzz.statam", table.as_str()),
+        path: format!("tables/{}/fuzz.cetra", table.as_str()),
         size,
         footer_size,
         rows: 1,
@@ -1044,7 +1044,7 @@ pub(crate) mod tests {
     use chrono::DateTime;
 
     use super::*;
-    use crate::statam_io::{WrittenFile, write_file_batch};
+    use crate::format_io::{WrittenFile, write_file_batch};
     use crate::test_support::{dataset_scores, dataset_spans, score_rows, span_rows, trace_batch};
     use crate::wal::{HEADER_LEN, sample_span_batch};
 

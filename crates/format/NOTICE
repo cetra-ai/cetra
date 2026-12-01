@@ -1,0 +1,5 @@
+cetra-format
+Copyright 2026 sebastiencs
+
+This crate includes a pure-Rust port of Yann Collet's liblz4 fast block encoder
+(BSD-2-Clause license, Copyright (c) 2011-2020, Yann Collet).
