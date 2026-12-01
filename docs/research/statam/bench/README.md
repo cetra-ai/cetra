@@ -47,7 +47,7 @@ Every benchmark in this suite follows strict apples-to-apples rules:
    - **`vortex`** (`vortex 0.95.0` / `vortex-io 0.95.0`): `BtrBlocksCompressorBuilder::with_compact()`, expression filter and column projection pushdown, `VortexReadAt` with concurrency `16`, and a cancel-safe `SimAsyncBatcher` so concurrent async range reads schedule into a single simulated S3 wave.
    - **`lance`** (`lance-file 14.0.3`): Lance V2.2 (`ConcreteFileVersion::V2_2`), native zero-IPC Arrow 58 query evaluation, two-phase `ReadBatchParams::Indices` random-access `take` for point lookups and Top-K, `CachedFileSize::new(file_len)` to avoid an extra `HEAD` round-trip on open, and `SchedulerConfig::max_bandwidth` on remote S3.
    - **`strata`** (PR #158 reference prototype via sibling `strata-src`): `Zstd(3)`, `point_gap = 256 KiB`, `key_filter_columns += ["trace_id"]` on Scores. Note that Strata's writer uses Rayon across all host CPUs by default, whereas Parquet and Statam default to 1 thread — use `--statam-write-threads` / `--statam-read-threads` for multi-core comparisons and `taskset -c 0` + `STATAM_BENCH_THREADS=1` + `RAYON_NUM_THREADS=1` for strict 1-core head-to-head runs.
-   - **`statam_l0` / `statam_l1`**: `WriteProfile::L0Fast` (single self-contained `.statam` file) and `WriteProfile::L1Compact` (`.statam` + `.stpk` dedup chunk pack on payload workloads, honest `Zstd(3)`).
+   - **`statam_l0` / `statam_l1`**: `WriteProfile::L0Fast` (single self-contained `.statam` file with `L0P2` LZ4 local payload frames and per-frame trigram blooms) and `WriteProfile::L1Compact` (`.statam` + `.stpk` dedup chunk pack on payload workloads, honest `Zstd(3)`, defaulting to V11 `frame16` — 16 KiB Zstd frames with `TS03`/`PB02` postings, `EB01` lazy boundary edge postings, and `CR01` 1-RTT chunk-to-row index; configurable via `STATAM_PACK_POSTING_MODE`).
 
 4. **Warm CPU vs. Cold S3 Separation:**
    - **Local warm CPU:** Files/metadata are opened once, 1 unmeasured warmup execution is run, followed by `N` timed executions reporting **median** and **p95** (`N = 10` at full scale, `5` at quick scale, `5` / `3` in `lance_suites_bench`, overridable via `STATAM_WARM_RUNS`).
@@ -76,7 +76,7 @@ Pay attention to where `../../../../../strata-src` resolves depending on where y
 - **In a git worktree** (`<repo>/.claude/worktrees/<worktree>/docs/research/statam/bench/`): resolves to **`<repo>/.claude/worktrees/strata-src`**.
 - **In the main repo checkout** (`<repo>/docs/research/statam/bench/`): resolves to **`<parent-of-repo>/strata-src`** (a sibling directory next to `cetra/`).
 
-Ensure `strata-src` exists (or is symlinked) at that resolved path before building `statam-bench7`. External contributors without the internal `strata-src` checkout (or anyone comparing Statam vs. Parquet only) can run the self-contained in-workspace `statam_bench` harness instead (see [Section 4.5](#45-in-workspace-statam_bench-statam-vs-parquet-only)).
+Ensure `strata-src` exists (or is symlinked) at that resolved path before building `statam-bench7`. External contributors without the internal `strata-src` checkout (or anyone comparing Statam vs. Parquet only) can run the self-contained in-workspace `statam_bench` harness instead (see [Section 4.6](#46-in-workspace-statam_bench-statam-vs-parquet-only)).
 
 ### Unsetting `kache` Runner & Compiler Shims
 
@@ -133,7 +133,7 @@ You can run a large portion of the benchmark suite **with zero downloads**:
 
 ## 4. Running the Benchmarks
 
-All commands below assume you are inside `docs/research/statam/bench/` (unless running the in-workspace harness in Section 4.5). First build all four release binaries once:
+All commands below assume you are inside `docs/research/statam/bench/` (unless running the in-workspace harness in Section 4.6). First build all release binaries (4 benchmark suites + 2 offline repacking utilities) once:
 
 ```bash
 cd docs/research/statam/bench
@@ -203,7 +203,25 @@ Installs a process-wide atomic `TrackingAllocator` (`#[global_allocator]`) over 
 **CLI flags:**
 - `--formats <csv>` (default: `pq_cetra,vortex,strata,statam_l0,statam_l1`)
 
-### 4.5 In-Workspace `statam_bench` (Statam vs. Parquet Only)
+### 4.5 Offline Repacking Utilities (`stpk_repack` & `statam_repack`)
+
+Two helper binaries repack existing benchmark snapshots in place without re-ingesting from OTLP (useful for A/B testing `.stpk` posting modes or upgrading legacy `L0P1`/L1 `.statam` snapshots):
+
+- **`./target/release/stpk_repack`** (`src/bin/stpk_repack.rs`): Offline `.stpk` chunk-pack repacker (`TS02`/`TS03` → `TS03` + `PI01`/`PB02` + `EB01`). Reads `STATAM_PACK_POSTING_MODE` via `PackWriteOptions::default()`, walks `--in-dir` recursively for `*.stpk`, preserves `pack_id`, `chunk_count`, `0..chunk_count` chunk IDs, `EdgeTable` boundary markers, `ChunkHashTable`, and bypass/unindexed frames, and writes repacked `.stpk` files atomically to `--out-dir` (emitting one JSON stats line per pack on stdout).
+- **`./target/release/statam_repack`** (`src/bin/statam_repack.rs`): Offline `.statam` repacker for benchmark datasets. Walks `--in-dir` recursively for `*.statam` and writes atomically to `--out-dir`: L1 files use `repack_l1_statam_preserving_packs` (preserving `.stpk` `pack_ids` and chunk refs verbatim), while legacy `L0P1` and current `L0P2` L0 files are rewritten to current `L0P2`.
+
+**CLI flags (both binaries):**
+- `--in-dir <dir>` (required)
+- `--out-dir <dir>` (required)
+- `--threads <N>` (optional, default: `8`)
+
+```bash
+# Example: repack a 1M-span snapshot's .stpk packs into frame16 (default) and compare with 64 KiB frame mode
+STATAM_PACK_POSTING_MODE=frame16 ./target/release/stpk_repack --in-dir /data/orig --out-dir /data/frame16 --threads 8
+STATAM_PACK_POSTING_MODE=frame   ./target/release/stpk_repack --in-dir /data/orig --out-dir /data/frame64k --threads 8
+```
+
+### 4.6 In-Workspace `statam_bench` (Statam vs. Parquet Only)
 
 From the repository root (does not require `strata-src`, Vortex, or Lance):
 
@@ -215,15 +233,16 @@ env -u CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER \
 
 Set `STATAM_BENCH_SCALE=full` (or unset it) plus `STATAM_SWE_DIR` and `STATAM_OASST2` to run the full real-corpus 4-workload gate check.
 
-### 4.6 Complete Environment Variable Reference
+### 4.7 Complete Environment Variable Reference
 
 | Variable | Applies To | Default | Effect |
 |---|---|---|---|
+| `STATAM_PACK_POSTING_MODE` | `statam-bench7`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`, `stpk_repack`, `statam_bench` | `frame16` | Selects `.stpk` posting granularity and frame cap (`frame16`, `frame64`, `frame`, `block16`, `block16_16`, `hybrid`, `chunk`, `chunk16`; invalid/unset falls back to `frame16`). Printed as `Statam Pack Posting Mode` in every report. |
 | `STATAM_BENCH_SCALE` | `statam-bench7`, `external_bench`, `peak_mem_bench`, `statam_bench` | `full` | `quick` scales down row counts and warm iterations for fast smoke checks; anything else runs full scale. |
-| `BENCH_FORMATS` | All 4 `statam-bench7` binaries | per-binary default | CSV list of enabled formats (overridden by `--formats` on `external_bench`, `lance_suites_bench`, and `peak_mem_bench`). |
+| `BENCH_FORMATS` | The 4 benchmark binaries (`statam-bench7`, `external_bench`, `lance_suites_bench`, `peak_mem_bench`) | per-binary default | CSV list of enabled formats (overridden by `--formats` on `external_bench`, `lance_suites_bench`, and `peak_mem_bench`). |
 | `STATAM_WARM_RUNS` | `external_bench`, `lance_suites_bench` | `10`/`5` (`external`), `5`/`3` (`lance`) | Override number of timed warm local CPU iterations. |
 | `STATAM_ONLY_QUERY` | `external_bench` | *(unset)* | Run only the named query inside `clickbench`, `row-filter`, or `random-access` (useful for `perf` or A/B isolation). |
-| `STATAM_DUMP_STATS` | `statam-bench7`, `external_bench` | *(unset)* | When set (any value), prints per-column/encoding/codec/`.stpk` layout breakdowns to `stderr` for `statam_l1`. |
+| `STATAM_DUMP_STATS` | `statam-bench7`, `external_bench` | *(unset)* | When set (any value), prints per-column/encoding/codec/`.stpk` layout breakdowns (including `posting=` KiB) to `stderr` for `statam_l1`. |
 | `STATAM_BENCH_THREADS` | `lance_suites_bench` | Tokio default | Sets `tokio::runtime::Builder::worker_threads(N)` (set `1` with `taskset -c 0` for strict 1-core runs). |
 | `STATAM_REAL_S3` | `statam-bench7`, `external_bench`, `lance_suites_bench` | *(unset → `sim`)* | `sim-direct`, `direct` (`raw`), or `readcache` (`read_cache`/`cache`/`1mib`). See [Section 5](#5-simulated-s3-vs-real-s3-benchmarking). |
 | `STATAM_S3_PROFILE` | `statam-bench7`, `external_bench`, `lance_suites_bench` | `default` | `wan-garage` (`garage`) switches simulated S3 to the Garage WAN latency/bandwidth profile. |
@@ -231,7 +250,7 @@ Set `STATAM_BENCH_SCALE=full` (or unset it) plus `STATAM_SWE_DIR` and `STATAM_OA
 | `STATAM_S3_RUNS` | Real S3 mode | `3` | Max cold repetitions per real-S3 query (auto-capped to `1` when first run `>= 4,000 ms`). |
 | `STATAM_S3_TRACE` | Real S3 mode | `0` | `1`/`true`/`yes` prints privacy-safe per-GET byte range & elapsed ms traces to `stderr`. |
 
-### 4.7 Quick Smoke vs. Full-Scale & 1-Core Recipes
+### 4.8 Quick Smoke vs. Full-Scale & 1-Core Recipes
 
 ```bash
 # 1. Quick synthetic smoke run (no external corpora required, ~10-20s)
@@ -276,9 +295,9 @@ Implemented in `crates/statam/src/io.rs`, `SimulatedS3Reader` models remote obje
 
 - **Why `s3_gets` and `s3_bytes` matter most:** While simulated latency predicts WAN wall-clock time accurately, `s3_gets` and `s3_bytes` are **100% deterministic integer counters** immune to host jitter. Any regression in coalescing, tail prefetching, or pruning immediately shows up as an exact delta in GETs or bytes.
 
-### 5.2 Real S3 / Garage / MinIO
+### 5.2 Real S3 / Cloudflare R2 / Garage / MinIO
 
-To validate against real TLS, TCP slow-start, HTTP keep-alive, and object-store server latency (such as a self-hosted **Garage** or **MinIO** instance), set `STATAM_REAL_S3` to `readcache` or `direct`:
+To validate against real TLS, TCP slow-start, HTTP keep-alive, and object-store server latency (such as **Cloudflare R2**, **Garage**, or **MinIO**), set `STATAM_REAL_S3` to `readcache` or `direct`:
 
 - **`STATAM_REAL_S3=readcache`:** Real S3 behind a per-reader 1 MiB block-aligned LRU cache with `tokio::sync::watch` single-flight deduplication and up to `16` concurrent HTTP GETs.
 - **`STATAM_REAL_S3=direct`:** Zero block cache; coalesces nearby ranges within `64 KiB` (up to `4 MiB` max span) and issues up to `16` concurrent raw HTTP Range GETs.
@@ -320,9 +339,9 @@ Every Statam milestone and optimization pass is gated on two tiers of checks: **
 
 | Metric | Hard Gate Requirement |
 |---|---|
-| **Cold-open S3 GETs & Hot Tail** | **1 GET per file** on cold open, with Hot Tail `<= 192 KiB` (`DEFAULT_TAIL_HINT = 192 * 1024`; `.stpk` tail hint `256 KiB`) and cold-open tail `<= 1 MiB` (Gate 4). |
+| **Cold-open S3 GETs & Hot Tail** | **1 GET per file** on cold open, with Hot Tail `<= 192 KiB` (`DEFAULT_TAIL_HINT = 192 * 1024`; `.stpk` tail hint `256 KiB` `PACK_DEFAULT_TAIL_HINT`, or `384 KiB` `PACK_REMOTE_SMALL_TAIL_HINT` on remote packs `<= 4 MiB`) and cold-open tail `<= 1 MiB` (Gate 4). |
 | **S3 GETs & S3 Bytes** | Zero unapproved GET or byte regressions across all workloads (`<= 2` point-lookup GETs/file and fewer S3 bytes than `pq_tuned`/`pq_cetra` in Gate 4). |
-| **Stored File Sizes** | Gate 1: `statam_l1` strictly smaller than all 3 Parquet baselines on `W1`–`W3` and `<= +5%` on `W4_adversarial`. For zero-wire-change optimization passes, stored bytes must remain **bit-identical (`+0.00%`)** across all workloads. |
+| **Stored File Sizes** | Gate 1: `statam_l1` strictly smaller than all 3 Parquet baselines on structured workloads (`W3_spans`, `W3_scores`, `W4_1row_avg`) and `<= +5%` on `W4_adversarial` (note that V11 `frame16` embeds `PB02`+`EB01`+`CR01` inverted search indexes inside `.stpk` on text-heavy workloads; compare `STATAM_PACK_POSTING_MODE=frame` vs `frame16` when measuring raw compression). For zero-wire-change optimization passes, stored bytes must remain **bit-identical (`+0.00%`)** across all workloads. |
 | **Write Speed & Read Competitiveness** | Gate 2: `statam_l0` strictly faster than `pq_cetra` on `W1`–`W4`. Gate 3: `statam_l1` faster than Parquet baselines across `W1`–`W3`. |
 | **Cross-Format Parity** | Gate 5: 100% row-count parity across every enabled format and between local and S3 runs (zero mismatches). |
 
