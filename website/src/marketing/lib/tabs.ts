@@ -2,9 +2,13 @@
  * Wires a WAI-ARIA tab list. `panels[i]` belongs to `tabs[i]`.
  * A click selects a tab. ArrowLeft and ArrowRight wrap around, Home and End jump to the ends;
  * the keys move the selection and the focus. Selecting sets `aria-selected`, `tabindex` (0 or -1)
- * and `hidden` on the panels.
+ * and `hidden` on the panels, and invokes `onSelect(index)` when provided.
  */
-export function wireTabs(tabs: HTMLElement[], panels: HTMLElement[]): void {
+export function wireTabs(
+  tabs: HTMLElement[],
+  panels: HTMLElement[],
+  onSelect?: (index: number) => void,
+): void {
   const select = (index: number) => {
     tabs.forEach((tab, i) => {
       tab.setAttribute("aria-selected", String(i === index));
@@ -13,6 +17,7 @@ export function wireTabs(tabs: HTMLElement[], panels: HTMLElement[]): void {
     panels.forEach((panel, i) => {
       panel.hidden = i !== index;
     });
+    onSelect?.(index);
   };
 
   tabs.forEach((tab, i) => {

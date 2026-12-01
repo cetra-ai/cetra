@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { track } from "@/lib/analytics";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 const OPEN_KEY = `${STORAGE_PREFIX}assistant.open`;
@@ -15,6 +16,9 @@ const listeners = new Set<() => void>();
 const memory = new Map<string, string | null>();
 
 function readItem(key: string): string | null {
+  if (isEmbedMode()) {
+    return memory.get(key) ?? null;
+  }
   try {
     return localStorage.getItem(key);
   } catch {
@@ -23,6 +27,10 @@ function readItem(key: string): string | null {
 }
 
 function writeItem(key: string, value: string): void {
+  if (isEmbedMode()) {
+    memory.set(key, value);
+    return;
+  }
   try {
     localStorage.setItem(key, value);
   } catch {
@@ -32,6 +40,10 @@ function writeItem(key: string, value: string): void {
 }
 
 function removeItem(key: string): void {
+  if (isEmbedMode()) {
+    memory.set(key, null);
+    return;
+  }
   try {
     localStorage.removeItem(key);
   } catch {

@@ -1,8 +1,20 @@
 ---
+import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
-import StoryPicture from "../components/StoryPicture.astro";
-import Tabs from "../components/Tabs.astro";
+import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
+import { panelsOf, STORIES } from "../data/stories.mjs";
+import type { StoryId } from "../lib/story-sync";
+
+type SharedChapterId = "explore" | "issues" | "evaluate" | "prompts" | "alert";
+
+const SHARED_CHAPTERS: readonly SharedChapterId[] = [
+  "explore",
+  "issues",
+  "evaluate",
+  "prompts",
+  "alert",
+];
 
 const PANELS = [
   {
@@ -60,6 +72,32 @@ const PANELS = [
     chips: ["Error rate & p95", "Spend windows", "Score & issue triggers"],
   },
 ] as const;
+
+const showcasePosters: EmbedPoster[] = [
+  ...panelsOf("trace").map((panel) => {
+    const story = panel.story as StoryId;
+    return {
+      key: `trace:${story}`,
+      shot: panel.shot,
+      alt: panel.alt,
+      label: panel.label,
+      caption: panel.caption,
+      demoPath: SHOWCASE_EMBED_ROUTES.trace[story].demoPath,
+    };
+  }),
+  ...SHARED_CHAPTERS.map((chapter) => {
+    const [panel] = panelsOf(chapter);
+    if (!panel) throw new Error(`Chapters: missing panel for "${chapter}"`);
+    return {
+      key: chapter,
+      shot: panel.shot,
+      alt: panel.alt,
+      label: panel.label,
+      caption: panel.caption,
+      demoPath: SHOWCASE_EMBED_ROUTES[chapter].demoPath,
+    };
+  }),
+];
 ---
 
 <Section tone="raised" pad="md" id="product" labelledby="product-title">
@@ -70,19 +108,39 @@ const PANELS = [
     lede="Traces, sub-30 ms search, automatic issues, LLM judges, versioned prompts and alerts—without bolting on another tool."
   />
 
-  <div class="showcase">
-    <Tabs
-      id="product-showcase"
-      label="Product capabilities"
-      labels={PANELS.map((p) => p.tab)}
-      hashes={PANELS.map((p) => p.id)}
-      class="showcase-tabs"
+  <div class="showcase" data-showcase>
+    <div
+      class="tablist showcase-tablist"
+      role="tablist"
+      aria-label="Product capabilities"
     >
       {
         PANELS.map((panel, i) => (
+          <button
+            type="button"
+            role="tab"
+            id={panel.id}
+            data-chapter={panel.picture}
+            data-layout={panel.wide ? "wide" : "split"}
+            aria-controls={`product-showcase-panel-${i}`}
+            aria-selected={i === 0 ? "true" : "false"}
+            tabindex={i === 0 ? 0 : -1}
+          >
+            {panel.tab}
+          </button>
+        ))
+      }
+    </div>
+
+    <div class="showcase-card" data-showcase-card data-layout={PANELS[0].wide ? "wide" : "split"}>
+      {
+        PANELS.map((panel, i) => (
           <div
-            data-tab-panel
-            class:list={["showcase-panel", panel.wide ? "showcase-panel--wide" : "showcase-panel--split"]}
+            id={`product-showcase-panel-${i}`}
+            role="tabpanel"
+            aria-labelledby={panel.id}
+            class="showcase-panel-meta"
+            data-showcase-panel
             hidden={i !== 0}
           >
             <div class="panel-meta">
@@ -96,13 +154,43 @@ const PANELS = [
                 ))}
               </ul>
             </div>
-            <div class="panel-visual">
-              <StoryPicture picture={panel.picture} align={panel.wide ? "center" : "start"} fade={false} />
-            </div>
           </div>
         ))
       }
-    </Tabs>
+      <div class="panel-visual">
+        <div
+          id="story-trace"
+          class="tablist story-tablist"
+          role="tablist"
+          aria-label="Story: Trace"
+          data-story-picker
+          data-trace-stories
+        >
+          {STORIES.map((story, j) => (
+            <button
+              type="button"
+              role="tab"
+              data-story={story.id}
+              aria-controls="showcase-embed"
+              aria-selected={j === 0 ? "true" : "false"}
+              tabindex={j === 0 ? 0 : -1}
+            >
+              {story.label}
+            </button>
+          ))}
+        </div>
+        <LiveEmbed
+          id="showcase-embed"
+          iframeTitle="Interactive cetra product showcase"
+          posters={showcasePosters}
+          initialKey="trace:support"
+          lazy={true}
+          eagerPoster={false}
+          height={540}
+          captionAlign="start"
+        />
+      </div>
+    </div>
   </div>
 </Section>
 
@@ -110,7 +198,7 @@ const PANELS = [
   .showcase {
     margin-top: var(--space-6);
   }
-  .showcase :global(.showcase-tabs > .tablist) {
+  .showcase-tablist {
     display: flex;
     flex-wrap: nowrap;
     gap: var(--space-2);
@@ -120,51 +208,31 @@ const PANELS = [
     background: var(--c-ink);
     width: fit-content;
     max-width: 100%;
+    overflow-x: auto;
     margin-bottom: var(--space-6);
   }
-  .showcase :global(.showcase-tabs > .tablist [role="tab"]) {
+  .showcase-tablist [role="tab"] {
     border-radius: 999px;
     padding: 0.5rem 1.05rem;
     font-weight: 500;
     transition: background-color 0.15s ease, color 0.15s ease;
   }
-  .showcase :global(.showcase-tabs > .tablist [role="tab"][aria-selected="true"]) {
+  .showcase-tablist [role="tab"][aria-selected="true"] {
     background: var(--accent);
     color: var(--accent-fg);
     font-weight: 600;
   }
-  .showcase-panel {
+  .showcase-card {
     border: 1px solid var(--line);
     border-radius: var(--radius-lg);
     background: var(--c-ink);
     padding: var(--space-6);
+  }
+  .showcase-panel-meta {
     animation: panel-in 0.22s ease;
   }
-  .showcase-panel[hidden] {
+  .showcase-panel-meta[hidden] {
     display: none;
-  }
-  .showcase-panel--split {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--space-6);
-    align-items: center;
-  }
-  @media (min-width: 980px) {
-    .showcase-panel--split {
-      grid-template-columns: minmax(0, 4.1fr) minmax(0, 7.9fr);
-      gap: var(--space-7);
-    }
-    .showcase-panel--split .panel-meta {
-      flex-direction: column;
-      padding-bottom: 0;
-      border-bottom: 0;
-    }
-    .showcase-panel--split .panel-visual {
-      margin-top: 0;
-    }
-    .showcase-panel--split .panel-visual :global(.frame) {
-      margin-inline: 0 auto;
-    }
   }
   @keyframes panel-in {
     from {
@@ -213,22 +281,145 @@ const PANELS = [
     background: var(--surface);
     white-space: nowrap;
   }
+  .story-tablist {
+    justify-content: flex-start;
+    border-bottom: 0;
+    margin-bottom: var(--space-4);
+    overflow-x: auto;
+    max-width: 100%;
+  }
+  .story-tablist[hidden] {
+    display: none;
+  }
   .panel-visual {
     margin-top: var(--space-5);
     min-width: 0;
   }
-  .panel-visual :global(.frame .scroll) {
-    max-height: 540px;
-    overflow-y: auto;
-    scrollbar-width: thin;
-    scrollbar-color: var(--line-strong) transparent;
+  @media (min-width: 980px) {
+    .showcase-card[data-layout="split"] {
+      display: grid;
+      grid-template-columns: minmax(0, 4.1fr) minmax(0, 7.9fr);
+      gap: var(--space-7);
+      align-items: center;
+    }
+    .showcase-card[data-layout="split"] .panel-meta {
+      flex-direction: column;
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+    .showcase-card[data-layout="split"] .panel-visual {
+      margin-top: 0;
+    }
   }
   @media (max-width: 720px) {
-    .showcase-panel {
+    .showcase-card {
       padding: var(--space-4);
     }
-    .showcase :global(.showcase-tabs > .tablist) {
+    .showcase-tablist {
       border-radius: var(--radius);
     }
   }
 </style>
+
+<script>
+  import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
+  import { panelsOf } from "../data/stories.mjs";
+  import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
+  import { initStorySync, STORY_CHANGE_EVENT, type StoryId } from "../lib/story-sync";
+  import { wireTabs } from "../lib/tabs";
+
+  type ChapterId = "trace" | "explore" | "issues" | "evaluate" | "prompts" | "alert";
+
+  function resolveTarget(tab: ChapterId, story: StoryId): EmbedTarget {
+    if (tab === "trace") {
+      const panel = panelsOf("trace").find((p) => p.story === story);
+      const route = SHOWCASE_EMBED_ROUTES.trace[story];
+      if (!panel) throw new Error(`Chapters: missing trace panel for "${story}"`);
+      return {
+        key: `trace:${story}`,
+        path: route.path,
+        demoPath: route.demoPath,
+        label: panel.label,
+        caption: panel.caption,
+      };
+    }
+    const [panel] = panelsOf(tab);
+    const route = SHOWCASE_EMBED_ROUTES[tab];
+    if (!panel) throw new Error(`Chapters: missing panel for "${tab}"`);
+    return {
+      key: tab,
+      path: route.path,
+      demoPath: route.demoPath,
+      label: panel.label,
+      caption: panel.caption,
+    };
+  }
+
+  const showcase = document.querySelector<HTMLElement>("[data-showcase]");
+  const embedRoot = document.getElementById("showcase-embed");
+  if (showcase && embedRoot) {
+    const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
+    const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
+    const traceStories = showcase.querySelector<HTMLElement>("[data-trace-stories]");
+    const tabs = Array.from(
+      showcase.querySelectorAll<HTMLElement>(".showcase-tablist > [role=tab]"),
+    );
+    const metaPanels = Array.from(
+      showcase.querySelectorAll<HTMLElement>("[data-showcase-panel]"),
+    );
+
+    const syncLayout = (tabEl: HTMLElement | undefined, chapter: ChapterId) => {
+      if (card) card.dataset.layout = tabEl?.dataset.layout === "wide" ? "wide" : "split";
+      if (traceStories) traceStories.hidden = chapter !== "trace";
+    };
+
+    if (tabs.length === metaPanels.length && tabs.length > 0) {
+      const hashId = window.location.hash.slice(1);
+      const foundIndex = tabs.findIndex((tab) => tab.id === hashId);
+      const initialIndex = foundIndex >= 0 ? foundIndex : 0;
+
+      if (initialIndex > 0) {
+        tabs.forEach((tab, i) => {
+          tab.setAttribute("aria-selected", String(i === initialIndex));
+          tab.tabIndex = i === initialIndex ? 0 : -1;
+        });
+        metaPanels.forEach((panel, i) => {
+          panel.hidden = i !== initialIndex;
+        });
+        const activeTabEl = tabs[initialIndex];
+        if (tablist && activeTabEl) {
+          const t = activeTabEl.getBoundingClientRect();
+          const l = tablist.getBoundingClientRect();
+          if (t.left < l.left) tablist.scrollLeft -= l.left - t.left;
+          else if (t.right > l.right) tablist.scrollLeft += t.right - l.right;
+        }
+      }
+
+      let currentStory = initStorySync();
+      let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
+      syncLayout(tabs[initialIndex], activeTab);
+
+      const host = mountEmbedHost(embedRoot, resolveTarget(activeTab, currentStory));
+
+      wireTabs(tabs, metaPanels, (index) => {
+        const tab = tabs[index];
+        if (!tab) return;
+        const chapter = tab.dataset.chapter as ChapterId | undefined;
+        if (!chapter) return;
+        activeTab = chapter;
+        syncLayout(tab, activeTab);
+        const url = new URL(window.location.href);
+        url.hash = tab.id;
+        history.replaceState(null, "", url);
+        host.select(resolveTarget(activeTab, currentStory));
+      });
+
+      document.addEventListener(STORY_CHANGE_EVENT, (event) => {
+        currentStory = (event as CustomEvent<{ story: StoryId }>).detail.story;
+        if (activeTab === "trace") {
+          host.select(resolveTarget("trace", currentStory));
+        }
+      });
+    }
+  }
+</script>

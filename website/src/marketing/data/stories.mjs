@@ -1,6 +1,6 @@
 // The homepage's four stories (design §12, D-W-24, D-W-25): for each of the seven pictures (the
 // hero and the six product chapters), the screenshot's name, its Frame label, its alt and its
-// one-line caption. The names are the shots of website/screenshots.json; StoryPicture.astro turns
+// one-line caption. The names are the shots of website/screenshots.json; LiveEmbed.astro turns
 // a name into an image, because only a bundler import gives Astro's image pipeline its metadata.
 // stories.test.mjs checks the shapes, the names and the words.
 

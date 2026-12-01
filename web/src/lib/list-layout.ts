@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { track } from "@/lib/analytics";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 export type ListLayout = "drawer" | "bottom" | "page";
@@ -18,6 +19,9 @@ function isListLayout(value: string | null): value is ListLayout {
 }
 
 function readStored(): ListLayout {
+  if (isEmbedMode()) {
+    return fallback ?? "bottom";
+  }
   try {
     const value = localStorage.getItem(LIST_LAYOUT_STORAGE_KEY);
     if (isListLayout(value)) {
@@ -42,10 +46,12 @@ export function getListLayout(): ListLayout {
 export function setListLayout(next: ListLayout): void {
   const changed = next !== getListLayout();
   fallback = next;
-  try {
-    localStorage.setItem(LIST_LAYOUT_STORAGE_KEY, next);
-  } catch {
-    // Private mode can throw. The choice still applies for this page.
+  if (!isEmbedMode()) {
+    try {
+      localStorage.setItem(LIST_LAYOUT_STORAGE_KEY, next);
+    } catch {
+      // Private mode can throw. The choice still applies for this page.
+    }
   }
   emit();
   if (changed) {
