@@ -4,7 +4,7 @@
 //! [`MergeColumns`] defines the closed column set that `SortedTraceMerger`
 //! accumulates; there is no SQL `GROUP BY trace_id` in storage code.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use cetra_column::{
     Batch, Bitmap, Column as Col, DataType as ColType, FlatColumn, FlatData, MapData, ScalarValue,
@@ -197,11 +197,11 @@ impl MergeColumns {
 /// `(start_time, root_span_id)` is the root partial. The other partials follow
 /// in `start_time` order, with `tie = None` so their values break ties. Span
 /// rows use `tie = Some(span_id)`, so they follow `(start_time, span_id)`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
     root: u8,
     start_time: i64,
-    tie: Option<Vec<u8>>,
+    tie: Option<[u8; 8]>,
 }
 
 /// A value together with the partial that contributed it.
@@ -339,7 +339,7 @@ fn ranked_str(slot: &mut Option<Acc>, val: Val, ctx: &RowCtx) -> usize {
     let Val::Str(text) = val else { return 0 };
     let grown = text.len();
     let candidate = Ranked {
-        rank: ctx.rank.clone(),
+        rank: ctx.rank,
         value: text,
     };
     match slot {
@@ -357,7 +357,7 @@ fn ranked_bytes(slot: &mut Option<Acc>, val: Val, ctx: &RowCtx) -> usize {
     let Val::Bytes(bytes) = val else { return 0 };
     let grown = bytes.len();
     let candidate = Ranked {
-        rank: ctx.rank.clone(),
+        rank: ctx.rank,
         value: bytes,
     };
     match slot {
@@ -463,7 +463,7 @@ fn str_map(slot: &mut Option<Acc>, val: Val, ctx: &RowCtx) -> usize {
     let mut grown = 0;
     for (key, value) in entries {
         let candidate = Ranked {
-            rank: ctx.rank.clone(),
+            rank: ctx.rank,
             value,
         };
         grown += key.len() + candidate.value.len();
@@ -481,71 +481,149 @@ fn str_map(slot: &mut Option<Acc>, val: Val, ctx: &RowCtx) -> usize {
     grown
 }
 
+struct SpanCols<'a> {
+    trace_id: &'a Col,
+    span_id: &'a Col,
+    parent_span_id: &'a Col,
+    span_kind: &'a Col,
+    start_time: &'a Col,
+    status: &'a Col,
+    ingest_time: &'a Col,
+    input_preview: &'a Col,
+    output_preview: &'a Col,
+    response_model: &'a Col,
+    request_model: &'a Col,
+    prompt_name: &'a Col,
+    prompt_version: &'a Col,
+    direct: [(&'a Col, Column); 18],
+}
+
+fn require_span_col<'a>(spans: &'a Batch, name: &'static str) -> Result<&'a Col, PartialsError> {
+    let col = spans
+        .column_by_name(name)
+        .ok_or_else(|| PartialsError::column(name))?;
+    if !col_matches_span_type(name, &col.data_type()) {
+        return Err(PartialsError::column(name));
+    }
+    Ok(col)
+}
+
+impl<'a> SpanCols<'a> {
+    fn from_batch(spans: &'a Batch) -> Result<Self, PartialsError> {
+        let project_id = require_span_col(spans, spans::PROJECT_ID)?;
+        let trace_id = require_span_col(spans, spans::TRACE_ID)?;
+        let span_id = require_span_col(spans, spans::SPAN_ID)?;
+        let parent_span_id = require_span_col(spans, spans::PARENT_SPAN_ID)?;
+        let name = require_span_col(spans, spans::NAME)?;
+        let span_kind = require_span_col(spans, spans::SPAN_KIND)?;
+        let start_time = require_span_col(spans, spans::START_TIME)?;
+        let end_time = require_span_col(spans, spans::END_TIME)?;
+        let status = require_span_col(spans, spans::STATUS)?;
+        let session_id = require_span_col(spans, spans::SESSION_ID)?;
+        let user_id = require_span_col(spans, spans::USER_ID)?;
+        let environment = require_span_col(spans, spans::ENVIRONMENT)?;
+        let release = require_span_col(spans, spans::RELEASE)?;
+        let tags = require_span_col(spans, spans::TAGS)?;
+        let metadata = require_span_col(spans, spans::METADATA)?;
+        let request_model = require_span_col(spans, spans::REQUEST_MODEL)?;
+        let response_model = require_span_col(spans, spans::RESPONSE_MODEL)?;
+        let prompt_name = require_span_col(spans, spans::PROMPT_NAME)?;
+        let prompt_version = require_span_col(spans, spans::PROMPT_VERSION)?;
+        let input_preview = require_span_col(spans, spans::INPUT_PREVIEW)?;
+        let output_preview = require_span_col(spans, spans::OUTPUT_PREVIEW)?;
+        let input_tokens = require_span_col(spans, spans::INPUT_TOKENS)?;
+        let output_tokens = require_span_col(spans, spans::OUTPUT_TOKENS)?;
+        let cache_read_tokens = require_span_col(spans, spans::CACHE_READ_TOKENS)?;
+        let cache_write_tokens = require_span_col(spans, spans::CACHE_WRITE_TOKENS)?;
+        let reasoning_tokens = require_span_col(spans, spans::REASONING_TOKENS)?;
+        let total_tokens = require_span_col(spans, spans::TOTAL_TOKENS)?;
+        let cost_total = require_span_col(spans, spans::COST_TOTAL)?;
+        let ingest_time = require_span_col(spans, spans::INGEST_TIME)?;
+        Ok(Self {
+            trace_id,
+            span_id,
+            parent_span_id,
+            span_kind,
+            start_time,
+            status,
+            ingest_time,
+            input_preview,
+            output_preview,
+            response_model,
+            request_model,
+            prompt_name,
+            prompt_version,
+            direct: [
+                (project_id, Column::ProjectId),
+                (trace_id, Column::TraceId),
+                (name, Column::Name),
+                (start_time, Column::StartTime),
+                (end_time, Column::EndTime),
+                (session_id, Column::SessionId),
+                (user_id, Column::UserId),
+                (environment, Column::Environment),
+                (release, Column::Release),
+                (tags, Column::Tags),
+                (metadata, Column::Metadata),
+                (input_tokens, Column::InputTokens),
+                (output_tokens, Column::OutputTokens),
+                (cache_read_tokens, Column::CacheReadTokens),
+                (cache_write_tokens, Column::CacheWriteTokens),
+                (reasoning_tokens, Column::ReasoningTokens),
+                (total_tokens, Column::TotalTokens),
+                (cost_total, Column::CostTotal),
+            ],
+        })
+    }
+}
+
 /// One partial per trace of a [`Batch`] (`spans` schema, one project, any row order,
 /// any [`Col`] encoding, any [`Selection`]). Rows: `traces` columnar schema,
 /// sorted by `(start_time, trace_id)`, `partial_count = 1`.
 pub(crate) fn partials_from_spans_batch(spans: &Batch) -> Result<Batch, PartialsError> {
-    let mut readers: HashMap<&'static str, &Col> = HashMap::new();
-    for name in SPAN_COLUMNS {
-        let col = spans
-            .column_by_name(name)
-            .ok_or_else(|| PartialsError::column(name))?;
-        if !col_matches_span_type(name, &col.data_type()) {
-            return Err(PartialsError::column(name));
-        }
-        readers.insert(name, col);
-    }
+    let cols = SpanCols::from_batch(spans)?;
 
-    let mut grouped: BTreeMap<[u8; 16], Vec<usize>> = BTreeMap::new();
-    let trace_col = readers
-        .get(spans::TRACE_ID)
-        .copied()
-        .ok_or_else(|| PartialsError::column(spans::TRACE_ID))?;
+    let mut row_traces: Vec<([u8; 16], usize)> = Vec::with_capacity(spans.num_rows());
     for_each_active_row(spans, |row| {
-        let Some(trace) = read_col_fixed16(trace_col, row) else {
+        let Some(trace) = read_col_fixed16(cols.trace_id, row) else {
             return Err(PartialsError::column(spans::TRACE_ID));
         };
-        grouped.entry(trace).or_default().push(row);
+        row_traces.push((trace, row));
         Ok(())
     })?;
+    if row_traces.is_empty() {
+        return build_column_batch(&[]);
+    }
+    row_traces.sort_unstable_by_key(|&(trace, _)| trace);
 
-    let start_col = readers
-        .get(spans::START_TIME)
-        .copied()
-        .ok_or_else(|| PartialsError::column(spans::START_TIME))?;
-    let span_col = readers
-        .get(spans::SPAN_ID)
-        .copied()
-        .ok_or_else(|| PartialsError::column(spans::SPAN_ID))?;
-    let parent_col = readers
-        .get(spans::PARENT_SPAN_ID)
-        .copied()
-        .ok_or_else(|| PartialsError::column(spans::PARENT_SPAN_ID))?;
-
-    let mut traces: Vec<(TraceId, TraceAcc)> = Vec::with_capacity(grouped.len());
-    for (trace_bytes, rows) in grouped {
+    let mut traces: Vec<(TraceId, TraceAcc)> = Vec::new();
+    let mut ordered: Vec<(usize, i64, [u8; 8])> = Vec::new();
+    for group in row_traces.chunk_by(|a, b| a.0 == b.0) {
+        let trace_bytes = group[0].0;
         let trace = TraceId::from_slice(&trace_bytes).map_err(|_| PartialsError::InvalidTraceId)?;
-        let mut ordered: Vec<(usize, i64, [u8; 8])> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let Some(start) = read_col_ts(start_col, *row) else {
+        ordered.clear();
+        for &(_, row) in group {
+            let Some(start) = read_col_ts(cols.start_time, row) else {
                 return Err(PartialsError::column(spans::START_TIME));
             };
-            let Some(span) = read_col_fixed8(span_col, *row) else {
+            let Some(span) = read_col_fixed8(cols.span_id, row) else {
                 return Err(PartialsError::column(spans::SPAN_ID));
             };
-            ordered.push((*row, start, span));
+            ordered.push((row, start, span));
         }
-        ordered.sort_by_key(|left| (left.1, left.2));
+        if ordered.len() > 1 {
+            ordered.sort_by_key(|left| (left.1, left.2));
+        }
         let mut chosen_root: Option<[u8; 8]> = None;
-        for (row, _, span) in &ordered {
-            if parent_col.is_null(*row) {
-                chosen_root = Some(*span);
+        for &(row, _, span) in &ordered {
+            if cols.parent_span_id.is_null(row) {
+                chosen_root = Some(span);
                 break;
             }
         }
         let mut acc = TraceAcc::new();
-        for (row, _, _) in ordered {
-            append_span_col(&mut acc, &readers, row, chosen_root)?;
+        for &(row, start, span) in &ordered {
+            append_span_col(&mut acc, &cols, row, start, span, chosen_root)?;
         }
         *acc.slot(Column::PartialCount) = Some(Acc::I32(1));
         traces.push((trace, acc));
@@ -619,86 +697,61 @@ fn for_each_active_row(
     Ok(())
 }
 
-fn col_val(
-    readers: &HashMap<&'static str, &Col>,
-    name: &'static str,
-    row: usize,
-) -> Result<Val, PartialsError> {
-    let col = readers
-        .get(name)
-        .copied()
-        .ok_or_else(|| PartialsError::column(name))?;
-    Ok(read_col_val(col, row))
-}
-
 fn append_span_col(
     acc: &mut TraceAcc,
-    readers: &HashMap<&'static str, &Col>,
+    cols: &SpanCols<'_>,
     row: usize,
+    start_time: i64,
+    span_id: [u8; 8],
     chosen_root: Option<[u8; 8]>,
 ) -> Result<(), PartialsError> {
-    let Val::I64(start_time) = col_val(readers, spans::START_TIME, row)? else {
-        return Err(PartialsError::column(spans::START_TIME));
-    };
-    let Val::Bytes(span_id) = col_val(readers, spans::SPAN_ID, row)? else {
-        return Err(PartialsError::column(spans::SPAN_ID));
-    };
-    let root = col_val(readers, spans::PARENT_SPAN_ID, row)? == Val::Null;
-    let chosen = chosen_root.is_some_and(|root_id| root_id.as_slice() == span_id.as_slice());
-    let Val::Str(kind) = col_val(readers, spans::SPAN_KIND, row)? else {
-        return Err(PartialsError::column(spans::SPAN_KIND));
-    };
-    let Val::Str(status) = col_val(readers, spans::STATUS, row)? else {
-        return Err(PartialsError::column(spans::STATUS));
-    };
-    let Val::I64(ingest) = col_val(readers, spans::INGEST_TIME, row)? else {
-        return Err(PartialsError::column(spans::INGEST_TIME));
-    };
+    let root = cols.parent_span_id.is_null(row);
+    let chosen = chosen_root == Some(span_id);
+    let kind =
+        read_col_str(cols.span_kind, row).ok_or_else(|| PartialsError::column(spans::SPAN_KIND))?;
+    let status =
+        read_col_str(cols.status, row).ok_or_else(|| PartialsError::column(spans::STATUS))?;
+    let ingest = read_col_ts(cols.ingest_time, row)
+        .ok_or_else(|| PartialsError::column(spans::INGEST_TIME))?;
     let ctx = RowCtx {
         rank: Rank {
             root: u8::from(!chosen),
             start_time,
-            tie: Some(span_id.clone()),
+            tie: Some(span_id),
         },
         root,
         preview: chosen || kind == SpanKind::Llm.as_str(),
     };
 
-    for (name, column) in DIRECT {
-        acc.update(*column, col_val(readers, name, row)?, &ctx);
+    for &(col, column) in &cols.direct {
+        if !col.is_null(row) {
+            acc.update(column, read_col_val(col, row), &ctx);
+        }
     }
     if ctx.preview {
-        for (name, column) in [
-            (spans::INPUT_PREVIEW, Column::InputPreview),
-            (spans::OUTPUT_PREVIEW, Column::OutputPreview),
+        for (col, column) in [
+            (cols.input_preview, Column::InputPreview),
+            (cols.output_preview, Column::OutputPreview),
         ] {
-            acc.update(column, col_val(readers, name, row)?, &ctx);
+            if !col.is_null(row) {
+                acc.update(column, read_col_val(col, row), &ctx);
+            }
         }
     }
     if root {
-        acc.update(Column::Status, Val::Str(status.clone()), &ctx);
-        acc.update(Column::RootSpanId, Val::Bytes(span_id), &ctx);
+        acc.update(Column::Status, Val::Str(status.to_owned()), &ctx);
+        acc.update(Column::RootSpanId, Val::Bytes(span_id.to_vec()), &ctx);
     }
     acc.update(Column::HasRoot, Val::Bool(root), &ctx);
-    let model = match col_val(readers, spans::RESPONSE_MODEL, row)? {
-        Val::Str(model) => Some(model),
-        _ => match col_val(readers, spans::REQUEST_MODEL, row)? {
-            Val::Str(model) => Some(model),
-            _ => None,
-        },
-    };
-    if let Some(model) = model {
-        acc.update(Column::Models, Val::StrList(vec![model]), &ctx);
+    if let Some(model) =
+        read_col_str(cols.response_model, row).or_else(|| read_col_str(cols.request_model, row))
+    {
+        acc.update(Column::Models, Val::StrList(vec![model.to_owned()]), &ctx);
     }
-    let prompt_name = match col_val(readers, spans::PROMPT_NAME, row)? {
-        Val::Str(name) => Some(name),
-        _ => None,
-    };
-    let prompt_version = match col_val(readers, spans::PROMPT_VERSION, row)? {
-        Val::I64(version) => Some(version),
-        _ => None,
-    };
-    if let (Some(name), Some(version)) = (prompt_name, prompt_version) {
+    if let (Some(name), Some(version)) = (
+        read_col_str(cols.prompt_name, row),
+        read_col_i64(cols.prompt_version, row),
+    ) {
         acc.update(
             Column::Prompts,
             Val::StrList(vec![format!("{name}@{version}")]),
@@ -794,6 +847,20 @@ fn read_col_str(col: &Col, row: usize) -> Option<&str> {
     let (flat, idx) = resolve_flat_row(col, row)?;
     match flat.data() {
         FlatData::Utf8(u) => u.get(idx),
+        _ => None,
+    }
+}
+
+fn read_col_i64(col: &Col, row: usize) -> Option<i64> {
+    if let Col::Const { value, len } = col {
+        return (row < *len).then_some(value).and_then(|v| match v {
+            ScalarValue::I64(v) => Some(*v),
+            _ => None,
+        });
+    }
+    let (flat, idx) = resolve_flat_row(col, row)?;
+    match flat.data() {
+        FlatData::I64(v) => v.get(idx).copied(),
         _ => None,
     }
 }
@@ -1103,62 +1170,6 @@ fn build_col_column(column: Column, traces: &[(TraceId, TraceAcc)]) -> Result<Co
     };
     Ok(Col::Flat(flat))
 }
-
-/// Spans columns the span-level rules read. Some map straight to a `traces`
-/// column; the rest are handled in [`append_span`].
-const SPAN_COLUMNS: &[&str] = &[
-    spans::PROJECT_ID,
-    spans::TRACE_ID,
-    spans::SPAN_ID,
-    spans::PARENT_SPAN_ID,
-    spans::NAME,
-    spans::SPAN_KIND,
-    spans::START_TIME,
-    spans::END_TIME,
-    spans::STATUS,
-    spans::SESSION_ID,
-    spans::USER_ID,
-    spans::ENVIRONMENT,
-    spans::RELEASE,
-    spans::TAGS,
-    spans::METADATA,
-    spans::REQUEST_MODEL,
-    spans::RESPONSE_MODEL,
-    spans::PROMPT_NAME,
-    spans::PROMPT_VERSION,
-    spans::INPUT_PREVIEW,
-    spans::OUTPUT_PREVIEW,
-    spans::INPUT_TOKENS,
-    spans::OUTPUT_TOKENS,
-    spans::CACHE_READ_TOKENS,
-    spans::CACHE_WRITE_TOKENS,
-    spans::REASONING_TOKENS,
-    spans::TOTAL_TOKENS,
-    spans::COST_TOTAL,
-    spans::INGEST_TIME,
-];
-
-/// Spans columns whose name is also a `traces` column name.
-const DIRECT: &[(&str, Column)] = &[
-    (spans::PROJECT_ID, Column::ProjectId),
-    (spans::TRACE_ID, Column::TraceId),
-    (spans::NAME, Column::Name),
-    (spans::START_TIME, Column::StartTime),
-    (spans::END_TIME, Column::EndTime),
-    (spans::SESSION_ID, Column::SessionId),
-    (spans::USER_ID, Column::UserId),
-    (spans::ENVIRONMENT, Column::Environment),
-    (spans::RELEASE, Column::Release),
-    (spans::TAGS, Column::Tags),
-    (spans::METADATA, Column::Metadata),
-    (spans::INPUT_TOKENS, Column::InputTokens),
-    (spans::OUTPUT_TOKENS, Column::OutputTokens),
-    (spans::CACHE_READ_TOKENS, Column::CacheReadTokens),
-    (spans::CACHE_WRITE_TOKENS, Column::CacheWriteTokens),
-    (spans::REASONING_TOKENS, Column::ReasoningTokens),
-    (spans::TOTAL_TOKENS, Column::TotalTokens),
-    (spans::COST_TOTAL, Column::CostTotal),
-];
 
 fn status_of(acc: &TraceAcc) -> String {
     let errors = match acc.values[Column::ErrorCount.index()] {
@@ -1921,6 +1932,58 @@ mod tests {
         .unwrap();
         let error = partials_from_spans_batch(&wrong).unwrap_err();
         assert!(matches!(error, PartialsError::Column { .. }));
+    }
+
+    #[test]
+    fn partials_from_spans_batch_rejects_missing_or_wrong_type_column() {
+        let good = spans_batch(&[base_span(trace_id(1), span_id(1), 10)]);
+        let empty = spans_batch(&[]);
+
+        // Missing column on non-empty batch.
+        let keep_names: Vec<&str> = good
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name.as_str())
+            .filter(|name| *name != spans::PROMPT_VERSION)
+            .collect();
+        let missing = project_columns(&good, &keep_names);
+        assert!(matches!(
+            partials_from_spans_batch(&missing),
+            Err(PartialsError::Column { .. })
+        ));
+
+        // Missing column on empty batch (must fail before empty early return).
+        let empty_missing = project_columns(&empty, &keep_names);
+        assert!(matches!(
+            partials_from_spans_batch(&empty_missing),
+            Err(PartialsError::Column { .. })
+        ));
+
+        // Wrong-typed column on empty batch.
+        let idx = empty.schema().index_of(spans::PROMPT_VERSION).unwrap();
+        let mut fields = empty.schema().fields().to_vec();
+        let mut columns = empty.columns().to_vec();
+        fields[idx] =
+            cetra_column::Field::new(spans::PROMPT_VERSION, cetra_column::DataType::Utf8, true);
+        columns[idx] = Arc::new(Col::Flat(
+            FlatColumn::try_new(
+                FlatData::Utf8(Utf8Data::try_from_slices(Vec::<&str>::new()).unwrap()),
+                None,
+            )
+            .unwrap(),
+        ));
+        let empty_wrong = Batch::try_new_shared(
+            cetra_column::Schema::try_new_arc(fields).unwrap(),
+            columns,
+            0,
+            Selection::All,
+        )
+        .unwrap();
+        assert!(matches!(
+            partials_from_spans_batch(&empty_wrong),
+            Err(PartialsError::Column { .. })
+        ));
     }
 
     proptest! {
