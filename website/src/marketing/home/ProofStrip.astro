@@ -1,46 +1,118 @@
 ---
-import Section from "../components/Section.astro";
+import { findResult, formatRatio, formatValue, lead, loadBenchmarks } from "../data/benchmarks.mjs";
+
+const b = loadBenchmarks();
+const ingest = findResult(b, "ingest-rate");
+const lag = findResult(b, "visibility-lag");
+const idle = findResult(b, "idle-memory");
+
+const ingestLead = lead(ingest);
+const idleLangfuse = idle.values.langfuse.value / idle.values.cetra.value;
+
+const stats = [
+  {
+    value: "1 binary",
+    detail: "replaces 7 containers",
+  },
+  {
+    value: formatValue(ingest.values.cetra.value, ingest.unit),
+    detail: ingestLead ? `${formatRatio(ingestLead.ratio)} Langfuse ingest` : "sustained ingest",
+  },
+  {
+    value: formatValue(lag.values.cetra.value, lag.unit),
+    detail: `vs ${formatValue(lag.values.langfuse.value, lag.unit)} live lag`,
+  },
+  {
+    value: formatValue(idle.values.cetra.value, idle.unit),
+    detail: `${formatRatio(idleLangfuse)} less idle RAM`,
+  },
+  {
+    value: "MIT core",
+    detail: "free, no usage limits",
+  },
+] as const;
 ---
 
-<Section tone="raised" pad="md">
-  <div class="strip">
-    <div class="item">
-      <p class="eyebrow">Licence</p>
-      <p class="value">MIT core</p>
-    </div>
-    <div class="item">
-      <p class="eyebrow">Ingestion</p>
-      <p class="value">OpenTelemetry, any framework</p>
-    </div>
-    <div class="item">
-      <p class="eyebrow">Self-hosted</p>
-      <p class="value">Free, no usage limits</p>
-    </div>
-    <div class="item">
-      <p class="eyebrow">Cloud</p>
-      <p class="value">EU or US region</p>
-    </div>
+<section class="proof-band tone-raised" aria-label="Key metrics">
+  <div class="container">
+    <dl class="strip">
+      {
+        stats.map((stat) => (
+          <div class="item">
+            <dt class="detail">{stat.detail}</dt>
+            <dd class="value">{stat.value}</dd>
+          </div>
+        ))
+      }
+    </dl>
   </div>
-</Section>
+</section>
 
 <style>
+  .proof-band {
+    background: var(--band-bg);
+    color: var(--fg);
+    border-block: 1px solid var(--line);
+    padding-block: var(--space-5);
+  }
   .strip {
+    margin: 0;
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--space-6);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+  .item {
+    display: flex;
+    flex-direction: column-reverse;
+    justify-content: flex-end;
+    gap: 0.25rem;
+    padding-left: var(--space-4);
+    border-left: 1px solid var(--line);
+  }
+  .item:first-child {
+    padding-left: 0;
+    border-left: 0;
   }
   .value {
+    margin: 0;
     font-family: var(--font-display);
-    font-size: var(--text-xl);
-    margin-top: var(--space-2);
-    overflow-wrap: anywhere;
+    font-size: clamp(1.3rem, 1.05rem + 0.9vw, 1.7rem);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
   }
-  @media (max-width: 860px) {
+  .item:first-child .value {
+    color: var(--accent);
+  }
+  .detail {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  @media (max-width: 980px) {
+    .strip {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: var(--space-4);
+    }
+    .item:nth-child(4) {
+      padding-left: 0;
+      border-left: 0;
+    }
+  }
+  @media (max-width: 600px) {
     .strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .value {
-      font-size: var(--text-lg);
+    .item {
+      padding-left: 0;
+      border-left: 0;
+      padding-top: var(--space-3);
+      border-top: 1px solid var(--line);
+    }
+    .item:nth-child(-n + 2) {
+      padding-top: 0;
+      border-top: 0;
     }
   }
 </style>
