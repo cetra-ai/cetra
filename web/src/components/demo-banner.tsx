@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { authConfigQuery } from "@/api/auth";
 import { meQuery } from "@/api/queries";
+import { TopBarDemo } from "@/components/shell/top-bar-slot";
 
 /**
  * The read-only notice in the demo org (D187), shown by the org layout to a viewer of the demo org.
@@ -30,15 +31,25 @@ export function DemoBanner({ org }: { org: string }) {
     action = <Link to="/setup/workspace">Send your own traces</Link>;
   }
   return (
-    <div
-      role="status"
-      aria-label="Demo"
-      className="flex flex-wrap items-center gap-2 border-b bg-muted px-4 py-2 text-body"
-    >
-      <span>You&apos;re exploring the cetra demo, read-only.</span>
-      {action === null ? null : (
-        <span className="font-medium underline underline-offset-4">{action}</span>
-      )}
-    </div>
+    <TopBarDemo>
+      <div
+        role="status"
+        aria-label="Demo"
+        title="You're exploring the cetra demo, read-only."
+        className="inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-2.5 text-caption text-primary"
+      >
+        <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" />
+        <span className="font-medium">Demo</span>
+        <span className="sr-only">: You&apos;re exploring the cetra demo, read-only.</span>
+        {action === null ? null : (
+          <>
+            <span aria-hidden="true" className="opacity-50">
+              ·
+            </span>
+            <span className="font-medium hover:underline">{action}</span>
+          </>
+        )}
+      </div>
+    </TopBarDemo>
   );
 }

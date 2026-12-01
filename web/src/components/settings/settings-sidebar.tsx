@@ -140,7 +140,7 @@ export function SettingsSidebar({
   const backTo = project ?? remembered;
 
   return (
-    <SidebarProvider className="min-h-0 flex-1 overflow-hidden">
+    <SidebarProvider className="min-h-0 flex-1 overflow-hidden bg-sidebar text-sidebar-foreground">
       <Sidebar collapsible="none" aria-label="Settings">
         <SidebarHeader>
           <SidebarMenu>

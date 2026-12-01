@@ -1,7 +1,16 @@
-import { screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor } from "@testing-library/react";
 import { HttpResponse, http } from "msw";
+import { Suspense } from "react";
 import { expect, it } from "vitest";
 import { authConfigQuery } from "@/api/auth";
+import { DemoBanner } from "@/components/demo-banner";
 import { server } from "@/mocks/node";
 import { renderApp } from "@/test/render";
 import authConfig from "../../../fixtures/api/static/auth-config.json";
@@ -46,6 +55,40 @@ it("shows the read-only notice to a viewer, linking to their own org", async () 
   await renderApp("/cetra-demo");
   const notice = screen.getByRole("status", { name: "Demo" });
   expect(notice).toHaveTextContent(NOTICE);
+  expect(notice.closest("header")).not.toBeNull();
+  expect(screen.getByRole("link", { name: "Send your own traces" })).toHaveAttribute("href", "/");
+});
+
+it("portals the read-only notice into the top bar on project routes", async () => {
+  signedIn([OWN, DEMO]);
+
+  await renderApp("/cetra-demo/support-bot/traces");
+  const notice = screen.getByRole("status", { name: "Demo" });
+  expect(notice).toHaveTextContent(NOTICE);
+  expect(notice.closest("header")).not.toBeNull();
+  expect(screen.getByRole("link", { name: "Send your own traces" })).toHaveAttribute("href", "/");
+});
+
+it("renders inline when rendered outside TopBarLayout", async () => {
+  signedIn([OWN, DEMO]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const root = createRootRoute({ component: () => <DemoBanner org="cetra-demo" /> });
+  const router = createRouter({
+    routeTree: root,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <Suspense fallback={null}>
+        <RouterProvider router={router} />
+      </Suspense>
+    </QueryClientProvider>,
+  );
+  await router.load();
+
+  const notice = await screen.findByRole("status", { name: "Demo" });
+  expect(notice).toHaveTextContent(NOTICE);
+  expect(notice.closest("header")).toBeNull();
   expect(screen.getByRole("link", { name: "Send your own traces" })).toHaveAttribute("href", "/");
 });
 

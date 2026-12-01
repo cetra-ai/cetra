@@ -1,14 +1,20 @@
 import { Link, useMatch, useRouterState } from "@tanstack/react-router";
+import { cn } from "cn";
 import { AssistantButton } from "@/components/assistant/assistant-button";
 import { CetraMark } from "@/components/brand/cetra-mark";
 import { CommandPalette } from "@/components/command/palette";
 import { OrgSwitcher } from "@/components/org-switcher";
 import { isProjectSettingsPath } from "@/components/settings/settings-nav";
 import { AlertBell } from "@/components/shell/alert-bell";
+import { DemoBar } from "@/components/shell/demo-bar";
 import { IngestDot } from "@/components/shell/ingest-dot";
 import { pageOf } from "@/components/shell/page-crumb";
 import { ProjectSwitcher } from "@/components/shell/project-switcher";
-import { TopBarSlotTarget, TopBarStartTarget } from "@/components/shell/top-bar-slot";
+import {
+  TopBarDemoTarget,
+  TopBarSlotTarget,
+  TopBarStartTarget,
+} from "@/components/shell/top-bar-slot";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/user-menu";
 import { PRODUCT_NAME } from "@/product";
@@ -17,7 +23,9 @@ const SEPARATOR_CLASS = "text-muted-foreground/60";
 
 export function TopBar() {
   const inOrg = useMatch({ from: "/$org", shouldThrow: false }) !== undefined;
+  const inOrgSettings = useMatch({ from: "/$org/settings", shouldThrow: false }) !== undefined;
   const project = useMatch({ from: "/$org/$project", shouldThrow: false });
+  const hasSidebar = project !== undefined || inOrgSettings;
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   // The project sidebar carries the theme and account menus, except on project settings pages.
   const sidebarHasAccount =
@@ -28,7 +36,12 @@ export function TopBar() {
       ? undefined
       : pageOf(pathname, project.params.org, project.params.project);
   return (
-    <header className="flex h-[40px] shrink-0 items-center gap-2 border-b px-3">
+    <header
+      className={cn(
+        "flex h-[40px] shrink-0 items-center gap-2 bg-sidebar px-3 text-sidebar-foreground",
+        hasSidebar ? "border-b md:border-b-0" : "border-b",
+      )}
+    >
       <TopBarStartTarget />
       <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-1.5">
         <Link
@@ -63,6 +76,8 @@ export function TopBar() {
         ) : null}
       </nav>
       <div className="flex-1" />
+      {import.meta.env.MODE === "demo" ? <DemoBar /> : null}
+      <TopBarDemoTarget />
       {project ? (
         <>
           <AssistantButton org={project.params.org} project={project.params.project} />
