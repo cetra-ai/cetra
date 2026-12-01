@@ -18,6 +18,8 @@ import { textProblems } from "./compare.mjs";
 export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
 export const HEADLINE_COUNT = 5;
 export const HOME_COUNT = 3;
+/** A headline lead must still read above "1×" once rounded to one decimal. */
+export const MIN_HEADLINE_LEAD = 1.05;
 export const LABEL_MAX = 60;
 export const METHOD_MAX = 120;
 export const NOTE_MAX = 60;
@@ -32,18 +34,21 @@ const fmt = (n, digits) =>
     maximumFractionDigits: digits,
   }).format(n);
 
-/** One decimal under 100, none from 100 up. */
-const num = (n) => fmt(n, n >= 100 ? 0 : 1);
+/** The value as `num` shows it: one decimal under 100, none from 100 up. */
+const round = (n) => (Math.round(n * 10) / 10 >= 100 ? Math.round(n) : Math.round(n * 10) / 10);
+
+/** One decimal under 100, none from 100 up, decided on the rounded value (99.96 -> "100"). */
+const num = (n) => fmt(round(n), round(n) >= 100 ? 0 : 1);
 
 /** "41672", "ms" -> "41.7 s"; "10970.5", "MiB" -> "10.7 GiB". @param {number} value @param {Unit} unit */
 export function formatValue(value, unit) {
   switch (unit) {
     case "ms":
-      return value >= 1000 ? `${num(value / 1000)} s` : `${num(value)} ms`;
+      return round(value) >= 1000 ? `${num(value / 1000)} s` : `${num(value)} ms`;
     case "s":
       return `${num(value)} s`;
     case "MiB":
-      return value >= 1024 ? `${num(value / 1024)} GiB` : `${num(value)} MiB`;
+      return round(value) >= 1024 ? `${num(value / 1024)} GiB` : `${num(value)} MiB`;
     case "services":
       return `${fmt(value, 0)} ${value === 1 ? "service" : "services"}`;
     default:
@@ -329,7 +334,8 @@ export function validate(b, now) {
     const r = passed.get(id);
     if (!r) continue;
     const best = lead(r);
-    if (!best || best.ratio <= 1) problems.push(`headline ${id}: no comparable value cetra beats`);
+    if (!best || best.ratio < MIN_HEADLINE_LEAD)
+      problems.push(`headline ${id}: no comparable value cetra beats`);
   }
 
   // Home: three different headline results.

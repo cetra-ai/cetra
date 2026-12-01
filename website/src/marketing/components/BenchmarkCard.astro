@@ -27,7 +27,7 @@ const rows = products.flatMap((product) => {
 
 <article class="bench-card">
   <h3 class="label">{result.label}</h3>
-  <p class="figure">{formatValue(cetra.value, result.unit)}</p>
+  <p class="figure"><span class="visually-hidden">cetra: </span>{formatValue(cetra.value, result.unit)}</p>
   {
     best && (
       <p class="lead">

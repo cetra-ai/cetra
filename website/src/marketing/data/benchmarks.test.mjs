@@ -284,3 +284,18 @@ test("a headline id that names no result is rejected", () => {
   b.home = ["visibility-lag", "disk", "idle-memory"];
   assert.ok(validate(b, today()).includes("headline nope: no such result"));
 });
+
+test("formatValue rounds before picking the unit and decimals", () => {
+  assert.equal(formatValue(99.96, "ms"), "100 ms");
+  assert.equal(formatValue(999.6, "ms"), "1.0 s");
+  assert.equal(formatValue(1023.8, "MiB"), "1.0 GiB");
+});
+
+test("a headline lead that rounds to 1× is rejected", () => {
+  const b = data();
+  const r = b.results.find((x) => x.id === "idle-memory");
+  r.values.phoenix.value = 103; // 1.03× cetra's 100.3
+  r.values.laminar.value = 103;
+  r.values.langfuse.value = 103;
+  assert.ok(validate(b, today()).includes("headline idle-memory: no comparable value cetra beats"));
+});
