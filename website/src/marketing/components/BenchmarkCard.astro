@@ -1,0 +1,143 @@
+---
+import {
+  barPercent,
+  formatRatio,
+  formatValue,
+  lead,
+  leadWords,
+  type loadBenchmarks,
+} from "../data/benchmarks.mjs";
+
+type Benchmarks = ReturnType<typeof loadBenchmarks>;
+type Result = Benchmarks["results"][number];
+interface Props {
+  result: Result;
+  products: Benchmarks["products"];
+}
+const { result, products } = Astro.props;
+
+const cetra = result.values.cetra;
+const best = lead(result);
+const max = Math.max(...Object.values(result.values).map((v) => v.value));
+const rows = products.flatMap((product) => {
+  const v = result.values[product.id];
+  return v ? [{ product, v }] : [];
+});
+---
+
+<article class="bench-card">
+  <h3 class="label">{result.label}</h3>
+  <p class="figure">{formatValue(cetra.value, result.unit)}</p>
+  {
+    best && (
+      <p class="lead">
+        {formatRatio(best.ratio)} {leadWords(result.unit)}{" "}
+        {products.find((p) => p.id === best.id)?.name ?? best.id} (
+        {formatValue(best.value, result.unit)})
+      </p>
+    )
+  }
+  <ul class="bars" role="list">
+    {
+      rows.map(({ product, v }) => (
+        <li class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}>
+          <span class="name">{product.name}</span>
+          <span class="track" aria-hidden="true">
+            <span class="fill" style={`width: ${barPercent(v.value, max)}%`} />
+          </span>
+          <span class="value">{formatValue(v.value, result.unit)}</span>
+          {v.note !== undefined && <span class="note">{v.note}</span>}
+        </li>
+      ))
+    }
+  </ul>
+  <p class="muted direction">
+    {result.better === "higher" ? "Higher is better" : "Lower is better"}
+  </p>
+</article>
+
+<style>
+  .bench-card {
+    padding: var(--space-6);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+  }
+  .label {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+    font-weight: 400;
+  }
+  .figure {
+    font-family: var(--font-display);
+    font-size: var(--text-2xl);
+    margin-top: var(--space-2);
+  }
+  .lead {
+    color: var(--accent);
+    margin-top: var(--space-2);
+  }
+  .bars {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    row-gap: var(--space-2);
+  }
+  .bar-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    font-size: var(--text-sm);
+  }
+  .track {
+    height: 0.5rem;
+    background: var(--line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    background: var(--fg-muted);
+  }
+  .bar-row--ours .fill {
+    background: var(--accent);
+  }
+  .bar-row--ours .name,
+  .bar-row--ours .value {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .value {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-align: right;
+  }
+  .note {
+    grid-column: 2 / -1;
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    margin-top: calc(-1 * var(--space-1));
+  }
+  .direction {
+    font-size: var(--text-xs);
+    margin-top: var(--space-3);
+  }
+  @media (max-width: 480px) {
+    .bars {
+      grid-template-columns: 5rem minmax(0, 1fr);
+    }
+    .value,
+    .note {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+  }
+</style>

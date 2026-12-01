@@ -59,6 +59,7 @@ export const NAV: NavItem[] = [
   { label: "Pricing", href: "/pricing/", route: "/pricing/" },
   { label: "Demo", href: DEMO_URL },
   { label: "Integrations", href: "/integrations/", route: "/integrations/" },
+  { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },
   { label: "Compare", href: "/compare/", route: "/compare/" },
   { label: "Docs", href: DOCS_URL },
 ];
@@ -76,6 +77,7 @@ export const FOOTER: FooterColumn[] = [
       { label: "Self-hosting", href: "/self-hosting/", route: "/self-hosting/" },
       { label: "Security", href: "/security/", route: "/security/" },
       { label: "Integrations", href: "/integrations/", route: "/integrations/" },
+      { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },
       { label: "Compare", href: "/compare/", route: "/compare/" },
     ],
   },
