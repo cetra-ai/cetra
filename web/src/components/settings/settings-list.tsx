@@ -170,7 +170,7 @@ export function SettingsTableFrame({
   const visible = Math.min(MAX_VISIBLE_ROWS, Math.max(MIN_VISIBLE_ROWS, rowCount));
   return (
     <div
-      className="flex flex-col overflow-hidden rounded-lg border"
+      className="flex flex-col overflow-hidden rounded-lg border bg-card card-elevated"
       style={{ height: `${(visible + 1) * rowHeight + 2 + SCROLLBAR_ALLOWANCE_PX}px` }}
     >
       {children}

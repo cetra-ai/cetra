@@ -45,7 +45,10 @@ export function SqlSidebar({
   const [tab, setTab] = useState<SidebarTab>(readTab);
 
   return (
-    <aside aria-label="SQL sidebar" className="flex w-64 shrink-0 flex-col border-r min-h-0">
+    <aside
+      aria-label="SQL sidebar"
+      className="flex w-64 shrink-0 flex-col border-r bg-surface/40 min-h-0"
+    >
       <Tabs
         value={tab}
         onValueChange={(value) => {

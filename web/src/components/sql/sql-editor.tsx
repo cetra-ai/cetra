@@ -1,16 +1,19 @@
 import { autocompletion, type Completion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { type SQLNamespace, sql } from "@codemirror/lang-sql";
-import { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
   EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
   keymap,
   lineNumbers,
   placeholder,
 } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 import type { Schema } from "@/api/types";
 import { ensureLayoutRects } from "@/components/filter-bar/editor";
@@ -37,17 +40,69 @@ const errorField = StateField.define<DecorationSet>({
   provide: (field) => EditorView.decorations.from(field),
 });
 
+const sqlHighlightStyle = HighlightStyle.define([
+  {
+    tag: [t.keyword, t.operatorKeyword, t.controlKeyword],
+    color: "var(--cat-4)",
+    fontWeight: "500",
+  },
+  { tag: [t.string, t.special(t.string)], color: "var(--cat-2)" },
+  { tag: [t.number, t.bool, t.null, t.atom], color: "var(--cat-3)" },
+  { tag: [t.function(t.variableName), t.standard(t.name), t.typeName], color: "var(--cat-1)" },
+  { tag: [t.propertyName, t.variableName], color: "var(--foreground)" },
+  { tag: [t.operator, t.punctuation], color: "var(--muted-foreground)" },
+  { tag: t.comment, color: "var(--muted-foreground)", fontStyle: "italic" },
+  {
+    tag: t.invalid,
+    color: "var(--status-error)",
+    textDecoration: "underline wavy var(--status-error)",
+  },
+]);
+
 const editorTheme = EditorView.theme({
-  "&": { height: "100%", fontSize: "13px", backgroundColor: "transparent" },
+  "&": {
+    height: "100%",
+    fontSize: "13px",
+    backgroundColor: "var(--card)",
+    color: "var(--foreground)",
+  },
   "&.cm-focused": { outline: "2px solid var(--ring)", outlineOffset: "1px" },
   ".cm-scroller": {
     fontFamily: "var(--font-mono), ui-monospace, monospace",
     overflow: "auto",
     lineHeight: "20px",
   },
-  ".cm-content": { caretColor: "var(--foreground)" },
-  ".cm-gutters": { backgroundColor: "transparent", borderRight: "1px solid var(--border)" },
-  ".cm-tooltip.cm-tooltip-autocomplete": { fontSize: "13px" },
+  ".cm-content": { caretColor: "var(--primary)" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--primary)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground":
+    {
+      backgroundColor: "var(--selection)",
+    },
+  ".cm-activeLine": { backgroundColor: "var(--row-hover)" },
+  ".cm-gutters": {
+    backgroundColor: "transparent",
+    color: "var(--muted-foreground)",
+    borderRight: "1px solid var(--border)",
+  },
+  ".cm-activeLineGutter": {
+    backgroundColor: "var(--row-hover)",
+    color: "var(--foreground)",
+  },
+  ".cm-placeholder": { color: "var(--muted-foreground)" },
+  ".cm-tooltip": {
+    backgroundColor: "var(--popover)",
+    color: "var(--popover-foreground)",
+    border: "1px solid var(--border)",
+    borderRadius: "var(--radius-md)",
+    boxShadow: "var(--card-elevation)",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete": { fontSize: "12.5px", overflow: "hidden" },
+  ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--font-mono), ui-monospace, monospace" },
+  ".cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    backgroundColor: "var(--selection)",
+    color: "var(--foreground)",
+  },
+  ".cm-completionDetail": { color: "var(--muted-foreground)", fontStyle: "normal" },
   ".cm-sql-error": { textDecoration: "underline wavy var(--destructive)" },
 });
 
@@ -134,8 +189,10 @@ export function SqlEditor({
         extensions: [
           editorTheme,
           lineNumbers(),
+          highlightActiveLine(),
+          highlightActiveLineGutter(),
           history(),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          syntaxHighlighting(sqlHighlightStyle),
           language.current.of(sqlLanguage(start.schema)),
           autocompletion(),
           placeholder("SELECT … FROM traces"),
@@ -262,6 +319,9 @@ export function SqlEditor({
   }, [insertSeq, insertText]);
 
   return (
-    <div ref={parent} className="h-full min-h-0 overflow-hidden rounded-md border border-input" />
+    <div
+      ref={parent}
+      className="h-full min-h-0 overflow-hidden rounded-lg border border-border bg-card card-elevated"
+    />
   );
 }

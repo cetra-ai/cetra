@@ -74,7 +74,7 @@ export function UsageStrip({ org }: { org: string }) {
   return (
     <section
       aria-label="Usage this month"
-      className="grid gap-4 rounded-md border p-3 md:grid-cols-[minmax(0,16rem)_auto_minmax(0,1fr)] md:items-center"
+      className="grid gap-4 rounded-lg border bg-card text-card-foreground card-elevated p-4 md:grid-cols-[minmax(0,16rem)_auto_minmax(0,1fr)] md:items-center"
     >
       <div className="flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
