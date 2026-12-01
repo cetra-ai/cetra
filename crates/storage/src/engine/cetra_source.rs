@@ -548,13 +548,17 @@ impl CetraSource {
             reader = reader.with_executor(exec);
         }
 
+        let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+            crate::format_io::convert::CancelTokenAdapter(ctx.eval.cancel.clone()),
+        );
+        let mut budget = crate::format_io::convert::ReservationAdapter(res);
         let batches = guard_sync(|| {
             reader.take_rows_with_limits(
                 row_ids,
                 Some(&file_proj),
                 read_threads,
-                Some(&ctx.eval.cancel),
-                Some(res),
+                Some(&cancel_flag),
+                Some(&mut budget),
             )
         })
         .map_err(|e| map_statam_err(&self.suspects, file.id, e))?;
@@ -2704,12 +2708,26 @@ impl FileScanCursor {
     ) -> Result<Option<CursorNextBatch>, FormatError> {
         match self {
             Self::Iter(iter) => {
-                Ok(guard_sync(|| iter.next_batch(Some(cancel), res))?.map(|b| (b, None)))
+                let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+                    crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
+                );
+                let mut budget_adapter = res.map(crate::format_io::convert::ReservationAdapter);
+                let budget = budget_adapter
+                    .as_mut()
+                    .map(|a| a as &mut dyn cetra_format::MemoryBudget);
+                Ok(guard_sync(|| iter.next_batch(Some(&cancel_flag), budget))?.map(|b| (b, None)))
             }
             Self::IterWithCoords { iter, file_ordinal } => {
                 let ord = *file_ordinal;
+                let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+                    crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
+                );
+                let mut budget_adapter = res.map(crate::format_io::convert::ReservationAdapter);
+                let budget = budget_adapter
+                    .as_mut()
+                    .map(|a| a as &mut dyn cetra_format::MemoryBudget);
                 Ok(
-                    guard_sync(|| iter.next_batch_with_row_ids(Some(cancel), res))?
+                    guard_sync(|| iter.next_batch_with_row_ids(Some(&cancel_flag), budget))?
                         .map(|(b, rids)| (b, Some((ord, rids)))),
                 )
             }
@@ -2778,12 +2796,15 @@ impl FileScanCursor {
                     if row_ids.is_empty() {
                         return Ok(None);
                     }
+                    let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+                        crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
+                    );
                     let batches = guard_sync(|| {
                         reader.take_rows_with_limits(
                             &row_ids,
                             projection.as_deref(),
                             1,
-                            Some(cancel),
+                            Some(&cancel_flag),
                             None,
                         )
                     })?;

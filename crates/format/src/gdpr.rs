@@ -5,15 +5,17 @@ use std::fmt;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
-use cetra_column::{Batch, Bitmap, CancelToken, Column, DataType};
+use cetra_column::{Batch, Column, DataType};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::format::{
     ChunkLoc, Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
     PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
     PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
 };
+use crate::hooks::CancelFlag;
 use crate::io::RangeReader;
 use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions, PackWriteStats};
 use crate::payload::posting::PackPostingGranularity;
@@ -145,8 +147,8 @@ pub struct SingleFileGdprStats {
 }
 
 #[inline]
-fn check_cancel(cancel: Option<&CancelToken>) -> Result<(), FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError> {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     Ok(())
@@ -174,7 +176,7 @@ pub fn gdpr_rewrite_single_file_streaming<WS, WP, FErase, FSurv>(
     new_pack_id: [u8; 16],
     statam_out: WS,
     mut pack_out: Option<WP>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
     should_erase: &mut FErase,
     on_surviving_batch: &mut FSurv,
 ) -> Result<(WS, Option<WP>, SingleFileGdprStats), FormatError>
@@ -3038,8 +3040,9 @@ mod tests {
         assert!(zero_stats.new_pack_id.is_none());
         assert!(!cb_called);
 
-        // CancelToken mid-rewrite returns Cancelled.
-        let cancel = CancelToken::new();
+        // CancelFlag mid-rewrite returns Cancelled.
+        let cancel_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&cancel_flag) as Arc<dyn CancelFlag>;
         let mut seen_rgs = 0usize;
         let err = gdpr_rewrite_single_file_streaming(
             Arc::new(SliceReader::new(old_statam_bytes)),
@@ -3051,7 +3054,7 @@ mod tests {
             &mut |rg_batch| {
                 seen_rgs += 1;
                 if seen_rgs == 1 {
-                    cancel.cancel();
+                    cancel_flag.cancel();
                 }
                 Ok(Bitmap::new_zeroed(rg_batch.raw_len()))
             },

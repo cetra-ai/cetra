@@ -21,11 +21,12 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cetra_column::{
-    Batch, Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, Reservation, ScalarValue,
-    Schema, Selection,
+    Batch, Bitmap as ColBitmap, Column, DataType, FlatColumn, FlatData, ScalarValue, Schema,
+    Selection,
 };
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
 use crate::codec::nested::{
     ShreddedSubCol, decode_shredded_residual_block, decode_shredded_subcol, unshred_map,
@@ -37,6 +38,7 @@ use crate::format::{
     LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, RowGroupEntry,
     read_framed_block_checked_cow,
 };
+use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::io::RangeReader;
 use crate::parallel::{
     MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope, in_parallel_scope,
@@ -1514,15 +1516,15 @@ impl CetraReader {
     /// Cooperative-cancel & memory-reservation-aware variant of [`Self::take_rows`].
     ///
     /// Checks `cancel` before I/O waves, per RG, and per payload sub-wave (`Err(FormatError::Cancelled)`).
-    /// Enforces exact `Reservation` accounting: on `Ok(batches)`,
+    /// Enforces exact `MemoryBudget` accounting: on `Ok(batches)`,
     /// `res.size() == before + sum(b.memory_bytes())`; on any `Err(_)`, `res.size() == before`.
     pub fn take_rows_with_limits(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
         read_threads: usize,
-        cancel: Option<&CancelToken>,
-        res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        res: Option<&mut dyn MemoryBudget>,
     ) -> Result<Vec<Batch>, FormatError> {
         self.take_rows_with_limits_and_map_proj(
             row_indices,
@@ -1534,14 +1536,14 @@ impl CetraReader {
         )
     }
 
-    pub(super) fn take_rows_with_limits_and_map_proj(
+    pub(super) fn take_rows_with_limits_and_map_proj<'b>(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         read_threads: usize,
-        cancel: Option<&CancelToken>,
-        mut res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut res: Option<&mut (dyn MemoryBudget + 'b)>,
     ) -> Result<Vec<Batch>, FormatError> {
         let _exec_guard = enter_executor_scope(self.executor.as_ref());
         let res_before = res.as_ref().map(|r| r.size());
@@ -1564,17 +1566,17 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn take_rows_inner(
+    pub(super) fn take_rows_inner<'b>(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
         empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
         read_threads: usize,
-        cancel: Option<&CancelToken>,
-        mut res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut res: Option<&mut (dyn MemoryBudget + 'b)>,
         res_before: Option<usize>,
     ) -> Result<Vec<Batch>, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         let schema = &self.meta.schema_meta.schema;
@@ -1791,23 +1793,25 @@ impl CetraReader {
             io_waves.push(cur_wave);
         }
 
-        let reserve_batches =
-            |batches: &[Batch], res: &mut Option<&mut Reservation>| -> Result<(), FormatError> {
-                if let Some(r) = res.as_deref_mut() {
-                    let bytes: usize = batches
-                        .iter()
-                        .map(Batch::memory_bytes)
-                        .fold(0usize, usize::saturating_add);
-                    if bytes > 0 {
-                        r.try_grow(bytes).map_err(|_| FormatError::MemoryExceeded)?;
-                    }
+        fn reserve_batches<B: MemoryBudget + ?Sized>(
+            batches: &[Batch],
+            res: Option<&mut B>,
+        ) -> Result<(), FormatError> {
+            if let Some(r) = res {
+                let bytes: usize = batches
+                    .iter()
+                    .map(Batch::memory_bytes)
+                    .fold(0usize, usize::saturating_add);
+                if bytes > 0 {
+                    r.try_grow(bytes).map_err(|_| FormatError::MemoryExceeded)?;
                 }
-                Ok(())
-            };
+            }
+            Ok(())
+        }
 
         let mut out_batches = Vec::new();
         for wave in io_waves {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let total_ranges: usize = wave.iter().map(|w| w.ranges.len()).sum();
@@ -1847,7 +1851,7 @@ impl CetraReader {
             if !has_payload_proj {
                 let empty_chunks = ResolvedChunks::empty();
                 for item in wave {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     let take_mbs = item
@@ -1868,7 +1872,7 @@ impl CetraReader {
                         &block_reader,
                         read_threads,
                     )?;
-                    reserve_batches(&rg_batches, &mut res)?;
+                    reserve_batches(&rg_batches, res.as_deref_mut())?;
                     out_batches.append(&mut rg_batches);
                 }
                 continue;
@@ -1942,7 +1946,7 @@ impl CetraReader {
             }
 
             if !ref_tasks.is_empty() {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let ref_workers = effective_read_threads(ref_work_bytes, read_threads);
@@ -2045,7 +2049,7 @@ impl CetraReader {
             let mut total_l0_frame_bytes = 0usize;
             let mut max_wave_col_decoded_bytes = 0usize;
             for item in stage {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let rg = &self.meta.rg_dir[item.rg_idx];
@@ -2097,7 +2101,7 @@ impl CetraReader {
                                            ext_chunk_bytes: usize,
                                            ext_frame_bytes: usize|
              -> Result<Vec<Batch>, FormatError> {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 ext_chunks.clear_l0();
@@ -2149,7 +2153,7 @@ impl CetraReader {
 
             // Fast path: all external `.ctpk` + L0 local chunks across every RG in this wave fit
             // in <= 128 MiB -> resolve ALL external packs in ONE coalesced wave per pack!
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let (total_ext_chunk_bytes, total_ext_frame_bytes) =
@@ -2184,7 +2188,7 @@ impl CetraReader {
                         &block_reader,
                         threads,
                     )?;
-                    reserve_batches(&rg_batches, &mut res)?;
+                    reserve_batches(&rg_batches, res.as_deref_mut())?;
                     out_batches.append(&mut rg_batches);
                 } else {
                     let mut wave_ext_chunks =
@@ -2196,7 +2200,7 @@ impl CetraReader {
                             total_ext_chunk_bytes,
                             total_ext_frame_bytes,
                         )?;
-                        reserve_batches(&rg_batches, &mut res)?;
+                        reserve_batches(&rg_batches, res.as_deref_mut())?;
                         out_batches.append(&mut rg_batches);
                     }
                 }
@@ -2215,12 +2219,12 @@ impl CetraReader {
                                      l0_c: &mut usize,
                                      l0_f: &mut usize,
                                      out: &mut Vec<Batch>,
-                                     res: &mut Option<&mut Reservation>|
+                                     mut res: Option<&mut (dyn MemoryBudget + 'b)>|
                  -> Result<(), FormatError> {
                     if rgs.is_empty() {
                         return Ok(());
                     }
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     let taken_ext = std::mem::take(ext);
@@ -2232,14 +2236,14 @@ impl CetraReader {
                     for prep in rgs.drain(..) {
                         let mut rg_batches =
                             materialize_prepared_rg(prep, &mut ext_chunks, ext_c, ext_f)?;
-                        reserve_batches(&rg_batches, res)?;
+                        reserve_batches(&rg_batches, res.as_deref_mut())?;
                         out.append(&mut rg_batches);
                     }
                     Ok(())
                 };
 
                 for prep in prepared {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     let (rg_ext_c, rg_ext_f) =
@@ -2256,7 +2260,7 @@ impl CetraReader {
                             &mut sub_l0_c,
                             &mut sub_l0_f,
                             &mut out_batches,
-                            &mut res,
+                            res.as_deref_mut(),
                         )?;
                         let rg = &self.meta.rg_dir[prep.rg_idx];
                         let l0_src = prep.l0_dir.as_deref().map(|dir| L0PayloadSource::DirOnly {
@@ -2278,7 +2282,7 @@ impl CetraReader {
                             }
                         }
                         for (wi, pw) in pwaves.into_iter().enumerate() {
-                            if cancel.is_some_and(CancelToken::is_cancelled) {
+                            if cancel.is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let mut wave_mbs = Vec::with_capacity(pw.len());
@@ -2339,7 +2343,7 @@ impl CetraReader {
                                 &block_reader,
                                 read_threads,
                             )?;
-                            reserve_batches(&rg_batches, &mut res)?;
+                            reserve_batches(&rg_batches, res.as_deref_mut())?;
                             out_batches.append(&mut rg_batches);
                         }
                         continue;
@@ -2366,7 +2370,7 @@ impl CetraReader {
                                 &mut sub_l0_c,
                                 &mut sub_l0_f,
                                 &mut out_batches,
-                                &mut res,
+                                res.as_deref_mut(),
                             )?;
                         }
                     }
@@ -2383,12 +2387,12 @@ impl CetraReader {
                     &mut sub_l0_c,
                     &mut sub_l0_f,
                     &mut out_batches,
-                    &mut res,
+                    res.as_deref_mut(),
                 )?;
             }
         }
 
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
 
@@ -3769,14 +3773,14 @@ fn truncate_batch_selection(batch: &Batch, keep: usize) -> Result<Batch, FormatE
     let raw_len = batch.raw_len();
     let new_sel = match batch.selection() {
         Selection::All => {
-            let mut bm = Bitmap::new_zeroed(raw_len);
+            let mut bm = ColBitmap::new_zeroed(raw_len);
             for i in 0..keep.min(raw_len) {
                 let _ = bm.set(i, true);
             }
             Selection::Mask(bm)
         }
         Selection::Mask(m) => {
-            let mut bm = Bitmap::new_zeroed(raw_len);
+            let mut bm = ColBitmap::new_zeroed(raw_len);
             for idx in m.iter_ones().take(keep) {
                 let _ = bm.set(idx, true);
             }
@@ -3791,7 +3795,7 @@ fn truncate_batch_selection_tail(batch: &Batch, keep: usize) -> Result<Batch, Fo
     let raw_len = batch.raw_len();
     let new_sel = match batch.selection() {
         Selection::All => {
-            let mut bm = Bitmap::new_zeroed(raw_len);
+            let mut bm = ColBitmap::new_zeroed(raw_len);
             let start = raw_len.saturating_sub(keep);
             for i in start..raw_len {
                 let _ = bm.set(i, true);
@@ -3801,7 +3805,7 @@ fn truncate_batch_selection_tail(batch: &Batch, keep: usize) -> Result<Batch, Fo
         Selection::Mask(m) => {
             let total_ones = m.count_ones();
             let skip = total_ones.saturating_sub(keep);
-            let mut bm = Bitmap::new_zeroed(raw_len);
+            let mut bm = ColBitmap::new_zeroed(raw_len);
             for idx in m.iter_ones().skip(skip) {
                 let _ = bm.set(idx, true);
             }
@@ -3906,7 +3910,7 @@ mod p2_tests {
 
     use bytes::Bytes;
     use cetra_column::{
-        BinaryData, Bitmap, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
+        BinaryData, Bitmap as ColBitmap, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data,
     };
 
     use super::*;
@@ -4053,7 +4057,7 @@ mod p2_tests {
                                 Utf8Data::try_from_slices(inputs.iter().map(String::as_str))
                                     .unwrap(),
                             ),
-                            Some(Bitmap::from_bools(&valid)),
+                            Some(ColBitmap::from_bools(&valid)),
                         )
                         .unwrap(),
                     ),

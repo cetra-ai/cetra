@@ -1,8 +1,8 @@
-//! SIMD-accelerated predicate evaluation producing packed `cetra_column::Bitmap` masks.
+//! SIMD-accelerated predicate evaluation producing packed [`Bitmap`](crate::bitmap::Bitmap) masks.
 
 #![allow(unsafe_code)]
 
-use cetra_column::Bitmap;
+use crate::bitmap::Bitmap;
 
 /// Comparison operator for SIMD predicate evaluation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

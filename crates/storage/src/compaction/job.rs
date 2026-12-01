@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use cetra_column::{Batch, Bitmap, CancelToken, Column, FlatData, ScalarValue};
+use cetra_column::{Batch, CancelToken, Column, FlatData, ScalarValue};
 use cetra_core::schema::spans;
 use cetra_format::{
     ChunkPackBuilder, FormatError, PackWriteOptions, TaskExecutor,
@@ -1029,17 +1029,19 @@ impl Compactor {
                     cancel.clone(),
                 )?;
 
-                let mut should_erase = |batch: &Batch| -> Result<Bitmap, FormatError> {
-                    if let Some(ref pred) = covered_owned {
-                        eval_filter(pred, batch, &eval_ctx, None).map_err(|_| {
-                            FormatError::SchemaMismatch {
-                                reason: "evaluating deletion predicate during GDPR rewrite",
-                            }
-                        })
-                    } else {
-                        Ok(Bitmap::new_zeroed(batch.raw_len()))
-                    }
-                };
+                let mut should_erase =
+                    |batch: &Batch| -> Result<cetra_format::Bitmap, FormatError> {
+                        if let Some(ref pred) = covered_owned {
+                            let bm = eval_filter(pred, batch, &eval_ctx, None).map_err(|_| {
+                                FormatError::SchemaMismatch {
+                                    reason: "evaluating deletion predicate during GDPR rewrite",
+                                }
+                            })?;
+                            crate::format_io::convert::to_format_bitmap_owned(bm)
+                        } else {
+                            Ok(cetra_format::Bitmap::new_zeroed(batch.raw_len()))
+                        }
+                    };
                 let mut on_surviving = |batch: &Batch| -> Result<(), FormatError> {
                     if batch.num_rows() == 0 {
                         return Ok(());
@@ -1056,13 +1058,16 @@ impl Compactor {
                     push_surviving_spans_batch(batch, &mut trailing, &mut partials)
                 };
 
+                let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
+                    crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
+                );
                 let (statam_out, pack_out, stats) = gdpr_rewrite_single_file_streaming(
                     statam_rr,
                     Some((old_pack_ref.id, old_pack_rr)),
                     new_pack_id,
                     statam_file,
                     Some(pack_file),
-                    Some(&cancel),
+                    Some(&cancel_flag),
                     &mut should_erase,
                     &mut on_surviving,
                 )?;

@@ -4,9 +4,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use cetra_column::{Batch, Bitmap, Column, DataType, FlatColumn, ScalarValue, Schema, Selection};
+use cetra_column::{
+    Batch, Bitmap as ColBitmap, Column, DataType, FlatColumn, ScalarValue, Schema, Selection,
+};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
 use crate::codec::nested::{
     ShreddedSubCol, decode_shredded_residual_block_keys_only,
@@ -35,7 +38,7 @@ use super::{CetraReader, MapReadMode, effective_read_threads};
 
 pub(super) enum DecodedSubCol {
     Full(ShreddedSubCol),
-    InMapOnly(Bitmap),
+    InMapOnly(ColBitmap),
 }
 
 #[derive(Clone, Copy)]
@@ -273,7 +276,7 @@ fn materialize_phase2_mb_with_meta(
         let sel = if mask.all_ones() {
             Selection::All
         } else {
-            Selection::Mask(mask.clone())
+            Selection::Mask(crate::fmt_to_col_bitmap(mask)?)
         };
         return Ok(Batch::try_new(
             Arc::clone(proj_schema),
@@ -312,12 +315,12 @@ fn materialize_phase2_mb_with_meta(
                         if sblk.null_count == 0 {
                             decoded_subs.insert(
                                 sub_pidx,
-                                DecodedSubCol::InMapOnly(Bitmap::new_ones(mb_row_count)),
+                                DecodedSubCol::InMapOnly(ColBitmap::new_ones(mb_row_count)),
                             );
                         } else if sblk.null_count == sblk.row_count {
                             decoded_subs.insert(
                                 sub_pidx,
-                                DecodedSubCol::InMapOnly(Bitmap::new_zeroed(mb_row_count)),
+                                DecodedSubCol::InMapOnly(ColBitmap::new_zeroed(mb_row_count)),
                             );
                         } else if let Some(DecodedPhase1::ShreddedSub(sub)) =
                             decoded_p1.remove(&sub_pidx)
@@ -380,7 +383,7 @@ fn materialize_phase2_mb_with_meta(
         if sub_workers > 1 && uncached_subs.len() >= 4 {
             let meta_arc = Arc::clone(meta);
             let block_reader = read_block.clone();
-            let mask_arc = Arc::new(mask.clone());
+            let col_mask_arc = Arc::new(crate::fmt_to_col_bitmap(mask)?);
             let decoded_pairs = parallel_map_in_order_static(
                 uncached_subs,
                 sub_workers,
@@ -396,7 +399,7 @@ fn materialize_phase2_mb_with_meta(
                         DecodedSubCol::Full(decode_shredded_subcol_selected(
                             &raw,
                             mb_row_count,
-                            &mask_arc,
+                            &col_mask_arc,
                         )?)
                     };
                     Ok((sub_pidx, sub))
@@ -406,6 +409,12 @@ fn materialize_phase2_mb_with_meta(
                 decoded_subs.insert(sub_pidx, sub);
             }
         } else {
+            let need_col_mask = uncached_subs.iter().any(|&(_, in_map_only)| !in_map_only);
+            let col_mask_opt = if need_col_mask {
+                Some(crate::fmt_to_col_bitmap(mask)?)
+            } else {
+                None
+            };
             for (sub_pidx, in_map_only) in uncached_subs {
                 let blk = &meta.rg_blocks(sub_pidx, rg_idx)[mb_idx];
                 let raw = read_block.read_block(blk)?;
@@ -415,7 +424,14 @@ fn materialize_phase2_mb_with_meta(
                         mb_row_count,
                     )?)
                 } else {
-                    DecodedSubCol::Full(decode_shredded_subcol_selected(&raw, mb_row_count, mask)?)
+                    let col_mask = col_mask_opt.as_ref().ok_or(FormatError::Corrupt {
+                        reason: "missing column mask for shredded subcol decode",
+                    })?;
+                    DecodedSubCol::Full(decode_shredded_subcol_selected(
+                        &raw,
+                        mb_row_count,
+                        col_mask,
+                    )?)
                 };
                 decoded_subs.insert(sub_pidx, sub);
             }
@@ -647,17 +663,21 @@ fn materialize_phase2_mb_with_meta(
 
         // Large sub-chunked FSST/Plain columns run at top level (outside `in_parallel_scope()`) so
         // they fan out across all `threads` workers per column via zero-copy `Bytes`.
-        for (cidx, positions) in large_subchunked_tasks {
-            let dt = &fields[cidx].data_type;
-            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-            let raw_bytes = read_block.read_block_bytes(blk)?;
-            let col =
-                decode_mini_block_selected_parallel_bytes(raw_bytes, blk, dt, None, mask, threads)?;
-            if let Some((&last_pos, rest)) = positions.split_last() {
-                for &pos in rest {
-                    slots[pos] = Some(col.clone());
+        if !large_subchunked_tasks.is_empty() {
+            let col_mask = crate::fmt_to_col_bitmap(mask)?;
+            for (cidx, positions) in large_subchunked_tasks {
+                let dt = &fields[cidx].data_type;
+                let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
+                let raw_bytes = read_block.read_block_bytes(blk)?;
+                let col = decode_mini_block_selected_parallel_bytes(
+                    raw_bytes, blk, dt, None, &col_mask, threads,
+                )?;
+                if let Some((&last_pos, rest)) = positions.split_last() {
+                    for &pos in rest {
+                        slots[pos] = Some(col.clone());
+                    }
+                    slots[last_pos] = Some(col);
                 }
-                slots[last_pos] = Some(col);
             }
         }
 
@@ -674,7 +694,7 @@ fn materialize_phase2_mb_with_meta(
     let sel = if mask.all_ones() {
         Selection::All
     } else {
-        Selection::Mask(mask.clone())
+        Selection::Mask(crate::fmt_to_col_bitmap(mask)?)
     };
     Ok(Batch::try_new(
         Arc::clone(proj_schema),
@@ -789,10 +809,11 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
             } else {
                 Cow::Borrowed(&[][..])
             };
+            let col_mask = crate::fmt_to_col_bitmap(mask)?;
             Some(if keys_only {
-                decode_shredded_residual_block_keys_only(&raw, blk, mask)?
+                decode_shredded_residual_block_keys_only(&raw, blk, &col_mask)?
             } else {
-                decode_shredded_residual_block_selected(&raw, blk, mask)?
+                decode_shredded_residual_block_selected(&raw, blk, &col_mask)?
             })
         };
         return build_shredded_map_col_with_meta(
@@ -821,8 +842,9 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
         } else {
             Cow::Borrowed(&[][..])
         };
+        let col_mask = crate::fmt_to_col_bitmap(mask)?;
         return Ok(Column::Flat(decode_shredded_residual_block_keys_only(
-            &raw, blk, mask,
+            &raw, blk, &col_mask,
         )?));
     }
     let raw = if blk.stored_len > 0 {
@@ -830,7 +852,8 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
     } else {
         Cow::Borrowed(&[][..])
     };
-    let col = decode_mini_block_selected(&raw, blk, dt, dict, mask)?;
+    let col_mask = crate::fmt_to_col_bitmap(mask)?;
+    let col = decode_mini_block_selected(&raw, blk, dt, dict, &col_mask)?;
     if *dt == DataType::MapUtf8
         && let Some(MapReadMode::Keys(req_keys)) = map_proj_by_col.get(&cidx)
     {
@@ -887,10 +910,11 @@ fn decode_non_payload_take_with_meta(
             } else {
                 Cow::Borrowed(&[][..])
             };
+            let col_mask = crate::fmt_to_col_bitmap(mask)?;
             Some(if keys_only {
-                decode_shredded_residual_block_keys_only(&raw, blk, mask)?
+                decode_shredded_residual_block_keys_only(&raw, blk, &col_mask)?
             } else {
-                decode_shredded_residual_block_selected(&raw, blk, mask)?
+                decode_shredded_residual_block_selected(&raw, blk, &col_mask)?
             })
         };
         let full_col = build_shredded_map_col_with_meta(
@@ -942,7 +966,10 @@ fn decode_non_payload_take_with_meta(
         } else {
             Cow::Borrowed(&[][..])
         };
-        let full = Column::Flat(decode_shredded_residual_block_keys_only(&raw, blk, mask)?);
+        let col_mask = crate::fmt_to_col_bitmap(mask)?;
+        let full = Column::Flat(decode_shredded_residual_block_keys_only(
+            &raw, blk, &col_mask,
+        )?);
         return Ok(Column::Flat(full.take(u32_idx, None)?));
     }
     let raw = if blk.stored_len > 0 {
@@ -1021,12 +1048,12 @@ fn materialize_take_mb_with_meta(
                         if sblk.null_count == 0 {
                             decoded_subs.insert(
                                 sub_pidx,
-                                DecodedSubCol::InMapOnly(Bitmap::new_ones(mb_row_count)),
+                                DecodedSubCol::InMapOnly(ColBitmap::new_ones(mb_row_count)),
                             );
                         } else if sblk.null_count == sblk.row_count {
                             decoded_subs.insert(
                                 sub_pidx,
-                                DecodedSubCol::InMapOnly(Bitmap::new_zeroed(mb_row_count)),
+                                DecodedSubCol::InMapOnly(ColBitmap::new_zeroed(mb_row_count)),
                             );
                         } else {
                             uncached_subs.push((sub_pidx, true));
@@ -1094,7 +1121,7 @@ fn materialize_take_mb_with_meta(
         if sub_workers > 1 && uncached_subs.len() >= 4 {
             let meta_arc = Arc::clone(meta);
             let block_reader = read_block.clone();
-            let mask_arc = Arc::new(mask.clone());
+            let col_mask_arc = Arc::new(crate::fmt_to_col_bitmap(mask)?);
             let decoded_pairs = parallel_map_in_order_static(
                 uncached_subs,
                 sub_workers,
@@ -1110,7 +1137,7 @@ fn materialize_take_mb_with_meta(
                         DecodedSubCol::Full(decode_shredded_subcol_selected(
                             &raw,
                             mb_row_count,
-                            &mask_arc,
+                            &col_mask_arc,
                         )?)
                     };
                     Ok((sub_pidx, sub))
@@ -1120,6 +1147,12 @@ fn materialize_take_mb_with_meta(
                 decoded_subs.insert(sub_pidx, sub);
             }
         } else {
+            let need_col_mask = uncached_subs.iter().any(|&(_, in_map_only)| !in_map_only);
+            let col_mask_opt = if need_col_mask {
+                Some(crate::fmt_to_col_bitmap(mask)?)
+            } else {
+                None
+            };
             for (sub_pidx, in_map_only) in uncached_subs {
                 let blk = &meta.rg_blocks(sub_pidx, rg_idx)[mb_idx];
                 let raw = read_block.read_block(blk)?;
@@ -1129,7 +1162,14 @@ fn materialize_take_mb_with_meta(
                         mb_row_count,
                     )?)
                 } else {
-                    DecodedSubCol::Full(decode_shredded_subcol_selected(&raw, mb_row_count, mask)?)
+                    let col_mask = col_mask_opt.as_ref().ok_or(FormatError::Corrupt {
+                        reason: "missing column mask for shredded subcol decode",
+                    })?;
+                    DecodedSubCol::Full(decode_shredded_subcol_selected(
+                        &raw,
+                        mb_row_count,
+                        col_mask,
+                    )?)
                 };
                 decoded_subs.insert(sub_pidx, sub);
             }
@@ -1379,9 +1419,10 @@ pub(super) fn build_shredded_map_col_with_meta(
     map_proj_by_col: &HashMap<usize, MapReadMode>,
     decoded_subs: &HashMap<usize, DecodedSubCol>,
 ) -> Result<Column, FormatError> {
+    let col_mask = crate::fmt_to_col_bitmap(mask)?;
     let flat_map = match map_proj_by_col.get(&cidx) {
         Some(MapReadMode::KeysOnly) => {
-            let mut sub_in_maps: Vec<(&str, &Bitmap)> = Vec::with_capacity(sm.keys.len());
+            let mut sub_in_maps: Vec<(&str, &ColBitmap)> = Vec::with_capacity(sm.keys.len());
             for ke in &sm.keys {
                 if let Some(sub) = decoded_subs.get(&(ke.sub_col_idx as usize)) {
                     let bm = match sub {
@@ -1396,7 +1437,7 @@ pub(super) fn build_shredded_map_col_with_meta(
                 residual_flat.and_then(FlatColumn::nulls),
                 residual_flat,
                 &sub_in_maps,
-                mask,
+                &col_mask,
             )?
         }
         Some(MapReadMode::Keys(req_keys)) => {
@@ -1439,7 +1480,7 @@ pub(super) fn build_shredded_map_col_with_meta(
                     pruned_residual.as_ref().and_then(FlatColumn::nulls),
                     pruned_residual.as_ref(),
                     &subpairs,
-                    mask,
+                    &col_mask,
                 )?
             }
         }
@@ -1456,7 +1497,7 @@ pub(super) fn build_shredded_map_col_with_meta(
                 residual_flat.and_then(FlatColumn::nulls),
                 residual_flat,
                 &subpairs,
-                mask,
+                &col_mask,
             )?
         }
     };

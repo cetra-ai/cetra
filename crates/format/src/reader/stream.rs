@@ -5,13 +5,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Batch, Bitmap, CancelToken, DataType, Reservation, Schema, Selection};
+use cetra_column::{Batch, DataType, Schema, Selection};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::format::{
     BLOCK_FRAME_HEADER_LEN, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX, Encoding,
     LocalityGroup,
 };
+use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::parallel::{TaskExecutor, enter_executor_scope};
 use crate::payload::search::RetainedPackChunks;
 use crate::simd::bloom::cetra_bloom_hash;
@@ -31,8 +33,8 @@ use super::{
 };
 
 #[inline]
-fn check_cancel(cancel: Option<&CancelToken>) -> Result<(), FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError> {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     Ok(())
@@ -69,8 +71,8 @@ struct ActiveRgCursor {
 /// Stateful streaming scan iterator over a [`CetraReader`].
 ///
 /// Decodes and yields one mini-block [`Batch`] at a time (never buffering all batches of a
-/// Row Group unreserved), checks [`CancelToken`] cooperatively before I/O waves and mini-block
-/// decodes, and enforces exact [`Reservation`] accounting per yielded batch.
+/// Row Group unreserved), checks [`CancelFlag`] cooperatively before I/O waves and mini-block
+/// decodes, and enforces exact [`MemoryBudget`] accounting per yielded batch.
 pub struct CetraScanIter {
     reader: Arc<CetraReader>,
     proj_indices: Vec<usize>,
@@ -393,12 +395,12 @@ impl CetraScanIter {
     /// Decodes and returns the next mini-block [`Batch`], or `Ok(None)` when exhausted.
     ///
     /// Enforces cooperative cancellation via `cancel` (`Err(FormatError::Cancelled)`) and
-    /// exact `Reservation` accounting: on `Ok(Some(batch))`, `res.size() == before + batch.memory_bytes()`;
+    /// exact `MemoryBudget` accounting: on `Ok(Some(batch))`, `res.size() == before + batch.memory_bytes()`;
     /// on `Ok(None)` or `Err(_)`, `res.size() == before`.
     pub fn next_batch(
         &mut self,
-        cancel: Option<&CancelToken>,
-        res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        res: Option<&mut dyn MemoryBudget>,
     ) -> Result<Option<Batch>, FormatError> {
         Ok(self.next_batch_inner(cancel, res, false)?.map(|(b, _)| b))
     }
@@ -406,20 +408,20 @@ impl CetraScanIter {
     /// Decodes and returns the next mini-block [`Batch`] paired with exact file-global 0-based
     /// `u64` row indices matching every active row of `batch` (computed before `Selection` compaction).
     ///
-    /// Enforces the same cooperative cancellation and exact `Reservation` postconditions as
+    /// Enforces the same cooperative cancellation and exact `MemoryBudget` postconditions as
     /// [`Self::next_batch`].
     pub fn next_batch_with_row_ids(
         &mut self,
-        cancel: Option<&CancelToken>,
-        res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        res: Option<&mut dyn MemoryBudget>,
     ) -> Result<Option<(Batch, Vec<u64>)>, FormatError> {
         self.next_batch_inner(cancel, res, true)
     }
 
-    fn next_batch_inner(
+    fn next_batch_inner<'b>(
         &mut self,
-        cancel: Option<&CancelToken>,
-        mut res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut res: Option<&mut (dyn MemoryBudget + 'b)>,
         want_row_ids: bool,
     ) -> Result<Option<(Batch, Vec<u64>)>, FormatError> {
         let _exec_guard = enter_executor_scope(self.executor.as_ref());
@@ -575,7 +577,7 @@ impl CetraScanIter {
         }
     }
 
-    fn open_next_rg(&mut self, cancel: Option<&CancelToken>) -> Result<bool, FormatError> {
+    fn open_next_rg(&mut self, cancel: Option<&Arc<dyn CancelFlag>>) -> Result<bool, FormatError> {
         while let Some(rg_idx) = self.rg_order.pop_front() {
             check_cancel(cancel)?;
             if !self.lookup_hashes.is_empty()
@@ -683,7 +685,7 @@ impl CetraScanIter {
         rg_idx: usize,
         surviving_mbs: Vec<usize>,
         plan: Arc<RgIoPlan>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<ActiveRgCursor, FormatError> {
         check_cancel(cancel)?;
         let rg = &self.reader.meta.rg_dir[rg_idx];
@@ -858,7 +860,7 @@ impl CetraScanIter {
         rg_idx: usize,
         surviving_mbs: Vec<usize>,
         plan: Arc<RgIoPlan>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<ActiveRgCursor, FormatError> {
         check_cancel(cancel)?;
         let rg = &self.reader.meta.rg_dir[rg_idx];
@@ -999,7 +1001,7 @@ impl CetraScanIter {
         rg_idx: usize,
         surviving_mbs: &[usize],
         plan: Arc<RgIoPlan>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Option<ActiveRgCursor>, FormatError> {
         check_cancel(cancel)?;
         let rg = &self.reader.meta.rg_dir[rg_idx];
@@ -1287,7 +1289,7 @@ impl CetraScanIter {
 
     fn next_mb_from_active_rg(
         &mut self,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Option<(Batch, u64)>, FormatError> {
         let lookup_refs: Vec<(usize, &IdLookup)> = self
             .resolved_lookups
@@ -1486,13 +1488,14 @@ mod tests {
     use std::sync::Arc;
 
     use cetra_column::{
-        Batch, CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool, MapData,
-        ScalarValue, Schema, Utf8Data,
+        Batch, Column, DataType, Field, FlatColumn, FlatData, MapData, ScalarValue, Schema,
+        Utf8Data,
     };
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
     use crate::format::{DEFAULT_TAIL_HINT, TableKind};
+    use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions};
     use crate::reader::{
@@ -1774,17 +1777,17 @@ mod tests {
 
         // 1. Pre-cancelled token returns Cancelled with ZERO extra GETs.
         let gets_before = s3.counters().gets;
-        let pre_cancel = CancelToken::new();
-        pre_cancel.cancel();
+        let pre_cancel_flag = Arc::new(AtomicCancelFlag::new());
+        pre_cancel_flag.cancel();
+        let pre_cancel: Arc<dyn CancelFlag> = pre_cancel_flag;
         let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
         let err = iter.next_batch(Some(&pre_cancel), None).unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));
         assert!(!err.is_corrupt());
         assert_eq!(s3.counters().gets, gets_before);
 
-        // 2. Reservation exact postcondition on every yielded batch + Ok(None).
-        let scoped = GlobalPool::standalone(64 * 1024 * 1024);
-        let mut res = scoped.register("scan_test", false);
+        // 2. MemoryBudget exact postcondition on every yielded batch + Ok(None).
+        let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
         let mut iter = reader
             .scan_iter(ScanRequest {
                 projection: Some(vec![0, 2, 5]),
@@ -1793,7 +1796,8 @@ mod tests {
             .unwrap();
         let mut batch_count = 0usize;
         let mut total_rows = 0usize;
-        let cancel = CancelToken::new();
+        let cancel_flag = Arc::new(AtomicCancelFlag::new());
+        let cancel: Arc<dyn CancelFlag> = Arc::clone(&cancel_flag) as Arc<dyn CancelFlag>;
         loop {
             let before = res.size();
             match iter.next_batch(Some(&cancel), Some(&mut res)).unwrap() {
@@ -1807,7 +1811,7 @@ mod tests {
                     assert_eq!(res.size(), before);
                     // Cancel mid-scan after 2 batches to test mid-stream cancellation.
                     if batch_count == 2 {
-                        cancel.cancel();
+                        cancel_flag.cancel();
                         let mid_before = res.size();
                         let err = iter.next_batch(Some(&cancel), Some(&mut res)).unwrap_err();
                         assert!(matches!(err, FormatError::Cancelled));
@@ -1824,9 +1828,8 @@ mod tests {
         assert_eq!(batch_count, 2);
         assert!(total_rows > 0 && total_rows < 300);
 
-        // 3. OOM rollback: tiny pool rejects try_grow -> MemoryExceeded and res.size() unchanged.
-        let tiny_scoped = GlobalPool::standalone(128);
-        let mut tiny_res = tiny_scoped.register("tiny_scan", false);
+        // 3. OOM rollback: tiny budget rejects try_grow -> MemoryExceeded and res.size() unchanged.
+        let mut tiny_res = FixedMemoryBudget::new(128);
         tiny_res.try_grow(32).unwrap();
         let before_oom = tiny_res.size();
         let mut iter = reader.scan_iter(ScanRequest::default()).unwrap();
@@ -1967,8 +1970,7 @@ mod tests {
                 ),
             ];
 
-            let scoped = GlobalPool::standalone(64 * 1024 * 1024);
-            let mut res = scoped.register("row_ids_test", false);
+            let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
 
             for (idx, (is_desc, req)) in requests.into_iter().enumerate() {
                 let proj = req.projection.clone();
@@ -2137,10 +2139,11 @@ mod tests {
             "LIMIT 1 must exit early without redundant reads"
         );
 
-        // 3. Pre-cancelled CancelToken aborts before any pack frame search GETs.
+        // 3. Pre-cancelled CancelFlag aborts before any pack frame search GETs.
         pack_s3.reset_counters();
-        let tok = CancelToken::new();
-        tok.cancel();
+        let tok_flag = Arc::new(AtomicCancelFlag::new());
+        tok_flag.cancel();
+        let tok: Arc<dyn CancelFlag> = tok_flag;
         let mut iter_cancel = reader.scan_iter(req_all).unwrap();
         let err = iter_cancel.next_batch(Some(&tok), None).unwrap_err();
         assert!(matches!(err, FormatError::Cancelled));

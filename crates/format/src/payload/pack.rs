@@ -8,7 +8,6 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
-use cetra_column::CancelToken;
 
 use crate::FormatError;
 use crate::format::{
@@ -29,6 +28,7 @@ use crate::format::{
 };
 #[cfg(test)]
 use crate::format::{read_framed_pack_frame_with_decompressor, read_framed_pack_frame_with_dict};
+use crate::hooks::CancelFlag;
 use crate::io::{RangeReader, S3_CACHE_BLOCK_BYTES};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, parallel_map_in_order_static_with_ctx, parallel_map_in_order_with_init,
@@ -3600,13 +3600,13 @@ impl ChunkPackReader {
     pub(crate) fn scan_chunks_in_frames_cancellable<F>(
         &self,
         chunk_ids: &[u32],
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
         mut visit: F,
     ) -> Result<(), FormatError>
     where
         F: FnMut(u32, &[u8]),
     {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if chunk_ids.is_empty() {
@@ -3617,7 +3617,7 @@ impl ChunkPackReader {
         let mut dict_decomp = PackFrameDecompressor::new();
 
         for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             self.decompress_and_visit_frame(
@@ -3655,7 +3655,7 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
         init: Init,
         f: F,
     ) -> Result<Vec<T>, FormatError>
@@ -3664,7 +3664,7 @@ impl ChunkPackReader {
         Init: Fn() -> Result<S, FormatError> + Sync,
         F: Fn(&mut S, u32, &[u8]) -> Option<T> + Sync,
     {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if chunk_ids.is_empty() {
@@ -3691,7 +3691,7 @@ impl ChunkPackReader {
             let mut dict_decomp = PackFrameDecompressor::new();
             let mut out = Vec::new();
             for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 self.decompress_and_visit_frame(
@@ -3723,7 +3723,7 @@ impl ChunkPackReader {
             workers,
             || Ok((init()?, PackFrameDecompressor::new())),
             |(state, dict_decomp), (fid, raw, cids)| {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let mut frame_out = Vec::new();
@@ -3794,7 +3794,7 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
         init: Init,
         f: F,
     ) -> Result<Vec<T>, FormatError>
@@ -3803,7 +3803,7 @@ impl ChunkPackReader {
         Init: Fn() -> Result<S, FormatError> + Sync,
         F: Fn(&mut S, u32, &[u8], &[u32]) -> Result<Option<T>, FormatError> + Sync,
     {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if chunk_ids.is_empty() {
@@ -3831,7 +3831,7 @@ impl ChunkPackReader {
             let mut dict_decomp = PackFrameDecompressor::new();
             let mut out = Vec::new();
             for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 if let Some(item) = self.decompress_and_run_frame(
@@ -3862,7 +3862,7 @@ impl ChunkPackReader {
             workers,
             || Ok((init()?, PackFrameDecompressor::new())),
             |(state, dict_decomp), (fid, raw, cids)| {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 self.decompress_and_run_frame(
@@ -3906,7 +3906,7 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
         init: Init,
         f: F,
     ) -> Result<Vec<T>, FormatError>
@@ -3915,7 +3915,7 @@ impl ChunkPackReader {
         Init: Fn() -> Result<S, FormatError> + Send + Sync + 'static,
         F: Fn(&mut S, u32, &[u8]) -> Option<T> + Send + Sync + 'static,
     {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if chunk_ids.is_empty() {
@@ -3939,7 +3939,7 @@ impl ChunkPackReader {
                     Arc::clone(&self.reader),
                     Arc::clone(&self.toc),
                     dict,
-                    cancel.cloned(),
+                    cancel.map(Arc::clone),
                     init,
                     f,
                 ),
@@ -3949,7 +3949,7 @@ impl ChunkPackReader {
                     worker.run_with_init(
                         || Ok((init()?, PackFrameDecompressor::new())),
                         |(state, dict_decomp), (fid, cids)| {
-                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let range = frame_byte_range(&toc.frames[fid as usize])?;
@@ -3981,7 +3981,7 @@ impl ChunkPackReader {
                 let mut dict_decomp = PackFrameDecompressor::new();
                 let mut out = Vec::new();
                 for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     decompress_and_visit_frame_with_toc(
@@ -4007,14 +4007,14 @@ impl ChunkPackReader {
                 .collect();
 
             parallel_map_in_order_static_with_ctx(
-                (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
+                (Arc::clone(&self.toc), dict, cancel.map(Arc::clone), init, f),
                 frame_tasks,
                 workers,
                 |(toc, dict, cancel_opt, init, f), worker| {
                     worker.run_with_init(
                         || Ok((init()?, PackFrameDecompressor::new())),
                         |(state, dict_decomp), (fid, raw, cids)| {
-                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let mut frame_out = Vec::new();
@@ -4050,7 +4050,7 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
         read_threads: usize,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
         init: Init,
         f: F,
     ) -> Result<Vec<T>, FormatError>
@@ -4059,7 +4059,7 @@ impl ChunkPackReader {
         Init: Fn() -> Result<S, FormatError> + Send + Sync + 'static,
         F: Fn(&mut S, u32, &[u8], &[u32]) -> Result<Option<T>, FormatError> + Send + Sync + 'static,
     {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if chunk_ids.is_empty() {
@@ -4083,7 +4083,7 @@ impl ChunkPackReader {
                     Arc::clone(&self.reader),
                     Arc::clone(&self.toc),
                     dict,
-                    cancel.cloned(),
+                    cancel.map(Arc::clone),
                     init,
                     f,
                 ),
@@ -4093,7 +4093,7 @@ impl ChunkPackReader {
                     worker.run_with_init(
                         || Ok((init()?, PackFrameDecompressor::new())),
                         |(state, dict_decomp), (fid, cids)| {
-                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let range = frame_byte_range(&toc.frames[fid as usize])?;
@@ -4120,7 +4120,7 @@ impl ChunkPackReader {
                 let mut dict_decomp = PackFrameDecompressor::new();
                 let mut out = Vec::new();
                 for ((fid, cids), raw) in frame_groups.iter().zip(frame_bytes_list.iter()) {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     if let Some(item) = decompress_and_run_frame_with_toc(
@@ -4145,14 +4145,14 @@ impl ChunkPackReader {
                 .collect();
 
             parallel_map_in_order_static_with_ctx(
-                (Arc::clone(&self.toc), dict, cancel.cloned(), init, f),
+                (Arc::clone(&self.toc), dict, cancel.map(Arc::clone), init, f),
                 frame_tasks,
                 workers,
                 |(toc, dict, cancel_opt, init, f), worker| {
                     worker.run_with_init(
                         || Ok((init()?, PackFrameDecompressor::new())),
                         |(state, dict_decomp), (fid, raw, cids)| {
-                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             decompress_and_run_frame_with_toc(
@@ -9236,7 +9236,7 @@ pub(crate) mod tests {
             parallel_local: bool,
             range_calls: Mutex<Vec<Range<u64>>>,
             ranges_calls: Mutex<Vec<Vec<Range<u64>>>>,
-            cancel_on_range: Option<(Arc<AtomicBool>, CancelToken)>,
+            cancel_on_range: Option<(Arc<AtomicBool>, Arc<crate::hooks::AtomicCancelFlag>)>,
         }
 
         impl RecordingModeReader {
@@ -9254,7 +9254,7 @@ pub(crate) mod tests {
             fn with_cancel_on_range(
                 data: Vec<u8>,
                 armed: Arc<AtomicBool>,
-                cancel: CancelToken,
+                cancel: Arc<crate::hooks::AtomicCancelFlag>,
             ) -> Self {
                 Self {
                     data: Bytes::from(data),
@@ -9577,11 +9577,12 @@ pub(crate) mod tests {
         //    `read_range` inside workers calls `cancel.cancel()`. With `>= 6` frames and
         //    `4` workers, at least one frame runs after an earlier `read_range` returns.
         let armed1 = Arc::new(AtomicBool::new(false));
-        let cancel1 = CancelToken::new();
+        let cancel1_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let cancel1: Arc<dyn CancelFlag> = Arc::clone(&cancel1_flag) as Arc<dyn CancelFlag>;
         let rec_cancel1 = Arc::new(RecordingModeReader::with_cancel_on_range(
             pack_bytes.clone(),
             Arc::clone(&armed1),
-            cancel1.clone(),
+            cancel1_flag,
         ));
         let pack_cancel1 = ChunkPackReader::open(rec_cancel1).unwrap();
         assert!(pack_cancel1.inline_dict_framed.is_some());
@@ -9598,11 +9599,12 @@ pub(crate) mod tests {
         assert!(matches!(err1, FormatError::Cancelled));
 
         let armed2 = Arc::new(AtomicBool::new(false));
-        let cancel2 = CancelToken::new();
+        let cancel2_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        let cancel2: Arc<dyn CancelFlag> = Arc::clone(&cancel2_flag) as Arc<dyn CancelFlag>;
         let rec_cancel2 = Arc::new(RecordingModeReader::with_cancel_on_range(
             pack_bytes,
             Arc::clone(&armed2),
-            cancel2.clone(),
+            cancel2_flag,
         ));
         let pack_cancel2 = ChunkPackReader::open(rec_cancel2).unwrap();
         assert!(pack_cancel2.inline_dict_framed.is_some());

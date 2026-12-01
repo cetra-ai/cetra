@@ -1420,12 +1420,13 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
             }
         }
 
+        let fmt_nulls = col_nulls.map(crate::col_to_fmt_bitmap).transpose()?;
         while take - pos >= mb_size {
             let mut raw_body = Vec::new();
             let null_count = encode_payload_refs_l0_from_bytes(
                 offsets,
                 all_bytes,
-                col_nulls,
+                fmt_nulls.as_ref(),
                 offset + pos,
                 mb_size,
                 INLINE_PAYLOAD_THRESHOLD,

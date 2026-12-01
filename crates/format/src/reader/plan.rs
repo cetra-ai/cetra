@@ -6,9 +6,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, Column, DataType, Schema};
+use cetra_column::{Column, DataType, Schema};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
 use crate::codec::nested::ShreddedSubCol;
 use crate::codec::{ZonePred, ZoneValue, zone_map_always_matches, zone_map_may_match};

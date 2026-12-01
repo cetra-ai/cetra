@@ -1,7 +1,8 @@
 use std::ops::Range;
 
 use cetra_column::{
-    BinaryData, EventsData, Field, Interval, LinksData, MapData, RleColumn, Utf8Data,
+    BinaryData, Bitmap as ColBitmap, EventsData, Field, Interval, LinksData, MapData, RleColumn,
+    Utf8Data,
 };
 
 use super::eval::eval_dict_pred;
@@ -258,7 +259,7 @@ fn make_spans_batch(schema: &Arc<Schema>, start_row: usize, count: usize) -> Bat
         ),
         Column::Flat(FlatColumn::try_new(FlatData::F64(latencies), None).unwrap()),
         Column::Flat(
-            FlatColumn::try_new(FlatData::Bool(Bitmap::from_bools(&is_errors)), None).unwrap(),
+            FlatColumn::try_new(FlatData::Bool(ColBitmap::from_bools(&is_errors)), None).unwrap(),
         ),
         Column::Flat(
             FlatColumn::try_new(
@@ -1510,7 +1511,7 @@ fn f64_total_order_nan_semantics_on_flat_and_const_columns() {
     let n = 6usize;
     let ids: Vec<i64> = (0..n as i64).collect();
     let flat_vals = vec![-0.0, 0.5, 2.0, f64::NAN, f64::INFINITY, 0.0];
-    let flat_nulls = Bitmap::from_bools(&[true, true, true, true, true, false]);
+    let flat_nulls = ColBitmap::from_bools(&[true, true, true, true, true, false]);
     let batch = Batch::try_new_all(
         Arc::clone(&schema),
         vec![
@@ -2317,7 +2318,7 @@ fn inline_only_short_circuit_fast_path_matches_inline_and_validates_chunk_bounds
     }
 
     let input_refs: Vec<Option<&str>> = inputs.iter().map(Option::as_deref).collect();
-    let mut val_bm = Bitmap::new_ones(inputs.len());
+    let mut val_bm = ColBitmap::new_ones(inputs.len());
     let _ = val_bm.set(2, false);
     let input_utf8 = Utf8Data::try_from_slices(input_refs.iter().map(|o| o.unwrap_or(""))).unwrap();
     let batch = Batch::try_new_all(
@@ -2680,7 +2681,7 @@ fn take_rows_scattered_matches_full_scan() {
         expected_100.sort_unstable();
         expected_100.dedup();
         let expected_mask_100 = {
-            let mut bm = Bitmap::new_zeroed(1200);
+            let mut bm = ColBitmap::new_zeroed(1200);
             for &r in &expected_100 {
                 let _ = bm.set(r as usize, true);
             }
@@ -2719,7 +2720,7 @@ fn take_rows_scattered_matches_full_scan() {
         unique_1000.sort_unstable();
         unique_1000.dedup();
         let expected_mask_1000 = {
-            let mut bm = Bitmap::new_zeroed(1200);
+            let mut bm = ColBitmap::new_zeroed(1200);
             for &r in &unique_1000 {
                 let _ = bm.set(r as usize, true);
             }
@@ -3084,7 +3085,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
     let flat_col = Column::Flat(
         FlatColumn::try_new(
             FlatData::Utf8(Utf8Data::try_from_slices(strs.iter().map(String::as_str)).unwrap()),
-            Some(Bitmap::from_bools(&valid)),
+            Some(ColBitmap::from_bools(&valid)),
         )
         .unwrap(),
     );
@@ -3118,7 +3119,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
                 FlatData::Utf8(
                     Utf8Data::try_from_slices(rle_vals.iter().map(String::as_str)).unwrap(),
                 ),
-                Some(Bitmap::from_bools(&rle_valid)),
+                Some(ColBitmap::from_bools(&rle_valid)),
             )
             .unwrap(),
             rle_ends,
@@ -3154,7 +3155,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
     let dict_col = Column::Flat(
         FlatColumn::try_new(
             FlatData::Utf8(Utf8Data::try_from_slices(d_strs.iter().map(String::as_str)).unwrap()),
-            Some(Bitmap::from_bools(&d_valid)),
+            Some(ColBitmap::from_bools(&d_valid)),
         )
         .unwrap(),
     );
@@ -3674,7 +3675,7 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::I64(bucket_vals),
-                    Some(Bitmap::from_bools(&bucket_valid)),
+                    Some(ColBitmap::from_bools(&bucket_valid)),
                 )
                 .unwrap(),
             ),
@@ -3682,7 +3683,7 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
             Column::Flat(
                 FlatColumn::try_new(
                     FlatData::Utf8(Utf8Data::try_from_slices(service_strs).unwrap()),
-                    Some(Bitmap::from_bools(&service_valid)),
+                    Some(ColBitmap::from_bools(&service_valid)),
                 )
                 .unwrap(),
             ),
@@ -3691,14 +3692,14 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
                     FlatData::Utf8(
                         Utf8Data::try_from_slices(msg_strs.iter().map(String::as_str)).unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&msg_valid)),
+                    Some(ColBitmap::from_bools(&msg_valid)),
                 )
                 .unwrap(),
             ),
             Column::Flat(
                 FlatColumn::try_new(
-                    FlatData::Bool(Bitmap::from_bools(&ok_bools)),
-                    Some(Bitmap::from_bools(&ok_valid)),
+                    FlatData::Bool(ColBitmap::from_bools(&ok_bools)),
+                    Some(ColBitmap::from_bools(&ok_valid)),
                 )
                 .unwrap(),
             ),
@@ -3760,7 +3761,7 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
         sorted_unique.sort_unstable();
         sorted_unique.dedup();
         let expected_mask = {
-            let mut bm = Bitmap::new_zeroed(n);
+            let mut bm = ColBitmap::new_zeroed(n);
             for &r in &sorted_unique {
                 let _ = bm.set(r as usize, true);
             }
@@ -3833,7 +3834,7 @@ fn b4_point_mode_mixed_shredded_and_residual_or_is_not_null_map_predicates() {
     let mut key_bytes = Vec::new();
     let mut val_offsets = vec![0u32];
     let mut val_bytes = Vec::new();
-    let mut val_nulls = Bitmap::new_zeroed(32);
+    let mut val_nulls = ColBitmap::new_zeroed(32);
     let mut total_entries = 0u32;
     for (r, opt) in entries.iter().enumerate() {
         if let Some(kvs) = opt {
@@ -4690,7 +4691,7 @@ fn binary_external_payload_end_to_end_l0_l1_stpk_predicates_and_gdpr() {
     let mut uid_bytes = Vec::new();
     let mut blob_offs = vec![0u32];
     let mut blob_bytes = Vec::new();
-    let mut blob_nulls = Bitmap::new_ones(expected_blobs.len());
+    let mut blob_nulls = ColBitmap::new_ones(expected_blobs.len());
     for (r, (uid, blob_opt)) in user_ids.iter().zip(expected_blobs.iter()).enumerate() {
         ids.push(r as i64);
         uid_bytes.extend_from_slice(uid.as_bytes());
@@ -5164,7 +5165,7 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
                         )
                         .unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&url_valid)),
+                    Some(ColBitmap::from_bools(&url_valid)),
                 )
                 .unwrap(),
             ),
@@ -5599,7 +5600,7 @@ fn l0_external_payload_is_not_null_filter_and_project_fetches_l0_region() {
                         )
                         .unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&blob_valid)),
+                    Some(ColBitmap::from_bools(&blob_valid)),
                 )
                 .unwrap(),
             ),
@@ -5611,7 +5612,7 @@ fn l0_external_payload_is_not_null_filter_and_project_fetches_l0_region() {
                         )
                         .unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&body_valid)),
+                    Some(ColBitmap::from_bools(&body_valid)),
                 )
                 .unwrap(),
             ),
@@ -8295,7 +8296,7 @@ fn pass18_remote_stpk_open_only_prefetch_and_all_guards() {
                     s
                 })
                 .collect();
-            let outputs_nulls = Bitmap::new_zeroed(rows_per_rg);
+            let outputs_nulls = ColBitmap::new_zeroed(rows_per_rg);
             let outputs_empty: Vec<&str> = vec![""; rows_per_rg];
             let mut pads = Vec::with_capacity(rows_per_rg);
             for k in 0..rows_per_rg {
@@ -9725,12 +9726,12 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
                     keys: Vec<String>,
                     vals: Vec<String>,
                     v_valid: Vec<bool>,
-                    row_nulls: Option<Bitmap>| {
+                    row_nulls: Option<ColBitmap>| {
         let map = MapData::try_new(
             offs,
             Utf8Data::try_from_slices(keys.iter().map(String::as_str)).unwrap(),
             Utf8Data::try_from_slices(vals.iter().map(String::as_str)).unwrap(),
-            Some(Bitmap::from_bools(&v_valid)),
+            Some(ColBitmap::from_bools(&v_valid)),
         )
         .unwrap();
         Column::Flat(FlatColumn::try_new(FlatData::MapUtf8(Box::new(map)), row_nulls).unwrap())
@@ -9759,7 +9760,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
                 shred_keys,
                 shred_vals,
                 shred_valid,
-                Some(Bitmap::from_bools(&shred_row_valid)),
+                Some(ColBitmap::from_bools(&shred_row_valid)),
             ),
             make_map(
                 unshred_offs,
@@ -9793,7 +9794,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
                     FlatData::Utf8(
                         Utf8Data::try_from_slices(inputs.iter().map(String::as_str)).unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&input_valid)),
+                    Some(ColBitmap::from_bools(&input_valid)),
                 )
                 .unwrap(),
             ),
@@ -9802,7 +9803,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
                     FlatData::Binary(
                         BinaryData::try_from_slices(blobs.iter().map(Vec::as_slice)).unwrap(),
                     ),
-                    Some(Bitmap::from_bools(&blob_valid)),
+                    Some(ColBitmap::from_bools(&blob_valid)),
                 )
                 .unwrap(),
             ),
@@ -10058,7 +10059,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     let mut map_offs = vec![0u32];
     let mut map_keys = Vec::new();
     let mut map_vals = Vec::new();
-    let mut attrs_nulls = Bitmap::new_ones(n);
+    let mut attrs_nulls = ColBitmap::new_ones(n);
     for i in 0..n {
         if i == non_null_rows - 1 {
             // Nullable shredded map row.
@@ -10099,7 +10100,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     let mut p_small1_vals: Vec<String> = Vec::with_capacity(n);
     let mut p_small2_vals: Vec<Vec<u8>> = Vec::with_capacity(n);
     let mut p_mix_vals: Vec<String> = Vec::with_capacity(n);
-    let mut p_nulls = Bitmap::new_ones(n);
+    let mut p_nulls = ColBitmap::new_ones(n);
     let mut seed: u64 = 0x517cc1b727220a95;
     fn next_u64(seed: &mut u64) -> u64 {
         *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -10776,9 +10777,9 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
     let mut attrs_res_rows: Vec<MapRow> = Vec::with_capacity(n);
     let mut attrs_fast_rows: Vec<MapRow> = Vec::with_capacity(n);
     let mut p_text_vals = Vec::with_capacity(n);
-    let mut p_text_nulls = Bitmap::new_zeroed(n);
+    let mut p_text_nulls = ColBitmap::new_zeroed(n);
     let mut p_blob_vals = Vec::with_capacity(n);
-    let mut p_blob_nulls = Bitmap::new_zeroed(n);
+    let mut p_blob_nulls = ColBitmap::new_zeroed(n);
 
     for i in 0..n {
         ids.push(i as i64);
@@ -10840,7 +10841,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
         let mut keys = Vec::new();
         let mut vals = Vec::new();
         let mut val_valid = Vec::new();
-        let mut row_nulls = Bitmap::new_zeroed(rows.len());
+        let mut row_nulls = ColBitmap::new_zeroed(rows.len());
         let mut any_null = false;
         for (r, opt) in rows.iter().enumerate() {
             if let Some(pairs) = opt {
@@ -10866,7 +10867,7 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
         let val_nulls = if val_valid.iter().all(|&b| b) {
             None
         } else {
-            Some(Bitmap::from_bools(&val_valid))
+            Some(ColBitmap::from_bools(&val_valid))
         };
         let md = MapData::try_new(
             offsets,
@@ -11240,7 +11241,7 @@ fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
                         FlatData::Utf8(
                             Utf8Data::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
                         ),
-                        Some(Bitmap::from_bools(&preview_valid)),
+                        Some(ColBitmap::from_bools(&preview_valid)),
                     )
                     .unwrap(),
                 ),
@@ -11413,7 +11414,7 @@ fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
             None,
         )
         .unwrap();
-        let nulls = any_null.then(|| Bitmap::from_bools(&valid_bits));
+        let nulls = any_null.then(|| ColBitmap::from_bools(&valid_bits));
         Column::Flat(FlatColumn::try_new(FlatData::MapUtf8(Box::new(map)), nulls).unwrap())
     };
 
@@ -11730,7 +11731,7 @@ fn m35_1_cnf_or_substrings_and_unicode_ilike_ks_parity() {
     }
 
     let make_opt_utf8 = |vals: &[Option<String>]| -> Column {
-        let mut bm = Bitmap::new_zeroed(vals.len());
+        let mut bm = ColBitmap::new_zeroed(vals.len());
         let slices: Vec<&str> = vals
             .iter()
             .enumerate()
@@ -11921,9 +11922,9 @@ fn m35_2_3vl_filter_expr_and_duplicate_map_key_first_match() {
     let n = 64usize;
     let mut ids = Vec::with_capacity(n);
     let mut a_vals = Vec::with_capacity(n);
-    let mut a_nulls = Bitmap::new_ones(n);
+    let mut a_nulls = ColBitmap::new_ones(n);
     let mut b_vals = Vec::with_capacity(n);
-    let mut b_nulls = Bitmap::new_ones(n);
+    let mut b_nulls = ColBitmap::new_ones(n);
 
     let cases: [(Option<i64>, Option<i64>); 6] = [
         (None, Some(3)),    // row 0: (NULL, 3)
@@ -12117,7 +12118,7 @@ fn m35_2_3vl_filter_expr_and_duplicate_map_key_first_match() {
         m_offs,
         Utf8Data::try_from_slices(m_keys).unwrap(),
         Utf8Data::try_from_slices(m_vals).unwrap(),
-        Some(Bitmap::from_bools(&m_val_valid)),
+        Some(ColBitmap::from_bools(&m_val_valid)),
     )
     .unwrap();
     let map_batch = Batch::try_new_all(
@@ -12377,7 +12378,7 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
     //     * ALL 32 rows are SQL NULL map (`ConstNull` residual block!)
     let n = 128usize;
     let ids: Vec<i64> = (0..n as i64).collect();
-    let mut row_nulls = Bitmap::new_ones(n);
+    let mut row_nulls = ColBitmap::new_ones(n);
     let mut map_offs = vec![0u32];
     let mut map_keys: Vec<String> = Vec::new();
     let mut map_vals: Vec<String> = Vec::new();
@@ -12474,7 +12475,7 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
         map_offs,
         Utf8Data::try_from_slices(map_keys.iter().map(String::as_str)).unwrap(),
         Utf8Data::try_from_slices(map_vals.iter().map(String::as_str)).unwrap(),
-        Some(Bitmap::from_bools(&val_valid)),
+        Some(ColBitmap::from_bools(&val_valid)),
     )
     .unwrap();
     let batch = Batch::try_new_all(
@@ -12645,7 +12646,7 @@ fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
 
 #[test]
 fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
-    use cetra_column::GlobalPool;
+    use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
 
     let schema = make_spans_schema();
     let b0 = make_spans_batch(&schema, 0, 128);
@@ -12686,14 +12687,14 @@ fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
 
     let indices = [0u64, 5, 33, 127, 128, 160, 255];
 
-    // 1. Pre-cancelled CancelToken returns Cancelled with 0 extra GETs and untouched Reservation.
-    let scoped = GlobalPool::standalone(64 * 1024 * 1024);
-    let mut res = scoped.register("take_test", false);
+    // 1. Pre-cancelled CancelFlag returns Cancelled with 0 extra GETs and untouched MemoryBudget.
+    let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
     res.try_grow(64).unwrap();
     let before = res.size();
     s3.reset_counters();
-    let pre_cancel = CancelToken::new();
-    pre_cancel.cancel();
+    let pre_cancel_flag = AtomicCancelFlag::new();
+    pre_cancel_flag.cancel();
+    let pre_cancel: Arc<dyn CancelFlag> = Arc::new(pre_cancel_flag);
     let err = reader
         .take_rows_with_limits(&indices, None, 1, Some(&pre_cancel), Some(&mut res))
         .unwrap_err();
@@ -12720,9 +12721,8 @@ fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
     res.shrink(expected_mem);
     assert_eq!(res.size(), before);
 
-    // 3. OOM rollback: tiny pool rejects try_grow -> FormatError::MemoryExceeded with full rollback!
-    let tiny_pool = GlobalPool::standalone(256);
-    let mut tiny_res = tiny_pool.register("take_tiny", false);
+    // 3. OOM rollback: tiny budget rejects try_grow -> FormatError::MemoryExceeded with full rollback!
+    let mut tiny_res = FixedMemoryBudget::new(256);
     tiny_res.try_grow(32).unwrap();
     let tiny_before = tiny_res.size();
     let oom_err = reader
@@ -12731,7 +12731,7 @@ fn m35_5_take_rows_with_limits_cancel_and_reservation_oom_rollback() {
     assert!(matches!(oom_err, FormatError::MemoryExceeded));
     assert_eq!(tiny_res.size(), tiny_before);
 
-    // 4. Empty & out-of-bounds indices leave Reservation unchanged.
+    // 4. Empty & out-of-bounds indices leave MemoryBudget unchanged.
     let empty = reader
         .take_rows_with_limits(&[999_999], None, 1, None, Some(&mut tiny_res))
         .unwrap();
@@ -12890,7 +12890,7 @@ fn m35_m1_phase1_map_key_filter_with_phase2_keys_only_projection() {
 
     let n = 64usize;
     let ids: Vec<i64> = (0..n as i64).collect();
-    let mut row_nulls = Bitmap::new_ones(n);
+    let mut row_nulls = ColBitmap::new_ones(n);
     let mut map_offs = vec![0u32];
     let mut map_keys: Vec<String> = Vec::new();
     let mut map_vals: Vec<String> = Vec::new();
@@ -13081,7 +13081,7 @@ fn pass26_plain_subchunked_end_to_end_scan_substring_nested_and_take() {
             bodies.push(format!("doc_{i:04}_{}", next_ascii(180)));
         }
     }
-    let body_nulls = Bitmap::from_bools(&body_valid);
+    let body_nulls = ColBitmap::from_bools(&body_valid);
 
     let mut list_offs = Vec::with_capacity(n + 1);
     let mut list_vals = Vec::with_capacity(n);
@@ -13385,7 +13385,7 @@ fn pass26_no_inline_payloads_pre_wave1_zero_data_get_pruning_and_fallthroughs() 
                                 Utf8Data::try_from_slices(inputs.iter().map(String::as_str))
                                     .unwrap(),
                             ),
-                            Some(Bitmap::from_bools(&valid)),
+                            Some(ColBitmap::from_bools(&valid)),
                         )
                         .unwrap(),
                     ),
@@ -14698,7 +14698,7 @@ fn take_rows_skips_l0_reads_when_selected_rows_are_null_or_inline() {
                             )
                             .unwrap(),
                         ),
-                        Some(Bitmap::from_bools(&validity)),
+                        Some(ColBitmap::from_bools(&validity)),
                     )
                     .unwrap(),
                 ),
@@ -15057,4 +15057,265 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     for (idx, &row) in end_rows.iter().enumerate() {
         assert_eq!(u2.get(idx), Some(payloads[row as usize].as_str()));
     }
+}
+
+#[test]
+fn cancel_flag_aborts_scan_and_pack_search() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use crate::hooks::{AtomicCancelFlag, CancelFlag};
+
+    struct CountdownCancelFlag {
+        polls: AtomicUsize,
+        trip_after: usize,
+        tripped: AtomicBool,
+    }
+
+    impl CountdownCancelFlag {
+        fn new(trip_after: usize) -> Self {
+            Self {
+                polls: AtomicUsize::new(0),
+                trip_after,
+                tripped: AtomicBool::new(false),
+            }
+        }
+    }
+
+    impl CancelFlag for CountdownCancelFlag {
+        fn is_cancelled(&self) -> bool {
+            let n = self.polls.fetch_add(1, Ordering::Relaxed) + 1;
+            if n >= self.trip_after {
+                self.tripped.store(true, Ordering::Release);
+            }
+            self.tripped.load(Ordering::Acquire)
+        }
+    }
+
+    let schema = make_spans_schema();
+    let b0 = make_spans_batch(&schema, 0, 128);
+    let b1 = make_spans_batch(&schema, 128, 128);
+
+    let pack_id = [0x7Au8; 16];
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    opts.sort_cols = vec![2];
+    opts.row_group_size = 128;
+    opts.mini_block_size = 32;
+    opts.pack_id = Some(pack_id);
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&b0).unwrap();
+        w.write_batch(&b1).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+
+    let s3 = Arc::new(SimulatedS3Reader::new(
+        Arc::new(SliceReader::new(file_bytes)),
+        SimulatedS3Config::default(),
+    ));
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+    let reader = Arc::new(
+        CetraReader::open(
+            Arc::clone(&s3) as Arc<dyn RangeReader>,
+            Some(Arc::new(resolver)),
+        )
+        .unwrap(),
+    );
+
+    // 1. Pre-cancelled flag aborts plain scan before issuing any range GETs.
+    let pre = Arc::new(AtomicCancelFlag::new());
+    pre.cancel();
+    let pre_dyn: Arc<dyn CancelFlag> = Arc::clone(&pre) as Arc<dyn CancelFlag>;
+    s3.reset_counters();
+    let mut scan_it = reader.scan_iter(ScanRequest::default()).unwrap();
+    assert!(matches!(
+        scan_it.next_batch(Some(&pre_dyn), None),
+        Err(FormatError::Cancelled)
+    ));
+    assert_eq!(s3.counters().gets, 0);
+
+    // 2. Pre-cancelled flag aborts pack substring search before issuing any GETs.
+    let pack_req = ScanRequest {
+        projection: Some(vec![0, 15]),
+        substrings: vec![vec![SubstringQuery::like("input", "row 130")]],
+        ..ScanRequest::default()
+    };
+    s3.reset_counters();
+    let mut pack_it = reader.scan_iter(pack_req).unwrap();
+    assert!(matches!(
+        pack_it.next_batch(Some(&pre_dyn), None),
+        Err(FormatError::Cancelled)
+    ));
+    assert_eq!(s3.counters().gets, 0);
+
+    // 3. Mid-scan cancellation aborts pack substring search after yielding initial batches.
+    let mid_flag = Arc::new(AtomicCancelFlag::new());
+    let mid_dyn: Arc<dyn CancelFlag> = Arc::clone(&mid_flag) as Arc<dyn CancelFlag>;
+    let multi_rg_pack_req = ScanRequest {
+        projection: Some(vec![0, 16]),
+        substrings: vec![vec![SubstringQuery::like("output", "response for row")]],
+        ..ScanRequest::default()
+    };
+    let mut mid_it = reader.scan_iter(multi_rg_pack_req.clone()).unwrap();
+    let first = mid_it.next_batch(Some(&mid_dyn), None).unwrap();
+    assert!(first.is_some());
+    mid_flag.cancel();
+    assert!(matches!(
+        mid_it.next_batch(Some(&mid_dyn), None),
+        Err(FormatError::Cancelled)
+    ));
+
+    // 4. Custom CancelFlag tripping on first poll inside pack search returns Cancelled.
+    let countdown: Arc<dyn CancelFlag> = Arc::new(CountdownCancelFlag::new(1));
+    let mut cd_it = reader.scan_iter(multi_rg_pack_req).unwrap();
+    assert!(matches!(
+        cd_it.next_batch(Some(&countdown), None),
+        Err(FormatError::Cancelled)
+    ));
+
+    // 5. Pre-cancelled flag aborts Top-K scan.
+    let mut topk_it = reader
+        .scan_iter(ScanRequest {
+            top_k: Some(TopKSpec::desc(2, 8)),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        topk_it.next_batch(Some(&pre_dyn), None),
+        Err(FormatError::Cancelled)
+    ));
+}
+
+#[test]
+fn memory_budget_exceeded_returns_memory_exceeded_error() {
+    use crate::hooks::{FixedMemoryBudget, MemoryBudget};
+
+    struct TrackingBudget {
+        inner: FixedMemoryBudget,
+        oom_rejections: usize,
+    }
+
+    impl MemoryBudget for TrackingBudget {
+        fn try_grow(&mut self, delta: usize) -> Result<(), FormatError> {
+            match self.inner.try_grow(delta) {
+                Ok(()) => Ok(()),
+                Err(FormatError::MemoryExceeded) => {
+                    self.oom_rejections += 1;
+                    Err(FormatError::MemoryExceeded)
+                }
+                Err(other) => Err(other),
+            }
+        }
+
+        fn shrink(&mut self, delta: usize) {
+            self.inner.shrink(delta);
+        }
+
+        fn size(&self) -> usize {
+            self.inner.size()
+        }
+    }
+
+    let schema = make_spans_schema();
+    let b0 = make_spans_batch(&schema, 0, 128);
+    let b1 = make_spans_batch(&schema, 128, 128);
+
+    let pack_id = [0x7Bu8; 16];
+    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    opts.sort_cols = vec![2];
+    opts.row_group_size = 128;
+    opts.mini_block_size = 32;
+    opts.pack_id = Some(pack_id);
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&b0).unwrap();
+        w.write_batch(&b1).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert_bytes(pack_id, pack_bytes).unwrap();
+    let reader = Arc::new(
+        CetraReader::open(
+            Arc::new(SliceReader::new(file_bytes)),
+            Some(Arc::new(resolver)),
+        )
+        .unwrap(),
+    );
+
+    // 1. scan_iter returns MemoryExceeded with full rollback on tiny budget.
+    let mut tiny = TrackingBudget {
+        inner: FixedMemoryBudget::new(128),
+        oom_rejections: 0,
+    };
+    tiny.try_grow(32).unwrap();
+    let mut scan_it = reader.scan_iter(ScanRequest::default()).unwrap();
+    let err = scan_it.next_batch(None, Some(&mut tiny)).unwrap_err();
+    assert!(matches!(err, FormatError::MemoryExceeded));
+    assert_eq!(tiny.size(), 32);
+    assert!(tiny.oom_rejections >= 1);
+
+    // 2. Second batch exceeds cumulative budget -> rolls back to first batch size.
+    let mut probe_it = reader
+        .scan_iter(ScanRequest {
+            projection: Some(vec![0, 2, 3]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let first_batch = probe_it.next_batch(None, None).unwrap().unwrap();
+    let first_mem = first_batch.memory_bytes();
+    assert!(first_mem > 0);
+    let mut tight = FixedMemoryBudget::new(first_mem + 16);
+    let mut scan_it2 = reader
+        .scan_iter(ScanRequest {
+            projection: Some(vec![0, 2, 3]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let got_first = scan_it2
+        .next_batch(None, Some(&mut tight))
+        .unwrap()
+        .unwrap();
+    assert_eq!(tight.size(), got_first.memory_bytes());
+    let second_err = scan_it2.next_batch(None, Some(&mut tight)).unwrap_err();
+    assert!(matches!(second_err, FormatError::MemoryExceeded));
+    assert_eq!(tight.size(), got_first.memory_bytes());
+
+    // 3. take_rows_with_limits returns MemoryExceeded with full rollback.
+    let err = reader
+        .take_rows_with_limits(&[0, 32, 64, 128, 200], None, 1, None, Some(&mut tiny))
+        .unwrap_err();
+    assert!(matches!(err, FormatError::MemoryExceeded));
+    assert_eq!(tiny.size(), 32);
+
+    // 4. Top-K scan_iter returns MemoryExceeded with full rollback when budget is tiny.
+    let mut topk_it = reader
+        .scan_iter(ScanRequest {
+            top_k: Some(TopKSpec::desc(2, 16)),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let topk_err = topk_it.next_batch(None, Some(&mut tiny)).unwrap_err();
+    assert!(matches!(topk_err, FormatError::MemoryExceeded));
+    assert_eq!(tiny.size(), 32);
 }

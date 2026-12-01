@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use cetra_column::{Bitmap, CancelToken};
 use memchr::memmem;
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::format::{ChunkLoc, MAX_ROW_PAYLOAD_BYTES, PackPostscript};
+use crate::hooks::CancelFlag;
 use crate::payload::pack::{
     ChunkPackReader, EdgePostingMeta, FlatEdgeTable, PackToc, TrigramSectionData,
 };
@@ -1943,12 +1944,12 @@ pub(crate) fn match_edge_pairs_for_window(
     window: &[u8],
     case_insensitive: bool,
     read_threads: usize,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<HashSet<(u32, u32), BuildHasherDefault<FastPairHasher>>, FormatError> {
     if distinct_pairs.is_empty() {
         return Ok(HashSet::default());
     }
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
 
@@ -1967,7 +1968,7 @@ pub(crate) fn match_edge_pairs_for_window(
             .map(<[(u32, u32)]>::to_vec)
             .collect();
         let needle_arc: Arc<[u8]> = Arc::from(window);
-        let cancel_opt = cancel.cloned();
+        let cancel_opt = cancel.map(Arc::clone);
         let workers = threads.min(pair_chunks.len());
         let chunk_hits = crate::parallel::parallel_map_in_order_static_with_ctx(
             (edges, needle_arc, case_insensitive, cancel_opt),
@@ -1979,7 +1980,7 @@ pub(crate) fn match_edge_pairs_for_window(
                     |(m_state, combined), pairs_chunk| {
                         let mut hits = Vec::new();
                         for (left_cid, right_cid) in pairs_chunk {
-                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             if match_edge_pair(edges_ctx, left_cid, right_cid, m_state, combined)? {
@@ -1998,7 +1999,7 @@ pub(crate) fn match_edge_pairs_for_window(
         let mut matcher = NeedleMatcher::new(window, case_insensitive);
         let mut combined = Vec::with_capacity(126);
         for (left_cid, right_cid) in distinct_pairs {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             if match_edge_pair(&edges, left_cid, right_cid, &mut matcher, &mut combined)? {
@@ -2019,7 +2020,7 @@ fn scan_short_needle_step_a(
     case_insensitive: bool,
     read_threads: usize,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
     build_siblings: impl FnOnce(&[ChunkLoc]) -> SameFrameSiblings,
 ) -> Result<(Vec<u64>, bool), FormatError> {
     let mut matched_bits = vec![0u64; bitset_words];
@@ -2150,7 +2151,7 @@ fn fetch_chunks_for_long_needle(
     pack: &ChunkPackReader,
     needed_bits: &[u64],
     read_threads: usize,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<HashMap<u32, Bytes>, FormatError> {
     let all_needed = collect_set_bits(needed_bits);
     let mut total_chunk_bytes = 0usize;
@@ -2329,9 +2330,9 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
     case_insensitive: bool,
     read_threads: usize,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Vec<Bitmap>, FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     if mb_refs.len() != mb_chunk_rows.len() {
@@ -2404,7 +2405,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
 
         let refs_arc: Arc<[Arc<FlatPayloadRefs>]> = Arc::from(mb_refs);
         let rows_arc: Arc<[Arc<Vec<usize>>]> = Arc::from(mb_chunk_rows);
-        let cancel_opt = cancel.cloned();
+        let cancel_opt = cancel.map(Arc::clone);
         let workers = groups.len();
         let worker_results = crate::parallel::parallel_map_in_order_static_with_ctx(
             (refs_arc, rows_arc, cancel_opt),
@@ -2414,14 +2415,14 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                 worker.run_with_init(
                     || Ok(()),
                     |(), m_group| {
-                        if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                        if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                             return Err(FormatError::Cancelled);
                         }
                         let mut local_needed = vec![0u64; bitset_words];
                         let mut local_any_pack_row = false;
                         let mut slice_flags = Vec::with_capacity(m_group.len());
                         for m in m_group {
-                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let has_multi = collect_slice_step0(
@@ -2463,7 +2464,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
     } else {
         needed_bits = vec![0u64; bitset_words];
         for m in 0..mb_refs.len() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             slice_has_multi_chunk[m] = collect_slice_step0(
@@ -2582,7 +2583,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                     )
                 })
                 .collect();
-            let cancel_opt = cancel.cloned();
+            let cancel_opt = cancel.map(Arc::clone);
             let toc_arc = Arc::clone(pack.toc_arc());
             let workers = threads.min(tasks.len());
             crate::parallel::parallel_map_in_order_static_with_ctx(
@@ -2593,7 +2594,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                     worker.run_with_init(
                         || Ok(()),
                         |(), (refs, chunk_rows, has_multi)| {
-                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             Ok(scatter_slice_hits_and_pairs(
@@ -2615,7 +2616,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
             let toc_chunks = &pack.toc().chunks;
             let mut res = Vec::with_capacity(mb_refs.len());
             for m in 0..mb_refs.len() {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 res.push(scatter_slice_hits_and_pairs(
@@ -2694,7 +2695,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
 
     for (m, refs) in mb_refs.iter().enumerate() {
         for &r in mb_chunk_rows[m].iter() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             if r >= refs.len() {
@@ -2734,7 +2735,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
             let toc_arc = Arc::clone(pack.toc_arc());
             let refs_arc: Arc<[Arc<FlatPayloadRefs>]> = Arc::from(mb_refs);
             let rows_arc: Arc<[(usize, usize)]> = Arc::from(multi_rows);
-            let cancel_opt = cancel.cloned();
+            let cancel_opt = cancel.map(Arc::clone);
             let num_tasks = (threads * 4).min(rows_arc.len()).max(1);
             let chunk_size = rows_arc.len().div_ceil(num_tasks);
             let ranges: Vec<std::ops::Range<usize>> = (0..rows_arc.len())
@@ -2750,7 +2751,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                     worker.run_with_init(
                         || Ok(()),
                         |(), range| {
-                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let ts =
@@ -2764,7 +2765,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
                             let mut local_kept = Vec::new();
                             for (local_i, &(m, r)) in rows_ctx[range].iter().enumerate() {
                                 if (local_i & 0xFFF) == 0
-                                    && cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled)
+                                    && cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled())
                                 {
                                     return Err(FormatError::Cancelled);
                                 }
@@ -2799,7 +2800,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
             let toc_chunks = &pack.toc().chunks;
             let mut kept = Vec::with_capacity(multi_rows.len());
             for &(m, r) in &multi_rows {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let (ps, cs) = mb_refs[m].chunk_refs(r);
@@ -2882,7 +2883,7 @@ pub(crate) fn search_pack_rows_flat_multi_chunk_rows_with_threads(
         let mut scratch_buf = Vec::new();
 
         for (m, r) in multi_rows {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let key = mb_refs[m].chunk_refs(r);
@@ -2947,9 +2948,9 @@ fn search_pack_rows_impl(
     case_insensitive: bool,
     read_threads: usize,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Bitmap, FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     let row_count = row_refs.len();
@@ -3092,9 +3093,9 @@ fn search_short_needle_rows(
     needed_bits: &[u64],
     results: &mut Bitmap,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<(), FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     let any_multi_chunk = chunk_rows.iter().any(|&row_idx| {
@@ -3196,7 +3197,7 @@ fn search_short_needle_rows(
         return Ok(());
     }
 
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
 
@@ -3878,7 +3879,7 @@ fn scan_long_needle_unified_wave(
     case_insensitive: bool,
     read_threads: usize,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<UnifiedLongNeedleWave, FormatError> {
     if surviving_single_cids.is_empty() && !any_multi_needed {
         return Ok(UnifiedLongNeedleWave {
@@ -4068,9 +4069,9 @@ fn search_long_needle_rows(
     chunk_rows: &[usize],
     results: &mut Bitmap,
     retain: Option<([u8; 16], &RetainedPackChunks)>,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<(), FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
 
@@ -4082,7 +4083,7 @@ fn search_long_needle_rows(
     let mut multi_rows: Vec<usize> = Vec::new();
 
     for &row_idx in chunk_rows {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] else {
@@ -4200,7 +4201,7 @@ fn search_long_needle_rows(
     let mut scratch_buf = Vec::new();
 
     for row_idx in multi_rows {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         let PayloadRefRow::Chunks(refs) = &row_refs[row_idx] else {
@@ -4831,14 +4832,14 @@ fn prefilter_long_multi_rows_with_short_window<R, I>(
     needle: &[u8],
     case_insensitive: bool,
     read_threads: usize,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
     row_refs_iter: impl Fn(R) -> I,
 ) -> Result<Vec<R>, FormatError>
 where
     R: Copy,
     I: Iterator<Item = (u16, u32)>,
 {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     if !pack.supports_parallel_local_reads()
@@ -6662,9 +6663,9 @@ pub(crate) fn prepare_cr01_pack_plan(
     needle: &[u8],
     case_insensitive: bool,
     read_threads: usize,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
 ) -> Result<Option<Cr01PackPlan>, FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     if needle.is_empty() || pack.toc().postscript.trigram_len == 0 {
@@ -7324,9 +7325,9 @@ mod tests {
         case_insensitive: bool,
         read_threads: usize,
         retain: Option<([u8; 16], &RetainedPackChunks)>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Bitmap, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         let mut out = Bitmap::new_zeroed(row_refs.len());
@@ -9164,8 +9165,9 @@ mod tests {
             }
         ));
 
-        let cancelled = CancelToken::new();
-        cancelled.cancel();
+        let cancelled_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        cancelled_flag.cancel();
+        let cancelled: Arc<dyn CancelFlag> = cancelled_flag;
 
         for threads in [1usize, 4usize] {
             let err_oob = search_pack_rows_flat_multi_chunk_rows_with_threads(
@@ -13757,8 +13759,9 @@ mod tests {
             }
         }
 
-        let cancel = CancelToken::new();
-        cancel.cancel();
+        let cancel_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        cancel_flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = cancel_flag;
         let err = search_pack_rows_flat_multi_chunk_rows_with_threads(
             &pack,
             &mb_refs,

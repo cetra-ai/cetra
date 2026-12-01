@@ -1380,6 +1380,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 }
             };
             let col_nulls = fc.nulls();
+            let fmt_nulls = col_nulls.map(crate::col_to_fmt_bitmap).transpose()?;
             let mut raw_body = Vec::new();
             let mut row_off = 0usize;
             while row_off < rg_rows {
@@ -1389,7 +1390,7 @@ impl<'a, W: Write + Seek, PW: Write + Seek> CetraWriter<'a, W, PW> {
                 let null_count = encode_payload_refs_l0_from_bytes(
                     offsets,
                     all_bytes,
-                    col_nulls,
+                    fmt_nulls.as_ref(),
                     base_row_off + row_off,
                     mb_len,
                     INLINE_PAYLOAD_THRESHOLD,

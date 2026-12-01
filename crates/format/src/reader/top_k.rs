@@ -8,17 +8,16 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 
-use cetra_column::{
-    Batch, Bitmap, CancelToken, Column, DataType, FlatData, Reservation, ScalarValue, Schema,
-    Selection,
-};
+use cetra_column::{Batch, Column, DataType, FlatData, ScalarValue, Schema, Selection};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::decode_mini_block_selected;
 use crate::format::{
     BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_MIN_MAX_VALID, BLOCK_FRAME_HEADER_LEN, BlockEntry,
     COL_FLAG_HAS_FILE_DICT, Encoding, LocalityGroup,
 };
+use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::payload::search::RetainedPackChunks;
 
 use super::payload::ParsedL0Payload;
@@ -1027,9 +1026,9 @@ impl CetraReader {
     /// Executes a late-materialized Top-K scan, returning the sorted winning batch (at most one
     /// non-empty [`Batch`]) and its exact 0-based file-global row indices.
     ///
-    /// Respects `cancel` cooperatively and maintains exact `Reservation` accounting.
+    /// Respects `cancel` cooperatively and maintains exact `MemoryBudget` accounting.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn scan_top_k_with_limits(
+    pub(super) fn scan_top_k_with_limits<'b>(
         &self,
         spec: TopKSpec,
         effective_k: usize,
@@ -1046,8 +1045,8 @@ impl CetraReader {
         subs: &[Vec<(usize, SubstringQuery)>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         read_threads: usize,
-        cancel: Option<&CancelToken>,
-        res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        res: Option<&mut (dyn MemoryBudget + 'b)>,
     ) -> Result<(Vec<Batch>, Vec<u64>), FormatError> {
         let (batches, row_ids, _) = self.scan_top_k_with_limits_and_keys(
             spec,
@@ -1072,7 +1071,7 @@ impl CetraReader {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn scan_top_k_with_limits_and_keys(
+    fn scan_top_k_with_limits_and_keys<'b>(
         &self,
         spec: TopKSpec,
         effective_k: usize,
@@ -1089,10 +1088,10 @@ impl CetraReader {
         subs: &[Vec<(usize, SubstringQuery)>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         read_threads: usize,
-        cancel: Option<&CancelToken>,
-        mut res: Option<&mut Reservation>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
+        mut res: Option<&mut (dyn MemoryBudget + 'b)>,
     ) -> Result<TopKScanOutput, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         let max_file_rows = usize::try_from(self.meta.postscript.row_count).unwrap_or(usize::MAX);
@@ -1118,7 +1117,7 @@ impl CetraReader {
 
         let mut candidates: Vec<CandidateRg> = Vec::with_capacity(rg_order.len());
         for &rg_idx in rg_order {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             if !lookup_hashes.is_empty() && !self.rg_blooms_may_match(rg_idx, lookup_hashes) {
@@ -1333,7 +1332,7 @@ impl CetraReader {
                 let dict_bytes = self.uncached_non_inline_lazy_dict_bytes(&all_dicts);
                 let p1_total_bytes = total_bytes.saturating_add(dict_bytes);
                 if p1_total_bytes <= max_coalesce_bytes {
-                    if cancel.is_some_and(CancelToken::is_cancelled) {
+                    if cancel.is_some_and(|c| c.is_cancelled()) {
                         return Err(FormatError::Cancelled);
                     }
                     let cache = self.fetch_blocks_and_lazy_maybe_prefetch_packs(
@@ -1356,7 +1355,7 @@ impl CetraReader {
         };
 
         for (ci, (mut cand, plan)) in candidates.into_iter().zip(prebuilt_plans).enumerate() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let order_blks = self.meta.rg_blocks(order_col, cand.rg_idx);
@@ -1471,7 +1470,7 @@ impl CetraReader {
 
             let order_dict = self.get_cached_dict(order_col);
             for (mb_idx, mask, mut decoded_p1) in active_mbs {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let blk = &order_blks[mb_idx];
@@ -1487,12 +1486,13 @@ impl CetraReader {
                         } else {
                             std::borrow::Cow::Borrowed(&[][..])
                         };
+                        let col_mask = crate::fmt_to_col_bitmap(&mask)?;
                         decode_mini_block_selected(
                             &raw,
                             blk,
                             order_dt,
                             order_dict.as_deref(),
-                            &mask,
+                            &col_mask,
                         )?
                     }
                 };
@@ -1544,97 +1544,106 @@ impl CetraReader {
         sorted_rows.sort_unstable();
 
         let res_before = res.as_ref().map(|r| r.size());
-        let phase2 = (|| -> Result<Vec<Batch>, FormatError> {
-            let taken = self.take_rows_inner(
-                &sorted_rows,
-                Some(proj_indices),
-                map_proj_by_col,
-                read_threads,
-                cancel,
-                res.as_deref_mut(),
-                res_before,
-            )?;
+        let phase2 =
+            (|mut res: Option<&mut (dyn MemoryBudget + 'b)>| -> Result<Vec<Batch>, FormatError> {
+                let taken = self.take_rows_inner(
+                    &sorted_rows,
+                    Some(proj_indices),
+                    map_proj_by_col,
+                    read_threads,
+                    cancel,
+                    res.as_deref_mut(),
+                    res_before,
+                )?;
 
-            if taken.is_empty() {
-                return Ok(Vec::new());
-            }
-
-            let already_in_order = ordered_rows == sorted_rows;
-            if already_in_order && taken.len() == 1 {
-                return Ok(taken);
-            }
-
-            let combined = if taken.len() == 1 {
-                taken.into_iter().next().ok_or(FormatError::Corrupt {
-                    reason: "missing single top_k batch",
-                })?
-            } else {
-                let refs: Vec<&Batch> = taken.iter().collect();
-                let concat_batch =
-                    Batch::concat(Arc::clone(proj_schema), &refs, res.as_deref_mut())?;
-                drop(taken);
-                if let (Some(r), Some(before)) = (res.as_deref_mut(), res_before) {
-                    let cur = r.size();
-                    let target = before.saturating_add(concat_batch.memory_bytes());
-                    if cur > target {
-                        r.shrink(cur - target);
-                    }
+                if taken.is_empty() {
+                    return Ok(Vec::new());
                 }
-                concat_batch
-            };
 
-            let out_batch = if already_in_order || proj_indices.is_empty() {
-                combined
-            } else {
-                let mut reorder_idx = Vec::with_capacity(ordered_rows.len());
-                for &grow in &ordered_rows {
-                    let pos =
-                        sorted_rows
-                            .binary_search(&grow)
-                            .map_err(|_| FormatError::Corrupt {
-                                reason: "top_k winner row missing from taken batch",
-                            })?;
-                    let pos_u32 = u32::try_from(pos).map_err(|_| FormatError::BoundsExceeded {
-                        reason: "top_k reorder index exceeds u32::MAX",
-                    })?;
-                    reorder_idx.push(pos_u32);
+                let already_in_order = ordered_rows == sorted_rows;
+                if already_in_order && taken.len() == 1 {
+                    return Ok(taken);
                 }
-                let mut out_cols = Vec::with_capacity(combined.columns().len());
-                for col in combined.columns() {
-                    let taken_col = Column::Flat(col.take(&reorder_idx, None)?);
+
+                let combined = if taken.len() == 1 {
+                    taken.into_iter().next().ok_or(FormatError::Corrupt {
+                        reason: "missing single top_k batch",
+                    })?
+                } else {
+                    let refs: Vec<&Batch> = taken.iter().collect();
                     if let Some(r) = res.as_deref_mut() {
-                        let col_bytes = taken_col.memory_bytes();
-                        if col_bytes > 0 {
-                            r.try_grow(col_bytes)
-                                .map_err(|_| FormatError::MemoryExceeded)?;
+                        let est_bytes: usize = refs.iter().map(|b| b.memory_bytes()).sum();
+                        if est_bytes > 0 {
+                            r.try_grow(est_bytes)?;
                         }
                     }
-                    out_cols.push(taken_col);
-                }
-                drop(combined);
-                Batch::try_new(
-                    Arc::clone(proj_schema),
-                    out_cols,
-                    reorder_idx.len(),
-                    Selection::All,
-                )?
-            };
+                    let concat_batch = Batch::concat(Arc::clone(proj_schema), &refs, None)?;
+                    drop(taken);
+                    if let (Some(r), Some(before)) = (res.as_deref_mut(), res_before) {
+                        let cur = r.size();
+                        let target = before.saturating_add(concat_batch.memory_bytes());
+                        if cur > target {
+                            r.shrink(cur - target);
+                        } else if target > cur {
+                            r.try_grow(target - cur)?;
+                        }
+                    }
+                    concat_batch
+                };
 
-            // Reconcile `Reservation` to exact final output bytes after releasing intermediates.
-            if let (Some(r), Some(before)) = (res.as_deref_mut(), res_before) {
-                let cur = r.size();
-                if cur > before {
-                    r.shrink(cur - before);
-                }
-                let final_bytes = out_batch.memory_bytes();
-                if final_bytes > 0 {
-                    r.try_grow(final_bytes)
-                        .map_err(|_| FormatError::MemoryExceeded)?;
-                }
-            }
+                let out_batch = if already_in_order || proj_indices.is_empty() {
+                    combined
+                } else {
+                    let mut reorder_idx = Vec::with_capacity(ordered_rows.len());
+                    for &grow in &ordered_rows {
+                        let pos =
+                            sorted_rows
+                                .binary_search(&grow)
+                                .map_err(|_| FormatError::Corrupt {
+                                    reason: "top_k winner row missing from taken batch",
+                                })?;
+                        let pos_u32 =
+                            u32::try_from(pos).map_err(|_| FormatError::BoundsExceeded {
+                                reason: "top_k reorder index exceeds u32::MAX",
+                            })?;
+                        reorder_idx.push(pos_u32);
+                    }
+                    let mut out_cols = Vec::with_capacity(combined.columns().len());
+                    for col in combined.columns() {
+                        let taken_col = Column::Flat(col.take(&reorder_idx, None)?);
+                        if let Some(r) = res.as_deref_mut() {
+                            let col_bytes = taken_col.memory_bytes();
+                            if col_bytes > 0 {
+                                r.try_grow(col_bytes)
+                                    .map_err(|_| FormatError::MemoryExceeded)?;
+                            }
+                        }
+                        out_cols.push(taken_col);
+                    }
+                    drop(combined);
+                    Batch::try_new(
+                        Arc::clone(proj_schema),
+                        out_cols,
+                        reorder_idx.len(),
+                        Selection::All,
+                    )?
+                };
 
-            Ok(vec![out_batch])
-        })();
+                // Reconcile `Reservation` to exact final output bytes after releasing intermediates.
+                if let (Some(r), Some(before)) = (res.as_deref_mut(), res_before) {
+                    let cur = r.size();
+                    if cur > before {
+                        r.shrink(cur - before);
+                    }
+                    let final_bytes = out_batch.memory_bytes();
+                    if final_bytes > 0 {
+                        r.try_grow(final_bytes)
+                            .map_err(|_| FormatError::MemoryExceeded)?;
+                    }
+                }
+
+                Ok(vec![out_batch])
+            })(res.as_deref_mut());
 
         match phase2 {
             Ok(batches) => Ok((batches, ordered_rows, ordered_keys)),
@@ -1679,13 +1688,14 @@ mod tests {
     use std::sync::Arc;
 
     use cetra_column::{
-        Batch, Bitmap, CancelToken, Column, DataType, Field, FlatColumn, FlatData, GlobalPool,
-        ScalarValue, Schema, Selection, Utf8Data,
+        Batch, Bitmap, Column, DataType, Field, FlatColumn, FlatData, ScalarValue, Schema,
+        Selection, Utf8Data,
     };
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
     use crate::format::{Codec, TableKind};
+    use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
     use crate::reader::{CetraReader, InMemoryPackResolver, Predicate, ScanRequest, TopKSpec};
@@ -1932,9 +1942,8 @@ mod tests {
             other => panic!("unexpected scalar: {other:?}"),
         }
 
-        // 4. `scan_iter` + `next_batch_with_row_ids` + `Reservation` + `CancelToken`.
-        let pool = GlobalPool::standalone(64 * 1024 * 1024);
-        let mut res = pool.register("top_k", false);
+        // 4. `scan_iter` + `next_batch_with_row_ids` + `MemoryBudget` + `CancelFlag`.
+        let mut res = FixedMemoryBudget::new(64 * 1024 * 1024);
         let mut iter = reader.scan_iter(req_desc.clone()).unwrap();
         let (sb, sids) = iter
             .next_batch_with_row_ids(None, Some(&mut res))
@@ -1949,8 +1958,9 @@ mod tests {
                 .is_none()
         );
 
-        let cancel = CancelToken::new();
-        cancel.cancel();
+        let cancel_flag = Arc::new(AtomicCancelFlag::new());
+        cancel_flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = cancel_flag;
         let mut iter_c = reader.scan_iter(req_desc).unwrap();
         assert!(matches!(
             iter_c.next_batch(Some(&cancel), None),

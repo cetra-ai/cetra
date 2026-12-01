@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use cetra_column::{
-    Batch, BinaryData, Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, ScalarValue,
+    Batch, BinaryData, Bitmap as ColBitmap, Column, DataType, FlatColumn, FlatData, ScalarValue,
     Schema, Selection, Utf8Data,
 };
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::decode_mini_block_take;
 use crate::codec::dict::FileDict;
 use crate::codec::nested::{
@@ -22,6 +23,7 @@ use crate::format::{
     MAX_FRAME_RAW_BYTES, MAX_ROW_PAYLOAD_BYTES, PackDecoderDict, PackFrameDecompressor,
     read_framed_pack_frame,
 };
+use crate::hooks::CancelFlag;
 use crate::io::RangeReader;
 use crate::parallel::{
     MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static,
@@ -1385,6 +1387,7 @@ impl CetraReader {
             l0_local: Option<Arc<ParsedL0Payload>>,
             block_reader: BlockCacheReader,
             mask: Arc<Bitmap>,
+            col_mask: Arc<ColBitmap>,
             plan: Arc<RgIoPlan>,
             map_proj: Arc<HashMap<usize, MapReadMode>>,
             empty_subs: HashMap<usize, DecodedSubCol>,
@@ -1494,10 +1497,11 @@ impl CetraReader {
                             } else {
                                 Cow::Borrowed(&[][..])
                             };
+                            let col_mask = crate::fmt_to_col_bitmap(mask)?;
                             Some(if keys_only {
-                                decode_shredded_residual_block_keys_only(&raw, blk, mask)?
+                                decode_shredded_residual_block_keys_only(&raw, blk, &col_mask)?
                             } else {
-                                decode_shredded_residual_block_selected(&raw, blk, mask)?
+                                decode_shredded_residual_block_selected(&raw, blk, &col_mask)?
                             })
                         };
                         build_shredded_map_col_with_meta(
@@ -1651,12 +1655,12 @@ impl CetraReader {
                             if sblk.null_count == 0 {
                                 decoded_subs.insert(
                                     sub_pidx,
-                                    DecodedSubCol::InMapOnly(Bitmap::new_ones(mb_row_count)),
+                                    DecodedSubCol::InMapOnly(ColBitmap::new_ones(mb_row_count)),
                                 );
                             } else if sblk.null_count == sblk.row_count {
                                 decoded_subs.insert(
                                     sub_pidx,
-                                    DecodedSubCol::InMapOnly(Bitmap::new_zeroed(mb_row_count)),
+                                    DecodedSubCol::InMapOnly(ColBitmap::new_zeroed(mb_row_count)),
                                 );
                             } else if let Some(DecodedPhase1::ShreddedSub(sub)) =
                                 decoded_p1.remove(&sub_pidx)
@@ -1788,12 +1792,14 @@ impl CetraReader {
         } else {
             1
         };
+        let col_mask = Arc::new(crate::fmt_to_col_bitmap(&mask)?);
         let stage1_ctx = Stage1Ctx {
             meta: Arc::clone(&self.meta),
             prepared_packs,
             l0_local,
             block_reader: read_block.clone(),
             mask: Arc::clone(&mask),
+            col_mask,
             plan: Arc::clone(plan),
             map_proj: Arc::clone(map_proj_by_col),
             empty_subs: HashMap::new(),
@@ -1847,7 +1853,7 @@ impl CetraReader {
                                 DecodedSubCol::Full(decode_shredded_subcol_selected(
                                     &raw,
                                     ctx.mb_row_count,
-                                    &ctx.mask,
+                                    &ctx.col_mask,
                                 )?)
                             };
                             Ok(Stage1Out::ShreddedSub(sub_pidx, sub))
@@ -1856,9 +1862,9 @@ impl CetraReader {
                             let blk = &ctx.meta.rg_blocks(cidx, ctx.rg_idx)[ctx.mb_idx];
                             let raw = ctx.block_reader.read_block(blk)?;
                             let res = if keys_only {
-                                decode_shredded_residual_block_keys_only(&raw, blk, &ctx.mask)?
+                                decode_shredded_residual_block_keys_only(&raw, blk, &ctx.col_mask)?
                             } else {
-                                decode_shredded_residual_block_selected(&raw, blk, &ctx.mask)?
+                                decode_shredded_residual_block_selected(&raw, blk, &ctx.col_mask)?
                             };
                             Ok(Stage1Out::ShreddedResidual(cidx, res))
                         }
@@ -2129,7 +2135,7 @@ impl CetraReader {
         let sel = if mask.all_ones() {
             Selection::All
         } else {
-            Selection::Mask(Arc::try_unwrap(mask).unwrap_or_else(|a| (*a).clone()))
+            Selection::Mask(crate::fmt_to_col_bitmap(&mask)?)
         };
         Ok(Batch::try_new(
             Arc::clone(proj_schema),
@@ -2176,13 +2182,13 @@ impl CetraReader {
                 sub_pidx: usize,
                 blk: BlockEntry,
                 mb_row_count: usize,
-                mask: Arc<Bitmap>,
+                mask: Arc<ColBitmap>,
             },
             ShreddedResidual {
                 mb_pos: usize,
                 cidx: usize,
                 blk: BlockEntry,
-                mask: Arc<Bitmap>,
+                mask: Arc<ColBitmap>,
             },
             NonPayloadCol {
                 mb_pos: usize,
@@ -2383,7 +2389,9 @@ impl CetraReader {
                             Cow::Borrowed(&[][..])
                         };
                         Some(Cow::Owned(decode_shredded_residual_block_selected(
-                            &raw, blk, mask,
+                            &raw,
+                            blk,
+                            &crate::fmt_to_col_bitmap(mask)?,
                         )?))
                     };
                     let full_col = build_shredded_map_col_with_meta(
@@ -2534,6 +2542,7 @@ impl CetraReader {
             };
 
             if let Some(ref mask_arc) = mask_opt {
+                let col_mask_arc = Arc::new(crate::fmt_to_col_bitmap(mask_arc)?);
                 for &sub_pidx in &needed_sub_pidxs {
                     let blk = self.meta.rg_blocks(sub_pidx, rg_idx)[mb_idx];
                     let work_len = blk.raw_len as usize;
@@ -2545,7 +2554,7 @@ impl CetraReader {
                             sub_pidx,
                             blk,
                             mb_row_count,
-                            mask: Arc::clone(mask_arc),
+                            mask: Arc::clone(&col_mask_arc),
                         },
                     });
                 }
@@ -2561,7 +2570,7 @@ impl CetraReader {
                                 mb_pos,
                                 cidx,
                                 blk,
-                                mask: Arc::clone(mask_arc),
+                                mask: Arc::clone(&col_mask_arc),
                             },
                         });
                     }
@@ -3161,9 +3170,9 @@ impl CetraReader {
         l0_local: Option<&ParsedL0Payload>,
         read_threads: usize,
         retain: Option<&RetainedPackChunks>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Vec<Bitmap>, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if mb_inputs.is_empty() || mb_inputs.iter().all(|(_, mask)| mask.all_zeros()) {
@@ -3204,7 +3213,7 @@ impl CetraReader {
                 .map(|(refs, mask)| (Arc::clone(refs), (*mask).clone()))
                 .collect();
             let needle_arc: Arc<[u8]> = Arc::from(needle);
-            let cancel_opt = cancel.cloned();
+            let cancel_opt = cancel.map(Arc::clone);
             let workers = threads.min(tasks.len());
             let per_mb = parallel_map_in_order_static_with_ctx(
                 (needle_arc, case_insensitive, cancel_opt),
@@ -3214,7 +3223,7 @@ impl CetraReader {
                     worker.run_with_init(
                         || Ok(None::<NeedleMatcher>),
                         |matcher_opt, (refs, active_mask)| {
-                            if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             Ok(scan_mb_pass1(
@@ -3243,7 +3252,7 @@ impl CetraReader {
             let mut results_vec = Vec::with_capacity(mb_inputs.len());
             let mut chunk_rows_vec = Vec::with_capacity(mb_inputs.len());
             for (refs, active_mask) in mb_inputs {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let (bm, chunk_rows, ext_packs, mb_has_l0) =
@@ -3266,7 +3275,7 @@ impl CetraReader {
             mb_inputs.iter().map(|(refs, _)| Arc::clone(refs)).collect();
         let multi_pack = external_pack_idxs.len() > 1;
         for (pack_pos, pack_idx) in external_pack_idxs.into_iter().enumerate() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let pack_id = *self
@@ -3540,10 +3549,10 @@ pub(super) fn eval_l0_local_chunks_substring(
     case_insensitive: bool,
     matcher: &mut NeedleMatcher,
     read_threads: usize,
-    cancel: Option<&CancelToken>,
+    cancel: Option<&Arc<dyn CancelFlag>>,
     results: &mut [Bitmap],
 ) -> Result<(), FormatError> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if cancel.is_some_and(|c| c.is_cancelled()) {
         return Err(FormatError::Cancelled);
     }
     if mb_refs.len() != active_chunk_rows.len() || mb_refs.len() != results.len() {
@@ -3613,7 +3622,7 @@ pub(super) fn eval_l0_local_chunks_substring(
     {
         let l0_arc = l0.clone();
         let needle_arc: Arc<[u8]> = Arc::from(needle);
-        let cancel_opt = cancel.cloned();
+        let cancel_opt = cancel.map(Arc::clone);
         let workers = threads.min(frame_tasks.len());
         let all_hits = parallel_map_in_order_static_with_ctx(
             (l0_arc, needle_arc, case_insensitive, cancel_opt),
@@ -3628,7 +3637,7 @@ pub(super) fn eval_l0_local_chunks_substring(
                         ))
                     },
                     |(m_state, decomp), (fid, cid_rows)| {
-                        if cancel_ctx.as_ref().is_some_and(CancelToken::is_cancelled) {
+                        if cancel_ctx.as_ref().is_some_and(|c| c.is_cancelled()) {
                             return Err(FormatError::Cancelled);
                         }
                         scan_l0_single_frame(l0_ctx, fid, cid_rows, m_state, decomp)
@@ -3644,7 +3653,7 @@ pub(super) fn eval_l0_local_chunks_substring(
     } else {
         let mut decomp = PackFrameDecompressor::new();
         for (fid, cid_rows) in frame_tasks {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let hits = scan_l0_single_frame(l0, fid, cid_rows, matcher, &mut decomp)?;
@@ -3661,7 +3670,7 @@ pub(super) fn eval_l0_local_chunks_substring(
         let mut cached_buf: Vec<u8> = Vec::new();
         let mut buf: Vec<u8> = Vec::new();
         for (m, r) in multi_chunk_rows {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let (_, cs) = mb_refs[m].chunk_refs(r);
@@ -3725,7 +3734,7 @@ fn finish_payload_column(
     dt: &DataType,
     offsets: Vec<u32>,
     data_bytes: Vec<u8>,
-    nulls: Bitmap,
+    nulls: ColBitmap,
 ) -> Result<Column, FormatError> {
     let flat_data = match dt {
         DataType::Binary => FlatData::Binary(BinaryData::try_new(offsets, data_bytes)?),
@@ -3743,7 +3752,7 @@ fn finish_payload_column(
 fn measure_payload_row(
     row: &PayloadRefRow,
     row_idx: usize,
-    nulls: &mut Bitmap,
+    nulls: &mut ColBitmap,
     offsets: &mut Vec<u32>,
     total_decoded: &mut usize,
     active_non_null_rows: &mut usize,
@@ -3840,7 +3849,7 @@ fn measure_flat_row(
     refs: &FlatPayloadRefs,
     src_row: usize,
     dst_row: usize,
-    nulls: &mut Bitmap,
+    nulls: &mut ColBitmap,
     offsets: &mut Vec<u32>,
     total_decoded: &mut usize,
     active_non_null_rows: &mut usize,
@@ -3923,7 +3932,7 @@ pub(super) fn reconstruct_payload_column_from_flat(
     let row_count = refs.len();
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
-    let mut nulls = Bitmap::new_zeroed(row_count);
+    let mut nulls = ColBitmap::new_zeroed(row_count);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
 
@@ -3983,7 +3992,7 @@ pub(super) fn reconstruct_payload_column_selected(
 ) -> Result<Column, FormatError> {
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
-    let mut nulls = Bitmap::new_zeroed(row_count);
+    let mut nulls = ColBitmap::new_zeroed(row_count);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
     let mut sel_idx = 0usize;
@@ -4057,7 +4066,7 @@ pub(super) fn reconstruct_payload_column_take_from_flat(
     let out_len = local_indices.len();
     let mut offsets = Vec::with_capacity(out_len + 1);
     offsets.push(0u32);
-    let mut nulls = Bitmap::new_zeroed(out_len);
+    let mut nulls = ColBitmap::new_zeroed(out_len);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
 
@@ -4139,7 +4148,7 @@ pub(super) fn reconstruct_payload_column_take_selected(
     let out_len = local_indices.len();
     let mut offsets = Vec::with_capacity(out_len + 1);
     offsets.push(0u32);
-    let mut nulls = Bitmap::new_zeroed(out_len);
+    let mut nulls = ColBitmap::new_zeroed(out_len);
     let mut total_decoded = 0usize;
     let mut active_non_null_rows = 0usize;
     let mut sel_idx = 0usize;
@@ -5006,8 +5015,9 @@ mod tests {
         );
         let active_chunk_rows = vec![Arc::new((0..frame_count as usize).collect::<Vec<usize>>())];
 
-        let cancel = CancelToken::new();
-        cancel.cancel();
+        let cancel_flag = Arc::new(crate::hooks::AtomicCancelFlag::new());
+        cancel_flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = cancel_flag;
 
         for read_threads in [1usize, 4usize] {
             let mut matcher = NeedleMatcher::new(b"gamma", false);

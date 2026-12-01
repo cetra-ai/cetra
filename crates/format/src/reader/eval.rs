@@ -6,11 +6,10 @@ use std::hash::BuildHasherDefault;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use cetra_column::{
-    Bitmap, CancelToken, Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data,
-};
+use cetra_column::{Column, DataType, FlatColumn, FlatData, ScalarValue, Utf8Data};
 
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::dict::{FileDict, decode_dict_codes_body};
 use crate::codec::fsst::{FsstBlockView, FsstSubchunkedView};
 use crate::codec::nested::{
@@ -27,6 +26,7 @@ use crate::format::{
     COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, LocalityGroup,
     MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
 };
+use crate::hooks::CancelFlag;
 use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static};
 use crate::payload::PayloadRefRow;
 use crate::payload::pack::ChunkPackReader;
@@ -85,9 +85,9 @@ impl CetraReader {
         trim_tail: bool,
         read_threads: usize,
         retained: &RetainedPackChunks,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Vec<ActiveMiniBlock>, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         if limit_remaining == Some(0) {
@@ -202,7 +202,7 @@ impl CetraReader {
         let mut active_mbs = Vec::new();
         let mut active_rows = 0usize;
         for &mb_idx in surviving_mbs {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             let (mut mask, decoded_p1) = self.eval_phase1_mb(
@@ -268,9 +268,9 @@ impl CetraReader {
         read_block: &BlockCacheReader,
         threads: usize,
         retained: &RetainedPackChunks,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<Vec<ActiveMiniBlock>, FormatError> {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
             return Err(FormatError::Cancelled);
         }
         // Stage 1: Evaluate narrow predicates, 3VL filter_exprs, and pure-narrow CNF substring
@@ -328,7 +328,7 @@ impl CetraReader {
         } else {
             let mut out = Vec::with_capacity(surviving_mbs.len());
             for &mb_idx in surviving_mbs {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let (mask, decoded_p1) = self.eval_phase1_mb_narrow(
@@ -415,7 +415,7 @@ impl CetraReader {
             // still unmatched in `remaining`, so all grouped columns share one `.ctpk` pass.
             let payload_groups = group_payload_or_disjuncts(&self.meta, clause);
             for group in payload_groups {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 if remaining.iter().all(Bitmap::all_zeros) {
@@ -632,7 +632,7 @@ impl CetraReader {
                             }
                         } else {
                             for (pos, cidx, mb_row_count, _) in missing {
-                                if cancel.is_some_and(CancelToken::is_cancelled) {
+                                if cancel.is_some_and(|c| c.is_cancelled()) {
                                     return Err(FormatError::Cancelled);
                                 }
                                 let mb_idx = active[pos].0;
@@ -716,7 +716,7 @@ impl CetraReader {
         read_threads: usize,
         retained: &RetainedPackChunks,
         preload_always_matched_col: Option<usize>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(Bitmap, HashMap<usize, DecodedPhase1>), FormatError> {
         let (mut mask, mut decoded_p1) = self.eval_phase1_mb_narrow(
             rg_idx,
@@ -789,7 +789,7 @@ impl CetraReader {
                 if remaining.all_zeros() {
                     break;
                 }
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
 
@@ -870,7 +870,7 @@ impl CetraReader {
                             }
                         } else {
                             for (cidx, _) in missing {
-                                if cancel.is_some_and(CancelToken::is_cancelled) {
+                                if cancel.is_some_and(|c| c.is_cancelled()) {
                                     return Err(FormatError::Cancelled);
                                 }
                                 self.ensure_p1_col(
@@ -1139,7 +1139,7 @@ impl CetraReader {
         clause_matched: &mut [Bitmap],
         read_block: &BlockCacheReader,
         threads: usize,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(), FormatError> {
         let rg = &self.meta.rg_dir[rg_idx];
         let rg_first_row = rg.first_row;
@@ -1284,12 +1284,12 @@ impl CetraReader {
                     .collect();
                 if threads > 1 && tasks.len() >= 2 && !in_parallel_scope() {
                     let block_reader = on_demand;
-                    let cancel_opt = cancel.cloned();
+                    let cancel_opt = cancel.map(Arc::clone);
                     parallel_map_in_order_static(
                         tasks,
                         threads,
                         move |(pos, mb_row_count, blk, cand_mask)| {
-                            if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let raw = block_reader.read_block(&blk)?;
@@ -1305,7 +1305,7 @@ impl CetraReader {
                 } else {
                     let mut out = Vec::with_capacity(tasks.len());
                     for (pos, mb_row_count, blk, cand_mask) in tasks {
-                        if cancel.is_some_and(CancelToken::is_cancelled) {
+                        if cancel.is_some_and(|c| c.is_cancelled()) {
                             return Err(FormatError::Cancelled);
                         }
                         let raw = on_demand.read_block(&blk)?;
@@ -1484,7 +1484,7 @@ impl CetraReader {
                         let mut scratch_buf = Vec::new();
                         let mut seq_cache: HashMap<&[(u16, u32)], bool> = HashMap::new();
                         for (pos, local_r, refs) in &decoded_rows {
-                            if cancel.is_some_and(CancelToken::is_cancelled) {
+                            if cancel.is_some_and(|c| c.is_cancelled()) {
                                 return Err(FormatError::Cancelled);
                             }
                             let hit = if let Some(&cached) = seq_cache.get(refs.as_slice()) {
@@ -1532,7 +1532,7 @@ impl CetraReader {
         read_block: &BlockCacheReader,
         threads: usize,
         tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)>,
-        cancel: Option<&CancelToken>,
+        cancel: Option<&Arc<dyn CancelFlag>>,
     ) -> Result<(Vec<(usize, Bitmap)>, BlockCacheReader), FormatError> {
         if tasks.is_empty() {
             return Ok((Vec::new(), read_block.clone()));
@@ -1648,7 +1648,7 @@ impl CetraReader {
 
         let mut partial_map: HashMap<(u64, u64), Bytes> = HashMap::new();
         if !partial_ranges.is_empty() {
-            if cancel.is_some_and(CancelToken::is_cancelled) {
+            if cancel.is_some_and(|c| c.is_cancelled()) {
                 return Err(FormatError::Cancelled);
             }
             partial_ranges.sort_unstable_by_key(|r| (r.start, r.end));
@@ -1731,9 +1731,9 @@ impl CetraReader {
             let edges_arc = Arc::new(pack_has_edges.to_vec());
             let block_reader = on_demand.clone();
             let partial_arc = Arc::new(partial_map);
-            let cancel_opt = cancel.cloned();
+            let cancel_opt = cancel.map(Arc::clone);
             let out = parallel_map_in_order_static(plan_items, threads, move |item| {
-                if cancel_opt.as_ref().is_some_and(CancelToken::is_cancelled) {
+                if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
@@ -1751,7 +1751,7 @@ impl CetraReader {
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Vec::with_capacity(plan_items.len());
             for item in plan_items {
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
                 out.push(eval_item(
@@ -1894,7 +1894,7 @@ fn eval_narrow_sub_disjunct(
                     dict_bm,
                     dict.as_deref(),
                 )?;
-                return Ok(bm.and(active_mask)?);
+                return bm.and(active_mask);
             }
         }
     }
@@ -1921,7 +1921,7 @@ fn eval_narrow_sub_disjunct(
             });
         }
     };
-    Ok(bm.and(active_mask)?)
+    bm.and(active_mask)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2480,7 +2480,7 @@ fn eval_shredded_subcol_pred_3vl(
         ZonePred::In(vs) if vs.is_empty() => Ok((Bitmap::new_zeroed(n), Bitmap::new_ones(n))),
         _ => {
             let is_true = eval_shredded_subcol_pred(sub, pred)?;
-            let is_valid = sub.in_map.and(&sub.value_null)?;
+            let is_valid = crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?)?;
             Ok((is_true, is_valid))
         }
     }
@@ -2789,7 +2789,7 @@ pub(super) fn eval_dict_pred(
         ZonePred::IsNull => {
             if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
                 return Ok(match d.nulls() {
-                    Some(bm) => bm.not(),
+                    Some(bm) => crate::col_to_fmt_bitmap(bm)?.not(),
                     None => Bitmap::new_zeroed(n),
                 });
             }
@@ -2804,7 +2804,7 @@ pub(super) fn eval_dict_pred(
         ZonePred::IsNotNull => {
             if d.values().nulls().is_none() && !matches!(d.values().data(), FlatData::Null(_)) {
                 return Ok(match d.nulls() {
-                    Some(bm) => bm.clone(),
+                    Some(bm) => crate::col_to_fmt_bitmap(bm)?,
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -2825,7 +2825,7 @@ pub(super) fn eval_dict_pred(
             }
             if ones == d.values().len() {
                 return Ok(match d.nulls() {
-                    Some(code_nulls) => code_nulls.clone(),
+                    Some(code_nulls) => crate::col_to_fmt_bitmap(code_nulls)?,
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -2843,7 +2843,8 @@ pub(super) fn eval_dict_pred(
                 out
             };
             if let Some(code_nulls) = d.nulls() {
-                bm = bm.and(code_nulls)?;
+                let fmt_nulls = crate::col_to_fmt_bitmap(code_nulls)?;
+                bm = bm.and(&fmt_nulls)?;
             }
             Ok(bm)
         }
@@ -2864,7 +2865,7 @@ fn eval_flat_pred(
                 return Ok(Bitmap::new_ones(n));
             }
             return Ok(match nulls {
-                Some(bm) => bm.not(),
+                Some(bm) => crate::col_to_fmt_bitmap(bm)?.not(),
                 None => Bitmap::new_zeroed(n),
             });
         }
@@ -2873,7 +2874,7 @@ fn eval_flat_pred(
                 return Ok(Bitmap::new_zeroed(n));
             }
             return Ok(match nulls {
-                Some(bm) => bm.clone(),
+                Some(bm) => crate::col_to_fmt_bitmap(bm)?,
                 None => Bitmap::new_ones(n),
             });
         }
@@ -2998,7 +2999,8 @@ fn eval_flat_pred(
     };
 
     if let Some(nbm) = nulls {
-        bm = bm.and(nbm)?;
+        let fmt_nulls = crate::col_to_fmt_bitmap(nbm)?;
+        bm = bm.and(&fmt_nulls)?;
     }
     Ok(bm)
 }
@@ -3189,12 +3191,12 @@ fn eval_shredded_subcol_pred(sub: &ShreddedSubCol, pred: &ZonePred) -> Result<Bi
         ZonePred::IsNull => {
             // Key absent OR key present with SQL NULL value.
             let present_valid = sub.in_map.and(&sub.value_null)?;
-            Ok(present_valid.not())
+            Ok(crate::col_to_fmt_bitmap(&present_valid)?.not())
         }
-        ZonePred::IsNotNull => Ok(sub.in_map.and(&sub.value_null)?),
+        ZonePred::IsNotNull => crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?),
         _ => {
             let val_mask = eval_column_pred(&sub.values, pred, false)?;
-            let present_valid = sub.in_map.and(&sub.value_null)?;
+            let present_valid = crate::col_to_fmt_bitmap(&sub.in_map.and(&sub.value_null)?)?;
             if present_valid.len() != n {
                 return Err(FormatError::Corrupt {
                     reason: "shredded subcol bitmap length mismatch",
@@ -3309,7 +3311,7 @@ pub(super) fn filter_residual_to_keys(
     let val_nulls = if out_val_valid.iter().all(|&b| b) {
         None
     } else {
-        Some(Bitmap::from_bools(&out_val_valid))
+        Some(cetra_column::Bitmap::from_bools(&out_val_valid))
     };
     let m = cetra_column::MapData::try_new(out_offsets, keys_data, vals_data, val_nulls)?;
     Ok(FlatColumn::try_new(
@@ -3385,15 +3387,25 @@ pub(super) fn eval_utf8_block_substring_raw(
             if (blk.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0 {
                 let view = PlainSubchunkedView::parse(body, mb_row_count)?;
                 if needle.is_empty() {
-                    return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                    return Ok(nulls
+                        .as_ref()
+                        .map(crate::col_to_fmt_bitmap)
+                        .transpose()?
+                        .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-                return view
-                    .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
+                let col_active = crate::fmt_to_col_bitmap(active_mask)?;
+                let col_bm = view
+                    .eval_substring(&col_active, nulls.as_ref(), |slice| matcher.matches(slice))?;
+                return crate::col_to_fmt_bitmap(&col_bm);
             }
             let (off_raw, data) = parse_plain_varlen_slices(body, mb_row_count)?;
             if needle.is_empty() {
-                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls
+                    .as_ref()
+                    .map(crate::col_to_fmt_bitmap)
+                    .transpose()?
+                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut out = Bitmap::new_zeroed(mb_row_count);
@@ -3416,15 +3428,25 @@ pub(super) fn eval_utf8_block_substring_raw(
             if (blk.block_flags & BLOCK_FLAG_FSST_SUBCHUNKED) != 0 {
                 let view = FsstSubchunkedView::parse(body, mb_row_count)?;
                 if needle.is_empty() {
-                    return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                    return Ok(nulls
+                        .as_ref()
+                        .map(crate::col_to_fmt_bitmap)
+                        .transpose()?
+                        .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
                 }
                 let mut matcher = NeedleMatcher::new(needle, case_insensitive);
-                return view
-                    .eval_substring(active_mask, nulls.as_ref(), |slice| matcher.matches(slice));
+                let col_active = crate::fmt_to_col_bitmap(active_mask)?;
+                let col_bm = view
+                    .eval_substring(&col_active, nulls.as_ref(), |slice| matcher.matches(slice))?;
+                return crate::col_to_fmt_bitmap(&col_bm);
             }
             let view = FsstBlockView::parse(body, mb_row_count)?;
             if needle.is_empty() {
-                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls
+                    .as_ref()
+                    .map(crate::col_to_fmt_bitmap)
+                    .transpose()?
+                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut matcher = NeedleMatcher::new(needle, case_insensitive);
             let mut scratch = Vec::new();
@@ -3570,7 +3592,11 @@ pub(super) fn eval_utf8_block_substring_raw(
             let (nulls, body) = read_optional_nulls(raw, mb_row_count, blk.block_flags)?;
             let codes = decode_dict_codes_body(body, mb_row_count, dict.len(), nulls.as_ref())?;
             if needle.is_empty() {
-                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls
+                    .as_ref()
+                    .map(crate::col_to_fmt_bitmap)
+                    .transpose()?
+                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let Some(code_bm) = dict_sub_bitmap else {
                 return Err(FormatError::Corrupt {
@@ -3586,7 +3612,11 @@ pub(super) fn eval_utf8_block_substring_raw(
                 return Ok(Bitmap::new_zeroed(mb_row_count));
             }
             if code_bm.all_ones() {
-                return Ok(nulls.unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
+                return Ok(nulls
+                    .as_ref()
+                    .map(crate::col_to_fmt_bitmap)
+                    .transpose()?
+                    .unwrap_or_else(|| Bitmap::new_ones(mb_row_count)));
             }
             let mut out = Bitmap::new_zeroed(mb_row_count);
             for row in active_mask.iter_ones() {
@@ -3748,7 +3778,8 @@ pub(super) fn eval_utf8_substring(
                 && bm.len() == d.values().len()
             {
                 if let Some(val_nulls) = d.values().nulls() {
-                    owned_bm = bm.and(val_nulls)?;
+                    let fmt_val_nulls = crate::col_to_fmt_bitmap(val_nulls)?;
+                    owned_bm = bm.and(&fmt_val_nulls)?;
                     &owned_bm
                 } else {
                     bm
@@ -3774,7 +3805,7 @@ pub(super) fn eval_utf8_substring(
             }
             if val_match.all_ones() {
                 return Ok(match d.nulls() {
-                    Some(nulls) => nulls.clone(),
+                    Some(nulls) => crate::col_to_fmt_bitmap(nulls)?,
                     None => Bitmap::new_ones(n),
                 });
             }
@@ -3785,7 +3816,8 @@ pub(super) fn eval_utf8_substring(
                 }
             }
             if let Some(nulls) = d.nulls() {
-                out = out.and(nulls)?;
+                let fmt_nulls = crate::col_to_fmt_bitmap(nulls)?;
+                out = out.and(&fmt_nulls)?;
             }
             Ok(out)
         }
@@ -4896,7 +4928,7 @@ mod tests {
                 let cetra_column::FlatData::I64(vals) = col.data() else {
                     unreachable!();
                 };
-                let mut erase = cetra_column::Bitmap::new_zeroed(vals.len());
+                let mut erase = crate::bitmap::Bitmap::new_zeroed(vals.len());
                 for (i, &id) in vals.iter().enumerate() {
                     if id == 5 {
                         let _ = erase.set(i, true);
@@ -4977,9 +5009,10 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use crate::FormatError;
+        use crate::bitmap::Bitmap;
         use crate::codec::{ZonePred, ZoneValue};
         use crate::format::Encoding;
-        use cetra_column::{Bitmap, CancelToken};
+        use crate::hooks::{AtomicCancelFlag, CancelFlag};
 
         struct MissingPackCountingResolver {
             calls: Arc<AtomicUsize>,
@@ -5166,8 +5199,9 @@ mod tests {
         assert!(matches!(err, FormatError::MissingPack { pack_id: pid } if pid == pack_id));
 
         // Cooperative cancellation in `eval_inline_fast_path_blocks` (sequential & parallel).
-        let cancel = CancelToken::new();
-        cancel.cancel();
+        let cancel_flag = Arc::new(AtomicCancelFlag::new());
+        cancel_flag.cancel();
+        let cancel: Arc<dyn CancelFlag> = cancel_flag;
         let rg1_out_blks = reader.meta().rg_blocks(2, 1);
         let dummy_reader = super::BlockCacheReader::Slice {
             base_offset: 0,
@@ -6487,14 +6521,17 @@ mod tests {
 
     #[test]
     fn eval_dict_pred_is_null_fast_path_and_nullable_values_parity() {
-        use cetra_column::{Bitmap, Column, DictColumn, FlatColumn, FlatData, Utf8Data};
+        use cetra_column::{
+            Bitmap as ColBitmap, Column, DictColumn, FlatColumn, FlatData, Utf8Data,
+        };
 
         use super::{eval_dict_pred, eval_utf8_substring};
+        use crate::bitmap::Bitmap;
         use crate::codec::ZonePred;
 
         let n = 131usize; // non-multiple of 64 to exercise word-tail bits
         let make_code_nulls = || {
-            let mut bm = Bitmap::new_ones(n);
+            let mut bm = ColBitmap::new_ones(n);
             for r in (0..n).step_by(5) {
                 let _ = bm.set(r, false);
             }
@@ -6567,7 +6604,7 @@ mod tests {
 
         // (c) nulls = Some(...), values.nulls = Some(...)
         // Value 3 contains "hit_two" in underlying bytes, but is marked null in values.nulls!
-        let mut val_nulls = Bitmap::new_ones(4);
+        let mut val_nulls = ColBitmap::new_ones(4);
         let _ = val_nulls.set(3, false);
         let flat_val_nulls =
             FlatColumn::try_new(FlatData::Utf8(utf8_vals), Some(val_nulls)).unwrap();
@@ -6578,7 +6615,7 @@ mod tests {
         // Also check val_match.all_ones() path on cached and uncached when all non-null values match.
         let all_hit_utf8 = Utf8Data::try_from_slices(["hit_a", "hit_b"]).unwrap();
         let all_ones_bm = Bitmap::new_ones(2);
-        let mut one_null_val = Bitmap::new_ones(2);
+        let mut one_null_val = ColBitmap::new_ones(2);
         let _ = one_null_val.set(1, false);
         let all_hit_flat_clean =
             FlatColumn::try_new(FlatData::Utf8(all_hit_utf8.clone()), None).unwrap();

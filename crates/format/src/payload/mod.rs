@@ -10,9 +10,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
-use cetra_column::Bitmap;
-
 use crate::FormatError;
+use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::format::{
     BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BlockEntry, Codec, Encoding, MAX_BATCH_DECODED_BYTES,
