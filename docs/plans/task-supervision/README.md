@@ -68,7 +68,7 @@ Today a panic in one of `cetra serve`'s long-lived tasks kills that task alone. 
 **Coordinator choices, not product questions:**
 - The process notices a fatal failure by polling once a second. There is no new notification API.
 - A loop that keeps panicking keeps retrying at the 5-minute cap. It does not stop, and it does not fail `/readyz`, because a dead retention loop must not take the server out of rotation. The metric is how it gets noticed.
-- After a writer panic, no new flush starts for that table, so a half-updated memtable never becomes a file (cold review M1). An I/O failure keeps today's behaviour, because `discard_unacked` already keeps unacknowledged rows out of the memtable.
+- After a writer panic, no new flush starts for that table, so a half-updated memtable never becomes a file (cold review M1). A memtable insert error in `insert_all` gets the same treatment (fourth cold review): it can leave part of a group in the memtable, and `discard_unacked` only truncates the WAL, so until now those never-acknowledged rows could still be flushed.
 - A caught panic still goes through the panic hook, so with `telemetry.crash_reports` on it still produces a crash report, deduplicated per location and hour (D-TL-12).
 - The server's `cetra_task_restarts_total` series appear after their first restart. The three storage series appear at 0 from the first scrape, because they come from `StorageStats`. `monitoring.md` lists every task name.
 
@@ -228,6 +228,7 @@ where
      1. keeps `let table = params.table;` and a clone of the `Arc<WriterShared>`;
      2. awaits `AssertUnwindSafe(run(…)).catch_unwind()`;
      3. on `Err`: stores `true` in `panicked`, then in `failed` (both `Ordering::Release`), then logs `tracing::error!(table = table.name(), "WAL writer panicked; appends are refused until a restart")`.
+   - In `insert_all`, when `memtable.insert` returns `Err`, store `true` in `panicked` (`Ordering::Release`) before returning the error, while the guard is still held. The memtable may hold part of the group, so the same no-flush rule applies. There is no seam to inject an insert error, so this line has no test of its own; the poison test covers the rule it triggers.
    - `WalWriterHandle::shutdown` is unchanged: a caught panic now ends the task with `Ok(())`, `failed()` is true, so it returns `WriterExit::Failed`.
    - Change `WriterExit::Panicked`'s doc to "The task was cancelled or aborted; a panic is caught and reported as `Failed` (D198)". The variant stays: `JoinError` still reaches it on cancellation.
    - Reword `StorageError::WriterPanicked` in `error.rs` the same way: its doc becomes "The {table} WAL writer task was cancelled or aborted", and so does its message. Keep the variant name.
@@ -262,7 +263,7 @@ where
    - `health.rs` test helper `clear`: add the two fields as `false`.
    - No other server change in S1.
 10. **Spec 03.**
-    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, no new flush starts for that table (a check under the memtable lock also stops flushes after a panic poisoned it; a flush past its take may still commit, and a failed one is not retried), and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush".
+    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, no new flush starts for that table (a check under the memtable lock also stops flushes after a panic poisoned it; a flush past its take may still commit, and a failed one is not retried), and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush". A writer panic or a poisoned memtable lock also sets the flush failure, so a writer panic shows as both.
     - Compaction, GC and the disk monitor restart after a panic (D198).
 
 **Tests** (unit tests in the crate, next to the existing `hooks` tests; find them with `rtk proxy grep -rn "arm_fail(HookPoint" crates/storage/src`). The storage tests use `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` like their neighbours; only the `supervise` tests use paused time:
@@ -277,13 +278,14 @@ where
 - **Storage tests:**
   - `a_wal_writer_panic_is_a_wal_failure`: open with a config whose flush `max_age` and `max_bytes` never make the memtable due during the test, like the flush tests' `config()` in `flush.rs`. `panic_at(HookPoint::BeforePublish)`, append a batch.
     - The append returns `Err(AppendError::WalFailed)` or `Err(AppendError::ShuttingDown)`.
+    - `health()` reports both `spans_wal_failed` and `spans_flush_failed`, so `/healthz` names two causes for one panic.
     - `health().spans_wal_failed` becomes true (poll for at most 2 s).
     - Later appends return `WalFailed`.
     - `flush_now` returns `WriterFailed`.
     - `shutdown()` returns `Err(StorageError::WalFailed { table: "spans" })` within 10 s (wrap it in `tokio::time::timeout`), so the flush task does not spin.
     - After shutdown, `catalog_rows(Table::Spans)` (the `#[cfg(test)]` helper in `lib.rs`) is 0.
     - A reopen replays the appended rows, and a query sees them.
-  - `a_poisoned_memtable_stops_flushes`: with the same long-`max_age` config, append a batch, then poison the spans memtable lock by panicking while holding it on a plain thread (`let shared = Arc::clone(…); std::thread::spawn(move || { let _guard = shared.memtable().lock(); panic!("poison") }).join()` returns `Err`).
+  - `a_poisoned_memtable_stops_flushes`: with the same long-`max_age` config, append a batch, then poison the spans memtable lock by panicking while holding it on a plain thread (`let shared = Arc::clone(storage.writer(Table::Spans).shared()); std::thread::spawn(move || { let _guard = shared.memtable().lock(); panic!("poison") }).join()` returns `Err`).
     - `health().spans_flush_failed` is true, and `spans_wal_failed` is false.
     - `flush_now` returns `FlushFailed { table: "spans" }`.
     - `shutdown()` returns within 10 s, and `catalog_rows(Table::Spans)` is 0 afterwards.
@@ -502,7 +504,7 @@ The sticky names in `http/health.rs` become, in this order: `"spans WAL"`, `"sco
    - Update the D-N-35 row in `docs/mvp-decisions.md`: append "Amended by D198: the process also exits with code 1 on these failures."
 8. **`monitoring.md`:**
    - **§ Health endpoints:**
-     - the two new names;
+     - the two new names, and that a writer panic shows as both the WAL and the flush failure;
      - cetra exits with code 1 on a failure that needs a restart, so the container or service manager must restart it. Name Compose's `restart: unless-stopped` (already in our files) and systemd's `Restart=on-failure`.
    - **§ The metrics:**
      - `spans_flush` and `scores_flush` join the `check` values of `cetra_storage_failed`;
