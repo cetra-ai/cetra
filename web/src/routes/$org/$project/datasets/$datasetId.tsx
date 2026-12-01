@@ -20,12 +20,7 @@ import { DisabledReason } from "@/components/disabled-reason";
 import { EmptyState } from "@/components/empty-state";
 import { EvaluateSnippet } from "@/components/experiments/evaluate-snippet";
 import { CompareSelection, ExperimentsTable } from "@/components/experiments/experiments-table";
-import {
-  ITEM_TITLE_CLASS,
-  PageToolbar,
-  PageToolbarSummary,
-  PageToolbarTitle,
-} from "@/components/page-toolbar";
+import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
 import { TopBarCrumb } from "@/components/shell/top-bar-slot";
@@ -258,25 +253,25 @@ function DatasetPage() {
             <span className="max-w-64 truncate text-body font-medium">{dataset.name}</span>
           </TopBarCrumb>
         </PageToolbarTitle>
-        <PageToolbarSummary>
-          <MetricChip icon={Rows3} label="Items">
-            {dataset.item_count}
-          </MetricChip>
-          <MetricChip icon={History} label="Version">
-            {`v${latest}`}
-          </MetricChip>
-          <MetricChip icon={FlaskConical} label="Experiments">
-            {dataset.experiment_count}
-          </MetricChip>
-          <MetricChip icon={Clock} label="Updated">
-            <RelativeTime value={dataset.updated_at} />
-          </MetricChip>
-        </PageToolbarSummary>
       </PageToolbar>
 
-      {dataset.description ? (
-        <p className="px-3 pt-2 text-body text-muted-foreground">{dataset.description}</p>
-      ) : null}
+      <div className="flex flex-wrap items-center gap-3 border-b bg-surface/35 px-3 py-1.5 text-caption text-muted-foreground">
+        <MetricChip icon={Rows3} label="Items">
+          {dataset.item_count}
+        </MetricChip>
+        <MetricChip icon={History} label="Version">
+          {`v${latest}`}
+        </MetricChip>
+        <MetricChip icon={FlaskConical} label="Experiments">
+          {dataset.experiment_count}
+        </MetricChip>
+        <MetricChip icon={Clock} label="Updated">
+          <RelativeTime value={dataset.updated_at} />
+        </MetricChip>
+        {dataset.description ? (
+          <p className="min-w-0 truncate text-body text-muted-foreground">{dataset.description}</p>
+        ) : null}
+      </div>
 
       {atLatest ? null : (
         <div

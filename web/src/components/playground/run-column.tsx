@@ -183,148 +183,154 @@ export const RunColumn = memo(function RunColumn({
   return (
     <section
       aria-label={`Model ${number}`}
-      className="flex min-h-0 min-w-72 flex-1 flex-col rounded-md border"
+      className="flex min-h-0 min-w-72 flex-1 flex-col overflow-hidden rounded-lg border bg-card card-elevated"
     >
-      <div className="flex flex-wrap items-center gap-1.5 border-b p-2">
-        {versions === undefined ? null : (
+      <div className="flex flex-col gap-1.5 border-b bg-surface/40 p-2.5">
+        <div className="flex items-center gap-1.5">
           <Select
-            value={column.version === undefined ? "draft" : String(column.version)}
-            onValueChange={(value) => {
-              onPickVersion(id, value === "draft" ? undefined : Number(value));
+            value={column.connectionId ?? ""}
+            disabled={connections.length === 0}
+            onValueChange={(connectionId) => {
+              onChange(id, { connectionId });
             }}
           >
-            {/* Wide enough for "v12 · latest, production"; a longer label ends in an ellipsis,
-                and the title shows it whole. */}
-            <SelectTrigger
-              aria-label="Prompt version"
-              title={versionTitle}
-              className="w-56 min-w-0 shrink-0 *:data-[slot=select-value]:min-w-0"
-            >
-              <SelectValue>
-                <span className="truncate">{versionTitle}</span>
-              </SelectValue>
+            <SelectTrigger aria-label="Connection" className="w-32 min-w-0 shrink-0">
+              <SelectValue placeholder="Connection" />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="draft">Draft</SelectItem>
-              {versions.map((option) => (
-                <SelectItem key={option.version} value={String(option.version)}>
-                  {versionLabel(option)}
+              {connections.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
                 </SelectItem>
               ))}
-              {column.version === undefined ||
-              versions.some((option) => option.version === column.version) ? null : (
-                // A pinned version the list does not offer (a newer page of versions): the trigger still shows it.
-                <SelectItem value={String(column.version)}>{`v${column.version}`}</SelectItem>
-              )}
             </SelectContent>
           </Select>
-        )}
-        <Select
-          value={column.connectionId ?? ""}
-          disabled={connections.length === 0}
-          onValueChange={(connectionId) => {
-            onChange(id, { connectionId });
-          }}
-        >
-          <SelectTrigger aria-label="Connection" className="w-32 min-w-0 shrink-0">
-            <SelectValue placeholder="Connection" />
-          </SelectTrigger>
-          <SelectContent>
-            {connections.map((item) => (
-              <SelectItem key={item.id} value={item.id}>
-                {item.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Input
-          aria-label="Model"
-          className="h-7 min-w-32 flex-1 font-mono text-body"
-          placeholder={connection?.default_model ?? "Model"}
-          value={column.model}
-          onChange={(event) => {
-            onChange(id, { model: event.target.value });
-          }}
-        />
-        <Popover>
-          <PopoverTrigger asChild>
+          <Input
+            aria-label="Model"
+            className="h-7 min-w-32 flex-1 font-mono text-body"
+            placeholder={connection?.default_model ?? "Model"}
+            value={column.model}
+            onChange={(event) => {
+              onChange(id, { model: event.target.value });
+            }}
+          />
+          <DisabledReason reason={running ? undefined : runReason}>
+            {running ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onStop(id);
+                }}
+              >
+                <Square aria-hidden="true" />
+                Stop
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                disabled={runReason !== undefined}
+                onClick={() => {
+                  onRun(id);
+                }}
+              >
+                <Play aria-hidden="true" />
+                Run
+              </Button>
+            )}
+          </DisabledReason>
+          {canRemove ? (
             <Button
               type="button"
               variant="ghost"
-              size="sm"
-              aria-label={`Parameters of model ${number}`}
-              className={parameterError ? "text-destructive" : "text-muted-foreground"}
-            >
-              <SlidersHorizontal aria-hidden="true" />
-              {parametersSummary(column)}
-            </Button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-60 gap-3">
-            <ParameterField
-              id={`${id}-temperature`}
-              label="Temperature"
-              inputMode="decimal"
-              value={column.temperature}
-              error={errors.temperature}
-              onChange={(temperature) => {
-                onChange(id, { temperature });
-              }}
-            />
-            <ParameterField
-              id={`${id}-max-tokens`}
-              label="Max tokens"
-              inputMode="numeric"
-              value={column.maxTokens}
-              error={errors.maxTokens ?? errors.max_tokens}
-              onChange={(maxTokens) => {
-                onChange(id, { maxTokens });
-              }}
-            />
-            <p className="text-caption text-muted-foreground">
-              Empty fields use the provider&apos;s default.
-            </p>
-          </PopoverContent>
-        </Popover>
-        <DisabledReason reason={running ? undefined : runReason}>
-          {running ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
+              size="icon"
+              aria-label={`Remove model ${number}`}
               onClick={() => {
-                onStop(id);
+                onRemove(id);
               }}
             >
-              <Square aria-hidden="true" />
-              Stop
+              <Trash2 aria-hidden="true" />
             </Button>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              disabled={runReason !== undefined}
-              onClick={() => {
-                onRun(id);
+          ) : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {versions === undefined ? null : (
+            <Select
+              value={column.version === undefined ? "draft" : String(column.version)}
+              onValueChange={(value) => {
+                onPickVersion(id, value === "draft" ? undefined : Number(value));
               }}
             >
-              <Play aria-hidden="true" />
-              Run
-            </Button>
+              {/* Wide enough for "v12 · latest, production"; a longer label ends in an ellipsis,
+                  and the title shows it whole. */}
+              <SelectTrigger
+                aria-label="Prompt version"
+                title={versionTitle}
+                className="min-w-0 max-w-56 flex-1 *:data-[slot=select-value]:min-w-0"
+              >
+                <SelectValue>
+                  <span className="truncate">{versionTitle}</span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="draft">Draft</SelectItem>
+                {versions.map((option) => (
+                  <SelectItem key={option.version} value={String(option.version)}>
+                    {versionLabel(option)}
+                  </SelectItem>
+                ))}
+                {column.version === undefined ||
+                versions.some((option) => option.version === column.version) ? null : (
+                  // A pinned version the list does not offer (a newer page of versions): the trigger still shows it.
+                  <SelectItem value={String(column.version)}>{`v${column.version}`}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
           )}
-        </DisabledReason>
-        {canRemove ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label={`Remove model ${number}`}
-            onClick={() => {
-              onRemove(id);
-            }}
-          >
-            <Trash2 aria-hidden="true" />
-          </Button>
-        ) : null}
+          <Popover>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label={`Parameters of model ${number}`}
+                className={
+                  parameterError ? "ml-auto text-destructive" : "ml-auto text-muted-foreground"
+                }
+              >
+                <SlidersHorizontal aria-hidden="true" />
+                {parametersSummary(column)}
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-60 gap-3">
+              <ParameterField
+                id={`${id}-temperature`}
+                label="Temperature"
+                inputMode="decimal"
+                value={column.temperature}
+                error={errors.temperature}
+                onChange={(temperature) => {
+                  onChange(id, { temperature });
+                }}
+              />
+              <ParameterField
+                id={`${id}-max-tokens`}
+                label="Max tokens"
+                inputMode="numeric"
+                value={column.maxTokens}
+                error={errors.maxTokens ?? errors.max_tokens}
+                onChange={(maxTokens) => {
+                  onChange(id, { maxTokens });
+                }}
+              />
+              <p className="text-caption text-muted-foreground">
+                Empty fields use the provider&apos;s default.
+              </p>
+            </PopoverContent>
+          </Popover>
+        </div>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
         {template !== undefined && column.version !== undefined ? (
@@ -413,7 +419,7 @@ export const RunColumn = memo(function RunColumn({
         </div>
       </div>
       {run.done || run.traceId || output ? (
-        <div className="flex flex-col gap-2 border-t p-2">
+        <div className="flex flex-col gap-2 border-t bg-surface/30 p-2">
           {run.done ? (
             <div className="flex flex-wrap gap-1.5">
               <MetricChip icon={ArrowDownToLine} label="Input tokens">

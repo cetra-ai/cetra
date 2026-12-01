@@ -332,7 +332,7 @@ function AlertsPage() {
                                     aria-selected={search.rule === rule.id}
                                     className={cn(
                                       "cursor-pointer",
-                                      search.rule === rule.id && "bg-muted",
+                                      search.rule === rule.id && "bg-selection",
                                     )}
                                     onClick={() => {
                                       openRule(rule.id);
@@ -345,7 +345,7 @@ function AlertsPage() {
                                       className={cn(
                                         "border-l-2",
                                         bucket === "firing"
-                                          ? "border-l-destructive"
+                                          ? "border-l-status-error"
                                           : "border-l-transparent",
                                       )}
                                     >

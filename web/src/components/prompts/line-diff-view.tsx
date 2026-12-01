@@ -16,7 +16,7 @@ export function LineDiffView({
   }
   return (
     <section aria-label={label}>
-      <pre className="overflow-x-auto rounded-md border font-mono text-body whitespace-pre-wrap">
+      <pre className="overflow-x-auto rounded-lg border bg-card card-elevated font-mono text-body whitespace-pre-wrap">
         {lines.map((line, index) => (
           <div
             // The lines of one diff never reorder, so their position is a stable key.
@@ -25,9 +25,9 @@ export function LineDiffView({
             data-op={line.op}
             className={
               line.op === "added"
-                ? "bg-emerald-500/10"
+                ? "bg-status-ok/12 text-foreground"
                 : line.op === "removed"
-                  ? "bg-red-500/10"
+                  ? "bg-status-error/12 text-foreground"
                   : "text-muted-foreground"
             }
           >

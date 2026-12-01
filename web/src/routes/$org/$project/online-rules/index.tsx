@@ -443,7 +443,7 @@ function OnlineRulesPage() {
                                   aria-selected={search.rule === rule.id}
                                   className={cn(
                                     "cursor-pointer",
-                                    search.rule === rule.id && "bg-muted",
+                                    search.rule === rule.id && "bg-selection",
                                   )}
                                   onClick={() => {
                                     openRule(rule.id);

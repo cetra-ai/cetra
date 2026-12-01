@@ -57,7 +57,7 @@ export function IssueHistory({
     return <p className="text-body text-muted-foreground">No history yet.</p>;
   }
   return (
-    <ol className="flex flex-col divide-y rounded-md border">
+    <ol className="flex flex-col divide-y divide-row-line rounded-lg border bg-card card-elevated">
       {events.map((event) => {
         const user = !event.actor_user_id
           ? undefined

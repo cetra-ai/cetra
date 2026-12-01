@@ -119,13 +119,13 @@ it("shows each kind's icon and label, and the kind filter's labels", async () =>
   const table = await screen.findByRole("table", { name: "Evaluators" });
   const relevance = rowOf(table, "Relevance");
   expect(within(relevance).getByText("LLM judge")).toBeInTheDocument();
-  expect(relevance.querySelector('[data-kind="llm_judge"]')).toHaveClass("text-violet-500");
+  expect(relevance.querySelector('[data-kind="llm_judge"]')).toHaveClass("text-cat-4");
   const check = rowOf(table, "Answer is JSON");
   expect(within(check).getByText("Check")).toBeInTheDocument();
-  expect(check.querySelector('[data-kind="check"]')).toHaveClass("text-emerald-500");
+  expect(check.querySelector('[data-kind="check"]')).toHaveClass("text-status-ok");
   const webhook = rowOf(table, "Toxicity webhook");
   expect(within(webhook).getByText("Webhook")).toBeInTheDocument();
-  expect(webhook.querySelector('[data-kind="webhook"]')).toHaveClass("text-sky-500");
+  expect(webhook.querySelector('[data-kind="webhook"]')).toHaveClass("text-cat-2");
   expect(within(webhook).getByText("moderation.example.com")).toBeInTheDocument();
 });
 
@@ -220,13 +220,39 @@ it("shows a dash in the Used by column when the rules cannot be loaded", async (
 });
 
 it("links a template card to the editor with that template", async () => {
-  await renderApp("/acme/support-bot/evaluators");
+  const { user } = await renderApp("/acme/support-bot/evaluators");
 
   expect(await screen.findByRole("heading", { name: "Start from a template" })).toBeInTheDocument();
+  const toggle = screen.getByRole("button", { name: "Show templates" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("link", { name: /^Hallucination/ })).toBeNull();
+
+  await user.click(toggle);
+  expect(screen.getByRole("button", { name: "Hide templates" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
   expect(screen.getByRole("link", { name: /^Hallucination/ })).toHaveAttribute(
     "href",
     "/acme/support-bot/evaluators/new?template=hallucination",
   );
+});
+
+it("opens the template gallery automatically on an empty project", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project/evaluators", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+
+  await renderApp("/acme/support-bot/evaluators");
+
+  expect(await screen.findByRole("heading", { name: "No evaluators yet" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Hide templates" })).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  expect(screen.getByRole("link", { name: /^Hallucination/ })).toBeInTheDocument();
 });
 
 it("hides the template gallery from viewers", async () => {
