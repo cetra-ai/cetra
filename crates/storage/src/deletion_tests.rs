@@ -496,7 +496,7 @@ async fn a_stopped_store_runs_no_pass() {
 
 /// Marks a span's name so the test can find its bytes in a WAL file.
 /// Uses a hex-like marker so no 4-byte substring matches `spans::SCHEMA` column
-/// names (such as `"span"` in `"span_id"`) under raw-block LZ4 `ACC_LEVEL_DEFAULT` (`1`) compression.
+/// names (such as `"span"` in `"span_id"`) under raw-block LZ4 `ACCEL_DEFAULT` (`1`) compression.
 const MARKER: &str = "4c1e9a7b-8f2d-6a3e-9b5c-7d1f";
 
 /// Whether any file under `dir` holds `marker`.

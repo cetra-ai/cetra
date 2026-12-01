@@ -9,6 +9,7 @@ pub mod cancel;
 pub mod column;
 pub mod error;
 pub mod frame;
+pub mod lz4;
 pub mod memory;
 pub mod selection;
 pub mod types;
