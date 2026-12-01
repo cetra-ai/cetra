@@ -27,7 +27,7 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
   };
 
   const onMessage = (event: MessageEvent) => {
-    if (!parentWindow || event.source !== parentWindow) {
+    if (!parentWindow || parentWindow === window || event.source !== parentWindow) {
       return;
     }
     if (typeof event.data !== "object" || event.data === null) {

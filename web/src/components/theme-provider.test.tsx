@@ -216,9 +216,9 @@ function EmbedHarness() {
       <button
         type="button"
         onClick={() => {
-          setTheme("light");
-          setPalette("nord");
-          setDensity("comfortable");
+          setTheme("system");
+          setPalette("tokyo");
+          setDensity("compact");
         }}
       >
         mutate

@@ -159,7 +159,12 @@ export function installEmbedFetch(options?: EmbedFetchOptions): () => void {
       return originalFetch(input, init);
     }
 
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const signal =
+      init?.signal !== undefined
+        ? (init.signal ?? undefined)
+        : input instanceof Request
+          ? input.signal
+          : undefined;
     if (signal?.aborted) {
       throw abortError(signal);
     }
