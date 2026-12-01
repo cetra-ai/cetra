@@ -36,7 +36,7 @@ Today a panic in one of `cetra serve`'s long-lived tasks kills that task alone. 
   - after a backoff of 1 s that doubles to at most 5 min, and goes back to 1 s once the loop has run 10 min without a panic;
   - with an ERROR log `background task panicked; restarting` and the fields `task` and `restart_in_ms`;
   - with `cetra_task_restarts_total{task="<name>"}` incremented.
-- **A writer panic never flushes its memtable.** After a WAL writer panics, that table's memtable is never flushed: it may be half-updated. The restart replays the WAL, which holds every acknowledged row.
+- **No flush starts after a writer panic.** After a WAL writer panics, its table's memtable may be half-updated, so no new flush starts for that table. A flush that had already taken its view before the panic still commits it: that view's rows are all below the failed group, so it is safe. The restart replays the WAL, which holds every acknowledged row. Until the exit, queries may also see rows of the half-updated memtable.
 
 **Out of scope:**
 - **Not supervised:**
@@ -65,7 +65,7 @@ Today a panic in one of `cetra serve`'s long-lived tasks kills that task alone. 
 **Coordinator choices, not product questions:**
 - The process notices a fatal failure by polling once a second. There is no new notification API.
 - A loop that keeps panicking keeps retrying at the 5-minute cap. It does not stop, and it does not fail `/readyz`, because a dead retention loop must not take the server out of rotation. The metric is how it gets noticed.
-- After a writer panic, that table's flushes stop, so a half-updated memtable never becomes a file (cold review M1). An I/O failure keeps today's behaviour, because `discard_unacked` already keeps unacknowledged rows out of the memtable.
+- After a writer panic, no new flush starts for that table, so a half-updated memtable never becomes a file (cold review M1). An I/O failure keeps today's behaviour, because `discard_unacked` already keeps unacknowledged rows out of the memtable.
 - A caught panic still goes through the panic hook, so with `telemetry.crash_reports` on it still produces a crash report, deduplicated per location and hour (D-TL-12).
 - The server's `cetra_task_restarts_total` series appear after their first restart. The three storage series appear at 0 from the first scrape, because they come from `StorageStats`. `monitoring.md` lists every task name.
 
@@ -219,14 +219,15 @@ where
      3. on `Err`: stores `true` in `panicked`, then in `failed` (both `Ordering::Release`), then logs `tracing::error!(table = table.name(), "WAL writer panicked; appends are refused until a restart")`.
    - `WalWriterHandle::shutdown` is unchanged: a caught panic now ends the task with `Ok(())`, `failed()` is true, so it returns `WriterExit::Failed`.
    - Change `WriterExit::Panicked`'s doc to "The task was cancelled or aborted; a panic is caught and reported as `Failed` (D198)". The variant stays: `JoinError` still reaches it on cancellation.
+   - Reword `StorageError::WriterPanicked` in `error.rs` the same way: its doc becomes "The {table} WAL writer task was cancelled or aborted", and so does its message. Keep the variant name.
    - Known race, accepted: a request that finds the channel closed before the flag is set gets `ShuttingDown`. That is also a 503.
 4. **Flush task (`flush.rs`).**
    - `FlushHandle` gains `failed: Arc<AtomicBool>` and `pub(crate) fn failed(&self) -> bool`.
    - In `spawn`, the spawned future awaits `AssertUnwindSafe(work).catch_unwind()`. On `Err` it sets `failed` (`Ordering::Release`) and logs `tracing::error!(table = start_table.name(), "flush task panicked; nothing is flushed until a restart")`. `start_table` is copied from `start.table` before the move.
-   - In `flush_once`, before the memtable lock: `if params.shared.panicked() { *pre_prepared = None; return Ok(None); }`. Doc line: "After a writer panic nothing is taken from the memtable (D198)."
+   - In `run`, as the first statement of the loop body: `if params.shared.panicked() { pre_prepared = None; let _ = params.stop.wait_for(|stopped| *stopped).await; break; }`, with the comment "After a writer panic no flush starts: the memtable may be half-updated (D198). Wait for the stop." Do not put the check in `flush_once`: an `Ok(None)` there sends `run` to `wait_until_due`, which returns at once while the memtable is due, so the task would spin without yielding (second cold review, B1).
    - `finish_flushes` is unchanged. It already tolerates a finished task, and the rows stay in the WAL.
 5. **`Storage::health`** fills `spans_flush_failed` and `scores_flush_failed` from `self.spans_flush.failed()` and `self.scores_flush.failed()`.
-6. **`Storage::flush_now`**, after the `shutting_down` check: for each table, if its flush handle's `failed()` is true, return `Err(FlushNowError::FlushFailed { table: table.name() })`. Without this it would wait out its whole timeout.
+6. **`Storage::flush_now`**: in the poll loop, right after the `WriterFailed` check, add `if self.<table>_flush.failed() { return Err(FlushNowError::FlushFailed { table: table.name() }); }`, choosing the table's flush handle the way the loop chooses its writer. Without this it would wait out its whole timeout.
 7. **Compaction, GC and the disk monitor.**
    - In each module's `spawn`, move the loop body into a `move || { …clones…; async move { the existing loop } }` factory. Pass it to `crate::supervise::spawn_restarting` with:
      - the name from `STORAGE_TASKS`;
@@ -237,20 +238,20 @@ where
      - GC wraps `GcStart` in an `Arc` once in `spawn`, outside the factory, and calls `gc_tick(&start, …)` through it.
      - Production `Hooks` is `Copy`. Copy it rather than calling `.clone()`, which trips `clippy::clone_on_copy` in non-test builds. Where a clone is unavoidable, use the same `#[allow]` that `flush.rs` uses for that reason.
    - The loop-local state (the interval, `next_media`, `measuring_ok`, `was_low`) is re-created inside the factory. That is what a restart means.
-   - In the compaction loop, call `hooks.pause(HookPoint::CompactionPass)` under `#[cfg(test)]`, as the first statement of the tick branch and of the `l0_notify` branch, before the pass. Take the hooks from `compactor.hooks`. If that field is not reachable from `task.rs`, pass a `Hooks` value to `task::spawn` and say so in the report.
+   - In the compaction loop, call `compactor.hooks.pause(HookPoint::CompactionPass)` under `#[cfg(test)]`, as the first statement of the tick branch and of the `l0_notify` branch, before the pass. The field is `pub(super)` in `compaction::job`, so `task.rs` reaches it. Import `HookPoint` in `task.rs` under `#[cfg(test)]`, since the variant is test-only.
    - Each handle keeps its `JoinHandle` field exactly as today, so `stop_and_wait`, `abort` and shutdown are unchanged.
 8. **Restart counters.**
    - `Storage` gets `task_restarts: Arc<[AtomicU64; 3]>`, created in `Storage::open` before the three spawns and passed to each `spawn`. This adds a parameter to the three `spawn` functions.
    - `counters.rs` `snapshot` sets `task_restarts: [0; 3]`. `Storage::stats` overwrites it with `load(Ordering::Relaxed)` of each counter, the way it fills `wal_bytes`.
 9. **Keep `cetra-server` compiling:**
-   - `debug_info.rs`: `HealthView` gains `spans_flush_failed` and `scores_flush_failed`, and `StatsView` gains `task_restarts: Vec<u64>` (converted with `.into()` like `wal_bytes`). Update both destructurings. The debug bundle shows them.
+   - `debug_info.rs`: `HealthView` gains `spans_flush_failed` and `scores_flush_failed`, and `StatsView` gains `task_restarts: Vec<u64>` (converted with `.into()` like `wal_bytes`). Update both destructurings, and the `StatsView` and `HealthView` literals in its test helper `sample()`. The debug bundle shows them.
    - `health.rs` test helper `clear`: add the two fields as `false`.
    - No other server change in S1.
 10. **Spec 03.**
-    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, that table's memtable is never flushed and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush".
+    - § 1 and the sticky-failure rows of the § 10 failure table: a writer panic is a WAL failure. After it, no new flush starts for that table (one already past its take still commits), and the restart replays the WAL. A flush-task panic is a new sticky failure, "spans flush" or "scores flush".
     - Compaction, GC and the disk monitor restart after a panic (D198).
 
-**Tests** (unit tests in the crate, next to the existing `hooks` tests; find them with `rtk proxy grep -rn "arm_fail(HookPoint" crates/storage/src`):
+**Tests** (unit tests in the crate, next to the existing `hooks` tests; find them with `rtk proxy grep -rn "arm_fail(HookPoint" crates/storage/src`). The storage tests use `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]` like their neighbours; only the `supervise` tests use paused time:
 - **`supervise` tests**, with `#[tokio::test(start_paused = true)]` and a closure that counts its calls in an `Arc<AtomicUsize>` and panics on chosen runs:
   - `a_panicking_task_restarts_after_the_backoff`: the first run panics; the second starts after 1 s, not before; `on_restart` ran once.
   - `the_backoff_doubles_up_to_the_cap`: eleven runs that panic at once are followed by waits of 1, 2, 4, 8, 16, 32, 64, 128, 256, 300 and 300 s.
@@ -265,12 +266,13 @@ where
     - `health().spans_wal_failed` becomes true (poll for at most 2 s).
     - Later appends return `WalFailed`.
     - `flush_now` returns `WriterFailed`.
-    - `shutdown()` returns the spans writer error.
-    - After shutdown, no `spans` file is in the catalog (`catalog_rows(Spans) == 0`, or the existing helper that counts committed files).
+    - `shutdown()` returns the spans writer error within 10 s (wrap it in `tokio::time::timeout`), so the flush task does not spin.
+    - After shutdown, `catalog_rows(Table::Spans)` (the `#[cfg(test)]` helper in `lib.rs`) is 0.
     - A reopen replays the appended rows, and a query sees them.
   - `a_flush_task_panic_is_sticky`: `panic_at(HookPoint::FlushAfterFreeze)`, append, then `flush_now` as the existing flush tests do.
-    - `health().spans_flush_failed` becomes true.
-    - A second `flush_now` returns `FlushFailed { table: "spans" }`.
+    - That first `flush_now` returns `FlushFailed { table: "spans" }`, well before its timeout.
+    - `health().spans_flush_failed` is true.
+    - A second `flush_now` returns `FlushFailed { table: "spans" }` too.
     - The appended rows are read back after a reopen.
   - `compaction_restarts_after_a_panic`: `panic_at(HookPoint::CompactionPass)`, a short `compaction.interval`, and enough L0 files for a job, set up as the existing compaction hook tests do. Assert `stats().task_restarts[0] == 1`, and that a later pass compacts (the L0 count drops).
 
@@ -435,7 +437,8 @@ The sticky names in `http/health.rs` become, in this order: `"spans WAL"`, `"sco
 **Steps:**
 1. **`health.rs`.**
    - `sticky_failures` adds `spans flush` and `scores flush` after the two WALs, and becomes `pub(crate)` so `serve.rs` can call it.
-   - `failed_checks` (the `/readyz` list, which `debug_info` also reads) adds them in the same place, by the same rule it uses for the WALs.
+   - `failed_checks` (the `/readyz` list) needs no change: it already extends its list with `sticky_failures`.
+   - Update the module doc at the top of `health.rs`, which lists the checks.
 2. **`telemetry.rs`.** Add the two `StorageCheck` variants, and in the `checks` array of the storage refresh add `(StorageCheck::spans_flush, health.spans_flush_failed)` and `(StorageCheck::scores_flush, health.scores_flush_failed)` after the WALs.
 3. **`fatal_cause`** returns `sticky_failures(health).first().copied()`, otherwise the first listener whose `bool` is true.
 4. **`Running::fatal`:** a loop on a `tokio::time::interval(WATCH_EVERY)` with `MissedTickBehavior::Skip`. On each tick:
@@ -471,8 +474,8 @@ The sticky names in `http/health.rs` become, in this order: `"spans WAL"`, `"sco
    - Add a bullet **Supervision (D198)** stating the rule:
      - the fatal list;
      - the 1 s watch;
-     - the same shutdown steps as on SIGTERM, then exit code 1, with a signal during that shutdown still handled;
-     - after a writer panic, that table's memtable is not flushed;
+     - the same shutdown steps as on SIGTERM, then exit code 1. During that shutdown a first SIGTERM or SIGINT only arms the CLI's second-signal exit, and a second one exits at once with code 130;
+     - after a writer panic, no new flush starts for that table;
      - the restart of every other loop, with its backoff, log and metric;
      - a caught panic still produces a crash report when crash reports are on;
      - the unsupervised tasks and why.
