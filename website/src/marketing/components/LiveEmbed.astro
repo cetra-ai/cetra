@@ -236,11 +236,13 @@ const resolvedPosters = posters.map((poster) => {
     border: 0;
     background: oklch(0.176 0.014 258.4);
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
     transition: opacity 0.22s ease;
   }
   .live-embed[data-embed-ready="true"] .embed-iframe {
     opacity: 1;
+    visibility: visible;
     pointer-events: auto;
   }
   .live-embed[data-embed-ready="true"] .live-pill {
@@ -252,12 +254,17 @@ const resolvedPosters = posters.map((poster) => {
     font-size: var(--text-sm);
     color: var(--fg-muted);
   }
+  @media (min-width: 768px) {
+    .live-embed[data-embed-ready="true"] .embed-poster {
+      visibility: hidden;
+    }
+  }
   @media (min-width: 960px) {
     .embed-caption--start {
       text-align: left;
     }
   }
-  @media (max-width: 767px) {
+  @media (width < 768px) {
     .live-pill {
       display: none;
     }

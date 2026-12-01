@@ -63,6 +63,7 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
               type="button"
               role="tab"
               data-story={story.id}
+              aria-controls="hero-embed"
               aria-selected={i === 0 ? "true" : "false"}
               tabindex={i === 0 ? 0 : -1}
             >

@@ -40,6 +40,8 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let started = false;
   let ready = false;
   let pendingPath: string | null = null;
+  let intersected = root.dataset.embedLazy !== "true";
+  const mq = window.matchMedia("(min-width: 768px)");
 
   const applyMeta = (target: EmbedTarget) => {
     if (labelEl) labelEl.textContent = target.label;
@@ -51,7 +53,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   };
 
   const bootIframe = () => {
-    if (started || !iframe || !window.matchMedia("(min-width: 768px)").matches) return;
+    if (started || !iframe || !mq.matches) return;
     started = true;
     iframe.src = buildEmbedSrc(origin, current.path);
   };
@@ -91,11 +93,16 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     root.dataset.embedReady = "true";
   });
 
+  mq.addEventListener("change", (event) => {
+    if (event.matches && intersected) bootIframe();
+  });
+
   if (root.dataset.embedLazy === "true" && "IntersectionObserver" in window) {
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
+          intersected = true;
           bootIframe();
         }
       },
@@ -103,6 +110,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
     );
     observer.observe(root);
   } else {
+    intersected = true;
     bootIframe();
   }
 
