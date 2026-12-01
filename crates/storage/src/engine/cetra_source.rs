@@ -1335,10 +1335,11 @@ impl CompiledScanSpec {
         }
 
         // Time range hint.
-        let time_range = TimeRange {
-            min_ns: spec.time_range.min_ns.unwrap_or(i64::MIN),
-            max_ns: spec.time_range.max_ns.unwrap_or(i64::MAX),
-        };
+        let time_range = TimeRange::new(
+            time_column(table),
+            spec.time_range.min_ns,
+            spec.time_range.max_ns,
+        );
 
         // ID lookups (schema-validated; ExternalPayload columns filtered per-file).
         let mut id_lookups = Vec::with_capacity(spec.id_lookups.len());
@@ -2419,8 +2420,8 @@ fn visit_surviving_mbs(
         file_schema.index_of(time_column(table))
     };
     let time_zpred = ZonePred::Between(
-        ZoneValue::TimestampNs(plan.time_range.min_ns),
-        ZoneValue::TimestampNs(plan.time_range.max_ns),
+        ZoneValue::TimestampNs(plan.time_range.min_ns_or_min()),
+        ZoneValue::TimestampNs(plan.time_range.max_ns_or_max()),
     );
 
     let fields = file_schema.fields();
@@ -2560,8 +2561,8 @@ fn can_zero_io_count(
         return false;
     }
     if file.min_time > file.max_time
-        || file.min_time < plan.time_range.min_ns
-        || file.max_time > plan.time_range.max_ns
+        || file.min_time < plan.time_range.min_ns_or_min()
+        || file.max_time > plan.time_range.max_ns_or_max()
     {
         return false;
     }
@@ -3223,7 +3224,7 @@ impl StatamPartitionStream {
                 let req = ScanRequest {
                     projection: req_projection,
                     map_projections,
-                    time_range: self.plan.time_range,
+                    time_range: self.plan.time_range.clone(),
                     id_lookups: classified.id_lookups,
                     predicates: classified.predicates,
                     filter_exprs: classified.filter_exprs,
@@ -4974,8 +4975,8 @@ pub(crate) mod tests {
         let schema = FileTable::Spans.column_schema();
 
         // Write a 4-RG Statam file (`row_group_size = 16`, `mini_block_size = 8`, 64 rows -> 4 RGs).
-        let mut opts = cetra_format::WriteOptions::for_table(
-            cetra_format::TableKind::Spans,
+        let mut opts = crate::format_io::presets::write_options_for_table(
+            FileTable::Spans,
             cetra_format::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);
@@ -5405,8 +5406,8 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_format::WriteOptions::for_table(
-            cetra_format::TableKind::Spans,
+        let mut opts = crate::format_io::presets::write_options_for_table(
+            FileTable::Spans,
             cetra_format::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);
@@ -5557,8 +5558,8 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let base_schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_format::WriteOptions::for_table(
-            cetra_format::TableKind::Spans,
+        let mut opts = crate::format_io::presets::write_options_for_table(
+            FileTable::Spans,
             cetra_format::WriteProfile::L1Compact,
         );
         opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);
@@ -6561,8 +6562,8 @@ pub(crate) mod tests {
         let batch = span_rows(&spans_vec);
         let schema = FileTable::Spans.column_schema();
 
-        let mut opts = cetra_format::WriteOptions::for_table(
-            cetra_format::TableKind::Spans,
+        let mut opts = crate::format_io::presets::write_options_for_table(
+            FileTable::Spans,
             cetra_format::WriteProfile::L0Fast,
         );
         opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);

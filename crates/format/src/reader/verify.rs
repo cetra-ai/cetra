@@ -1,9 +1,10 @@
 //! Whole-file and sibling `.ctpk` chunk pack integrity verification.
 
 use crate::FormatError;
-use crate::format::{Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES, TableKind};
+use crate::format::{Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES};
 use crate::payload::pack::ChunkPackReader;
 use crate::payload::{FLAT_REF_CHUNKS, decode_payload_refs_flat};
+use crate::types::FormatSchema;
 use crate::writer::L0_LOCAL_PACK_IDX;
 
 use super::CetraReader;
@@ -12,7 +13,10 @@ impl CetraReader {
     /// Performs full whole-file integrity verification of `.cetra` and its optional sibling
     /// `.ctpk` pack under 1:1 pack ownership:
     ///
-    /// - Validates `row_count == expected_rows` and `table_kind == expected_table`.
+    /// - Validates `row_count == expected_rows`.
+    /// - When `expected_schema` is `Some(expected)`, verifies schema-evolution compatibility
+    ///   (every field in the file schema exists in `expected` with identical `data_type`, and
+    ///   every non-nullable field in `expected` exists in the file schema).
     /// - Runs [`Self::verify_full`] (header, every data block CRC/decompress, every L0 payload
     ///   frame CRC, and every lazy index CRC).
     /// - When `pack` is `Some((expected_pack_id, pack_reader))`:
@@ -29,17 +33,34 @@ impl CetraReader {
         &self,
         pack: Option<([u8; 16], &ChunkPackReader)>,
         expected_rows: u64,
-        expected_table: TableKind,
+        expected_schema: Option<&FormatSchema>,
     ) -> Result<(), FormatError> {
         if self.meta.postscript.row_count != expected_rows {
             return Err(FormatError::Corrupt {
                 reason: "row_count mismatch during verify_full_with_pack",
             });
         }
-        if self.meta.schema_meta.table_kind != expected_table {
-            return Err(FormatError::Corrupt {
-                reason: "table_kind mismatch during verify_full_with_pack",
-            });
+        if let Some(expected) = expected_schema {
+            let file_schema = &self.meta.schema_meta.schema;
+            for f in file_schema.fields() {
+                let Some(idx) = expected.index_of(&f.name) else {
+                    return Err(FormatError::Corrupt {
+                        reason: "schema mismatch against expected schema",
+                    });
+                };
+                if expected.fields()[idx].data_type != f.data_type {
+                    return Err(FormatError::Corrupt {
+                        reason: "schema mismatch against expected schema",
+                    });
+                }
+            }
+            for ef in expected.fields() {
+                if !ef.nullable && file_schema.index_of(&ef.name).is_none() {
+                    return Err(FormatError::Corrupt {
+                        reason: "schema mismatch against expected schema",
+                    });
+                }
+            }
         }
 
         self.verify_full()?;
@@ -131,12 +152,12 @@ mod tests {
     use crate::column::{
         DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, FixedBinaryBuffer, Utf8Buffer,
     };
-    use crate::format::{PACK_HEADER_LEN, TableKind};
+    use crate::format::PACK_HEADER_LEN;
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions};
     use crate::reader::CetraReader;
     use crate::types::{FormatField, FormatSchema, PhysicalType};
-    use crate::writer::{CetraWriter, WriteOptions};
+    use crate::writer::{CetraWriter, test_spans_write_options};
 
     fn spans_test_schema() -> Arc<FormatSchema> {
         FormatSchema::try_new_arc(vec![
@@ -243,7 +264,7 @@ mod tests {
         } else {
             ChunkPackBuilder::new(pack_id, pack_opts)
         };
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.pack_id = Some(pack_id);
         opts.mini_block_size = 32;
         opts.row_group_size = 64;
@@ -281,32 +302,81 @@ mod tests {
         assert!(ps.trigram_len > 0);
         assert!(ps.edge_table_len > 0);
 
-        // 1. Healthy file + sibling pack passes.
+        let expected_schema = spans_test_schema();
+        // 1. Healthy file + sibling pack passes (with exact schema and with schema evolution adding a nullable field).
         reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, Some(&expected_schema))
+            .unwrap();
+        let evolved_schema = FormatSchema::try_new(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+            FormatField::new("added_nullable", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+        reader
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, Some(&evolved_schema))
             .unwrap();
 
         // 2. Wrong expected_rows fails.
         let err = reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows + 1, TableKind::Spans)
+            .verify_full_with_pack(
+                Some((pack_id, &pack_reader)),
+                rows + 1,
+                Some(&expected_schema),
+            )
             .unwrap_err();
         assert!(err.is_corrupt());
 
-        // 3. Wrong expected_table fails.
+        // 3. Incompatible expected_schema fails (wrong type, missing file field, or missing non-nullable expected field).
+        let wrong_type_schema = FormatSchema::try_new(vec![
+            FormatField::new("start_time", PhysicalType::Int64, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
         let err = reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Traces)
+            .verify_full_with_pack(
+                Some((pack_id, &pack_reader)),
+                rows,
+                Some(&wrong_type_schema),
+            )
+            .unwrap_err();
+        assert!(err.is_corrupt());
+
+        let missing_required_schema = FormatSchema::try_new(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+            FormatField::new("required_new", PhysicalType::Int64, false),
+        ])
+        .unwrap();
+        let err = reader
+            .verify_full_with_pack(
+                Some((pack_id, &pack_reader)),
+                rows,
+                Some(&missing_required_schema),
+            )
+            .unwrap_err();
+        assert!(err.is_corrupt());
+
+        let subset_schema = FormatSchema::try_new(vec![
+            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        ])
+        .unwrap();
+        let err = reader
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, Some(&subset_schema))
             .unwrap_err();
         assert!(err.is_corrupt());
 
         // 4. pack = None when .cetra references pack_ids fails.
-        let err = reader
-            .verify_full_with_pack(None, rows, TableKind::Spans)
-            .unwrap_err();
+        let err = reader.verify_full_with_pack(None, rows, None).unwrap_err();
         assert!(err.is_corrupt());
 
         // 5. Wrong expected_pack_id fails.
         let err = reader
-            .verify_full_with_pack(Some(([0xCDu8; 16], &pack_reader)), rows, TableKind::Spans)
+            .verify_full_with_pack(Some(([0xCDu8; 16], &pack_reader)), rows, None)
             .unwrap_err();
         assert!(err.is_corrupt());
 
@@ -321,7 +391,7 @@ mod tests {
             )
             .unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -332,7 +402,7 @@ mod tests {
             bad_pack[ps.hash_table_off as usize] ^= 0x55;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -343,7 +413,7 @@ mod tests {
             bad_pack[ps.trigram_off as usize + 12] ^= 0xAA;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -354,7 +424,7 @@ mod tests {
             bad_pack[ps.edge_table_off as usize + 16] ^= 0xFF;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -366,7 +436,7 @@ mod tests {
             bad_pack[f0.offset as usize + 16] ^= 0x80;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -381,7 +451,7 @@ mod tests {
                 ChunkPackReader::open(Arc::new(SliceReader::new(small_pack_bytes))).unwrap();
             assert!(small_pr.toc().chunks.len() < pack_reader.toc().chunks.len());
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &small_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &small_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -397,7 +467,7 @@ mod tests {
             )
             .unwrap();
             let err = bad_r
-                .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }
@@ -442,7 +512,7 @@ mod tests {
                 2,
             )
             .unwrap();
-            let opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+            let opts = test_spans_write_options(WriteProfile::L0Fast);
             let mut l0_bytes = Vec::new();
             {
                 let mut w =
@@ -453,7 +523,7 @@ mod tests {
             }
             let l0_reader = CetraReader::open(Arc::new(SliceReader::new(l0_bytes)), None).unwrap();
             l0_reader
-                .verify_full_with_pack(None, 2, TableKind::Spans)
+                .verify_full_with_pack(None, 2, Some(&schema))
                 .unwrap();
         }
     }
@@ -467,7 +537,7 @@ mod tests {
         let pack_reader =
             ChunkPackReader::open(Arc::new(SliceReader::new(pack_bytes.clone()))).unwrap();
         reader
-            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, TableKind::Spans)
+            .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, None)
             .unwrap();
 
         let ps = pack_reader.postscript();
@@ -482,7 +552,7 @@ mod tests {
             bad_pack[corrupt_off] ^= 0xFF;
             let bad_pr = ChunkPackReader::open(Arc::new(SliceReader::new(bad_pack))).unwrap();
             let err = reader
-                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, TableKind::Spans)
+                .verify_full_with_pack(Some((pack_id, &bad_pr)), rows, None)
                 .unwrap_err();
             assert!(err.is_corrupt());
         }

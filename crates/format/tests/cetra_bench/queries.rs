@@ -12,9 +12,9 @@ use bytes::Bytes;
 use cetra_format::{
     Bitmap, CetraReader, CetraWriter, ChunkPackBuilder, ChunkPackReader, CoalesceMode,
     DecodedBatch, DecodedColumn, DecodedFlat, FormatError, IdLookup, InMemoryPackResolver,
-    PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES, ScalarValue,
-    ScanRequest, Selection, SimulatedS3Config, SimulatedS3Reader, SliceReader, SubstringQuery,
-    TableKind, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
+    LayoutHints, PackResolver, PackWriteOptions, Predicate, RangeReader, S3_CACHE_BLOCK_BYTES,
+    ScalarValue, ScanRequest, Selection, SimulatedS3Config, SimulatedS3Reader, SliceReader,
+    SubstringQuery, TimeRange, WriteOptions, WriteProfile, ZonePred, ZoneValue,
 };
 use parquet::arrow::ProjectionMask;
 use parquet::arrow::arrow_reader::{
@@ -148,6 +148,135 @@ fn write_parquet_files(
     Ok((out, t0.elapsed().as_secs_f64() * 1000.0))
 }
 
+fn bench_otel_layout_hints() -> LayoutHints {
+    let to_owned_vec =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|&s| s.to_owned()).collect() };
+    LayoutHints {
+        core_col_tiers: vec![
+            to_owned_vec(&[
+                "status",
+                "span_kind",
+                "model",
+                "name",
+                "data_type",
+                "value_num",
+                "value_str",
+            ]),
+            to_owned_vec(&["start_time", "created_at"]),
+            to_owned_vec(&["trace_id"]),
+            to_owned_vec(&["cost_total", "total_tokens"]),
+            to_owned_vec(&[
+                "span_id",
+                "score_id",
+                "parent_span_id",
+                "user_id",
+                "session_id",
+                "end_time",
+                "ingest_time",
+            ]),
+            to_owned_vec(&[
+                "duration_ns",
+                "environment",
+                "provider",
+                "service_name",
+                "release",
+            ]),
+        ],
+        hot_shredded_map_cols: vec!["metadata".to_owned()],
+        hot_shredded_after_tier: Some(1),
+        wide_cols: to_owned_vec(&[
+            "input_preview",
+            "output_preview",
+            "status_message",
+            "request_params",
+            "attributes",
+            "resource_attributes",
+            "metadata",
+            "events",
+            "links",
+            "tags",
+            "media_refs",
+            "truncated",
+            "conventions",
+            "reason",
+        ]),
+        dict_hint_cols: to_owned_vec(&[
+            "name",
+            "kind",
+            "status",
+            "status_code",
+            "target",
+            "model",
+            "request_model",
+            "response_model",
+            "provider",
+            "operation",
+            "finish_reason",
+            "service_name",
+            "span_kind",
+            "environment",
+            "release",
+            "session_id",
+            "user_id",
+            "prompt_name",
+            "prompt_version",
+            "deployment",
+            "framework",
+            "sdk_name",
+            "data_type",
+            "source",
+            "cost_source",
+            "input_format",
+            "output_format",
+            "scope_name",
+            "scope_version",
+        ]),
+        l0_dict_exclude_cols: to_owned_vec(&["session_id", "user_id"]),
+        high_cardinality_cols: to_owned_vec(&["trace_id", "span_id", "parent_span_id", "score_id"]),
+        unique_bloom_cols: to_owned_vec(&["span_id", "score_id"]),
+        auto_promote_wide_utf8: false,
+    }
+}
+
+fn bench_write_options(table: TableKindBench, profile: WriteProfile) -> WriteOptions {
+    let mut opts = WriteOptions::new(profile);
+    opts.layout = bench_otel_layout_hints();
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.bloom_cols = match (table, profile) {
+        (TableKindBench::Spans, WriteProfile::L0Fast) => vec![
+            "trace_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+        (TableKindBench::Spans, WriteProfile::L1Compact) => vec![
+            "trace_id".to_owned(),
+            "span_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+        (TableKindBench::Scores, _) => vec!["trace_id".to_owned(), "score_id".to_owned()],
+    };
+    opts.payload_cols = match table {
+        TableKindBench::Spans => vec![
+            "input".to_owned(),
+            "output".to_owned(),
+            "system_instructions".to_owned(),
+            "tool_definitions".to_owned(),
+        ],
+        TableKindBench::Scores => Vec::new(),
+    };
+    opts.narrow_trigram_cols = match (table, profile) {
+        (TableKindBench::Spans, WriteProfile::L1Compact) => vec![
+            "name".to_owned(),
+            "input".to_owned(),
+            "output".to_owned(),
+            "system_instructions".to_owned(),
+        ],
+        _ => Vec::new(),
+    };
+    opts
+}
+
 fn write_cetra_files(
     profile: WriteProfile,
     table: TableKindBench,
@@ -155,10 +284,6 @@ fn write_cetra_files(
     use_pack: bool,
 ) -> BenchResult<(Vec<Bytes>, Option<Bytes>, f64)> {
     let t0 = Instant::now();
-    let table_kind = match table {
-        TableKindBench::Spans => TableKind::Spans,
-        TableKindBench::Scores => TableKind::Scores,
-    };
     let sort_cols = match table {
         TableKindBench::Spans => vec![1u16, 6u16], // trace_id, start_time
         TableKindBench::Scores => vec![20u16],     // created_at
@@ -167,7 +292,7 @@ fn write_cetra_files(
     let mut pb = use_pack.then(|| ChunkPackBuilder::new(PACK_ID, PackWriteOptions::default()));
     let mut files = Vec::with_capacity(batches.len());
     for b in batches {
-        let mut opts = WriteOptions::for_table(table_kind, profile);
+        let mut opts = bench_write_options(table, profile);
         opts.sort_cols = sort_cols.clone();
         if pb.is_some() {
             opts.pack_id = Some(PACK_ID);
@@ -1166,7 +1291,7 @@ fn run_statam_query(
         },
         (TableKindBench::Spans, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
+            time_range: TimeRange::new("start_time", Some(t_lo), Some(t_hi)),
             predicates: vec![Predicate::new(
                 "status",
                 ZonePred::Eq(ZoneValue::Bytes(b"error".to_vec())),
@@ -1175,7 +1300,7 @@ fn run_statam_query(
         },
         (TableKindBench::Scores, "filtered_count") => ScanRequest {
             projection: Some(vec![]),
-            time_range: TimeRange::new(t_lo, t_hi),
+            time_range: TimeRange::new("created_at", Some(t_lo), Some(t_hi)),
             predicates: vec![Predicate::new(
                 "name",
                 ZonePred::Eq(ZoneValue::Bytes(b"faithfulness".to_vec())),
@@ -1192,7 +1317,7 @@ fn run_statam_query(
         },
         (TableKindBench::Spans, "top_k_list") => ScanRequest {
             projection: Some(vec![1, 2, 4, 6, 8, 9, 21, 30, 33, 41]),
-            time_range: TimeRange::new(top_lo, top_hi),
+            time_range: TimeRange::new("start_time", Some(top_lo), Some(top_hi)),
             predicates: vec![Predicate::new(
                 "span_kind",
                 ZonePred::Eq(ZoneValue::Bytes(b"llm".to_vec())),

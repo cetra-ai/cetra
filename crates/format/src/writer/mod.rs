@@ -26,7 +26,7 @@ use crate::format::{
     LAZY_INDEX_ENTRY_LEN, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_COLUMNS, MAX_FRAME_RAW_BYTES,
     MAX_MINI_BLOCK_SIZE, MAX_PACK_REFS, MAX_ROW_GROUP_SIZE, MAX_ROW_PAYLOAD_BYTES,
     MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, POSTSCRIPT_LEN, Postscript, ROW_GROUP_ENTRY_LEN,
-    ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, TableKind, encode_schema,
+    ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir, encode_schema,
 };
 use crate::payload::chunk_row_index::{ChunkRowIndexBuilder, choose_cr01_num_buckets};
 use crate::payload::chunker::{DedupBypassDetector, INLINE_PAYLOAD_THRESHOLD};
@@ -71,116 +71,63 @@ type PrechunkedRefs<'a> = (
 );
 type Rg0DictResult = (FileDict, Vec<u32>, Option<Bitmap>);
 
-/// Tier-1A small Hot Analytics `Core` columns written FIRST at `core_offset`.
-const HOT_ANALYTICS_TIER1_SMALL_COLS: &[&str] = &[
-    "status",
-    "span_kind",
-    "model",
-    "name",
-    "data_type",
-    "value_num",
-    "value_str",
-];
+/// Generic physical layout, column-tiering, and dictionary/bloom hints for [`CetraWriter`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutHints {
+    /// Ordered tiers of `Core` column names placed sequentially at the front of each Row Group.
+    pub core_col_tiers: Vec<Vec<String>>,
+    /// `MapUtf8` column names whose shredded sub-columns are placed after `hot_shredded_after_tier`.
+    pub hot_shredded_map_cols: Vec<String>,
+    /// Tier index after which `HotShredded` map sub-columns are placed; if `None` or
+    /// `>= core_col_tiers.len()`, `HotShredded` is emitted immediately before `OtherShredded` (never dropped).
+    pub hot_shredded_after_tier: Option<usize>,
+    /// Column names forced into [`LocalityGroup::WideRow`].
+    pub wide_cols: Vec<String>,
+    /// Column names treated as known low-cardinality dictionary candidates.
+    pub dict_hint_cols: Vec<String>,
+    /// Column names excluded from dictionary encoding in `WriteProfile::L0Fast`.
+    pub l0_dict_exclude_cols: Vec<String>,
+    /// High-cardinality column names excluded from RG0 dictionary building.
+    pub high_cardinality_cols: Vec<String>,
+    /// Columns whose values are unique per row so `build_rg_sbbf` skips sort+dedup in `L1Compact`.
+    pub unique_bloom_cols: Vec<String>,
+    /// When `true`, promotes large non-dict `Core` `Utf8` columns on RG0 to `LocalityGroup::WideRow`.
+    pub auto_promote_wide_utf8: bool,
+}
 
-/// Tier-1B Timestamp `Core` columns placed immediately before `metadata` shredded sub-columns
-/// so `start_time`/`created_at`, `metadata.*`, and `trace_id` pack contiguously in the first block.
-const HOT_ANALYTICS_TIER1_TIME_COLS: &[&str] = &["start_time", "created_at"];
-
-/// Analytics numeric columns placed immediately after `trace_id` and before `span_id`
-/// so `map_key_lookup` skips them while `time_bucket_agg` still avoids reading `span_id`.
-const HOT_ANALYTICS_POST_TRACE_COLS: &[&str] = &["cost_total", "total_tokens"];
-
-/// Tier-2 Hot Analytics `Core` columns written immediately after `ID_CORE_COLS`.
-const HOT_ANALYTICS_TIER2_COLS: &[&str] = &[
-    "duration_ns",
-    "environment",
-    "provider",
-    "service_name",
-    "release",
-];
-
-/// High-frequency ID `Core` columns written immediately after Tier-2 (before cold `Core` cols
-/// and non-`metadata` shredded sub-columns) so `map_key_lookup`, `top_k_list`, and point lookups
-/// stay contiguous near the front of each Row Group.
-const ID_CORE_COLS: &[&str] = &[
-    "trace_id",
-    "span_id",
-    "score_id",
-    "parent_span_id",
-    "user_id",
-    "session_id",
-    "end_time",
-    "ingest_time",
-];
-
-const WIDE_ROW_COL_NAMES: &[&str] = &[
-    "input_preview",
-    "output_preview",
-    "status_message",
-    "request_params",
-    "attributes",
-    "resource_attributes",
-    "metadata",
-    "events",
-    "links",
-    "tags",
-    "media_refs",
-    "truncated",
-    "conventions",
-    "reason",
-];
-
-const HIGH_CARDINALITY_ID_COLS: &[&str] = &["trace_id", "span_id", "parent_span_id", "score_id"];
-
-const KNOWN_LOW_CARD_DICT_COLS: &[&str] = &[
-    "name",
-    "kind",
-    "status",
-    "status_code",
-    "target",
-    "model",
-    "request_model",
-    "response_model",
-    "provider",
-    "operation",
-    "finish_reason",
-    "service_name",
-    "span_kind",
-    "environment",
-    "release",
-    "session_id",
-    "user_id",
-    "prompt_name",
-    "prompt_version",
-    "deployment",
-    "framework",
-    "sdk_name",
-    "data_type",
-    "source",
-    "cost_source",
-    "input_format",
-    "output_format",
-    "scope_name",
-    "scope_version",
-];
+impl Default for LayoutHints {
+    fn default() -> Self {
+        Self {
+            core_col_tiers: Vec::new(),
+            hot_shredded_map_cols: Vec::new(),
+            hot_shredded_after_tier: None,
+            wide_cols: Vec::new(),
+            dict_hint_cols: Vec::new(),
+            l0_dict_exclude_cols: Vec::new(),
+            high_cardinality_cols: Vec::new(),
+            unique_bloom_cols: Vec::new(),
+            auto_promote_wide_utf8: true,
+        }
+    }
+}
 
 /// Configuration options for [`CetraWriter`].
 #[derive(Clone)]
 pub struct WriteOptions {
     /// Encoding and compression profile (`L0Fast` vs `L1Compact`).
     pub profile: WriteProfile,
-    /// Table kind (`Generic`, `Spans`, `Traces`, `Scores`).
-    pub table_kind: TableKind,
     /// Logical column indices forming the sort key.
     pub sort_cols: Vec<u16>,
     /// DecodedColumn names that receive SBBF bloom filters.
     pub bloom_cols: Vec<String>,
-    /// Primary bloom column placed directly inside the Hot Tail (default: `Some("trace_id")`).
+    /// Primary bloom column placed directly inside the Hot Tail (default: `None`).
     pub hot_bloom_col: Option<String>,
     /// Heavy `Utf8` or `Binary` column names stored as `ExternalPayload` (`PayloadRefs`).
     pub payload_cols: Vec<String>,
     /// Narrow `Utf8` column names receiving per-block `TrigramBloom` in `L1Compact` when not dict-encoded.
     pub narrow_trigram_cols: Vec<String>,
+    /// Generic physical layout, column-tiering, and dictionary/bloom hints.
+    pub layout: LayoutHints,
     /// Rows per PAX Row Group (default: `131_072`).
     pub row_group_size: usize,
     /// Maximum encoded/stored bytes per PAX Row Group before flushing (default: `64 MiB`,
@@ -205,7 +152,7 @@ impl fmt::Debug for WriteOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WriteOptions")
             .field("profile", &self.profile)
-            .field("table_kind", &self.table_kind)
+            .field("layout", &self.layout)
             .field("sort_cols", &self.sort_cols)
             .field("bloom_cols", &self.bloom_cols)
             .field("hot_bloom_col", &self.hot_bloom_col)
@@ -226,7 +173,7 @@ impl fmt::Debug for WriteOptions {
 impl PartialEq for WriteOptions {
     fn eq(&self, other: &Self) -> bool {
         self.profile == other.profile
-            && self.table_kind == other.table_kind
+            && self.layout == other.layout
             && self.sort_cols == other.sort_cols
             && self.bloom_cols == other.bloom_cols
             && self.hot_bloom_col == other.hot_bloom_col
@@ -246,70 +193,28 @@ impl Eq for WriteOptions {}
 
 impl Default for WriteOptions {
     fn default() -> Self {
-        Self::for_table(TableKind::Generic, WriteProfile::L1Compact)
+        Self::new(WriteProfile::L1Compact)
     }
 }
 
 impl WriteOptions {
-    /// Builds [`WriteOptions`] populated with table-specific defaults per `spec-v0.md`.
-    pub fn for_table(table_kind: TableKind, profile: WriteProfile) -> Self {
-        let bloom_cols = match (table_kind, profile) {
-            (TableKind::Spans, WriteProfile::L0Fast) => vec![
-                "trace_id".to_owned(),
-                "session_id".to_owned(),
-                "user_id".to_owned(),
-            ],
-            (TableKind::Spans, WriteProfile::L1Compact) => vec![
-                "trace_id".to_owned(),
-                "span_id".to_owned(),
-                "session_id".to_owned(),
-                "user_id".to_owned(),
-            ],
-            (TableKind::Traces, _) => vec![
-                "trace_id".to_owned(),
-                "session_id".to_owned(),
-                "user_id".to_owned(),
-            ],
-            (TableKind::Scores, _) => vec!["trace_id".to_owned(), "score_id".to_owned()],
-            (TableKind::Generic, _) => Vec::new(),
-        };
-        let payload_cols = match table_kind {
-            TableKind::Spans => vec![
-                "input".to_owned(),
-                "output".to_owned(),
-                "system_instructions".to_owned(),
-                "tool_definitions".to_owned(),
-            ],
-            TableKind::Traces | TableKind::Scores | TableKind::Generic => Vec::new(),
-        };
-        let narrow_trigram_cols = match (table_kind, profile) {
-            (TableKind::Spans, WriteProfile::L1Compact) => vec![
-                "name".to_owned(),
-                "input".to_owned(),
-                "output".to_owned(),
-                "system_instructions".to_owned(),
-            ],
-            _ => Vec::new(),
-        };
-        let row_group_size = ROW_GROUP_SIZE;
-        let max_row_group_bytes = DEFAULT_MAX_ROW_GROUP_BYTES;
-        let mini_block_size = MINI_BLOCK_SIZE;
+    /// Builds [`WriteOptions`] with generic defaults for `profile`.
+    pub fn new(profile: WriteProfile) -> Self {
         let zstd_level = match profile {
             WriteProfile::L0Fast => -5,
             WriteProfile::L1Compact => 3,
         };
-
         Self {
             profile,
-            table_kind,
             sort_cols: Vec::new(),
-            bloom_cols,
-            hot_bloom_col: Some("trace_id".to_owned()),
-            payload_cols,
-            narrow_trigram_cols,
-            row_group_size,
-            max_row_group_bytes,
-            mini_block_size,
+            bloom_cols: Vec::new(),
+            hot_bloom_col: None,
+            payload_cols: Vec::new(),
+            narrow_trigram_cols: Vec::new(),
+            layout: LayoutHints::default(),
+            row_group_size: ROW_GROUP_SIZE,
+            max_row_group_bytes: DEFAULT_MAX_ROW_GROUP_BYTES,
+            mini_block_size: MINI_BLOCK_SIZE,
             zstd_level,
             compress_hot_tail_lz4: true,
             pack_id: None,
@@ -317,6 +222,154 @@ impl WriteOptions {
             executor: None,
         }
     }
+}
+
+#[cfg(test)]
+fn test_otel_layout_hints() -> LayoutHints {
+    let to_owned_vec =
+        |items: &[&str]| -> Vec<String> { items.iter().map(|&s| s.to_owned()).collect() };
+    LayoutHints {
+        core_col_tiers: vec![
+            to_owned_vec(&[
+                "status",
+                "span_kind",
+                "model",
+                "name",
+                "data_type",
+                "value_num",
+                "value_str",
+            ]),
+            to_owned_vec(&["start_time", "created_at"]),
+            to_owned_vec(&["trace_id"]),
+            to_owned_vec(&["cost_total", "total_tokens"]),
+            to_owned_vec(&[
+                "span_id",
+                "score_id",
+                "parent_span_id",
+                "user_id",
+                "session_id",
+                "end_time",
+                "ingest_time",
+            ]),
+            to_owned_vec(&[
+                "duration_ns",
+                "environment",
+                "provider",
+                "service_name",
+                "release",
+            ]),
+        ],
+        hot_shredded_map_cols: vec!["metadata".to_owned()],
+        hot_shredded_after_tier: Some(1),
+        wide_cols: to_owned_vec(&[
+            "input_preview",
+            "output_preview",
+            "status_message",
+            "request_params",
+            "attributes",
+            "resource_attributes",
+            "metadata",
+            "events",
+            "links",
+            "tags",
+            "media_refs",
+            "truncated",
+            "conventions",
+            "reason",
+        ]),
+        dict_hint_cols: to_owned_vec(&[
+            "name",
+            "kind",
+            "status",
+            "status_code",
+            "target",
+            "model",
+            "request_model",
+            "response_model",
+            "provider",
+            "operation",
+            "finish_reason",
+            "service_name",
+            "span_kind",
+            "environment",
+            "release",
+            "session_id",
+            "user_id",
+            "prompt_name",
+            "prompt_version",
+            "deployment",
+            "framework",
+            "sdk_name",
+            "data_type",
+            "source",
+            "cost_source",
+            "input_format",
+            "output_format",
+            "scope_name",
+            "scope_version",
+        ]),
+        l0_dict_exclude_cols: to_owned_vec(&["session_id", "user_id"]),
+        high_cardinality_cols: to_owned_vec(&["trace_id", "span_id", "parent_span_id", "score_id"]),
+        unique_bloom_cols: to_owned_vec(&["span_id", "score_id"]),
+        auto_promote_wide_utf8: false,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_spans_write_options(profile: WriteProfile) -> WriteOptions {
+    let mut opts = WriteOptions::new(profile);
+    opts.layout = test_otel_layout_hints();
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.bloom_cols = match profile {
+        WriteProfile::L0Fast => vec![
+            "trace_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+        WriteProfile::L1Compact => vec![
+            "trace_id".to_owned(),
+            "span_id".to_owned(),
+            "session_id".to_owned(),
+            "user_id".to_owned(),
+        ],
+    };
+    opts.payload_cols = vec![
+        "input".to_owned(),
+        "output".to_owned(),
+        "system_instructions".to_owned(),
+        "tool_definitions".to_owned(),
+    ];
+    if profile == WriteProfile::L1Compact {
+        opts.narrow_trigram_cols = vec![
+            "name".to_owned(),
+            "input".to_owned(),
+            "output".to_owned(),
+            "system_instructions".to_owned(),
+        ];
+    }
+    opts
+}
+
+#[cfg(test)]
+pub(crate) fn test_traces_write_options(profile: WriteProfile) -> WriteOptions {
+    let mut opts = WriteOptions::new(profile);
+    opts.layout = test_otel_layout_hints();
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.bloom_cols = vec![
+        "trace_id".to_owned(),
+        "session_id".to_owned(),
+        "user_id".to_owned(),
+    ];
+    opts
+}
+
+#[cfg(test)]
+pub(crate) fn test_scores_write_options(profile: WriteProfile) -> WriteOptions {
+    let mut opts = WriteOptions::new(profile);
+    opts.layout = test_otel_layout_hints();
+    opts.hot_bloom_col = Some("trace_id".to_owned());
+    opts.bloom_cols = vec!["trace_id".to_owned(), "score_id".to_owned()];
+    opts
 }
 
 /// Summary statistics returned by [`CetraWriter::finish`].
@@ -443,7 +496,6 @@ impl<W: Write, PW: Write> fmt::Debug for CetraWriter<'_, W, PW> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CetraWriter")
             .field("profile", &self.options.profile)
-            .field("table_kind", &self.options.table_kind)
             .field("logical_cols", &self.schema.len())
             .field("phys_cols", &self.phys_col_meta.len())
             .field("total_rows", &self.total_rows)
@@ -559,12 +611,18 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 
         let payload_names: HashSet<&str> =
             options.payload_cols.iter().map(String::as_str).collect();
+        let wide_names: HashSet<&str> = options
+            .layout
+            .wide_cols
+            .iter()
+            .map(String::as_str)
+            .collect();
         let mut logical_locality = Vec::with_capacity(fields.len());
         let mut phys_col_meta = Vec::with_capacity(fields.len());
 
         for (idx, field) in fields.iter().enumerate() {
             field.data_type.validate(crate::MAX_NESTING_DEPTH)?;
-            let lg = classify_locality_group(field, &payload_names);
+            let lg = classify_locality_group(field, &payload_names, &wide_names);
             logical_locality.push(lg);
             phys_col_meta.push(PhysColWriteState {
                 phys_col_id: idx as u16,
@@ -648,7 +706,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let header = FileHeader {
             format_version: FORMAT_VERSION,
             flags: header_flags,
-            table_kind: options.table_kind,
+            reserved_kind: 0,
             checksum_alg: CHECKSUM_ALG_CRC32C,
             reserved0: 0,
             required_features: 0,
@@ -1859,7 +1917,6 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         }
 
         let schema_meta = FileSchemaMeta {
-            table_kind: self.options.table_kind,
             sort_cols: self.options.sort_cols.clone(),
             pack_ids: pack_ids.clone(),
             schema: Arc::clone(&self.schema),
@@ -2180,13 +2237,17 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     }
 }
 
-fn classify_locality_group(field: &FormatField, payload_names: &HashSet<&str>) -> LocalityGroup {
+fn classify_locality_group(
+    field: &FormatField,
+    payload_names: &HashSet<&str>,
+    wide_names: &HashSet<&str>,
+) -> LocalityGroup {
     if matches!(field.data_type, PhysicalType::Utf8 | PhysicalType::Binary)
         && payload_names.contains(field.name.as_str())
     {
         return LocalityGroup::ExternalPayload;
     }
-    if WIDE_ROW_COL_NAMES.contains(&field.name.as_str())
+    if wide_names.contains(field.name.as_str())
         || matches!(
             field.data_type,
             PhysicalType::MapUtf8

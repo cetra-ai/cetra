@@ -25,7 +25,7 @@ use super::payload::{
 };
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan,
-    find_time_column,
+    resolve_time_column,
 };
 use super::{
     CetraReader, CoalesceMode, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, P2CandidateFetch,
@@ -141,11 +141,7 @@ impl CetraReader {
         };
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
 
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            find_time_column(schema)
-        };
+        let time_col_idx = resolve_time_column(schema, &req.time_range)?;
 
         let mut early_empty = req.time_range.is_empty()
             || self.meta.postscript.row_count == 0
@@ -282,7 +278,7 @@ impl CetraReader {
             resolved_preds.iter().map(|(c, p)| (*c, p)).collect();
         let mut rg_vec = self.candidate_rg_range(
             time_col_idx,
-            req.time_range,
+            &req.time_range,
             &pred_refs,
             &resolved_filter_exprs,
         );
@@ -472,7 +468,7 @@ impl CetraScanIter {
                 &self.proj_schema,
                 &self.map_proj_by_col,
                 self.time_col_idx,
-                self.time_range,
+                &self.time_range,
                 &lookup_refs,
                 &self.lookup_hashes,
                 &pred_refs,
@@ -604,7 +600,7 @@ impl CetraScanIter {
                     rg_idx,
                     mb_count,
                     self.time_col_idx,
-                    self.time_range,
+                    &self.time_range,
                     &lookup_refs,
                     &pred_refs,
                     &self.resolved_filter_exprs,
@@ -652,7 +648,7 @@ impl CetraScanIter {
                     &self.proj_indices,
                     &self.map_proj_by_col,
                     self.time_col_idx,
-                    self.time_range,
+                    &self.time_range,
                     &lookup_refs,
                     &pred_refs,
                     &self.resolved_filter_exprs,
@@ -1169,7 +1165,7 @@ impl CetraScanIter {
                         &plan,
                         &self.proj_indices,
                         self.time_col_idx,
-                        self.time_range,
+                        &self.time_range,
                         &lookup_refs,
                         &pred_refs,
                         &self.resolved_filter_exprs,
@@ -1193,7 +1189,7 @@ impl CetraScanIter {
                         &plan,
                         &self.proj_indices,
                         self.time_col_idx,
-                        self.time_range,
+                        &self.time_range,
                         &lookup_refs,
                         &pred_refs,
                         &self.resolved_filter_exprs,
@@ -1364,7 +1360,7 @@ impl CetraScanIter {
                             &cur.plan,
                             &self.proj_indices,
                             self.time_col_idx,
-                            self.time_range,
+                            &self.time_range,
                             &lookup_refs,
                             &pred_refs,
                             &self.resolved_filter_exprs,
@@ -1497,7 +1493,7 @@ mod tests {
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
-    use crate::format::{DEFAULT_TAIL_HINT, TableKind};
+    use crate::format::DEFAULT_TAIL_HINT;
     use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
     use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackToc, PackWriteOptions};
@@ -1505,7 +1501,7 @@ mod tests {
         CetraFileMeta, CetraReader, CoalesceMode, IdLookup, InMemoryPackResolver, Predicate,
         ScanRequest, SubstringQuery, TimeRange,
     };
-    use crate::writer::{CetraWriter, WriteOptions};
+    use crate::writer::{CetraWriter, test_spans_write_options};
 
     fn test_schema() -> Arc<FormatSchema> {
         FormatSchema::try_new_arc(vec![
@@ -1616,7 +1612,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, profile);
+        let mut opts = test_spans_write_options(profile);
         opts.sort_cols = vec![0];
         opts.row_group_size = 96;
         opts.mini_block_size = 32;
@@ -1697,7 +1693,7 @@ mod tests {
                 // 3. Narrow predicate + time range + map_keys shredded projection
                 ScanRequest {
                     projection: Some(vec![0, 2, 4]),
-                    time_range: TimeRange::new(15_000, 35_000),
+                    time_range: TimeRange::new("start_time", Some(15_000), Some(35_000)),
                     predicates: vec![Predicate::new(
                         "status",
                         ZonePred::Eq(ZoneValue::Bytes(b"ERROR".to_vec())),
@@ -2068,7 +2064,7 @@ mod tests {
         .unwrap();
 
         let pack_id = [0x99u8; 16];
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.sort_cols = vec![0];
         opts.row_group_size = n;
         opts.mini_block_size = 32; // 6 mini-blocks in 1 RG

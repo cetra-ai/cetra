@@ -48,7 +48,7 @@ pub use format::{
     MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC,
     PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN,
     POSTSCRIPT_MAGIC, PackHeader, PackPostscript, Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE,
-    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind,
+    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry,
 };
 pub use gdpr::{
     GdprFileInput, GdprRewriteReport, GdprRewriteResult, GdprRewriteStats, RewrittenCetraFile,
@@ -82,4 +82,4 @@ pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
 pub use types::{
     EventItem, FormatField, FormatSchema, Interval, LinkItem, PhysicalType, ScalarValue,
 };
-pub use writer::{CetraWriter, L0_LOCAL_PACK_IDX, WriteOptions, WriteStats};
+pub use writer::{CetraWriter, L0_LOCAL_PACK_IDX, LayoutHints, WriteOptions, WriteStats};

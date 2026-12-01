@@ -1066,12 +1066,19 @@ impl Compactor {
                 let cancel_flag: Arc<dyn cetra_format::CancelFlag> = Arc::new(
                     crate::format_io::convert::CancelTokenAdapter(cancel.clone()),
                 );
+                let mut rewrite_opts = crate::format_io::presets::write_options_for_table(
+                    FileTable::Spans,
+                    cetra_format::WriteProfile::L1Compact,
+                );
+                rewrite_opts.sort_cols = crate::format_io::sort_col_indices(FileTable::Spans);
+                rewrite_opts.pack_id = Some(new_pack_id);
                 let (statam_out, pack_out, stats) = gdpr_rewrite_single_file_streaming(
                     statam_rr,
                     Some((old_pack_ref.id, old_pack_rr)),
                     new_pack_id,
                     statam_file,
                     Some(pack_file),
+                    Some(rewrite_opts),
                     Some(&cancel_flag),
                     &mut should_erase,
                     &mut on_surviving,

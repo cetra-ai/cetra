@@ -1,7 +1,8 @@
 use std::io::{Seek, SeekFrom};
 
 use crate::column::{
-    DecodedDictColumn, DecodedRleColumn, FixedBinaryBuffer, RawUtf8Buffer, Utf8Buffer,
+    DecodedDictColumn, DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    Utf8Buffer,
 };
 use crate::types::FormatField;
 
@@ -47,7 +48,7 @@ fn l0fast_skips_widerow_dict_probing_and_narrow_trigram_skips_dict() {
     .unwrap();
 
     // L0Fast: `name` (Core) gets FileDict, WideRow preview/params/status_message MUST NOT.
-    let mut opts_l0 = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts_l0 = test_spans_write_options(WriteProfile::L0Fast);
     opts_l0.bloom_cols.clear();
     opts_l0.hot_bloom_col = None;
     let mut l0_bytes = Vec::new();
@@ -75,7 +76,7 @@ fn l0fast_skips_widerow_dict_probing_and_narrow_trigram_skips_dict() {
     }
 
     // L1Compact: `name` is Dict-encoded -> must skip narrow trigram index!
-    let mut opts_l1 = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts_l1 = test_spans_write_options(WriteProfile::L1Compact);
     opts_l1.bloom_cols.clear();
     opts_l1.hot_bloom_col = None;
     let mut l1_bytes = Vec::new();
@@ -105,7 +106,7 @@ fn w4_bypass_writes_uncompressed_raw_pack_frames_without_trigrams() {
     .unwrap();
 
     let pack_id = [0x55u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
     opts.payload_cols = vec!["input".to_owned()];
     opts.pack_id = Some(pack_id);
 
@@ -229,7 +230,7 @@ fn hot_tail_stays_within_1mib_and_keeps_small_dicts_when_compressed_fits() {
     ])
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut opts = test_spans_write_options(WriteProfile::L0Fast);
     opts.row_group_size = 64;
     opts.mini_block_size = 32;
 
@@ -352,7 +353,7 @@ fn write_batch_with_empty_prechunked_after_partial_rg_preserves_external_payload
     let expected = [p0, p1, p2, p3];
 
     // 1. L0Fast: partial RG via write_batch + write_batch_with_prechunked_refs with empty map.
-    let mut l0_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+    let mut l0_opts = test_spans_write_options(WriteProfile::L0Fast);
     l0_opts.payload_cols = vec!["input".to_owned()];
     l0_opts.row_group_size = 8;
     l0_opts.mini_block_size = 4;
@@ -398,7 +399,7 @@ fn write_batch_with_empty_prechunked_after_partial_rg_preserves_external_payload
             emit_hash_table: true,
         },
     );
-    let mut l1_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut l1_opts = test_spans_write_options(WriteProfile::L1Compact);
     l1_opts.payload_cols = vec!["input".to_owned()];
     l1_opts.row_group_size = 8;
     l1_opts.mini_block_size = 4;
@@ -482,7 +483,7 @@ fn wide_row_file_dict_caps_entries_and_memory_bytes() {
     )
     .unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
     opts.row_group_size = n;
     opts.mini_block_size = 512;
 
@@ -757,7 +758,7 @@ fn writer_l1_multithreaded_is_bit_exact_with_single_threaded() {
             ..PackWriteOptions::default()
         };
         let mut pb = ChunkPackBuilder::new(pack_id, pack_opts);
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.row_group_size = 1_024;
         opts.mini_block_size = 128;
         opts.pack_id = Some(pack_id);
@@ -900,7 +901,7 @@ fn writer_l0_multithreaded_is_bit_exact_with_single_threaded() {
 
     let run =
         |threads: usize, src: &DecodedBatch, split_at: Option<usize>| -> (Vec<u8>, WriteStats) {
-            let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+            let mut opts = test_spans_write_options(WriteProfile::L0Fast);
             opts.row_group_size = 1_024;
             opts.mini_block_size = 128;
             opts.write_threads = threads;
@@ -999,7 +1000,7 @@ fn writer_single_chunk_only_omits_edge_table_and_preserves_substring_parity() {
     .unwrap();
 
     let pack_id = [0x71u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
     assert_eq!(opts.mini_block_size, 8_192);
     opts.pack_id = Some(pack_id);
     opts.payload_cols = vec!["input".to_owned()];
@@ -1135,7 +1136,7 @@ fn writer_mixed_single_and_multi_chunk_zeros_non_boundary_edges_and_matches_seam
     .unwrap();
 
     let pack_id = [0x72u8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let mut opts = test_spans_write_options(WriteProfile::L1Compact);
     opts.pack_id = Some(pack_id);
     opts.payload_cols = vec!["input".to_owned()];
 
@@ -1284,7 +1285,7 @@ fn b5_streaming_writer_nonzero_cursor_offset_patches_header_and_leaves_eof() {
     let mut cursor = std::io::Cursor::new(&mut backing);
     cursor.seek(SeekFrom::End(0)).unwrap();
 
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut opts = WriteOptions::new(WriteProfile::L0Fast);
     opts.row_group_size = 2;
     opts.mini_block_size = 2;
     let mut writer = CetraWriter::new(&mut cursor, Arc::clone(&schema), opts, None).unwrap();
@@ -1322,7 +1323,7 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
     // 1. Invalid max_row_group_bytes (0 or > MAX_BATCH_DECODED_BYTES / 2) returns BoundsExceeded
     //    before writing anything to `out`.
     for bad_cap in [0usize, MAX_BATCH_DECODED_BYTES / 2 + 1] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        let mut opts = WriteOptions::new(WriteProfile::L0Fast);
         opts.max_row_group_bytes = bad_cap;
         let mut buf = Vec::new();
         let err = CetraWriter::new(
@@ -1385,7 +1386,7 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
     .unwrap();
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::new(profile);
         opts.payload_cols = vec!["input".to_owned()];
         opts.row_group_size = 131_072;
         opts.max_row_group_bytes = 256 * 1024;
@@ -1467,7 +1468,7 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
         skewed_payloads.len(),
     )
     .unwrap();
-    let mut skew_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut skew_opts = WriteOptions::new(WriteProfile::L0Fast);
     skew_opts.payload_cols = vec!["input".to_owned()];
     skew_opts.max_row_group_bytes = 256 * 1024;
     let mut skew_out = Vec::new();
@@ -1537,7 +1538,7 @@ fn b6_encoded_rg_byte_cap_splits_incompressible_keeps_compressible_and_validates
         n_comp,
     )
     .unwrap();
-    let mut comp_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut comp_opts = WriteOptions::new(WriteProfile::L0Fast);
     comp_opts.payload_cols = vec!["input".to_owned()];
     comp_opts.max_row_group_bytes = 256 * 1024;
     let mut comp_out = Vec::new();
@@ -1626,7 +1627,7 @@ fn m18_m23_rejects_empty_schema_duplicate_sort_cols_and_unifies_l1_payload_codec
     .unwrap();
 
     let pack_id = [0xAAu8; 16];
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
     opts.payload_cols = vec!["input".to_owned()];
     opts.pack_id = Some(pack_id);
     opts.row_group_size = n;
@@ -1840,7 +1841,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let expected_comp_nums = collect_all_scalars(std::slice::from_ref(&comp_batch), 1);
 
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::new(profile);
         opts.max_row_group_bytes = 256 * 1024;
         let (stats, scanned) =
             write_and_verify(&comp_schema, std::slice::from_ref(&comp_batch), opts);
@@ -1857,7 +1858,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         .map(|chunk| comp_batch.slice(chunk * 10, 10).unwrap())
         .collect();
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::new(profile);
         opts.max_row_group_bytes = 256 * 1024;
         let (stats, scanned) = write_and_verify(&comp_schema, &small_batches, opts);
         assert_eq!(
@@ -1904,7 +1905,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         estimate_column_bytes(micro_batches[0].column(0).unwrap()) < 1024,
         "each micro-batch column must be < 1024 B to exercise M2 bypass lowering"
     );
-    let mut wide_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut wide_opts = WriteOptions::new(WriteProfile::L0Fast);
     wide_opts.max_row_group_bytes = 2 * 1024 * 1024;
     let (wide_stats, wide_scanned) = write_and_verify(&wide_schema, &micro_batches, wide_opts);
     assert_eq!(
@@ -1963,7 +1964,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     .unwrap();
     let exp_incomp_blobs = collect_all_scalars(std::slice::from_ref(&incomp_batch), 1);
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::new(profile);
         opts.max_row_group_bytes = 256 * 1024;
         let (stats, scanned) =
             write_and_verify(&incomp_schema, std::slice::from_ref(&incomp_batch), opts);
@@ -2010,7 +2011,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     )
     .unwrap();
     let exp_skewed_blobs = collect_all_scalars(std::slice::from_ref(&skewed_batch), 1);
-    let mut skew_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut skew_opts = WriteOptions::new(WriteProfile::L0Fast);
     skew_opts.max_row_group_bytes = 256 * 1024;
     let (skew_stats, skew_scanned) = write_and_verify(
         &incomp_schema,
@@ -2076,7 +2077,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         link_rows,
     )
     .unwrap();
-    let mut links_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut links_opts = WriteOptions::new(WriteProfile::L0Fast);
     links_opts.max_row_group_bytes = 256 * 1024;
     let (links_stats, links_scanned) = write_and_verify(
         &links_schema,
@@ -2137,7 +2138,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         ev_rows,
     )
     .unwrap();
-    let mut events_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut events_opts = WriteOptions::new(WriteProfile::L0Fast);
     events_opts.max_row_group_bytes = 256 * 1024;
     let (events_stats, events_scanned) = write_and_verify(
         &events_schema,
@@ -2222,7 +2223,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
         nc_rows,
     )
     .unwrap();
-    let mut nested_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut nested_opts = WriteOptions::new(WriteProfile::L0Fast);
     nested_opts.max_row_group_bytes = 256 * 1024;
     let (nested_stats, nested_scanned) = write_and_verify(
         &nested_comp_schema,
@@ -2271,7 +2272,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     )
     .unwrap();
     for profile in [WriteProfile::L0Fast, WriteProfile::L1Compact] {
-        let mut opts = WriteOptions::for_table(TableKind::Generic, profile);
+        let mut opts = WriteOptions::new(profile);
         opts.row_group_size = 131_072;
         opts.mini_block_size = 8_192;
         opts.max_row_group_bytes = 64 * 1024 * 1024;
@@ -2363,7 +2364,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let dict_batch =
         DecodedBatch::try_new_all(Arc::clone(&mb_guard_schema), vec![dict_col_8k], mb_rows)
             .unwrap();
-    let mut dict_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut dict_opts = WriteOptions::new(WriteProfile::L0Fast);
     dict_opts.max_row_group_bytes = 64 * 1024 * 1024;
     let (dict_stats, dict_scanned) = write_and_verify(
         &mb_guard_schema,
@@ -2396,7 +2397,7 @@ fn pass21_non_payload_compressed_rg_sizing() {
     let b4_batch =
         DecodedBatch::try_new_all(Arc::clone(&b4_schema), vec![rle_col_4k; b4_cols], b4_rows)
             .unwrap();
-    let mut b4_opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+    let mut b4_opts = WriteOptions::new(WriteProfile::L0Fast);
     b4_opts.max_row_group_bytes = 64 * 1024 * 1024;
     let (b4_stats, b4_scanned) =
         write_and_verify(&b4_schema, std::slice::from_ref(&b4_batch), b4_opts);
@@ -2520,7 +2521,7 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     .unwrap();
 
     let owned_pack_id = [0x99u8; 16];
-    let w_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+    let w_opts = test_spans_write_options(WriteProfile::L1Compact);
     assert!(w_opts.pack_id.is_none());
     let pb = ChunkPackBuilder::new_streaming(owned_pack_id, opts, std::io::Cursor::new(Vec::new()))
         .unwrap();
@@ -2551,7 +2552,7 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     )
     .unwrap();
     reader
-        .verify_full_with_pack(Some((owned_pack_id, &pr)), 2, TableKind::Spans)
+        .verify_full_with_pack(Some((owned_pack_id, &pr)), 2, Some(&schema))
         .unwrap();
 
     // 3. 0-chunk pack case (all payloads inline) -> owned_pb.chunk_count() == 0, pack_ids empty.
@@ -2596,7 +2597,7 @@ fn streaming_pack_builder_is_bit_exact_with_in_memory_and_owned_writer() {
     let zero_reader =
         CetraReader::open(Arc::new(SliceReader::new(zero_statam_c.into_inner())), None).unwrap();
     zero_reader
-        .verify_full_with_pack(None, 2, TableKind::Spans)
+        .verify_full_with_pack(None, 2, Some(&schema))
         .unwrap();
 }
 
@@ -2614,7 +2615,7 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
 
     let rows_per_rg = 2_048usize;
     let n_rgs = 2usize;
-    let mut opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
     opts.row_group_size = rows_per_rg;
     opts.mini_block_size = rows_per_rg;
 
@@ -2657,7 +2658,7 @@ fn pass26_generic_schema_wide_row_promotion_schema_order_and_shredded_map_preser
             map_vals.push("gold");
             map_offsets.push(map_keys.len() as u32);
         }
-        let map_data = crate::column::MapUtf8Buffer::try_new(
+        let map_data = MapUtf8Buffer::try_new(
             map_offsets,
             RawUtf8Buffer::try_from_slices(map_keys).unwrap(),
             RawUtf8Buffer::try_from_slices(map_vals).unwrap(),
@@ -2855,7 +2856,7 @@ fn l0_fast_local_payload_frames_use_lz4_and_roundtrip_1t_and_parallel() {
     .unwrap();
 
     let run = |threads: usize| -> Vec<u8> {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut opts = test_spans_write_options(WriteProfile::L0Fast);
         opts.row_group_size = 2_048;
         opts.mini_block_size = 128;
         opts.write_threads = threads;
@@ -2968,7 +2969,7 @@ fn l1_without_pack_local_payload_frames_retain_default_l1_codec() {
     .unwrap();
 
     let run = |threads: usize| -> Vec<u8> {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         opts.write_threads = threads;
 
@@ -3248,13 +3249,7 @@ fn cetra_writer_streams_to_non_seekable_writer() {
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
                     DecodedFlat::MapUtf8(Box::new(
-                        crate::column::MapUtf8Buffer::try_new(
-                            map_offsets,
-                            map_keys,
-                            map_vals,
-                            None,
-                        )
-                        .unwrap(),
+                        MapUtf8Buffer::try_new(map_offsets, map_keys, map_vals, None).unwrap(),
                     )),
                     None,
                 )
@@ -3274,7 +3269,7 @@ fn cetra_writer_streams_to_non_seekable_writer() {
 
     // 1. L0Fast to Write-only sink (no Seek).
     {
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut opts = test_spans_write_options(WriteProfile::L0Fast);
         opts.compress_hot_tail_lz4 = true;
         let mut writer =
             CetraWriter::new(WriteOnlySink(Vec::new()), Arc::clone(&schema), opts, None).unwrap();
@@ -3298,7 +3293,7 @@ fn cetra_writer_streams_to_non_seekable_writer() {
     // 2. L1Compact with non-seekable WriteOnlySink for both `.cetra` and `.ctpk`.
     {
         let pack_id = [0x91u8; 16];
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.compress_hot_tail_lz4 = true;
         opts.narrow_trigram_cols = vec!["name".to_owned()];
         opts.payload_cols = vec!["input".to_owned()];
@@ -3343,4 +3338,163 @@ fn cetra_writer_streams_to_non_seekable_writer() {
         let out = reader.scan(&ScanRequest::default()).unwrap();
         assert_eq!(out.iter().map(DecodedBatch::num_rows).sum::<usize>(), n);
     }
+}
+
+#[test]
+fn layout_hints_interleave_hot_shredded_maps_at_configured_tier() {
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("cold_col", PhysicalType::Int64, false),
+        FormatField::new("t1_col", PhysicalType::Int64, false),
+        FormatField::new("t0_col", PhysicalType::Int64, false),
+        FormatField::new("t2_col", PhysicalType::Int64, false),
+        FormatField::new("hot_map", PhysicalType::MapUtf8, false),
+        FormatField::new("other_map", PhysicalType::MapUtf8, false),
+    ])
+    .unwrap();
+
+    let n = 16usize;
+    let make_i64 = |base: i64| {
+        DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Int64((0..n as i64).map(|i| base + i).collect()),
+                None,
+            )
+            .unwrap(),
+        )
+    };
+    let make_map = |k: &str| {
+        let mut offs = vec![0u32];
+        let mut keys = Vec::new();
+        let mut vals = Vec::new();
+        for i in 0..n {
+            keys.push(k);
+            vals.push(if i % 2 == 0 { "a" } else { "b" });
+            offs.push((i + 1) as u32);
+        }
+        DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::MapUtf8(Box::new(
+                    MapUtf8Buffer::try_new(
+                        offs,
+                        RawUtf8Buffer::try_from_slices(keys).unwrap(),
+                        RawUtf8Buffer::try_from_slices(vals).unwrap(),
+                        None,
+                    )
+                    .unwrap(),
+                )),
+                None,
+            )
+            .unwrap(),
+        )
+    };
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            make_i64(100),
+            make_i64(200),
+            make_i64(300),
+            make_i64(400),
+            make_map("hot_k"),
+            make_map("other_k"),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.layout = LayoutHints {
+        core_col_tiers: vec![
+            vec!["t0_col".to_owned()],
+            vec!["t1_col".to_owned()],
+            vec!["t2_col".to_owned()],
+        ],
+        hot_shredded_map_cols: vec!["hot_map".to_owned()],
+        hot_shredded_after_tier: Some(0),
+        auto_promote_wide_utf8: false,
+        ..LayoutHints::default()
+    };
+
+    let mut buf = Vec::new();
+    let mut writer = CetraWriter::new(
+        std::io::Cursor::new(&mut buf),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let reader = CetraReader::open(Arc::new(SliceReader::new(buf)), None).unwrap();
+    let meta = reader.meta();
+    assert_eq!(meta.schema_meta.shredded_maps.len(), 2);
+    let hot_sub = meta.schema_meta.shredded_maps[0].keys[0].sub_col_idx as usize;
+    let other_sub = meta.schema_meta.shredded_maps[1].keys[0].sub_col_idx as usize;
+
+    let off = |pidx: usize| meta.rg_blocks(pidx, 0)[0].offset;
+    // Tier 0 (`t0_col`, col 2) -> `hot_map` shredded subcol -> Tier 1 (`t1_col`, col 1) ->
+    // Tier 2 (`t2_col`, col 3) -> `other_map` shredded subcol -> remaining Core (`cold_col`, col 0).
+    assert!(off(2) < off(hot_sub));
+    assert!(off(hot_sub) < off(1));
+    assert!(off(1) < off(3));
+    assert!(off(3) < off(other_sub));
+    assert!(off(other_sub) < off(0));
+
+    // When `hot_shredded_after_tier` is out of bounds (`Some(99)`), `HotShredded` is emitted
+    // immediately before `OtherShredded` (never dropped).
+    let mut oob_layout = LayoutHints {
+        core_col_tiers: vec![vec!["t0_col".to_owned()], vec!["t1_col".to_owned()]],
+        hot_shredded_map_cols: vec!["hot_map".to_owned()],
+        hot_shredded_after_tier: Some(99),
+        auto_promote_wide_utf8: false,
+        ..LayoutHints::default()
+    };
+    let mut oob_opts = WriteOptions::new(WriteProfile::L1Compact);
+    oob_opts.layout = oob_layout.clone();
+    let mut oob_buf = Vec::new();
+    let mut w2 = CetraWriter::new(
+        std::io::Cursor::new(&mut oob_buf),
+        Arc::clone(&schema),
+        oob_opts,
+        None,
+    )
+    .unwrap();
+    w2.write_batch(&batch).unwrap();
+    w2.finish().unwrap();
+    let r2 = CetraReader::open(Arc::new(SliceReader::new(oob_buf)), None).unwrap();
+    let m2 = r2.meta();
+    let hot_sub2 = m2.schema_meta.shredded_maps[0].keys[0].sub_col_idx as usize;
+    let other_sub2 = m2.schema_meta.shredded_maps[1].keys[0].sub_col_idx as usize;
+    let off2 = |pidx: usize| m2.rg_blocks(pidx, 0)[0].offset;
+    assert!(off2(2) < off2(1));
+    assert!(off2(1) < off2(hot_sub2));
+    assert!(off2(hot_sub2) < off2(other_sub2));
+    assert!(off2(other_sub2) < off2(0));
+    assert!(off2(0) < off2(3));
+
+    // When `core_col_tiers` is empty, `Core` columns stay in schema order followed by shredded maps.
+    oob_layout.core_col_tiers.clear();
+    let mut empty_tier_opts = WriteOptions::new(WriteProfile::L1Compact);
+    empty_tier_opts.layout = oob_layout;
+    let mut empty_buf = Vec::new();
+    let mut w3 = CetraWriter::new(
+        std::io::Cursor::new(&mut empty_buf),
+        Arc::clone(&schema),
+        empty_tier_opts,
+        None,
+    )
+    .unwrap();
+    w3.write_batch(&batch).unwrap();
+    w3.finish().unwrap();
+    let r3 = CetraReader::open(Arc::new(SliceReader::new(empty_buf)), None).unwrap();
+    let m3 = r3.meta();
+    let hot_sub3 = m3.schema_meta.shredded_maps[0].keys[0].sub_col_idx as usize;
+    let other_sub3 = m3.schema_meta.shredded_maps[1].keys[0].sub_col_idx as usize;
+    let off3 = |pidx: usize| m3.rg_blocks(pidx, 0)[0].offset;
+    assert!(off3(0) < off3(1));
+    assert!(off3(1) < off3(2));
+    assert!(off3(2) < off3(3));
+    assert!(off3(3) < off3(hot_sub3));
+    assert!(off3(hot_sub3) < off3(other_sub3));
 }

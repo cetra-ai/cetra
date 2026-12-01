@@ -17,7 +17,7 @@ use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
     MAX_COLUMNS, MAX_FRAME_RAW_BYTES, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
-    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, TableKind, write_framed_block,
+    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, write_framed_block,
     write_framed_block_adaptive,
 };
 use crate::parallel::{enter_executor_scope, parallel_map_in_order_static};
@@ -35,9 +35,7 @@ use crate::types::{FormatField, PhysicalType};
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
-    CetraWriter, HIGH_CARDINALITY_ID_COLS, HOT_ANALYTICS_POST_TRACE_COLS,
-    HOT_ANALYTICS_TIER1_SMALL_COLS, HOT_ANALYTICS_TIER1_TIME_COLS, HOT_ANALYTICS_TIER2_COLS,
-    ID_CORE_COLS, KNOWN_LOW_CARD_DICT_COLS, PackBuilderTarget, PendingPayloadMb, PhysColWriteState,
+    CetraWriter, LayoutHints, PackBuilderTarget, PendingPayloadMb, PhysColWriteState,
     PrechunkedRefs, Rg0DictResult, default_l1_codec,
 };
 
@@ -57,7 +55,7 @@ type PayloadExactCacheEntry = (usize, Vec<(u16, u32)>);
 
 pub(super) enum CoreWriteStep {
     Col(usize),
-    MetadataShredded,
+    HotShredded,
     OtherShredded,
 }
 
@@ -102,59 +100,55 @@ pub(super) fn record_cr01_rows(
 
 /// Returns the deterministic write ordering for `Core` columns and shredded map sub-columns.
 ///
-/// - For `TableKind::Generic`: preserves natural schema order for all `LocalityGroup::Core`
-///   columns, followed by `MetadataShredded` and `OtherShredded`.
-/// - For Cetra `Spans` / `Traces` / `Scores`: preserves the hardcoded Analytics-Core 6-tier layout.
+/// - When `layout.core_col_tiers` is empty: preserves natural schema order for all
+///   `LocalityGroup::Core` columns, followed by `HotShredded` and `OtherShredded`.
+/// - Otherwise emits each configured tier in order (deduplicating across tiers in schema order),
+///   inserting `HotShredded` immediately after `layout.hot_shredded_after_tier` (or immediately
+///   before `OtherShredded` if `None` or out of bounds), then `OtherShredded`, then remaining `Core`
+///   columns in schema order.
 pub(super) fn core_column_plan(
-    table_kind: TableKind,
+    layout: &LayoutHints,
     fields: &[FormatField],
     logical_locality: &[LocalityGroup],
 ) -> Vec<CoreWriteStep> {
     let mut steps = Vec::with_capacity(fields.len() + 2);
-    if table_kind == TableKind::Generic {
+    if layout.core_col_tiers.is_empty() {
         for (cidx, _) in fields.iter().enumerate() {
             if logical_locality[cidx] == LocalityGroup::Core {
                 steps.push(CoreWriteStep::Col(cidx));
             }
         }
-        steps.push(CoreWriteStep::MetadataShredded);
+        steps.push(CoreWriteStep::HotShredded);
         steps.push(CoreWriteStep::OtherShredded);
         return steps;
     }
 
-    let push_matching = |steps: &mut Vec<CoreWriteStep>, pred: fn(&str) -> bool| {
+    let mut placed = vec![false; fields.len()];
+    let mut hot_shredded_emitted = false;
+    for (t, tier) in layout.core_col_tiers.iter().enumerate() {
         for (cidx, field) in fields.iter().enumerate() {
-            if logical_locality[cidx] == LocalityGroup::Core && pred(field.name.as_str()) {
+            if logical_locality[cidx] == LocalityGroup::Core
+                && !placed[cidx]
+                && tier.iter().any(|n| n == &field.name)
+            {
                 steps.push(CoreWriteStep::Col(cidx));
+                placed[cidx] = true;
             }
         }
-    };
-
-    // Tier 1A: Small Hot Analytics Core filter/agg columns written FIRST at `core_offset`.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER1_SMALL_COLS.contains(&n));
-    // Tier 1B: Hot timestamp columns immediately before `metadata` shredded sub-columns.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER1_TIME_COLS.contains(&n));
-    // Tier 2 (Phase B1): `metadata` shredded sub-columns right inside block #0 (< 1 MiB).
-    steps.push(CoreWriteStep::MetadataShredded);
-    // Tier 3a: `trace_id` immediately after `metadata.*`.
-    push_matching(&mut steps, |n| n == "trace_id");
-    // Tier 3b: `cost_total` & `total_tokens` after `trace_id` and before `span_id`.
-    push_matching(&mut steps, |n| HOT_ANALYTICS_POST_TRACE_COLS.contains(&n));
-    // Tier 3c: Remaining ID Core columns (`span_id`, `score_id`, `parent_span_id`, ...).
-    push_matching(&mut steps, |n| n != "trace_id" && ID_CORE_COLS.contains(&n));
-    // Tier 4: Tier-2 Hot Analytics Core columns (`duration_ns`, `environment`, `provider`, etc.).
-    push_matching(&mut steps, |n| HOT_ANALYTICS_TIER2_COLS.contains(&n));
-    // Tier 5 (Phase B2): Remaining shredded sub-columns (`attributes.*`, `resource_attributes.*`).
+        if layout.hot_shredded_after_tier == Some(t) && !hot_shredded_emitted {
+            steps.push(CoreWriteStep::HotShredded);
+            hot_shredded_emitted = true;
+        }
+    }
+    if !hot_shredded_emitted {
+        steps.push(CoreWriteStep::HotShredded);
+    }
     steps.push(CoreWriteStep::OtherShredded);
-    // Tier 6: Remaining cold Core columns.
-    push_matching(&mut steps, |n| {
-        !(HOT_ANALYTICS_TIER1_SMALL_COLS.contains(&n)
-            || HOT_ANALYTICS_TIER1_TIME_COLS.contains(&n)
-            || HOT_ANALYTICS_POST_TRACE_COLS.contains(&n)
-            || HOT_ANALYTICS_TIER2_COLS.contains(&n)
-            || ID_CORE_COLS.contains(&n))
-    });
-
+    for (cidx, _) in fields.iter().enumerate() {
+        if logical_locality[cidx] == LocalityGroup::Core && !placed[cidx] {
+            steps.push(CoreWriteStep::Col(cidx));
+        }
+    }
     steps
 }
 
@@ -216,25 +210,31 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             let bloom_tasks: Vec<_> = bloom_indices
                 .into_iter()
                 .map(|cidx| {
-                    let col_name = self.schema.fields()[cidx].name.clone();
+                    let col_name = &self.schema.fields()[cidx].name;
+                    let is_unique_bloom = self
+                        .options
+                        .layout
+                        .unique_bloom_cols
+                        .iter()
+                        .any(|n| n == col_name);
                     let rg0_dict = if is_rg0 {
                         self.phys_col_meta[cidx].dict.clone()
                     } else {
                         None
                     };
-                    (cidx, Arc::clone(&rg_cols[cidx]), col_name, rg0_dict)
+                    (cidx, Arc::clone(&rg_cols[cidx]), is_unique_bloom, rg0_dict)
                 })
                 .collect();
             let results = parallel_map_in_order_static(
                 bloom_tasks,
                 rg_threads,
-                move |(cidx, col, col_name, rg0_dict)| {
+                move |(cidx, col, is_unique_bloom, rg0_dict)| {
                     let (sbbf, had_any) = build_rg_sbbf(
                         &col,
                         base_row_off,
                         rg_rows,
                         profile,
-                        col_name.as_str(),
+                        is_unique_bloom,
                         rg0_dict.as_deref(),
                     )?;
                     Ok((cidx, sbbf, had_any))
@@ -250,7 +250,13 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             }
         } else {
             for cidx in bloom_indices {
-                let col_name = self.schema.fields()[cidx].name.as_str();
+                let col_name = &self.schema.fields()[cidx].name;
+                let is_unique_bloom = self
+                    .options
+                    .layout
+                    .unique_bloom_cols
+                    .iter()
+                    .any(|n| n == col_name);
                 let rg0_dict = if is_rg0 {
                     self.phys_col_meta[cidx].dict.as_deref()
                 } else {
@@ -261,7 +267,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     base_row_off,
                     rg_rows,
                     self.options.profile,
-                    col_name,
+                    is_unique_bloom,
                     rg0_dict,
                 )?;
                 if had_any {
@@ -313,7 +319,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         } else {
             let mut deferred_wide_residuals: Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)> =
                 Vec::new();
-            for step in core_column_plan(self.options.table_kind, fields, &self.logical_locality) {
+            for step in core_column_plan(&self.options.layout, fields, &self.logical_locality) {
                 match step {
                     CoreWriteStep::Col(cidx) => {
                         self.encode_rg_scalar_or_nested_col(
@@ -328,7 +334,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                             &mut core_buf,
                         )?;
                     }
-                    CoreWriteStep::MetadataShredded => {
+                    CoreWriteStep::HotShredded => {
                         self.encode_shredded_maps_group(
                             rg_cols,
                             base_row_off,
@@ -521,7 +527,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             ShreddedMap {
                 s_idx: usize,
                 sm: ShreddedMapDir,
-                is_metadata: bool,
+                is_hot: bool,
                 col: Arc<DecodedColumn>,
             },
             ScalarOrNested {
@@ -545,11 +551,17 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         for s_idx in 0..num_shredded {
             let sm = self.shredded_maps[s_idx].clone();
             let logical_col = sm.logical_col_idx as usize;
-            let is_metadata = self.schema.fields()[logical_col].name == "metadata";
+            let col_name = &self.schema.fields()[logical_col].name;
+            let is_hot = self
+                .options
+                .layout
+                .hot_shredded_map_cols
+                .iter()
+                .any(|n| n == col_name);
             tasks.push(RgEncodeTask::ShreddedMap {
                 s_idx,
                 sm,
-                is_metadata,
+                is_hot,
                 col: Arc::clone(&rg_cols[logical_col]),
             });
         }
@@ -591,12 +603,12 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 RgEncodeTask::ShreddedMap {
                     s_idx,
                     sm,
-                    is_metadata,
+                    is_hot,
                     col,
                 } => {
                     let res = encode_shredded_map_to_local(
                         &sm,
-                        is_metadata,
+                        is_hot,
                         &col,
                         base_row_off,
                         rg_rows,
@@ -691,7 +703,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let schema = Arc::clone(&self.schema);
         let fields = schema.fields();
 
-        for step in core_column_plan(self.options.table_kind, fields, &self.logical_locality) {
+        for step in core_column_plan(&self.options.layout, fields, &self.logical_locality) {
             match step {
                 CoreWriteStep::Col(cidx) => {
                     commit_core_col(
@@ -703,10 +715,10 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         core_buf,
                     )?;
                 }
-                CoreWriteStep::MetadataShredded => {
+                CoreWriteStep::HotShredded => {
                     for (sm, slot) in self.shredded_maps.iter_mut().zip(shred_results.iter_mut()) {
                         if let Some(shred) = slot.as_mut()
-                            && shred.is_metadata
+                            && shred.is_hot
                         {
                             commit_shredded_subcols(
                                 sm,
@@ -721,7 +733,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 CoreWriteStep::OtherShredded => {
                     for (sm, slot) in self.shredded_maps.iter_mut().zip(shred_results.iter_mut()) {
                         if let Some(shred) = slot.as_mut()
-                            && !shred.is_metadata
+                            && !shred.is_hot
                         {
                             commit_shredded_subcols(
                                 sm,
@@ -748,7 +760,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 
         // Phase C: Deferred shredded map residuals (B1 then B2), then WideRow & ExternalPayload in cidx order.
         for slot in &mut shred_results {
-            if slot.as_ref().is_some_and(|s| s.is_metadata)
+            if slot.as_ref().is_some_and(|s| s.is_hot)
                 && let Some(shred) = slot.take()
             {
                 self.phys_col_meta[shred.logical_col].null_count_total = self.phys_col_meta
@@ -828,15 +840,21 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         mb_size: usize,
         core_offset: u64,
         zstd_level: i32,
-        want_metadata: bool,
+        want_hot: bool,
         core_buf: &mut Vec<u8>,
         deferred_wide_residuals: &mut Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)>,
     ) -> Result<(), FormatError> {
         let num_shredded = self.shredded_maps.len();
         for s_idx in 0..num_shredded {
             let logical_col = self.shredded_maps[s_idx].logical_col_idx as usize;
-            let is_metadata = self.schema.fields()[logical_col].name == "metadata";
-            if is_metadata != want_metadata {
+            let col_name = &self.schema.fields()[logical_col].name;
+            let is_hot = self
+                .options
+                .layout
+                .hot_shredded_map_cols
+                .iter()
+                .any(|n| n == col_name);
+            if is_hot != want_hot {
                 continue;
             }
             let promoted_keys: Vec<String> = self.shredded_maps[s_idx]
@@ -954,12 +972,23 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 
         // 2. Seed file-level dictionaries from RG0 on low-cardinality columns.
         for (cidx, field) in fields.iter().enumerate() {
-            if !is_rg0_dict_candidate(field, self.logical_locality[cidx], self.options.profile) {
+            if !is_rg0_dict_candidate(
+                field,
+                self.logical_locality[cidx],
+                self.options.profile,
+                &self.options.layout,
+            ) {
                 continue;
             }
+            let is_known_low_card = self
+                .options
+                .layout
+                .dict_hint_cols
+                .iter()
+                .any(|n| n == &field.name);
             if let Some((dict, codes, nulls)) = eval_rg0_dict_candidate(
                 &rg_cols[cidx],
-                field.name.as_str(),
+                is_known_low_card,
                 self.logical_locality[cidx],
                 self.options.profile,
                 base_row_off,
@@ -976,16 +1005,16 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         Ok(())
     }
 
-    /// Freezes RG0 `WideRow` promotions once for `TableKind::Generic`: any non-dict `Core` `Utf8`
-    /// column whose RG0 mean raw length exceeds `128 B` and whose RG0 raw bytes are `>= 256 KiB`
-    /// is promoted to `LocalityGroup::WideRow` file-wide (identical across RG0 and all `rg_idx >= 1`).
+    /// Freezes RG0 `WideRow` promotions once when `auto_promote_wide_utf8` is enabled: any non-dict
+    /// `Core` `Utf8` column whose RG0 mean raw length exceeds `128 B` and whose RG0 raw bytes are
+    /// `>= 256 KiB` is promoted to `LocalityGroup::WideRow` file-wide (identical across RG0 and all `rg_idx >= 1`).
     fn promote_generic_wide_utf8_cols(
         &mut self,
         rg_cols: &[Arc<DecodedColumn>],
         base_row_off: usize,
         rg_rows: usize,
     ) -> Result<(), FormatError> {
-        if self.options.table_kind != TableKind::Generic || rg_rows == 0 {
+        if !self.options.layout.auto_promote_wide_utf8 || rg_rows == 0 {
             return Ok(());
         }
         let schema = Arc::clone(&self.schema);
@@ -1039,7 +1068,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
     ) -> Result<(), FormatError> {
         enum Rg0InitTask {
             ShreddedMap(usize, Arc<DecodedColumn>),
-            DictCandidate(usize, Arc<DecodedColumn>, String, LocalityGroup),
+            DictCandidate(usize, Arc<DecodedColumn>, bool, LocalityGroup),
         }
 
         enum Rg0InitResult {
@@ -1058,11 +1087,22 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             }
         }
         for (cidx, field) in fields.iter().enumerate() {
-            if is_rg0_dict_candidate(field, self.logical_locality[cidx], self.options.profile) {
+            if is_rg0_dict_candidate(
+                field,
+                self.logical_locality[cidx],
+                self.options.profile,
+                &self.options.layout,
+            ) {
+                let is_known_low_card = self
+                    .options
+                    .layout
+                    .dict_hint_cols
+                    .iter()
+                    .any(|n| n == &field.name);
                 tasks.push(Rg0InitTask::DictCandidate(
                     cidx,
                     Arc::clone(&rg_cols[cidx]),
-                    field.name.clone(),
+                    is_known_low_card,
                     self.logical_locality[cidx],
                 ));
             }
@@ -1077,10 +1117,10 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     let promoted = extract_rg0_shredded_keys(&col, base_row_off, rg_rows)?;
                     Ok(Rg0InitResult::ShreddedMap(cidx, promoted))
                 }
-                Rg0InitTask::DictCandidate(cidx, col, col_name, locality) => {
+                Rg0InitTask::DictCandidate(cidx, col, is_known_low_card, locality) => {
                     let res = eval_rg0_dict_candidate(
                         &col,
-                        col_name.as_str(),
+                        is_known_low_card,
                         locality,
                         profile,
                         base_row_off,
@@ -1967,7 +2007,7 @@ fn build_rg_sbbf(
     base_row_off: usize,
     rg_rows: usize,
     profile: WriteProfile,
-    col_name: &str,
+    is_unique_bloom: bool,
     rg0_dict: Option<&FileDict>,
 ) -> Result<(Sbbf, bool), FormatError> {
     if rg_rows == 0 || col.is_empty() {
@@ -1992,9 +2032,9 @@ fn build_rg_sbbf(
         return Ok((sbbf, had_any));
     }
 
-    // Fast path for L0Fast Flat columns and unique ID columns (`span_id`, `score_id`):
+    // Fast path for L0Fast Flat columns and unique per-row columns (`unique_bloom_cols`):
     // estimate ndv = non-null count without sorting Vec<u64>.
-    if (profile == WriteProfile::L0Fast || matches!(col_name, "span_id" | "score_id"))
+    if (profile == WriteProfile::L0Fast || is_unique_bloom)
         && let DecodedColumn::Flat(f) = col
     {
         let end = base_row_off + rg_rows;
@@ -2045,7 +2085,7 @@ struct EncodedScalarCol {
 
 struct EncodedShreddedMap {
     logical_col: usize,
-    is_metadata: bool,
+    is_hot: bool,
     local_core_buf: Vec<u8>,
     sub_col_indices: Vec<usize>,
     sub_blocks: Vec<Vec<BlockEntry>>,
@@ -2173,6 +2213,7 @@ fn is_rg0_dict_candidate(
     field: &FormatField,
     locality: LocalityGroup,
     profile: WriteProfile,
+    layout: &LayoutHints,
 ) -> bool {
     if locality == LocalityGroup::ExternalPayload {
         return false;
@@ -2180,12 +2221,16 @@ fn is_rg0_dict_candidate(
     if DictValueKind::from_data_type(&field.data_type).is_none() {
         return false;
     }
-    if HIGH_CARDINALITY_ID_COLS.contains(&field.name.as_str()) {
+    if layout
+        .high_cardinality_cols
+        .iter()
+        .any(|n| n == &field.name)
+    {
         return false;
     }
     if profile == WriteProfile::L0Fast
-        && (!KNOWN_LOW_CARD_DICT_COLS.contains(&field.name.as_str())
-            || matches!(field.name.as_str(), "session_id" | "user_id"))
+        && (!layout.dict_hint_cols.iter().any(|n| n == &field.name)
+            || layout.l0_dict_exclude_cols.iter().any(|n| n == &field.name))
     {
         return false;
     }
@@ -2194,7 +2239,7 @@ fn is_rg0_dict_candidate(
 
 fn eval_rg0_dict_candidate(
     col: &DecodedColumn,
-    field_name: &str,
+    is_known_low_card: bool,
     locality: LocalityGroup,
     profile: WriteProfile,
     base_row_off: usize,
@@ -2208,7 +2253,6 @@ fn eval_rg0_dict_candidate(
         &sliced_owned
     };
     let flat = as_flat_cow(col_ref)?;
-    let is_known_low_card = KNOWN_LOW_CARD_DICT_COLS.contains(&field_name);
     let is_core = locality == LocalityGroup::Core;
     let is_wide_non_known = locality == LocalityGroup::WideRow && !is_known_low_card;
     let max_entries = match profile {
@@ -2546,7 +2590,7 @@ fn encode_scalar_or_nested_col_into(
 #[allow(clippy::too_many_arguments)]
 fn encode_shredded_map_to_local(
     sm: &ShreddedMapDir,
-    is_metadata: bool,
+    is_hot: bool,
     col: &DecodedColumn,
     base_row_off: usize,
     rg_rows: usize,
@@ -2651,7 +2695,7 @@ fn encode_shredded_map_to_local(
 
     Ok(EncodedShreddedMap {
         logical_col,
-        is_metadata,
+        is_hot,
         local_core_buf,
         sub_col_indices,
         sub_blocks,

@@ -77,7 +77,7 @@ impl CetraReader {
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -174,6 +174,7 @@ impl CetraReader {
             let owned_subs: Arc<Vec<Vec<(usize, SubstringQuery)>>> = Arc::new(subs.to_vec());
             let owned_dict_sub_bitmaps: Arc<Vec<Vec<Option<Bitmap>>>> =
                 Arc::new(dict_sub_bitmaps.to_vec());
+            let time_bounds = time_range.bounds_ns();
             let per_mb =
                 parallel_map_in_order_static(surviving_mbs.to_vec(), mb_workers, move |mb_idx| {
                     let (mask, decoded_p1) = eval_phase1_mb_narrow_static(
@@ -182,7 +183,7 @@ impl CetraReader {
                         mb_idx,
                         &plan_arc,
                         time_col_idx,
-                        time_range,
+                        time_bounds,
                         &owned_lookups,
                         &owned_preds,
                         &owned_filter_exprs,
@@ -262,7 +263,7 @@ impl CetraReader {
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -302,6 +303,7 @@ impl CetraReader {
             let owned_subs: Arc<Vec<Vec<(usize, SubstringQuery)>>> = Arc::new(subs.to_vec());
             let owned_dict_sub_bitmaps: Arc<Vec<Vec<Option<Bitmap>>>> =
                 Arc::new(dict_sub_bitmaps.to_vec());
+            let time_bounds = time_range.bounds_ns();
             let per_mb = parallel_map_in_order_static(
                 surviving_mbs.to_vec(),
                 narrow_workers,
@@ -312,7 +314,7 @@ impl CetraReader {
                         mb_idx,
                         &plan_arc,
                         time_col_idx,
-                        time_range,
+                        time_bounds,
                         &owned_lookups,
                         &owned_preds,
                         &owned_filter_exprs,
@@ -709,7 +711,7 @@ impl CetraReader {
         plan: &RgIoPlan,
         proj_indices: &[usize],
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -938,7 +940,7 @@ impl CetraReader {
         mb_idx: usize,
         plan: &RgIoPlan,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -953,7 +955,7 @@ impl CetraReader {
             mb_idx,
             plan,
             time_col_idx,
-            time_range,
+            time_range.bounds_ns(),
             lookups,
             preds,
             filter_exprs,
@@ -1819,7 +1821,7 @@ fn eval_phase1_mb_narrow_static(
     mb_idx: usize,
     plan: &RgIoPlan,
     time_col_idx: Option<usize>,
-    time_range: TimeRange,
+    time_bounds: (i64, i64),
     lookups: &[(usize, IdLookup)],
     preds: &[(usize, Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
@@ -1837,7 +1839,7 @@ fn eval_phase1_mb_narrow_static(
         mb_idx,
         plan,
         time_col_idx,
-        time_range,
+        time_bounds,
         &lookup_refs,
         &pred_refs,
         filter_exprs,
@@ -1935,7 +1937,7 @@ fn eval_phase1_mb_narrow_impl(
     mb_idx: usize,
     plan: &RgIoPlan,
     time_col_idx: Option<usize>,
-    time_range: TimeRange,
+    time_bounds: (i64, i64),
     lookups: &[(usize, &IdLookup)],
     preds: &[(usize, &Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
@@ -1953,8 +1955,8 @@ fn eval_phase1_mb_narrow_impl(
     if let Some(tc) = time_col_idx {
         let blk = &meta.rg_blocks(tc, rg_idx)[mb_idx];
         let time_pred = ZonePred::Between(
-            ZoneValue::TimestampNs(time_range.min_ns),
-            ZoneValue::TimestampNs(time_range.max_ns),
+            ZoneValue::TimestampNs(time_bounds.0),
+            ZoneValue::TimestampNs(time_bounds.1),
         );
         if !zone_map_always_matches(blk, &fields[tc].data_type, &time_pred) {
             ensure_p1_col_with_meta(
@@ -4270,10 +4272,7 @@ mod tests {
         let pack_id = [0xA4u8; 16];
         let mut pb =
             crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
-        let mut l1_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut l1_opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         l1_opts.mini_block_size = 16;
         l1_opts.pack_id = Some(pack_id);
         let mut l1_bytes = Vec::new();
@@ -4431,10 +4430,7 @@ mod tests {
         }
 
         // 4. L0Fast (`L0Local`) multi-column OR dedup parity.
-        let mut l0_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L0Fast,
-        );
+        let mut l0_opts = crate::writer::test_spans_write_options(crate::WriteProfile::L0Fast);
         l0_opts.mini_block_size = 16;
         let mut l0_bytes = Vec::new();
         let mut w0 = crate::writer::CetraWriter::new(
@@ -4593,10 +4589,7 @@ mod tests {
         let pack_id = [0xB6u8; 16];
         let mut pb =
             crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.mini_block_size = mb_size;
         opts.pack_id = Some(pack_id);
         let mut statam_bytes = Vec::new();
@@ -4832,10 +4825,8 @@ mod tests {
         .unwrap();
 
         // 1. L1Compact with `pack_builder = None` (Branch 2 Site 5) writes and reads cleanly.
-        let mut no_pack_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut no_pack_opts =
+            crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         no_pack_opts.mini_block_size = mb_size;
         let mut no_pack_bytes = Vec::new();
         let mut w_np = crate::writer::CetraWriter::new(
@@ -4868,10 +4859,7 @@ mod tests {
         let old_pack_id = [0xC1u8; 16];
         let mut pb_old =
             crate::payload::pack::ChunkPackBuilder::new(old_pack_id, make_opt_test_pack_opts());
-        let mut old_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut old_opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         old_opts.mini_block_size = mb_size;
         old_opts.pack_id = Some(old_pack_id);
         old_opts.narrow_trigram_cols.clear();
@@ -4915,10 +4903,7 @@ mod tests {
         // 3. GDPR rewrite parity on Opt-6 L1Compact file.
         let mut pb_src =
             crate::payload::pack::ChunkPackBuilder::new(old_pack_id, make_opt_test_pack_opts());
-        let mut src_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut src_opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         src_opts.mini_block_size = mb_size;
         src_opts.pack_id = Some(old_pack_id);
         let mut src_statam = Vec::new();
@@ -4946,6 +4931,7 @@ mod tests {
             new_pack_id,
             new_statam_cur,
             Some(new_pack_cur),
+            None,
             None,
             &mut |b| {
                 let col = b.columns()[0].materialize()?;
@@ -5102,10 +5088,7 @@ mod tests {
         let pack_id = [0xD7u8; 16];
         let mut pb =
             crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.row_group_size = 4;
         opts.mini_block_size = 2;
         opts.pack_id = Some(pack_id);
@@ -5383,10 +5366,7 @@ mod tests {
         pack_opts.target_frame_raw_bytes = 8 * 1024;
         pack_opts.posting_granularity = crate::payload::posting::PackPostingGranularity::Chunk;
         let mut pb = crate::payload::pack::ChunkPackBuilder::new(pack_id, pack_opts);
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.row_group_size = 512;
         opts.mini_block_size = 64; // multiple MBs (>= 2 surviving MBs in RG 0)
         opts.pack_id = Some(pack_id);
@@ -5639,10 +5619,8 @@ mod tests {
                 ])
                 .unwrap(),
             );
-            let mut opts_s = crate::writer::WriteOptions::for_table(
-                crate::format::TableKind::Spans,
-                crate::WriteProfile::L1Compact,
-            );
+            let mut opts_s =
+                crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
             opts_s.mini_block_size = 32;
             opts_s.pack_id = Some(pack_id_sieve);
             let mut statam_s = Vec::new();
@@ -5817,10 +5795,7 @@ mod tests {
             ])
             .unwrap(),
         );
-        let mut opts_u = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts_u = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts_u.mini_block_size = 4;
         opts_u.pack_id = Some(pack_id_unidx);
         let mut statam_u = Vec::new();
@@ -5934,10 +5909,7 @@ mod tests {
         let pack_id = [0xC3u8; 16];
         let mut pb =
             crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.row_group_size = 64;
         opts.mini_block_size = 16;
         opts.pack_id = Some(pack_id);
@@ -6134,10 +6106,7 @@ mod tests {
         let mp_pack_id = [0xC4u8; 16];
         let mut mp_pb =
             crate::payload::pack::ChunkPackBuilder::new(mp_pack_id, make_opt_test_pack_opts());
-        let mut mp_opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut mp_opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         mp_opts.row_group_size = 8;
         mp_opts.mini_block_size = 4;
         mp_opts.pack_id = Some(mp_pack_id);
@@ -6361,10 +6330,7 @@ mod tests {
         let pack_id = [0x91u8; 16];
         let mut pb =
             crate::payload::pack::ChunkPackBuilder::new(pack_id, make_opt_test_pack_opts());
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.pack_id = Some(pack_id);
         opts.mini_block_size = 8_192;
         opts.row_group_size = 65_536;

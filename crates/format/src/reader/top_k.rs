@@ -411,6 +411,7 @@ impl CetraReader {
     ) -> Result<(PhysicalType, FormatSchema), FormatError> {
         self.validate_top_k_spec(spec)?;
         let schema = &self.meta.schema_meta.schema;
+        let _ = super::plan::resolve_time_column(schema, &req.time_range)?;
         let num_logical = schema.len();
         let proj_indices: Vec<usize> = match &req.projection {
             Some(v) => {
@@ -701,11 +702,7 @@ impl CetraReader {
         spec: TopKSpec,
     ) -> Result<Option<FileTopKBound>, FormatError> {
         let schema = &self.meta.schema_meta.schema;
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            super::plan::find_time_column(schema)
-        };
+        let time_col_idx = super::plan::resolve_time_column(schema, &req.time_range)?;
         let mut resolved_preds = Vec::with_capacity(req.predicates.len());
         for pred in &req.predicates {
             let cidx = schema
@@ -724,7 +721,7 @@ impl CetraReader {
         }
         let mut rg_order = self.candidate_rg_range(
             time_col_idx,
-            req.time_range,
+            &req.time_range,
             &resolved_preds,
             &resolved_filter_exprs,
         );
@@ -752,7 +749,7 @@ impl CetraReader {
                 rg_idx,
                 mb_count,
                 time_col_idx,
-                req.time_range,
+                &req.time_range,
                 &empty_lookups,
                 &resolved_preds,
                 &resolved_filter_exprs,
@@ -822,11 +819,7 @@ impl CetraReader {
             None => (0..num_logical).collect(),
         };
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            super::plan::find_time_column(schema)
-        };
+        let time_col_idx = super::plan::resolve_time_column(schema, &req.time_range)?;
         let mut early_empty =
             req.time_range.is_empty() || self.meta.postscript.row_count == 0 || effective_k == 0;
         let mut resolved_lookups = Vec::with_capacity(req.id_lookups.len());
@@ -944,7 +937,7 @@ impl CetraReader {
             .collect();
         let mut rg_order = self.candidate_rg_range(
             time_col_idx,
-            req.time_range,
+            &req.time_range,
             &resolved_preds,
             &resolved_filter_exprs,
         );
@@ -1014,7 +1007,7 @@ impl CetraReader {
             &proj_schema,
             &map_proj_by_col,
             time_col_idx,
-            req.time_range,
+            &req.time_range,
             &resolved_lookups,
             &lookup_hashes,
             &resolved_preds,
@@ -1042,7 +1035,7 @@ impl CetraReader {
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
@@ -1085,7 +1078,7 @@ impl CetraReader {
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
@@ -1700,7 +1693,7 @@ mod tests {
 
     use crate::FormatError;
     use crate::codec::{WriteProfile, ZonePred, ZoneValue};
-    use crate::format::{Codec, TableKind};
+    use crate::format::Codec;
     use crate::hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
     use crate::io::SliceReader;
     use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
@@ -1721,7 +1714,6 @@ mod tests {
         let pack_id = [0x42u8; 16];
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             payload_cols: vec!["payload".to_owned()],
@@ -2015,7 +2007,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 32,
             mini_block_size: 32,
             ..WriteOptions::default()
@@ -2177,7 +2168,6 @@ mod tests {
             let mut bytes = Vec::new();
             let opts = WriteOptions {
                 profile: WriteProfile::L1Compact,
-                table_kind: TableKind::Generic,
                 row_group_size: 32,
                 mini_block_size: 32,
                 ..WriteOptions::default()
@@ -2392,7 +2382,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             ..WriteOptions::default()
@@ -2547,7 +2536,6 @@ mod tests {
 
         let opts = WriteOptions {
             profile: WriteProfile::L1Compact,
-            table_kind: TableKind::Generic,
             row_group_size: 64,
             mini_block_size: 32,
             ..WriteOptions::default()

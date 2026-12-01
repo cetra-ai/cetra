@@ -353,7 +353,7 @@ impl CetraReader {
     pub(super) fn candidate_rg_range(
         &self,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
     ) -> Vec<usize> {
@@ -379,8 +379,8 @@ impl CetraReader {
         let mut lo_bound = i64::MIN;
         let mut hi_bound = i64::MAX;
         if time_col_idx == Some(sc0_idx) {
-            lo_bound = lo_bound.max(time_range.min_ns);
-            hi_bound = hi_bound.min(time_range.max_ns);
+            lo_bound = lo_bound.max(time_range.min_ns_or_min());
+            hi_bound = hi_bound.min(time_range.max_ns_or_max());
         }
         let mut tighten = |cidx: usize, p: &Predicate| {
             if cidx == sc0_idx && p.map_key.is_none() {
@@ -486,7 +486,7 @@ impl CetraReader {
         rg_idx: usize,
         mb_count: usize,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -508,8 +508,8 @@ impl CetraReader {
             if let Some(tc_idx) = time_col_idx {
                 let blk = &self.meta.rg_blocks(tc_idx, rg_idx)[mb_idx];
                 let zp = ZonePred::Between(
-                    ZoneValue::TimestampNs(time_range.min_ns),
-                    ZoneValue::TimestampNs(time_range.max_ns),
+                    ZoneValue::TimestampNs(time_range.min_ns_or_min()),
+                    ZoneValue::TimestampNs(time_range.max_ns_or_max()),
                 );
                 if !zone_map_may_match(
                     blk,
@@ -856,7 +856,7 @@ impl CetraReader {
         proj_indices: &[usize],
         map_proj_by_col: &HashMap<usize, MapReadMode>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -872,8 +872,8 @@ impl CetraReader {
 
         if let Some(tc) = time_col_idx {
             let time_pred = ZonePred::Between(
-                ZoneValue::TimestampNs(time_range.min_ns),
-                ZoneValue::TimestampNs(time_range.max_ns),
+                ZoneValue::TimestampNs(time_range.min_ns_or_min()),
+                ZoneValue::TimestampNs(time_range.max_ns_or_max()),
             );
             let blks = self.meta.rg_blocks(tc, rg_idx);
             let dt = &fields[tc].data_type;
@@ -1279,14 +1279,28 @@ pub(super) fn fetch_coalesced_blocks(
     Ok(map)
 }
 
-pub(super) fn find_time_column(schema: &FormatSchema) -> Option<usize> {
-    schema
-        .index_of("start_time")
-        .or_else(|| schema.index_of("timestamp"))
-        .or_else(|| {
-            schema
-                .fields()
-                .iter()
-                .position(|f| matches!(f.data_type, PhysicalType::TimestampNs { .. }))
-        })
+pub(super) fn resolve_time_column(
+    schema: &FormatSchema,
+    time_range: &TimeRange,
+) -> Result<Option<usize>, FormatError> {
+    if time_range.is_all() {
+        return Ok(None);
+    }
+    let Some(col_name) = time_range.column.as_deref() else {
+        return Err(FormatError::SchemaMismatch {
+            reason: "time_range bounds require a column name",
+        });
+    };
+    let Some(cidx) = schema.index_of(col_name) else {
+        return Ok(None);
+    };
+    if !matches!(
+        schema.fields()[cidx].data_type,
+        PhysicalType::TimestampNs { .. }
+    ) {
+        return Err(FormatError::SchemaMismatch {
+            reason: "time_range column is not TimestampNs",
+        });
+    }
+    Ok(Some(cidx))
 }

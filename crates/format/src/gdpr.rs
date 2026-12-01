@@ -171,11 +171,12 @@ fn check_cancel(cancel: Option<&Arc<dyn CancelFlag>>) -> Result<(), FormatError>
 ///    remapping `PayloadRefs` to `new_pack_id`.
 #[allow(clippy::too_many_arguments)]
 pub fn gdpr_rewrite_single_file_streaming<WS, WP, FErase, FSurv>(
-    statam_reader: Arc<dyn RangeReader>,
+    old_cetra: Arc<dyn RangeReader>,
     old_pack: Option<([u8; 16], Arc<dyn RangeReader>)>,
     new_pack_id: [u8; 16],
-    statam_out: WS,
+    cetra_out: WS,
     mut pack_out: Option<WP>,
+    write_options: Option<WriteOptions>,
     cancel: Option<&Arc<dyn CancelFlag>>,
     should_erase: &mut FErase,
     on_surviving_batch: &mut FSurv,
@@ -187,7 +188,7 @@ where
     FSurv: FnMut(&DecodedBatch) -> Result<(), FormatError>,
 {
     check_cancel(cancel)?;
-    let statam = CetraReader::open(statam_reader, None)?;
+    let statam = CetraReader::open(old_cetra, None)?;
     let meta = statam.meta();
     let input_rows = meta.row_count();
 
@@ -310,7 +311,7 @@ where
             None => (0, 0),
         };
         return Ok((
-            statam_out,
+            cetra_out,
             pack_out,
             SingleFileGdprStats {
                 input_rows,
@@ -534,9 +535,27 @@ where
     }
 
     // Pass B: RG-by-RG stream surviving rows into CetraWriter<WS>.
-    let write_opts = derive_write_options_from_meta(meta);
+    let expected_payload_cols: Vec<String> = (0..meta.schema().len())
+        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
+        .map(|i| meta.schema().fields()[i].name.clone())
+        .collect();
+    let write_opts = match write_options {
+        Some(mut opts) => {
+            opts.pack_id = written_pack_id;
+            opts.payload_cols = expected_payload_cols;
+            if opts.sort_cols.is_empty() {
+                opts.sort_cols = meta.schema_meta.sort_cols.clone();
+            }
+            opts
+        }
+        None => {
+            let mut opts = derive_write_options_from_meta(meta);
+            opts.pack_id = written_pack_id;
+            opts
+        }
+    };
     let mut writer = CetraWriter::new_with_owned_pack(
-        statam_out,
+        cetra_out,
         Arc::clone(meta.schema()),
         write_opts,
         None::<ChunkPackBuilder>,
@@ -1354,7 +1373,7 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         WriteProfile::L0Fast
     };
     let fields = meta.schema().fields();
-    let mut opts = WriteOptions::for_table(meta.schema_meta.table_kind, profile);
+    let mut opts = WriteOptions::new(profile);
     opts.sort_cols = meta.schema_meta.sort_cols.clone();
     opts.payload_cols = fields
         .iter()
@@ -1365,6 +1384,13 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         })
         .map(|(_, f)| f.name.clone())
         .collect();
+    opts.layout.wide_cols = fields
+        .iter()
+        .enumerate()
+        .filter(|&(i, _)| meta.col_dir[i].locality_group == LocalityGroup::WideRow)
+        .map(|(_, f)| f.name.clone())
+        .collect();
+    opts.layout.auto_promote_wide_utf8 = false;
 
     let mut bloom_cols = Vec::new();
     let mut hot_bloom: Option<String> = None;
@@ -1374,7 +1400,7 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         if cd.bloom_len > 0 {
             bloom_cols.push(f.name.clone());
             if (cd.col_flags & crate::format::COL_FLAG_BLOOM_IN_HOT_TAIL) != 0
-                && (f.name == "trace_id" || hot_bloom.is_none())
+                && hot_bloom.is_none()
             {
                 hot_bloom = Some(f.name.clone());
             }
@@ -1382,9 +1408,6 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         if (cd.col_flags & crate::format::COL_FLAG_HAS_TRIGRAM_INDEX) != 0 {
             trigram_cols.push(f.name.clone());
         }
-    }
-    if hot_bloom.is_none() && bloom_cols.iter().any(|n| n == "trace_id") {
-        hot_bloom = Some("trace_id".to_owned());
     }
     opts.bloom_cols = bloom_cols;
     opts.hot_bloom_col = hot_bloom;
@@ -1422,9 +1445,10 @@ mod tests {
     use memchr::memmem;
 
     use super::*;
-    use crate::format::{MAX_BLOCK_RAW_BYTES, TableKind, read_framed_block};
+    use crate::format::{MAX_BLOCK_RAW_BYTES, read_framed_block};
     use crate::io::SliceReader;
     use crate::reader::{InMemoryPackResolver, PackResolver, ScanRequest};
+    use crate::writer::test_spans_write_options;
 
     fn test_pack_opts() -> PackWriteOptions {
         PackWriteOptions {
@@ -1510,7 +1534,7 @@ mod tests {
         let live_frame2_b = format!("LIVE_VERBATIM_FRAME_B_{}", "q".repeat(8_160));
         let inline_erased = "ERASED_INLINE_SECRET_999";
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         opts.pack_id = Some(pack_id);
 
@@ -1560,7 +1584,7 @@ mod tests {
         }
 
         // File C (self-contained L0Fast with no erased rows -> must NOT be rewritten!)
-        let mut opts_c = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut opts_c = test_spans_write_options(WriteProfile::L0Fast);
         opts_c.payload_cols = vec!["input".to_owned()];
         let batch_c = build_gdpr_batch(&schema, &[("user_keep_3", "span_5", "clean_l0_payload")]);
         let mut file_c_bytes = Vec::new();
@@ -1732,7 +1756,7 @@ mod tests {
             ..test_pack_opts()
         };
         let mut pb_nt = ChunkPackBuilder::new(no_tri_pack_id, no_tri_pack_opts);
-        let mut opts_nt = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts_nt = test_spans_write_options(WriteProfile::L1Compact);
         opts_nt.payload_cols = vec!["input".to_owned()];
         opts_nt.pack_id = Some(no_tri_pack_id);
         let mut file_a_nt = Vec::new();
@@ -1806,7 +1830,7 @@ mod tests {
         ])
         .unwrap();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut opts = test_spans_write_options(WriteProfile::L0Fast);
         opts.payload_cols = vec!["input".to_owned()];
 
         let dead_l0 = format!("DEAD_L0_SECRET_{}", "d".repeat(600));
@@ -1890,7 +1914,7 @@ mod tests {
 
         let pack_id = [0x44u8; 16];
         let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         opts.pack_id = Some(pack_id);
 
@@ -1962,7 +1986,7 @@ mod tests {
         let cid_b_dead = pb_b.intern_chunk(dead_b_payload.as_bytes()).unwrap();
         let cid_b_live = pb_b.intern_chunk(other_b_payload.as_bytes()).unwrap();
 
-        let mut opts_multi = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts_multi = test_spans_write_options(WriteProfile::L1Compact);
         opts_multi.payload_cols = vec!["input".to_owned()];
 
         // File 1 references BOTH pack_a (row 0, surviving) and pack_b (row 1, erased!).
@@ -2119,7 +2143,7 @@ mod tests {
         };
         let mut pb = ChunkPackBuilder::new_with_dict(pack_id, pack_opts);
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         opts.pack_id = Some(pack_id);
 
@@ -2394,7 +2418,7 @@ mod tests {
             ],
         );
         let mut file_bytes = Vec::new();
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         {
             let mut w = CetraWriter::new(
@@ -2524,7 +2548,7 @@ mod tests {
             ],
         );
         let mut file_bytes = Vec::new();
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         {
             let mut w = CetraWriter::new(
@@ -2644,7 +2668,7 @@ mod tests {
             ],
         );
         let mut file_bytes = Vec::new();
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         {
             let mut w = CetraWriter::new(
@@ -2714,7 +2738,7 @@ mod tests {
         let schema = make_gdpr_schema();
         let pack_id = [0x88u8; 16];
         let mut pb = ChunkPackBuilder::new(pack_id, PackWriteOptions::default());
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.payload_cols = vec!["input".to_owned()];
         opts.pack_id = Some(pack_id);
         let big = "ERASED_ONLY_PACK_PAYLOAD_".repeat(20);
@@ -2745,7 +2769,7 @@ mod tests {
     #[test]
     fn b7_gdpr_streams_multi_frame_l0_rewrite_bit_exact() {
         let schema = make_gdpr_schema();
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast);
+        let mut opts = test_spans_write_options(WriteProfile::L0Fast);
         opts.payload_cols = vec!["input".to_owned()];
 
         // 12 rows x ~20 KiB = ~240 KiB -> spans multiple 64 KiB L0 frames in 1 RG.
@@ -2914,7 +2938,7 @@ mod tests {
             std::io::Cursor::new(Vec::new()),
         )
         .unwrap();
-        let mut w_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut w_opts = test_spans_write_options(WriteProfile::L1Compact);
         w_opts.sort_cols = vec![0];
         w_opts.row_group_size = 12;
         w_opts.mini_block_size = 6;
@@ -2941,6 +2965,7 @@ mod tests {
             new_pack_id,
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
+            None,
             None,
             &mut |rg_batch| {
                 let col = rg_batch.column_by_name("user_id").unwrap();
@@ -2995,7 +3020,7 @@ mod tests {
         )
         .unwrap();
         new_reader
-            .verify_full_with_pack(Some((new_pack_id, &new_pr)), 15, TableKind::Spans)
+            .verify_full_with_pack(Some((new_pack_id, &new_pr)), 15, None)
             .unwrap();
 
         let scanned = new_reader.scan(&ScanRequest::default()).unwrap();
@@ -3028,6 +3053,7 @@ mod tests {
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
             None,
+            None,
             &mut |rg_batch| Ok(Bitmap::new_ones(rg_batch.raw_len())),
             &mut |_| {
                 cb_called = true;
@@ -3052,6 +3078,7 @@ mod tests {
             [0x44u8; 16],
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
+            None,
             Some(&cancel),
             &mut |rg_batch| {
                 seen_rgs += 1;
@@ -3121,7 +3148,7 @@ mod tests {
         let mut writer = CetraWriter::new_with_owned_pack(
             std::io::Cursor::new(Vec::new()),
             Arc::clone(&schema),
-            WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact),
+            test_spans_write_options(WriteProfile::L1Compact),
             Some(pb),
         )
         .unwrap();
@@ -3139,6 +3166,7 @@ mod tests {
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
             None,
+            None,
             &mut |_| Ok(Bitmap::from_bools(&[false, true])),
             &mut |_| Ok(()),
         )
@@ -3155,9 +3183,7 @@ mod tests {
         assert!(memmem::find(&new_bytes, b"ERASE_EXT_").is_none());
         let reader = CetraReader::open(Arc::new(SliceReader::new(new_bytes)), None).unwrap();
         assert!(reader.meta().schema_meta.pack_ids.is_empty());
-        reader
-            .verify_full_with_pack(None, 1, TableKind::Spans)
-            .unwrap();
+        reader.verify_full_with_pack(None, 1, None).unwrap();
     }
 
     #[test]
@@ -3225,7 +3251,7 @@ mod tests {
         let mut l0_writer = CetraWriter::new_with_owned_pack(
             std::io::Cursor::new(Vec::new()),
             Arc::clone(&schema),
-            WriteOptions::for_table(TableKind::Spans, WriteProfile::L0Fast),
+            test_spans_write_options(WriteProfile::L0Fast),
             None::<ChunkPackBuilder<std::io::Cursor<Vec<u8>>>>,
         )
         .unwrap();
@@ -3240,6 +3266,7 @@ mod tests {
                 std::io::Cursor::new(Vec::new()),
                 None,
                 None,
+                None,
                 &mut |_| Ok(Bitmap::from_bools(&[false, true])),
                 &mut |_| Ok(()),
             )
@@ -3250,9 +3277,7 @@ mod tests {
         let l0_new_bytes = l0_new_c.into_inner();
         assert!(memmem::find(&l0_new_bytes, b"ERASE_L0_").is_none());
         let l0_reader = CetraReader::open(Arc::new(SliceReader::new(l0_new_bytes)), None).unwrap();
-        l0_reader
-            .verify_full_with_pack(None, 1, TableKind::Spans)
-            .unwrap();
+        l0_reader.verify_full_with_pack(None, 1, None).unwrap();
 
         // 2. Dict-trained L1 pack: dict section unconditionally discarded, 0 verbatim dict frames.
         let rows = 300usize;
@@ -3327,7 +3352,7 @@ mod tests {
 
         let old_pack_id = [0xD1u8; 16];
         let mut dict_pb = ChunkPackBuilder::new_with_dict(old_pack_id, test_pack_opts());
-        let mut dict_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut dict_opts = test_spans_write_options(WriteProfile::L1Compact);
         dict_opts.pack_id = Some(old_pack_id);
         let mut old_s = Vec::new();
         {
@@ -3354,6 +3379,7 @@ mod tests {
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
             None,
+            None,
             &mut |b| {
                 let mut bm = Bitmap::new_zeroed(b.raw_len());
                 if b.raw_len() > 0 {
@@ -3376,11 +3402,7 @@ mod tests {
         let new_sr =
             CetraReader::open(Arc::new(SliceReader::new(new_s_c.into_inner())), None).unwrap();
         new_sr
-            .verify_full_with_pack(
-                Some(([0xD2u8; 16], &new_pr)),
-                (rows - 1) as u64,
-                TableKind::Spans,
-            )
+            .verify_full_with_pack(Some(([0xD2u8; 16], &new_pr)), (rows - 1) as u64, None)
             .unwrap();
     }
 
@@ -3408,7 +3430,7 @@ mod tests {
                 emit_hash_table: false,
             },
         );
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.pack_id = Some(old_pack_id);
 
         let n_rows = 240usize;
@@ -3498,6 +3520,7 @@ mod tests {
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
             None,
+            None,
             &mut |b| {
                 let mut bm = Bitmap::new_zeroed(b.raw_len());
                 if b.raw_len() > 0 {
@@ -3527,11 +3550,7 @@ mod tests {
         let new_sr =
             CetraReader::open(Arc::new(SliceReader::new(new_s_c.into_inner())), None).unwrap();
         new_sr
-            .verify_full_with_pack(
-                Some(([0xE2u8; 16], &new_pr)),
-                (n_rows - 1) as u64,
-                TableKind::Spans,
-            )
+            .verify_full_with_pack(Some(([0xE2u8; 16], &new_pr)), (n_rows - 1) as u64, None)
             .unwrap();
 
         // When trigram/posting index is disabled and emit_hash_table == false, verbatim copy activates.
@@ -3550,7 +3569,7 @@ mod tests {
                 emit_hash_table: false,
             },
         );
-        let mut nt_opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut nt_opts = test_spans_write_options(WriteProfile::L1Compact);
         nt_opts.pack_id = Some(nt_pack_id);
         let mut nt_old_s = Vec::new();
         {
@@ -3572,6 +3591,7 @@ mod tests {
             [0xE4u8; 16],
             std::io::Cursor::new(Vec::new()),
             Some(std::io::Cursor::new(Vec::new())),
+            None,
             None,
             &mut |b| {
                 let mut bm = Bitmap::new_zeroed(b.raw_len());
@@ -3688,7 +3708,7 @@ mod tests {
                     emit_hash_table: false,
                 },
             );
-            let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+            let mut opts = test_spans_write_options(WriteProfile::L1Compact);
             opts.pack_id = Some(old_pack_id);
 
             let mut old_s = Vec::new();
@@ -3712,6 +3732,7 @@ mod tests {
                 new_pack_id,
                 std::io::Cursor::new(Vec::new()),
                 Some(std::io::Cursor::new(Vec::new())),
+                None,
                 None,
                 &mut |b| {
                     let mut bm = Bitmap::new_zeroed(b.raw_len());
@@ -3769,11 +3790,7 @@ mod tests {
             )
             .unwrap();
             new_sr
-                .verify_full_with_pack(
-                    Some((new_pack_id, &new_pr)),
-                    (n_rows - 1) as u64,
-                    TableKind::Spans,
-                )
+                .verify_full_with_pack(Some((new_pack_id, &new_pr)), (n_rows - 1) as u64, None)
                 .unwrap();
             let hits = new_sr
                 .scan(&ScanRequest {
@@ -3786,5 +3803,226 @@ mod tests {
                 .unwrap();
             assert_eq!(hits.iter().map(DecodedBatch::num_rows).sum::<usize>(), 1);
         }
+    }
+
+    #[test]
+    fn streaming_rewrite_preserves_caller_write_options_and_hot_bloom_without_trace_id() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("tenant_key", PhysicalType::Utf8, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("wide_msg", PhysicalType::Utf8, true),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+
+        let n = 6usize;
+        let ids: Vec<i64> = (0..n as i64).collect();
+        let tenants = vec!["t0", "t1", "t2", "t3", "t4", "t5"];
+        let users = vec!["keep_0", "erase_1", "keep_2", "erase_3", "keep_4", "keep_5"];
+        let wides = vec!["w0", "w1", "w2", "w3", "w4", "w5"];
+        let bodies: Vec<String> = (0..n)
+            .map(|i| {
+                if users[i].starts_with("erase_") {
+                    format!("ERASED_BODY_{i}_{}", "e".repeat(2048))
+                } else {
+                    format!("LIVE_BODY_{i}_{}", "k".repeat(2048))
+                }
+            })
+            .collect();
+
+        let batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(tenants).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(users).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(Utf8Buffer::try_from_slices(wides).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(
+                                bodies.iter().map(String::as_str).collect::<Vec<_>>(),
+                            )
+                            .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+        )
+        .unwrap();
+
+        let old_pack_id = [0xF1u8; 16];
+        let mut init_opts = WriteOptions::new(WriteProfile::L1Compact);
+        init_opts.sort_cols = vec![0];
+        init_opts.bloom_cols = vec!["tenant_key".to_owned(), "user_id".to_owned()];
+        init_opts.hot_bloom_col = Some("tenant_key".to_owned());
+        init_opts.payload_cols = vec!["body".to_owned()];
+        init_opts.layout.wide_cols = vec!["wide_msg".to_owned()];
+        init_opts.layout.core_col_tiers =
+            vec![vec!["tenant_key".to_owned()], vec!["id".to_owned()]];
+        init_opts.layout.auto_promote_wide_utf8 = false;
+        init_opts.pack_id = Some(old_pack_id);
+
+        let mut pb = ChunkPackBuilder::new(old_pack_id, test_pack_opts());
+        let mut old_cetra = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut old_cetra),
+                Arc::clone(&schema),
+                init_opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+        }
+        let mut old_pack = Vec::new();
+        pb.finish(&mut old_pack).unwrap();
+
+        // 1. `write_options: None` derives hot_bloom_col ("tenant_key", NOT "trace_id"),
+        //    reconstructs `wide_cols` (`wide_msg`), and sets `auto_promote_wide_utf8 = false`.
+        let old_reader =
+            CetraReader::open(Arc::new(SliceReader::new(old_cetra.clone())), None).unwrap();
+        let derived = derive_write_options_from_meta(old_reader.meta());
+        assert_eq!(derived.hot_bloom_col.as_deref(), Some("tenant_key"));
+        assert_eq!(derived.layout.wide_cols, vec!["wide_msg".to_owned()]);
+        assert!(!derived.layout.auto_promote_wide_utf8);
+        assert_eq!(derived.payload_cols, vec!["body".to_owned()]);
+
+        let new_pack_id_a = [0xF2u8; 16];
+        let (out_a, pack_a, stats_a) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(old_cetra.clone())),
+            Some((old_pack_id, Arc::new(SliceReader::new(old_pack.clone())))),
+            new_pack_id_a,
+            std::io::Cursor::new(Vec::new()),
+            Some(std::io::Cursor::new(Vec::new())),
+            None,
+            None,
+            &mut |b| {
+                let col = b.column_by_name("user_id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let crate::types::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                        && u.starts_with("erase_")
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(stats_a.surviving_rows, 4);
+        let new_pr_a =
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_a.unwrap().into_inner())))
+                .unwrap();
+        let new_r_a =
+            CetraReader::open(Arc::new(SliceReader::new(out_a.into_inner())), None).unwrap();
+        new_r_a
+            .verify_full_with_pack(Some((new_pack_id_a, &new_pr_a)), 4, Some(&schema))
+            .unwrap();
+        assert_ne!(
+            new_r_a.meta().col_dir[1].col_flags & crate::format::COL_FLAG_BLOOM_IN_HOT_TAIL,
+            0
+        );
+        assert_eq!(
+            new_r_a.meta().col_dir[3].locality_group,
+            LocalityGroup::WideRow
+        );
+
+        // 2. `write_options: Some(caller_opts)` preserves caller tiers/hot bloom while overriding
+        //    `pack_id` and `payload_cols` from input file, and preserving `sort_cols` if empty.
+        let mut caller_opts = WriteOptions::new(WriteProfile::L1Compact);
+        caller_opts.bloom_cols = vec!["tenant_key".to_owned()];
+        caller_opts.hot_bloom_col = Some("tenant_key".to_owned());
+        caller_opts.layout.wide_cols = vec!["wide_msg".to_owned()];
+        caller_opts.layout.core_col_tiers =
+            vec![vec!["tenant_key".to_owned()], vec!["id".to_owned()]];
+        caller_opts.layout.auto_promote_wide_utf8 = false;
+        caller_opts.payload_cols = Vec::new(); // intentionally empty: must be overridden!
+        caller_opts.sort_cols = Vec::new(); // intentionally empty: must inherit `[0]`!
+        caller_opts.pack_id = Some([0xFFu8; 16]); // intentionally wrong: must be overridden!
+
+        let new_pack_id_b = [0xF3u8; 16];
+        let (out_b, pack_b, stats_b) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(old_cetra)),
+            Some((old_pack_id, Arc::new(SliceReader::new(old_pack)))),
+            new_pack_id_b,
+            std::io::Cursor::new(Vec::new()),
+            Some(std::io::Cursor::new(Vec::new())),
+            Some(caller_opts),
+            None,
+            &mut |b| {
+                let col = b.column_by_name("user_id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let crate::types::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                        && u.starts_with("erase_")
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(stats_b.surviving_rows, 4);
+        assert_eq!(stats_b.new_pack_id, Some(new_pack_id_b));
+        let new_pr_b = Arc::new(
+            ChunkPackReader::open(Arc::new(SliceReader::new(pack_b.unwrap().into_inner())))
+                .unwrap(),
+        );
+        let mut res_b = InMemoryPackResolver::new();
+        res_b.insert(new_pack_id_b, Arc::clone(&new_pr_b));
+        let new_r_b = CetraReader::open(
+            Arc::new(SliceReader::new(out_b.into_inner())),
+            Some(Arc::new(res_b)),
+        )
+        .unwrap();
+        new_r_b
+            .verify_full_with_pack(Some((new_pack_id_b, &new_pr_b)), 4, Some(&schema))
+            .unwrap();
+        assert_eq!(new_r_b.meta().schema_meta.sort_cols, vec![0]);
+        assert_eq!(
+            new_r_b.meta().col_dir[4].locality_group,
+            LocalityGroup::ExternalPayload
+        );
+        // Tier 0 placed `tenant_key` (col 1) before `id` (col 0) in RG0.
+        assert!(
+            new_r_b.meta().rg_blocks(1, 0)[0].offset < new_r_b.meta().rg_blocks(0, 0)[0].offset
+                || new_r_b.meta().rg_blocks(1, 0)[0].stored_len == 0
+        );
+        assert_ne!(
+            new_r_b.meta().col_dir[1].col_flags & crate::format::COL_FLAG_BLOOM_IN_HOT_TAIL,
+            0
+        );
+        let scanned = new_r_b.scan(&ScanRequest::default()).unwrap();
+        assert_eq!(scanned.iter().map(DecodedBatch::num_rows).sum::<usize>(), 4);
     }
 }

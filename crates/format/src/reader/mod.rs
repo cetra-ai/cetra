@@ -69,7 +69,7 @@ use payload::{
 };
 use plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan, TouchedMbRows,
-    find_time_column,
+    resolve_time_column,
 };
 pub use stream::CetraScanIter;
 
@@ -170,43 +170,60 @@ pub enum CoalesceMode {
     Scan,
 }
 
-/// Inclusive nanosecond timestamp range filter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Inclusive nanosecond timestamp range filter targeting a named `TimestampNs` column.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TimeRange {
+    /// Logical `TimestampNs` column name (`None` when unbounded).
+    pub column: Option<String>,
     /// Minimum timestamp (UTC ns, inclusive).
-    pub min_ns: i64,
+    pub min_ns: Option<i64>,
     /// Maximum timestamp (UTC ns, inclusive).
-    pub max_ns: i64,
+    pub max_ns: Option<i64>,
 }
 
 impl TimeRange {
     /// Unbounded timestamp range matching all rows.
-    pub const ALL: Self = Self {
-        min_ns: i64::MIN,
-        max_ns: i64::MAX,
-    };
+    pub fn unbounded() -> Self {
+        Self::default()
+    }
 
-    /// Creates an inclusive `[min_ns, max_ns]` range.
-    pub const fn new(min_ns: i64, max_ns: i64) -> Self {
-        Self { min_ns, max_ns }
+    /// Creates an inclusive `[min_ns, max_ns]` range on `column`.
+    pub fn new(column: impl Into<String>, min_ns: Option<i64>, max_ns: Option<i64>) -> Self {
+        Self {
+            column: Some(column.into()),
+            min_ns,
+            max_ns,
+        }
     }
 
     /// True when `min_ns > max_ns` (matches zero rows).
     #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.min_ns > self.max_ns
+    pub fn is_empty(&self) -> bool {
+        matches!((self.min_ns, self.max_ns), (Some(lo), Some(hi)) if lo > hi)
     }
 
-    /// True when `[i64::MIN, i64::MAX]`.
+    /// True when both `min_ns` and `max_ns` are `None`.
     #[inline]
-    pub const fn is_all(&self) -> bool {
-        self.min_ns == i64::MIN && self.max_ns == i64::MAX
+    pub fn is_all(&self) -> bool {
+        self.min_ns.is_none() && self.max_ns.is_none()
     }
-}
 
-impl Default for TimeRange {
-    fn default() -> Self {
-        Self::ALL
+    /// Lower bound in nanoseconds, or `i64::MIN` if unbounded.
+    #[inline]
+    pub fn min_ns_or_min(&self) -> i64 {
+        self.min_ns.unwrap_or(i64::MIN)
+    }
+
+    /// Upper bound in nanoseconds, or `i64::MAX` if unbounded.
+    #[inline]
+    pub fn max_ns_or_max(&self) -> i64 {
+        self.max_ns.unwrap_or(i64::MAX)
+    }
+
+    /// Returns `(min_ns_or_min(), max_ns_or_max())`.
+    #[inline]
+    pub fn bounds_ns(&self) -> (i64, i64) {
+        (self.min_ns_or_min(), self.max_ns_or_max())
     }
 }
 
@@ -952,7 +969,6 @@ impl CetraReader {
         let hdr = FileHeader::decode(&hdr_bytes)?;
         if hdr.format_version != self.meta.postscript.format_version
             || hdr.flags != (self.meta.postscript.flags & STATIC_FILE_FLAGS)
-            || hdr.table_kind != self.meta.schema_meta.table_kind
             || hdr.checksum_alg != CHECKSUM_ALG_CRC32C
         {
             return Err(FormatError::Corrupt {
@@ -1050,11 +1066,7 @@ impl CetraReader {
         let proj_schema = Arc::new(schema.project(&proj_indices)?);
 
         // Resolve & validate all query columns BEFORE any empty-file or empty-result early exit.
-        let time_col_idx = if req.time_range.is_all() {
-            None
-        } else {
-            find_time_column(schema)
-        };
+        let time_col_idx = resolve_time_column(schema, &req.time_range)?;
 
         let mut early_empty = req.time_range.is_empty()
             || self.meta.postscript.row_count == 0
@@ -1187,7 +1199,7 @@ impl CetraReader {
         let num_rgs = self.meta.rg_dir.len();
         let mut rg_order: Vec<usize> = self.candidate_rg_range(
             time_col_idx,
-            req.time_range,
+            &req.time_range,
             &resolved_preds,
             &resolved_filter_exprs,
         );
@@ -1286,7 +1298,7 @@ impl CetraReader {
                 &proj_schema,
                 &map_proj_by_col,
                 time_col_idx,
-                req.time_range,
+                &req.time_range,
                 &resolved_lookups,
                 &lookup_hashes,
                 &resolved_preds,
@@ -1321,7 +1333,7 @@ impl CetraReader {
                     rg_idx,
                     mb_count,
                     time_col_idx,
-                    req.time_range,
+                    &req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1350,7 +1362,7 @@ impl CetraReader {
                     &proj_schema,
                     &map_proj_by_col,
                     time_col_idx,
-                    req.time_range,
+                    &req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1386,7 +1398,7 @@ impl CetraReader {
                 rg_idx,
                 mb_count,
                 time_col_idx,
-                req.time_range,
+                &req.time_range,
                 &resolved_lookups,
                 &resolved_preds,
                 &resolved_filter_exprs,
@@ -1439,7 +1451,7 @@ impl CetraReader {
                     &proj_schema,
                     &map_proj_by_col,
                     time_col_idx,
-                    req.time_range,
+                    &req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1457,7 +1469,7 @@ impl CetraReader {
                     &proj_schema,
                     &map_proj_by_col,
                     time_col_idx,
-                    req.time_range,
+                    &req.time_range,
                     &resolved_lookups,
                     &resolved_preds,
                     &resolved_filter_exprs,
@@ -1698,7 +1710,7 @@ impl CetraReader {
                 &proj_indices,
                 empty_map_proj,
                 None,
-                TimeRange::ALL,
+                &TimeRange::unbounded(),
                 &[],
                 &[],
                 &[],
@@ -2531,7 +2543,7 @@ impl CetraReader {
                 proj_indices,
                 map_proj_by_col,
                 None,
-                TimeRange::ALL,
+                &TimeRange::unbounded(),
                 &[],
                 &[],
                 &[],
@@ -2708,7 +2720,7 @@ impl CetraReader {
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -3125,7 +3137,7 @@ impl CetraReader {
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -3347,7 +3359,7 @@ impl CetraReader {
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
-        time_range: TimeRange,
+        time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
@@ -3927,10 +3939,10 @@ mod p2_tests {
     use super::*;
     use crate::WriteProfile;
     use crate::codec::ZoneValue;
-    use crate::format::{Codec, TableKind};
+    use crate::format::Codec;
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
     use crate::payload::pack::{ChunkPackBuilder, PackToc, PackWriteOptions};
-    use crate::writer::{CetraWriter, WriteOptions};
+    use crate::writer::{CetraWriter, test_spans_write_options};
 
     struct SharedTocPackResolver {
         pack_id: [u8; 16],
@@ -4022,7 +4034,7 @@ mod p2_tests {
             })
             .collect();
 
-        let mut opts = WriteOptions::for_table(TableKind::Spans, WriteProfile::L1Compact);
+        let mut opts = test_spans_write_options(WriteProfile::L1Compact);
         opts.row_group_size = n_rows;
         opts.mini_block_size = 200;
         opts.pack_id = Some(pack_id);

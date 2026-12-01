@@ -404,7 +404,7 @@ fn column_sizes_reads_statam_metadata() {
     use crate::common::parquet_stats::column_sizes;
     use cetra_format::{
         CetraWriter, DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, FormatField,
-        FormatSchema, PhysicalType, TableKind, Utf8Buffer, WriteOptions, WriteProfile,
+        FormatSchema, PhysicalType, Utf8Buffer, WriteOptions, WriteProfile,
     };
 
     let dir = tempfile::tempdir().unwrap();
@@ -424,7 +424,7 @@ fn column_sizes_reads_statam_metadata() {
         .unwrap(),
     );
     let batch = DecodedBatch::try_new_all(Arc::clone(&schema), vec![col], values.len()).unwrap();
-    let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L1Compact);
+    let opts = WriteOptions::new(WriteProfile::L1Compact);
     let mut writer = CetraWriter::new(
         File::create(dir.path().join("0.cetra")).unwrap(),
         schema,

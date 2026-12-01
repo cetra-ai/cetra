@@ -82,10 +82,13 @@ pub(crate) fn cetra_rows(bytes: Bytes, pack: Option<([u8; 16], Bytes)>) -> Batch
         None,
     )
     .unwrap();
-    let schema = match meta.schema_meta.table_kind {
-        cetra_format::TableKind::Traces => traces_schema(),
-        cetra_format::TableKind::Scores => scores_schema(),
-        cetra_format::TableKind::Spans | cetra_format::TableKind::Generic => spans_schema(),
+    let file_schema = &meta.schema_meta.schema;
+    let schema = if file_schema.index_of("score_id").is_some() {
+        scores_schema()
+    } else if file_schema.index_of("span_count").is_some() {
+        traces_schema()
+    } else {
+        spans_schema()
     };
     crate::engine::cetra_source::tests::read_stored_statam(bytes, pack, schema)
 }

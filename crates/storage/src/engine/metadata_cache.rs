@@ -277,7 +277,7 @@ mod tests {
     use cetra_format::{
         CetraFileMeta, CetraWriter, ChunkPackBuilder, ChunkPackReader, DecodedBatch, DecodedColumn,
         DecodedFlat, DecodedFlatColumn, FormatField, FormatSchema, PackToc, PackWriteOptions,
-        PhysicalType, SliceReader, TableKind, WriteOptions, WriteProfile,
+        PhysicalType, SliceReader, WriteOptions, WriteProfile,
     };
     use uuid::Uuid;
 
@@ -301,7 +301,7 @@ mod tests {
         )
         .unwrap();
         let mut buf = Cursor::new(Vec::new());
-        let opts = WriteOptions::for_table(TableKind::Generic, WriteProfile::L0Fast);
+        let opts = WriteOptions::new(WriteProfile::L0Fast);
         let mut w = CetraWriter::new(&mut buf, schema, opts, None).unwrap();
         w.write_batch(&batch).unwrap();
         w.finish().unwrap();

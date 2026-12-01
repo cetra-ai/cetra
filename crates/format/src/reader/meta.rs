@@ -422,7 +422,7 @@ impl CetraFileMeta {
         }
         let hot_tail_start = file_len - hot_tail_u64;
 
-        let header_opt = if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
+        if tail_start == 0 && tail.len() >= FILE_HEADER_LEN {
             let hdr = FileHeader::decode(&tail[0..FILE_HEADER_LEN])?;
             if hdr.format_version != ps.format_version
                 || hdr.flags != (ps.flags & STATIC_FILE_FLAGS)
@@ -432,10 +432,7 @@ impl CetraFileMeta {
                     reason: "file header and postscript metadata mismatch",
                 });
             }
-            Some(hdr)
-        } else {
-            None
-        };
+        }
 
         let stored_body_len = (ps.hot_tail_len as usize) - POSTSCRIPT_LEN;
         let owned_body: Bytes;
@@ -477,13 +474,6 @@ impl CetraFileMeta {
         if schema_meta.schema.len() != ps.num_logical_cols as usize {
             return Err(FormatError::Corrupt {
                 reason: "schema logical field count mismatch with postscript",
-            });
-        }
-        if let Some(hdr) = header_opt
-            && hdr.table_kind != schema_meta.table_kind
-        {
-            return Err(FormatError::Corrupt {
-                reason: "file header and schema table_kind mismatch",
             });
         }
 
@@ -1498,10 +1488,7 @@ mod tests {
             pack_id,
             crate::payload::pack::PackWriteOptions::default(),
         );
-        let mut opts = crate::writer::WriteOptions::for_table(
-            crate::format::TableKind::Spans,
-            crate::WriteProfile::L1Compact,
-        );
+        let mut opts = crate::writer::test_spans_write_options(crate::WriteProfile::L1Compact);
         opts.pack_id = Some(pack_id);
         let mut statam_bytes = Vec::new();
         let mut w = crate::writer::CetraWriter::new(

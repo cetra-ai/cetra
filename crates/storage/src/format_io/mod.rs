@@ -3,6 +3,7 @@
 
 pub(crate) mod convert;
 pub(crate) mod io;
+pub(crate) mod presets;
 
 use std::io::{Cursor, Write};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,8 +15,7 @@ use cetra_column::{
 use cetra_core::schema::{scores, spans, traces};
 use cetra_format::{
     CetraFileMeta, CetraReader, CetraWriter, ChunkPackBuilder, ChunkPackReader, FormatError,
-    Predicate, ScanRequest, TableKind, TaskExecutor, WriteOptions, WriteProfile, ZonePred,
-    ZoneValue,
+    Predicate, ScanRequest, TaskExecutor, WriteProfile, ZonePred, ZoneValue,
 };
 use cetra_query::Expr;
 use cetra_query::exec::{SortKey, compare_rows};
@@ -28,15 +28,6 @@ use crate::format_io::io::{open_range_reader, run_blocking_io};
 use crate::objects::StorageIo;
 use crate::unwind::guard_sync;
 use crate::verify::{Verdict, is_corrupt_store_error};
-
-/// Maps a catalog [`FileTable`] to its Statam [`TableKind`].
-pub(crate) fn table_kind(table: FileTable) -> TableKind {
-    match table {
-        FileTable::Spans => TableKind::Spans,
-        FileTable::Traces => TableKind::Traces,
-        FileTable::Scores => TableKind::Scores,
-    }
-}
 
 /// Logical sort-column indices for `table`, matching [`sort_columns`].
 pub(crate) fn sort_col_indices(table: FileTable) -> Vec<u16> {
@@ -396,7 +387,7 @@ impl<W: Write + Send, PW: Write + Send + 'static> BatchFileWriter<W, PW> {
         } else {
             WriteProfile::L1Compact
         };
-        let mut opts = WriteOptions::for_table(table_kind(table), profile);
+        let mut opts = presets::write_options_for_table(table, profile);
         opts.sort_cols = sort_col_indices(table);
         if let Some(mb) = mini_block_size {
             opts.mini_block_size = mb;
@@ -980,6 +971,7 @@ pub(crate) async fn verify_cetra_file(io: &StorageIo, file: &FileMeta) -> Verdic
                 CancelToken::new(),
             )?;
             let statam = CetraReader::open(statam_rr, None)?;
+            let expected_schema = convert::to_format_schema(&file.table.column_schema())?;
             if let Some(pack) = &file.pack {
                 let pack_rr = open_range_reader(
                     &io,
@@ -992,10 +984,10 @@ pub(crate) async fn verify_cetra_file(io: &StorageIo, file: &FileMeta) -> Verdic
                 statam.verify_full_with_pack(
                     Some((pack.id, &pack_reader)),
                     file.rows,
-                    table_kind(file.table),
+                    Some(&expected_schema),
                 )
             } else {
-                statam.verify_full_with_pack(None, file.rows, table_kind(file.table))
+                statam.verify_full_with_pack(None, file.rows, Some(&expected_schema))
             }
         })
     })
@@ -1083,7 +1075,10 @@ mod tests {
         let meta =
             CetraFileMeta::read_from(&SliceReader::new(written.bytes.clone()), None).unwrap();
         assert_eq!(meta.postscript.row_count, 3);
-        assert_eq!(meta.schema_meta.table_kind, TableKind::Spans);
+        assert_eq!(
+            meta.schema_meta.schema.as_ref(),
+            &convert::to_format_schema(&FileTable::Spans.column_schema()).unwrap()
+        );
         assert_eq!(
             meta.schema_meta.sort_cols,
             sort_col_indices(FileTable::Spans)
