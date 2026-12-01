@@ -10,7 +10,7 @@ Status: planned 2026-12-01. Three phases, B1–B3, done in order, one commit eac
 - **Before the PR merges, not before implementing:** the harness on main in `tools/bench/`, so the page's link to `https://github.com/cetra-ai/cetra/tree/main/tools/bench` works. Today it is uncommitted work in the `bench-statam` worktree. Landing it is not part of this plan (design §14, answer 3).
 
 **Read first**
-- `docs/website/00-design.md` §7 (checks), §6 (homepage sections, item 9b), §14 (the whole section).
+- `docs/website/00-design.md` §7 (checks), §6 (homepage sections, item 4b), §14 (the whole section).
 - `docs/research/benchmarks/full-competitor-benchmark-report.md` §1A, §1B, §2A, §2B, §2C: the source of every number in B1's JSON.
 - `website/src/marketing/data/compare.mjs`: `loadProduct` (how a data file is found from `process.cwd()`), `validate`, `textProblems`, `formatDate`. `compare.test.mjs`, first 60 lines (test style).
 - `website/src/marketing/home/Compare.astro` (a paper-band homepage section with a table) and `website/src/pages/security.astro` (a marketing page's structure).
@@ -25,7 +25,7 @@ Status: planned 2026-12-01. Three phases, B1–B3, done in order, one commit eac
 When M6 is done:
 - `website/src/marketing/data/benchmarks.json` holds the run's numbers, and `benchmarks.mjs` rejects a malformed file at build time.
 - `/benchmarks/` exists and is listed in the header nav and the footer.
-- The homepage shows a Speed section before the FAQ, with three cards and a link to `/benchmarks/`.
+- The homepage shows a Speed section after "Nothing else to run.", with three cards and a link to `/benchmarks/`.
 - The FAQ's first answer quotes the sustained ingest rate and the time until a new span shows, from the file, and links to `/benchmarks/`.
 
 Out of scope:
@@ -42,7 +42,7 @@ Out of scope:
 | D-W-29, design §14 | The 2026-12-01 run is published now, from one file the harness will write; no caveats; only measured competitors; no file-format results; no tradeoffs section |
 | Design §14 answer 1 | A value measured under other conditions than its row's carries a short `note` in its cell |
 | Design §14 answer 8 | A result is included only where cetra leads, or ties, every value comparable to it; B1's validation enforces this |
-| Design §6 item 9b | The homepage Speed section names the competitors and sits where the comparison section was |
+| Design §6 item 4b | The homepage Speed section names the competitors and follows the Stack section |
 
 The user's answers of 2026-12-01: publish today's numbers with no gaps stated (1); the harness writes the JSON (2B); the harness lives in `tools/bench/` (3B); only the measured competitors, others not mentioned (4); one page with headline results and tables (5A); a homepage section, the proof strip unchanged (6B); file-format results off the site (7A); no tradeoffs section.
 
@@ -474,7 +474,7 @@ interface Props {
 1. `Speed.astro`: imports `Section`, `SectionHeading`, `Button`, `BenchmarkCard` (from `../components/`), `loadBenchmarks`, `findResult`, `competitorNames` (from `../data/benchmarks.mjs`), `formatDate` (from `../data/compare.mjs`); frontmatter `const b = loadBenchmarks();`, `const names = competitorNames(b);`, `const shown = b.home.map((id) => findResult(b, id))`. Markup:
 
 ```astro
-<Section tone="raised" divider labelledby="speed-title">
+<Section tone="teal" divider labelledby="speed-title">
   <SectionHeading
     eyebrow="Benchmarks"
     title="Faster than the stacks it replaces."
@@ -490,9 +490,9 @@ interface Props {
   </div>
 </Section>
 ```
-   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1200px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The raised band sits between the teal deploy band and the ink FAQ; the page has no light band while the comparison section is off. No new colour token.
+   Styles: `.cards` three columns (`repeat(3, minmax(0, 1fr))`, gap `var(--space-5)`, `margin-top: var(--space-7)`), one column at `max-width: 1200px`; `.run { margin-top: var(--space-5); font-size: var(--text-sm); }`; `.more { margin-top: var(--space-6); }`. The teal band sits between the ink Stack section and the raised first product chapter (the user moved the section there on 2026-12-01); the page has no light band while the comparison section is off. No new colour token.
 
-2. `index.astro`: import `Speed` and render `<Speed />` between `<CloudOrSelfHost />` and `<Faq />`.
+2. `index.astro`: import `Speed` and render `<Speed />` between `<Stack />` and `<Chapters />`.
 
 3. `Faq.astro`: import `loadBenchmarks`, `findResult`, `formatValue` from `../data/benchmarks.mjs`; in the frontmatter, `const b = loadBenchmarks(); const ingest = findResult(b, "ingest-rate"); const lag = findResult(b, "visibility-lag");`. Replace the first answer's last sentence, `We will publish benchmarks with their method.`, with:
 

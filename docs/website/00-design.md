@@ -140,6 +140,7 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
    - a dark **screenshot of the trace view** (an agent trace's span tree, LLM messages, cost) under the text, full width: a crop of the trace panel with the timeline on, shown at its own size (D-W-23). Tabs above it switch between four example traces, Support agent, Coding agent, Voice agent and Document extraction, each with a one-line caption under the picture (D-W-24, M12).
 3. **Proof strip.** Until we have logos: open-source facts that are true at launch, such as the licence (MIT core), GitHub stars, OpenTelemetry-native, the number of integrations backed by fixtures. Engine numbers do not join the strip: since M6 they have their own section (§14).
 4. **"Nothing else to run."** The stack contrast as a diagram: a typical self-hosted stack (Web, Worker, Postgres, Redis, ClickHouse, S3) against one cetra box. The "replaces X" framing comes from Bun. Each competitor is named only on its compare page, not here. Since 2026-11-23 (user) it is a 1:1 replacement: each service, labelled "What most alternatives make you run", points to the part of the one cetra box that replaces it (web UI and API, evaluations and alerts, embedded SQLite, built-in job queue, storage engine, local disk with S3 optional), and the caption links to `/compare/`.
+4b. **Speed** *(M6, §14)*. Three results from the benchmark file (sustained ingest, time until a new span shows, disk per million spans) with small bars per product, cetra highlighted and the competitors named, and a link to `/benchmarks/`. It follows "Nothing else to run." on a deep-teal band, so the one-binary claim is backed by numbers before the product chapters (the user, 2026-12-01).
 5. **Product chapters** (Linear's repeated layout, Braintrust's bands):
    1. Trace every LLM call (OTel from any framework; sessions, users, cost);
    2. Find problems fast (filters, full-text search, the SQL console);
@@ -152,7 +153,6 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
 7. **Integrations.** A logo grid of frameworks and SDKs, each linking to its docs page; "and anything that speaks OpenTelemetry".
 8. **Your data, your rules.** Self-host by default, no telemetry (to confirm in the code before stating it), retention and GDPR deletion, open Parquet files. Links to Security.
 9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30, the demo. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
-9b. **Speed** *(M6, §14)*. Three results from the benchmark file (sustained ingest, time until a new span shows, disk per million spans) with small bars per product, cetra highlighted and the competitors named, and a link to `/benchmarks/`. It sits where the comparison section was, on a raised dark band (the user, 2026-12-01).
 10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
 11. **FAQ.** The objections from `positioning.md` §7, as plain questions: "Will one machine handle my traffic?", "Is this a toy?", "What if the project disappears?", "Cloud or self-host?".
 12. **Closing call to action.** "Try the demo" and the install command, repeated.
@@ -372,7 +372,7 @@ Answers of 2026-12-01 (the user), on the competitor run of 2026-12-01 (`docs/res
 3. **The harness lives in this repository**, in `tools/bench/` (the brief's deliverable 1, `docs/plans/benchmarks/00-brief.md` on `bench/statam`). It is not on main yet; it must be before the M6 PR merges, since the page links to it.
 4. **Only the measured competitors**: Langfuse, Laminar and Phoenix. Others are not mentioned.
 5. **One page**: five headline results with bars, then a table per group, then the setup (machine, dataset, each product's version and services) and a link to the scripts. Bars are HTML and CSS, built at build time, with no JavaScript.
-6. **Homepage**: the proof strip stays as it is; a Speed section (§6, 9b) shows three results with bars and links to the page. The FAQ answer "Will one machine handle my traffic?" quotes the ingest result from the file and links to the page.
+6. **Homepage**: the proof strip stays as it is; a Speed section (§6, 4b) shows three results with bars and links to the page. The FAQ answer "Will one machine handle my traffic?" quotes the ingest result from the file and links to the page.
 7. **The storage file-format results** (against Parquet, Vortex, Lance, and on R2) are not on the site.
 8. **No tradeoffs section** (the user, 2026-12-01). The page shows the results it chooses; a result where cetra does not lead is left out rather than conceded. The tables still show every measured product's value for each result they include.
 
