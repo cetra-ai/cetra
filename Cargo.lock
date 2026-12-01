@@ -1226,6 +1226,7 @@ dependencies = [
  "chrono",
  "crc32c",
  "flate2",
+ "foldhash",
  "futures",
  "hex",
  "humantime-serde",

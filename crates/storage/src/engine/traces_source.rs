@@ -161,7 +161,6 @@ struct DiscoveryPlan<'a> {
     descending: bool,
     disc_indices: &'a [usize],
     disc_filters_full: &'a [Expr],
-    disc_filters_input: &'a [Expr],
 }
 
 struct OrderedSliceState {
@@ -248,6 +247,83 @@ fn is_better_time(lhs: i64, rhs: i64, descending: bool) -> bool {
 #[inline]
 fn is_worse_time(lhs: i64, rhs: i64, descending: bool) -> bool {
     if descending { lhs < rhs } else { lhs > rhs }
+}
+
+fn push_discovery_candidate(
+    start: i64,
+    id: [u8; 16],
+    plan: &DiscoveryPlan<'_>,
+    winner_cutoff: Option<i64>,
+    state: &mut OrderedSliceState,
+) {
+    if plan.window.min.is_some_and(|lo| start < lo) || plan.window.max.is_some_and(|hi| start > hi)
+    {
+        return;
+    }
+    if winner_cutoff.is_some_and(|cutoff| is_worse_time(start, cutoff, plan.descending)) {
+        return;
+    }
+    if !state.verified_ids.contains(&id) {
+        state.frontier.push((start, id));
+    }
+}
+
+fn scan_mem_candidate_discovery(
+    mem_batch: &MemBatch,
+    plan: &DiscoveryPlan<'_>,
+    winner_cutoff: Option<i64>,
+    state: &mut OrderedSliceState,
+    cancel: &CancelToken,
+) -> Result<bool, QueryError> {
+    if cancel.is_cancelled() {
+        return Err(QueryError::Cancelled);
+    }
+    if mem_batch.batch.num_rows() == 0 {
+        return Ok(true);
+    }
+
+    if let Some(partials) = mem_batch.cached_trace_partials() {
+        let start_col = partials
+            .column_by_name(traces::START_TIME)
+            .ok_or_else(|| QueryError::internal("discovery start_time column missing"))?;
+        let id_col = partials
+            .column_by_name(traces::TRACE_ID)
+            .ok_or_else(|| QueryError::internal("discovery trace_id column missing"))?;
+        for_each_active_row(&partials, |row| {
+            let start = read_ts_at(start_col, row)
+                .ok_or_else(|| QueryError::internal("discovery start_time null"))?;
+            let id = read_fixed16_at(id_col, row)
+                .ok_or_else(|| QueryError::internal("discovery trace_id null"))?;
+            push_discovery_candidate(start, id, plan, winner_cutoff, state);
+            Ok(())
+        })?;
+        return state.try_reconcile();
+    }
+
+    let start_col = mem_batch
+        .batch
+        .column_by_name(spans::START_TIME)
+        .ok_or_else(|| QueryError::internal("discovery start_time column missing"))?;
+    let id_col = mem_batch
+        .batch
+        .column_by_name(spans::TRACE_ID)
+        .ok_or_else(|| QueryError::internal("discovery trace_id column missing"))?;
+    let mut min_start_by_trace: foldhash::HashMap<[u8; 16], i64> = foldhash::HashMap::default();
+    for_each_active_row(&mem_batch.batch, |row| {
+        let start = read_ts_at(start_col, row)
+            .ok_or_else(|| QueryError::internal("discovery start_time null"))?;
+        let id = read_fixed16_at(id_col, row)
+            .ok_or_else(|| QueryError::internal("discovery trace_id null"))?;
+        min_start_by_trace
+            .entry(id)
+            .and_modify(|cur| *cur = (*cur).min(start))
+            .or_insert(start);
+        Ok(())
+    })?;
+    for (id, start) in min_start_by_trace {
+        push_discovery_candidate(start, id, plan, winner_cutoff, state);
+    }
+    state.try_reconcile()
 }
 
 impl TracesSource {
@@ -715,6 +791,8 @@ impl TracesSource {
         // Lazily stream memtable spans into cached partials (projected to `input_indices`).
         let mem_batches = select_mem_batches(self.spans_mem.as_snapshot(), self.project, padded);
         if !mem_batches.is_empty() {
+            let trace_id_set: Option<Arc<foldhash::HashSet<[u8; 16]>>> =
+                trace_ids.map(|ids| Arc::new(ids.iter().copied().collect()));
             let slots = ctx.target_partitions.max(1).min(mem_batches.len());
             let mut grouped: Vec<VecDeque<MemBatch>> =
                 (0..slots).map(|_| VecDeque::new()).collect();
@@ -729,6 +807,7 @@ impl TracesSource {
                     batches,
                     input_indices: input_indices.clone(),
                     filters: partial_filters_input.clone(),
+                    trace_ids: trace_id_set.clone(),
                     eval: ctx.eval.clone(),
                 }));
             }
@@ -1259,15 +1338,13 @@ impl TracesSource {
         };
 
         match source {
-            CandidateSource::Mem(mem_batch) => {
-                let stream = Box::new(MemPartialsStream {
-                    batches: VecDeque::from([mem_batch.clone()]),
-                    input_indices: plan.disc_indices.to_vec(),
-                    filters: plan.disc_filters_input.to_vec(),
-                    eval: ctx.eval.clone(),
-                });
-                drain_stream(stream)
-            }
+            CandidateSource::Mem(mem_batch) => scan_mem_candidate_discovery(
+                mem_batch,
+                plan,
+                winner_cutoff,
+                state,
+                &ctx.eval.cancel,
+            ),
             CandidateSource::File(file) => {
                 let pending =
                     applicable(&self.deletions, Some(file.deletions_applied_seq), i64::MIN);
@@ -1345,21 +1422,12 @@ impl TracesSource {
         });
 
         let disc_indices = indices_of_names(&self.schema, &[traces::START_TIME, traces::TRACE_ID])?;
-        let mut full_to_input: Vec<Option<usize>> = vec![None; self.schema.len()];
-        for (pos, &full_idx) in disc_indices.iter().enumerate() {
-            full_to_input[full_idx] = Some(pos);
-        }
         let disc_filters_full = build_partial_filters(&self.schema, args.window, None)?;
-        let disc_filters_input: Vec<Expr> = disc_filters_full
-            .iter()
-            .map(|f| f.remap_columns(&full_to_input))
-            .collect::<Result<Vec<_>, _>>()?;
         let disc_plan = DiscoveryPlan {
             window: args.window,
             descending: args.descending,
             disc_indices: &disc_indices,
             disc_filters_full: &disc_filters_full,
-            disc_filters_input: &disc_filters_input,
         };
 
         let mut state = OrderedSliceState {
@@ -2228,6 +2296,7 @@ struct MemPartialsStream {
     batches: VecDeque<MemBatch>,
     input_indices: Vec<usize>,
     filters: Vec<Expr>,
+    trace_ids: Option<Arc<foldhash::HashSet<[u8; 16]>>>,
     eval: EvalContext,
 }
 
@@ -2249,11 +2318,58 @@ impl PartitionStream for MemPartialsStream {
                 continue;
             }
 
-            let partials = match mem_batch.trace_partials() {
-                Ok(p) => p,
-                Err(e) => {
-                    rollback_res(res, before);
-                    return Err(QueryError::internal(format!("trace partials error: {e}")));
+            let partials = if let Some(id_set) = &self.trace_ids {
+                if let Some(cached) = mem_batch.cached_trace_partials() {
+                    cached
+                } else {
+                    let Some(tid_col) = mem_batch.batch.column_by_name(spans::TRACE_ID) else {
+                        rollback_res(res, before);
+                        return Err(QueryError::internal("memtable trace_id column missing"));
+                    };
+                    let mut matching_rows: Vec<u32> = Vec::new();
+                    if let Err(err) = for_each_active_row(&mem_batch.batch, |row| {
+                        let Some(id) = read_fixed16_at(tid_col, row) else {
+                            return Err(QueryError::internal("memtable trace_id null"));
+                        };
+                        if id_set.contains(&id) {
+                            let idx = u32::try_from(row).map_err(|_| ColumnError::Overflow {
+                                reason: "memtable row index exceeds u32",
+                            })?;
+                            matching_rows.push(idx);
+                        }
+                        Ok(())
+                    }) {
+                        rollback_res(res, before);
+                        return Err(err);
+                    }
+                    if matching_rows.is_empty() {
+                        continue;
+                    }
+                    let filtered_spans = match mem_batch
+                        .batch
+                        .with_selection(Selection::Indices(matching_rows))
+                    {
+                        Ok(b) => b,
+                        Err(err) => {
+                            rollback_res(res, before);
+                            return Err(err.into());
+                        }
+                    };
+                    match crate::partials::partials_from_spans_batch(&filtered_spans) {
+                        Ok(p) => Arc::new(p),
+                        Err(e) => {
+                            rollback_res(res, before);
+                            return Err(QueryError::internal(format!("trace partials error: {e}")));
+                        }
+                    }
+                }
+            } else {
+                match mem_batch.trace_partials() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        rollback_res(res, before);
+                        return Err(QueryError::internal(format!("trace partials error: {e}")));
+                    }
                 }
             };
             if partials.num_rows() == 0 {
@@ -9084,5 +9200,529 @@ mod tests {
             .map(|r| (Some(1), r.2.clone()))
             .collect();
         assert_eq!(no_sort_rows, expected_no_sort);
+    }
+
+    #[test]
+    fn widening_discovery_does_not_populate_uncached_mem_partials_and_matches_cached() {
+        use std::sync::OnceLock;
+
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use object_store::ObjectStore;
+
+        use crate::deletion::project_snapshot;
+        use crate::memtable::PartitionKey;
+        use crate::test_support::{span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(8 * 1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let win_min = 20_000 * DAY_NS + HOUR1;
+        let win_max = win_min + 10 * 60 * 1_000_000_000; // <= MIN15 so slice 0 is [win_min, win_max]
+        let day = day_of_ns(win_min).unwrap();
+
+        // Batch 0:
+        // - trace 1: root BEFORE win_min, child INSIDE [win_min, win_max] -> MIN(start_time) < win_min (excluded).
+        // - trace 2: single span near win_min (earliest in-window).
+        // - trace 3: single span in-window.
+        let mut t1_root = span_row(1, 0, win_min - 5_000_000_000, win_min);
+        t1_root.name = "excluded_before_win".to_owned();
+        t1_root.cost_total = Some(10.0);
+        let t1_root_id = t1_root.span_id;
+        let mut t1_child = span_row(1, 1, win_min + 2_000_000_000, win_min);
+        t1_child.parent_span_id = Some(t1_root_id);
+        t1_child.name = "child_in_win".to_owned();
+        t1_child.cost_total = Some(1.0);
+
+        let mut t2 = span_row(2, 0, win_min + 1_000_000_000, win_min);
+        t2.name = "in_win_t2".to_owned();
+        t2.cost_total = Some(2.0);
+        let mut t3 = span_row(3, 0, win_min + 3_000_000_000, win_min);
+        t3.name = "in_win_t3".to_owned();
+        t3.cost_total = Some(3.0);
+        let batch0 = span_rows(&[t1_root, t1_child, t2, t3]);
+
+        // Batch 1: traces 4, 5 in-window.
+        let mut t4 = span_row(4, 0, win_min + 4_000_000_000, win_min);
+        t4.name = "in_win_t4".to_owned();
+        t4.cost_total = Some(4.0);
+        let mut t5 = span_row(5, 0, win_min + 5_000_000_000, win_min);
+        t5.name = "in_win_t5".to_owned();
+        t5.cost_total = Some(5.0);
+        let batch1 = span_rows(&[t4, t5]);
+
+        // Batch 2:
+        // - trace 6: single span in-window.
+        // - trace 7: root INSIDE [win_min, win_max], child AFTER win_max -> included (latest in-window).
+        let mut t6 = span_row(6, 0, win_min + 6_000_000_000, win_min);
+        t6.name = "in_win_t6".to_owned();
+        t6.cost_total = Some(6.0);
+        let mut t7_root = span_row(7, 0, win_max - 1_000_000_000, win_max);
+        t7_root.name = "included_boundary_t7".to_owned();
+        t7_root.cost_total = Some(7.0);
+        let t7_root_id = t7_root.span_id;
+        let mut t7_child = span_row(7, 1, win_max + 5_000_000_000, win_max);
+        t7_child.parent_span_id = Some(t7_root_id);
+        t7_child.name = "child_after_win".to_owned();
+        t7_child.cost_total = Some(2.5);
+        let batch2 = span_rows(&[t6, t7_root, t7_child]);
+
+        // Batch 3: trace 8 in-window.
+        let mut t8 = span_row(8, 0, win_min + 7_000_000_000, win_min);
+        t8.name = "in_win_t8".to_owned();
+        t8.cost_total = Some(8.0);
+        let batch3 = span_rows(&[t8]);
+
+        // Batch 4: 0-row MemBatch with explicit in-window bounds so `select_mem_batches` selects it
+        // and `scan_mem_candidate_discovery`'s `num_rows() == 0` guard is exercised.
+        let empty_raw = Batch::empty(FileTable::Spans.column_schema());
+
+        let build_snapshot = |prewarm: bool| -> (Arc<MemSnapshot>, ProjectMemSnapshot) {
+            let mut mems = vec![
+                MemBatch::from_batch(Table::Spans, batch0.clone()).unwrap(),
+                MemBatch::from_batch(Table::Spans, batch1.clone()).unwrap(),
+                MemBatch::from_batch(Table::Spans, batch2.clone()).unwrap(),
+                MemBatch::from_batch(Table::Spans, batch3.clone()).unwrap(),
+                MemBatch {
+                    batch: Arc::new(empty_raw.clone()),
+                    min_time: win_min,
+                    max_time: win_max,
+                    min_ingest_time: win_min,
+                    bytes: 0,
+                    partials: Arc::new(OnceLock::new()),
+                },
+            ];
+            if prewarm {
+                for m in &mut mems {
+                    let _ = m.trace_partials().unwrap();
+                }
+            }
+            let mut partitions = BTreeMap::new();
+            partitions.insert(PartitionKey { project, day }, mems);
+            let raw_snap = Arc::new(MemSnapshot { partitions });
+            let proj_snap = project_snapshot(Table::Spans, &raw_snap, project, None, &[]).unwrap();
+            (raw_snap, proj_snap)
+        };
+
+        let (uncached_raw, uncached_mem) = build_snapshot(false);
+        let (_cached_raw, cached_mem) = build_snapshot(true);
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let ctx = ExecContext {
+            pool: GlobalPool::standalone(32 * 1024 * 1024),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                64 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 2,
+            metrics: ExecMetrics::default(),
+        };
+
+        let schema = FileTable::Traces.column_schema();
+        let start_time_idx = schema.index_of(traces::START_TIME).unwrap();
+        let trace_id_idx = schema.index_of(traces::TRACE_ID).unwrap();
+        let name_idx = schema.index_of(traces::NAME).unwrap();
+        let span_count_idx = schema.index_of(traces::SPAN_COUNT).unwrap();
+        let cost_idx = schema.index_of(traces::COST_TOTAL).unwrap();
+
+        let spec = ScanSpec {
+            projection: Some(vec![
+                start_time_idx,
+                trace_id_idx,
+                name_idx,
+                span_count_idx,
+                cost_idx,
+            ]),
+            time_range: TimeRangeHint {
+                min_ns: Some(win_min),
+                max_ns: Some(win_max),
+                around_ns: None,
+            },
+            ..Default::default()
+        };
+
+        let uncached_base = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&store)),
+            project,
+            Vec::new(),
+            uncached_mem,
+            HOUR1,
+            Arc::from([]),
+            Arc::clone(&cache),
+            suspects.clone(),
+            rt.handle().clone(),
+        )
+        .unwrap();
+        let cached_base = TracesSource::new(
+            StorageIo::from_store(store),
+            project,
+            Vec::new(),
+            cached_mem,
+            HOUR1,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+
+        type RowTuple = (i64, [u8; 16], Option<String>, Option<i64>, Option<f64>);
+        let collect_rows = |source: &TracesSource| -> Vec<RowTuple> {
+            let streams = source.open_partitions(&spec, &ctx).unwrap();
+            let pool = Arc::clone(&ctx.pool);
+            let sinks = run_pipeline(
+                &ctx,
+                streams,
+                |_| Ok(Vec::new()),
+                move |_| Ok(CollectSink::new(&pool)),
+            )
+            .unwrap();
+            let mut out = Vec::new();
+            for sink in sinks {
+                for b in sink.into_batches() {
+                    let b = b.compact(None).unwrap();
+                    let ts_col = b.column(0).unwrap();
+                    let id_col = b.column(1).unwrap();
+                    let name_col = b.column(2).unwrap();
+                    let count_col = b.column(3).unwrap();
+                    let cost_col = b.column(4).unwrap();
+                    for r in 0..b.num_rows() {
+                        let ts = read_ts_at(ts_col, r).unwrap();
+                        let id = read_fixed16_at(id_col, r).unwrap();
+                        let name = read_str_at(name_col, r).map(str::to_owned);
+                        let span_count = read_i64_at(count_col, r);
+                        let cost = read_f64_at(cost_col, r);
+                        out.push((ts, id, name, span_count, cost));
+                    }
+                }
+            }
+            out
+        };
+
+        let excluded_id = span_row(1, 0, win_min, win_min)
+            .trace_id
+            .as_bytes()
+            .to_owned();
+        let included_boundary_id = span_row(7, 0, win_min, win_min)
+            .trace_id
+            .as_bytes()
+            .to_owned();
+
+        for descending in [true, false] {
+            let uncached_src = uncached_base
+                .clone()
+                .with_list_mode(TraceListMode::Widening {
+                    fetch: 5,
+                    descending,
+                });
+            let cached_src = cached_base.clone().with_list_mode(TraceListMode::Widening {
+                fetch: 5,
+                descending,
+            });
+            let uncached_rows = collect_rows(&uncached_src);
+            let cached_rows = collect_rows(&cached_src);
+            assert_eq!(ctx.pool.reserved(), 0);
+            assert_eq!(uncached_rows.len(), 5);
+            assert_eq!(uncached_rows, cached_rows);
+            assert!(
+                uncached_rows.iter().all(|r| r.1 != excluded_id),
+                "trace 1 with root before win_min must be excluded (descending={descending})"
+            );
+            if descending {
+                assert_eq!(uncached_rows[0].1, included_boundary_id);
+                assert_eq!(uncached_rows[0].3, Some(2));
+                assert_eq!(uncached_rows[0].4, Some(9.5));
+            }
+        }
+
+        for batches in uncached_raw.partitions.values() {
+            for mem_batch in batches {
+                assert!(
+                    mem_batch.cached_trace_partials().is_none(),
+                    "uncached MemBatch partials must remain unpopulated after widening discovery"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mem_partials_stream_trace_id_prefilter_skips_non_matching_batches_and_handles_selections() {
+        use cetra_query::exec::{CollectSink, ExecMetrics, SpillManager, WorkerPool};
+        use object_store::ObjectStore;
+
+        use crate::deletion::project_snapshot;
+        use crate::memtable::PartitionKey;
+        use crate::test_support::{span_row, span_rows};
+        use crate::wal::Table;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let cache = Arc::new(MetadataCache::new(8 * 1024 * 1024));
+        let suspects = Suspects::new(Arc::new(crate::verify::VerifyQueue::default()));
+        let project: ProjectId = "018f6b4e-7c1a-7c1a-8c1a-000000000001".parse().unwrap();
+
+        let base = 20_000 * DAY_NS + 2 * HOUR1;
+        let day = day_of_ns(base).unwrap();
+
+        let target_a = span_row(100, 0, base, base).trace_id;
+        let target_b = span_row(200, 0, base, base).trace_id;
+        let target_hidden = span_row(300, 0, base, base).trace_id;
+
+        // Build 10 raw batches; only batch 2 and batch 7 contain active target rows.
+        let mut raw_batches: Vec<Batch> = Vec::with_capacity(10);
+        for idx in 0..10_usize {
+            let ts = base + i64::try_from(idx).unwrap() * 10_000_000_000;
+            let batch = match idx {
+                2 => {
+                    // Selection::Mask hiding row 1 (`target_hidden`) and row 2 (extra `target_a` span).
+                    let mut a_root = span_row(100, 0, ts, ts);
+                    a_root.end_time = ts + 1_000;
+                    a_root.name = "trace_a_root".to_owned();
+                    a_root.input_preview = Some("prompt_a".to_owned());
+                    a_root.output_preview = Some("reply_a_root".to_owned());
+                    a_root.total_tokens = Some(15);
+                    a_root.cost_total = Some(0.15);
+
+                    let mut hidden = span_row(300, 0, ts + 100, ts);
+                    hidden.name = "masked_out_target".to_owned();
+                    hidden.total_tokens = Some(99);
+                    hidden.cost_total = Some(9.99);
+
+                    let mut a_masked = span_row(100, 2, ts + 200, ts);
+                    a_masked.name = "masked_out_a".to_owned();
+                    a_masked.total_tokens = Some(500);
+                    a_masked.cost_total = Some(5.0);
+
+                    let mut other = span_row(50, 0, ts + 300, ts);
+                    other.name = "other_in_mask_batch".to_owned();
+
+                    let raw = span_rows(&[a_root, hidden, a_masked, other]);
+                    let bm = Bitmap::from_bools(&[true, false, false, true]);
+                    raw.with_selection(Selection::Mask(bm)).unwrap()
+                }
+                7 => {
+                    // Selection::Indices keeping row 1 (second span of `target_a`) and row 3 (`target_b`),
+                    // while hiding row 0 (non-target) and row 2 (`target_hidden`).
+                    let other = span_row(51, 0, ts, ts);
+
+                    let mut a_child = span_row(100, 1, ts + 2_000_000_000, ts);
+                    a_child.parent_span_id = Some(span_row(100, 0, ts, ts).span_id);
+                    a_child.end_time = ts + 5_000_000_000;
+                    a_child.name = "trace_a_child".to_owned();
+                    a_child.output_preview = Some("reply_a_child".to_owned());
+                    a_child.total_tokens = Some(25);
+                    a_child.cost_total = Some(0.25);
+
+                    let mut hidden = span_row(300, 1, ts + 3_000_000_000, ts);
+                    hidden.name = "indices_hidden_target".to_owned();
+
+                    let mut b_root = span_row(200, 0, ts + 1_000_000_000, ts);
+                    b_root.end_time = ts + 1_500_000_000;
+                    b_root.name = "trace_b".to_owned();
+                    b_root.input_preview = Some("prompt_b".to_owned());
+                    b_root.output_preview = Some("reply_b".to_owned());
+                    b_root.total_tokens = Some(30);
+                    b_root.cost_total = Some(0.30);
+
+                    let raw = span_rows(&[other, a_child, hidden, b_root]);
+                    raw.with_selection(Selection::Indices(vec![1, 3])).unwrap()
+                }
+                _ => {
+                    let s1 = span_row(u16::try_from(idx + 1).unwrap(), 0, ts, ts);
+                    let mut s2 = span_row(u16::try_from(idx + 1).unwrap(), 1, ts + 500, ts);
+                    s2.parent_span_id = Some(s1.span_id);
+                    span_rows(&[s1, s2])
+                }
+            };
+            raw_batches.push(batch);
+        }
+
+        let build_snapshot = |prewarm: bool| -> (Arc<MemSnapshot>, ProjectMemSnapshot) {
+            let mems: Vec<MemBatch> = raw_batches
+                .iter()
+                .map(|b| {
+                    let m = MemBatch::from_batch(Table::Spans, b.clone()).unwrap();
+                    if prewarm {
+                        let _ = m.trace_partials().unwrap();
+                    }
+                    m
+                })
+                .collect();
+            let mut partitions = BTreeMap::new();
+            partitions.insert(PartitionKey { project, day }, mems);
+            let raw_snap = Arc::new(MemSnapshot { partitions });
+            let proj_snap = project_snapshot(Table::Spans, &raw_snap, project, None, &[]).unwrap();
+            (raw_snap, proj_snap)
+        };
+
+        let (uncached_raw, uncached_mem) = build_snapshot(false);
+        let (_cached_raw, cached_mem) = build_snapshot(true);
+
+        let spill_dir = tempfile::tempdir().unwrap();
+        let ctx = ExecContext {
+            pool: GlobalPool::standalone(32 * 1024 * 1024),
+            eval: EvalContext::new(0, CancelToken::new()),
+            spill: Arc::new(SpillManager::with_fixed_cap(
+                spill_dir.path().to_path_buf(),
+                64 * 1024 * 1024,
+            )),
+            workers: Arc::new(WorkerPool::new(2).unwrap()),
+            batch_size: 16,
+            target_partitions: 3,
+            metrics: ExecMetrics::default(),
+        };
+
+        let uncached_src = TracesSource::new(
+            StorageIo::from_store(Arc::clone(&store)),
+            project,
+            Vec::new(),
+            uncached_mem,
+            HOUR1,
+            Arc::from([]),
+            Arc::clone(&cache),
+            suspects.clone(),
+            rt.handle().clone(),
+        )
+        .unwrap();
+        let cached_src = TracesSource::new(
+            StorageIo::from_store(store),
+            project,
+            Vec::new(),
+            cached_mem,
+            HOUR1,
+            Arc::from([]),
+            cache,
+            suspects,
+            rt.handle().clone(),
+        )
+        .unwrap();
+
+        let schema = FileTable::Traces.column_schema();
+        let proj_names = [
+            traces::TRACE_ID,
+            traces::SPAN_COUNT,
+            traces::START_TIME,
+            traces::END_TIME,
+            traces::INPUT_PREVIEW,
+            traces::OUTPUT_PREVIEW,
+            traces::TOTAL_TOKENS,
+            traces::COST_TOTAL,
+        ];
+        let merge_cols = MergeColumns::new(&proj_names);
+        let final_proj = indices_of_names(&schema, &proj_names).unwrap();
+
+        let targets: BTreeSet<[u8; 16]> = [
+            target_a.as_bytes().to_owned(),
+            target_b.as_bytes().to_owned(),
+            target_hidden.as_bytes().to_owned(),
+        ]
+        .into_iter()
+        .collect();
+
+        type SummaryTuple = (
+            [u8; 16],
+            Option<i64>,
+            i64,
+            Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+            Option<f64>,
+        );
+
+        let run_lookup = |src: &TracesSource| -> Vec<SummaryTuple> {
+            let streams = src
+                .open_range_streams(
+                    RangeScanArgs {
+                        bounds: TimeBounds::open(),
+                        around_ns: None,
+                        trace_ids: Some(&targets),
+                        merge_columns: &merge_cols,
+                        map_projections: &BTreeMap::new(),
+                        post_filters_full: &[],
+                        final_projection: Some(&final_proj),
+                        limit: None,
+                    },
+                    &ctx,
+                )
+                .unwrap();
+            let pool = Arc::clone(&ctx.pool);
+            let sinks = run_pipeline(
+                &ctx,
+                streams,
+                |_| Ok(Vec::new()),
+                move |_| Ok(CollectSink::new(&pool)),
+            )
+            .unwrap();
+            let mut rows = Vec::new();
+            for sink in sinks {
+                for b in sink.into_batches() {
+                    let b = b.compact(None).unwrap();
+                    let id_col = b.column(0).unwrap();
+                    let count_col = b.column(1).unwrap();
+                    let start_col = b.column(2).unwrap();
+                    let end_col = b.column(3).unwrap();
+                    let in_col = b.column(4).unwrap();
+                    let out_col = b.column(5).unwrap();
+                    let tok_col = b.column(6).unwrap();
+                    let cost_col = b.column(7).unwrap();
+                    for r in 0..b.num_rows() {
+                        rows.push((
+                            read_fixed16_at(id_col, r).unwrap(),
+                            read_i64_at(count_col, r),
+                            read_ts_at(start_col, r).unwrap(),
+                            read_ts_at(end_col, r),
+                            read_str_at(in_col, r).map(str::to_owned),
+                            read_str_at(out_col, r).map(str::to_owned),
+                            read_i64_at(tok_col, r),
+                            read_f64_at(cost_col, r),
+                        ));
+                    }
+                }
+            }
+            rows.sort_by_key(|row| row.0);
+            rows
+        };
+
+        let uncached_rows = run_lookup(&uncached_src);
+        let cached_rows = run_lookup(&cached_src);
+        assert_eq!(ctx.pool.reserved(), 0);
+        assert_eq!(uncached_rows.len(), 2);
+        assert_eq!(uncached_rows, cached_rows);
+
+        let hidden_bytes = target_hidden.as_bytes().to_owned();
+        assert!(
+            uncached_rows.iter().all(|r| r.0 != hidden_bytes),
+            "masked/unselected target_hidden must not be returned"
+        );
+        let a_row = uncached_rows
+            .iter()
+            .find(|r| r.0 == *target_a.as_bytes())
+            .expect("target_a missing");
+        assert_eq!(a_row.1, Some(2));
+        assert_eq!(a_row.6, Some(40));
+        assert_eq!(a_row.7, Some(0.40));
+
+        for batches in uncached_raw.partitions.values() {
+            assert_eq!(batches.len(), 10);
+            for mem_batch in batches {
+                assert!(
+                    mem_batch.cached_trace_partials().is_none(),
+                    "uncached MemBatch partials must remain unpopulated after trace_id pre-filter"
+                );
+            }
+        }
     }
 }
