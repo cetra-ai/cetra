@@ -22,7 +22,21 @@ it("puts Theme just above Settings in the sidebar footer", async () => {
 it("offers the theme, palette and density, and sets the theme", async () => {
   const { user } = await renderApp("/acme/support-bot/traces");
   await user.click(within(await footerButtons()).getByRole("button", { name: "Theme" }));
-  for (const name of ["Light", "Dark", "System", "Nord", "Comfortable"]) {
+  expect(screen.getByText("Accessibility")).toBeInTheDocument();
+  for (const name of [
+    "Light",
+    "Dark",
+    "System",
+    "Obsidian Teal",
+    "Linear Mono",
+    "Warm Graphite",
+    "Deep Slate",
+    "Colour-blind",
+    "High contrast",
+    "Compact",
+    "Default",
+    "Comfortable",
+  ]) {
     expect(screen.getByRole("menuitemradio", { name })).toBeInTheDocument();
   }
   await user.click(screen.getByRole("menuitemradio", { name: "Dark" }));
@@ -34,9 +48,9 @@ it("restores the saved palette when the menu closes without a pick", async () =>
   await user.click(within(await footerButtons()).getByRole("button", { name: "Theme" }));
   // Radix moves focus to an item on hover: focusing it here previews the palette.
   act(() => {
-    screen.getByRole("menuitemradio", { name: "Tokyo Night" }).focus();
+    screen.getByRole("menuitemradio", { name: "Linear Mono" }).focus();
   });
-  expect(document.documentElement.dataset.palette).toBe("tokyo");
+  expect(document.documentElement.dataset.palette).toBe("linear");
 
   await user.keyboard("{Escape}");
 

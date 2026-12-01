@@ -113,15 +113,15 @@ it("sizes the table frame to the rows, between 3 and 12", () => {
       <div />
     </SettingsTableFrame>,
   );
-  // Compact rows are 28px outside a ThemeProvider: (3 + 1) * 28 + 2.
-  expect(container.firstElementChild).toHaveStyle({ height: "126px" });
+  // Default rows are 34px outside a ThemeProvider: (3 + 1) * 34 + 2 + 12 = 150px.
+  expect(container.firstElementChild).toHaveStyle({ height: "150px" });
 
   rerender(
     <SettingsTableFrame rowCount={100}>
       <div />
     </SettingsTableFrame>,
   );
-  expect(container.firstElementChild).toHaveStyle({ height: "378px" });
+  expect(container.firstElementChild).toHaveStyle({ height: "456px" });
 });
 
 it("closes from its close button", async () => {

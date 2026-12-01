@@ -3,8 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DENSITY_STORAGE_KEY,
+  PALETTE_STORAGE_KEY,
   THEME_STORAGE_KEY,
   ThemeProvider,
+  useRowHeight,
   useTheme,
 } from "@/components/theme-provider";
 import { setPrefersDark } from "@/test/match-media";
@@ -149,10 +151,21 @@ describe("ThemeProvider", () => {
 
 function DensityHarness() {
   const { density, setDensity } = useTheme();
+  const rowHeight = useRowHeight();
   return (
-    <button type="button" onClick={() => setDensity("comfortable")}>
-      {density}
-    </button>
+    <>
+      <span data-testid="row-height">{rowHeight}</span>
+      <button type="button" onClick={() => setDensity("compact")}>
+        compact
+      </button>
+      <button type="button" onClick={() => setDensity("default")}>
+        default
+      </button>
+      <button type="button" onClick={() => setDensity("comfortable")}>
+        comfortable
+      </button>
+      <span data-testid="density-value">{density}</span>
+    </>
   );
 }
 
@@ -161,28 +174,43 @@ describe("ThemeProvider density", () => {
     delete document.documentElement.dataset.density;
   });
 
-  it("defaults to compact and sets no density attribute", () => {
+  it("defaults to default (34px) and sets no density attribute", () => {
     render(
       <ThemeProvider>
         <DensityHarness />
       </ThemeProvider>,
     );
-    expect(screen.getByRole("button")).toHaveTextContent("compact");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("default");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("34");
     expect(document.documentElement.dataset.density).toBeUndefined();
     expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBeNull();
   });
 
-  it("marks comfortable on the page and stores it", async () => {
+  it("switches to compact (28px), comfortable (40px), and back to default (34px)", async () => {
     const user = userEvent.setup();
     render(
       <ThemeProvider>
         <DensityHarness />
       </ThemeProvider>,
     );
+
     await user.click(screen.getByRole("button", { name: "compact" }));
+    expect(document.documentElement.dataset.density).toBe("compact");
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("compact");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("compact");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("28");
+
+    await user.click(screen.getByRole("button", { name: "comfortable" }));
     expect(document.documentElement.dataset.density).toBe("comfortable");
     expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("comfortable");
-    expect(screen.getByRole("button")).toHaveTextContent("comfortable");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("comfortable");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("40");
+
+    await user.click(screen.getByRole("button", { name: "default" }));
+    expect(document.documentElement.dataset.density).toBeUndefined();
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("default");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("default");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("34");
   });
 
   it("reads a stored density on start and ignores an unknown value", () => {
@@ -192,7 +220,8 @@ describe("ThemeProvider density", () => {
         <DensityHarness />
       </ThemeProvider>,
     );
-    expect(screen.getByRole("button")).toHaveTextContent("comfortable");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("comfortable");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("40");
     expect(document.documentElement.dataset.density).toBe("comfortable");
     unmount();
 
@@ -202,6 +231,48 @@ describe("ThemeProvider density", () => {
         <DensityHarness />
       </ThemeProvider>,
     );
-    expect(screen.getByRole("button")).toHaveTextContent("compact");
+    expect(screen.getByTestId("density-value")).toHaveTextContent("default");
+    expect(screen.getByTestId("row-height")).toHaveTextContent("34");
+  });
+});
+
+function PaletteHarness() {
+  const { palette, setPalette } = useTheme();
+  return (
+    <>
+      <span data-testid="palette-value">{palette}</span>
+      <button type="button" onClick={() => setPalette("linear")}>
+        linear
+      </button>
+      <button type="button" onClick={() => setPalette("obsidian")}>
+        obsidian
+      </button>
+    </>
+  );
+}
+
+describe("ThemeProvider palette", () => {
+  beforeEach(() => {
+    delete document.documentElement.dataset.palette;
+  });
+
+  it("defaults to obsidian with no data-palette attribute and ignores unknown stored values", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(PALETTE_STORAGE_KEY, "github");
+    render(
+      <ThemeProvider>
+        <PaletteHarness />
+      </ThemeProvider>,
+    );
+    expect(screen.getByTestId("palette-value")).toHaveTextContent("obsidian");
+    expect(document.documentElement.dataset.palette).toBeUndefined();
+
+    await user.click(screen.getByRole("button", { name: "linear" }));
+    expect(document.documentElement.dataset.palette).toBe("linear");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("linear");
+
+    await user.click(screen.getByRole("button", { name: "obsidian" }));
+    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("obsidian");
   });
 });
