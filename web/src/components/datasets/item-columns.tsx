@@ -1,7 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { FileText, Hash, Layers, Tags, Waypoints } from "lucide-react";
 import { createContext, type ReactNode, type SyntheticEvent, useContext, useState } from "react";
 import { problemOf } from "@/api/problem";
 import { traceDetailQuery } from "@/api/queries";
@@ -187,7 +186,7 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 96,
       header: "Item",
       enableSorting: false,
-      meta: { mono: true, icon: Hash },
+      meta: { mono: true },
       cell: ({ row }) => (
         <span className="font-mono text-body">{itemShortId(row.original.id)}</span>
       ),
@@ -197,7 +196,7 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 240,
       header: "Input",
       enableSorting: false,
-      meta: { grow: true, icon: FileText },
+      meta: { grow: true },
       cell: ({ row }) => (
         <EditableCell
           item={row.original}
@@ -212,7 +211,6 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 200,
       header: "Expected output",
       enableSorting: false,
-      meta: { icon: FileText },
       cell: ({ row }) => (
         <EditableCell
           item={row.original}
@@ -227,7 +225,6 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 160,
       header: "Metadata",
       enableSorting: false,
-      meta: { icon: Tags },
       cell: ({ row }) => (
         <EditableCell
           item={row.original}
@@ -248,7 +245,6 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 120,
       header: "Source",
       enableSorting: false,
-      meta: { icon: Waypoints },
       cell: ({ row }) => <SourceCell item={row.original} />,
     },
     {
@@ -256,7 +252,7 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 64,
       header: "Added in",
       enableSorting: false,
-      meta: { align: "right", mono: true, icon: Layers },
+      meta: { align: "right", mono: true },
       cell: ({ row }) => <span className="num">{`v${row.original.version}`}</span>,
     },
     {
@@ -264,7 +260,7 @@ export function itemColumns(): DataTableColumn<Item>[] {
       size: 96,
       header: "Created",
       enableSorting: false,
-      meta: { align: "right", icon: Layers },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <span className="num text-muted-foreground">
           <RelativeTime value={row.original.created_at} />

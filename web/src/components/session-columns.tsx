@@ -1,16 +1,4 @@
 import { cn } from "cn";
-import {
-  Clock,
-  Coins,
-  DollarSign,
-  Gauge,
-  ListTree,
-  MessagesSquare,
-  Tag,
-  Timer,
-  TriangleAlert,
-  User,
-} from "lucide-react";
 import type { Schema } from "@/api/types";
 import type { ColumnSpec } from "@/components/data-table/column-layout";
 import type { DataTableColumn } from "@/components/data-table/data-table";
@@ -109,7 +97,7 @@ function sessionColumnDefs(
       size: 160,
       header: "Session",
       enableSorting: false,
-      meta: { mono: true, icon: MessagesSquare },
+      meta: { mono: true },
       cell: ({ row }) => row.original.session_id,
     },
     {
@@ -117,24 +105,22 @@ function sessionColumnDefs(
       size: 360,
       header: "First message",
       enableSorting: false,
-      meta: { grow: true, icon: MessagesSquare },
+      meta: { grow: true },
       cell: ({ row }) => <Preview text={row.original.first_input_preview} />,
     },
     {
       id: "start",
       accessorFn: (row) => row.start_time,
-      size: 168,
+      size: 132,
       header: "Start",
-      meta: { icon: Clock },
       enableSorting: true,
-      cell: ({ row }) => <TimeText value={row.original.start_time} style="datetime" />,
+      cell: ({ row }) => <TimeText value={row.original.start_time} style="smart" />,
     },
     {
       id: "last",
       accessorFn: (row) => row.end_time,
       size: 168,
       header: "Last activity",
-      meta: { icon: Clock },
       enableSorting: true,
       cell: ({ row }) => <RelativeTime value={row.original.end_time} />,
     },
@@ -144,7 +130,7 @@ function sessionColumnDefs(
       size: 72,
       header: "Traces",
       enableSorting: true,
-      meta: { align: "right", icon: ListTree },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.trace_count} max={maxTraces}>
           <span className="num">{row.original.trace_count}</span>
@@ -156,7 +142,7 @@ function sessionColumnDefs(
       size: 140,
       header: "User",
       enableSorting: false,
-      meta: { mono: true, icon: User },
+      meta: { mono: true },
       cell: ({ row }) => filterIdCell(row.original.user_id, "user", "user_id", "user", onFilter),
     },
     {
@@ -165,7 +151,7 @@ function sessionColumnDefs(
       size: 88,
       header: "Duration",
       enableSorting: false,
-      meta: { align: "right", icon: Timer },
+      meta: { align: "right" },
       cell: ({ row }) => <span className="num">{formatDuration(row.original.duration_ns)}</span>,
     },
     {
@@ -174,7 +160,7 @@ function sessionColumnDefs(
       size: 80,
       header: "Tokens",
       enableSorting: false,
-      meta: { align: "right", icon: Coins },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.total_tokens} max={maxTokens}>
           <span className="num">{formatTokens(row.original.total_tokens)}</span>
@@ -187,7 +173,7 @@ function sessionColumnDefs(
       size: 88,
       header: "Cost",
       enableSorting: true,
-      meta: { align: "right", icon: DollarSign },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <BarCell value={row.original.cost_total} max={maxCost}>
           <span className="num">{formatCost(row.original.cost_total)}</span>
@@ -200,7 +186,7 @@ function sessionColumnDefs(
       size: 72,
       header: "Errors",
       enableSorting: false,
-      meta: { align: "right", icon: TriangleAlert },
+      meta: { align: "right" },
       cell: ({ row }) => (
         <span className={cn("num", row.original.error_count > 0 && "text-destructive")}>
           {row.original.error_count}
@@ -213,7 +199,7 @@ function sessionColumnDefs(
       size: 88,
       header: "Error rate",
       enableSorting: false,
-      meta: { align: "right", icon: TriangleAlert },
+      meta: { align: "right" },
       cell: ({ row }) => {
         const { trace_count: traces, error_trace_count: errors } = row.original;
         return (
@@ -228,7 +214,6 @@ function sessionColumnDefs(
       size: 360,
       header: "Last answer",
       enableSorting: false,
-      meta: { icon: MessagesSquare },
       cell: ({ row }) => <Preview text={row.original.last_output_preview} />,
     },
     {
@@ -236,7 +221,6 @@ function sessionColumnDefs(
       size: 140,
       header: "Tags",
       enableSorting: false,
-      meta: { icon: Tag },
       cell: ({ row }) => <Tags tags={row.original.tags} />,
     },
   ];
@@ -250,7 +234,6 @@ function scoreColumn(name: string): DataTableColumn<Schema<"SessionSummary">> {
     size: 96,
     header: name,
     enableSorting: false,
-    meta: { icon: Gauge },
     cell: ({ row }) => <ScoreCell session={row.original} name={name} />,
   };
 }

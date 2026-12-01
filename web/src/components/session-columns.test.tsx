@@ -6,7 +6,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { Schema } from "@/api/types";
 import { DataTable } from "@/components/data-table/data-table";
 import { ScoreDefinitionsProvider } from "@/components/score-badge";
@@ -18,7 +18,12 @@ import {
 import { ProjectProvider } from "@/components/shell/project-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SESSION_COLUMN_IDS } from "@/lib/search/sessions";
+import { TIME_ZONE_STORAGE_KEY } from "@/lib/settings";
 import projectFixture from "../../../fixtures/api/static/project.json";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 const TWO_HOURS_AGO = new Date(Date.now() - 2 * 3_600_000).toISOString();
 
@@ -174,4 +179,16 @@ it("filters the user from the right-click menu", async () => {
   fireEvent.contextMenu(screen.getByText("user-42"));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Filter: user_id = 'user-42'" }));
   expect(onFilter).toHaveBeenCalledWith("user_id = 'user-42'");
+});
+
+it("renders accessible headers without decorative icons and smart start timestamps at 132px", () => {
+  localStorage.setItem(TIME_ZONE_STORAGE_KEY, "utc");
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-20T18:00:00.000Z"));
+  renderColumns([session()], ["start", "session", "traces", "cost"]);
+  for (const label of ["Start", "Session", "Traces", "Cost"]) {
+    const header = screen.getByRole("columnheader", { name: label });
+    expect(header.querySelector("svg")).toBeNull();
+  }
+  expect(headerRow("Sessions").style.gridTemplateColumns).toBe("132px 160px 72px 88px");
+  expect(screen.getByText("Jan 1, 10:00").tagName).toBe("TIME");
 });
