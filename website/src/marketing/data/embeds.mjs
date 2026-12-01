@@ -47,8 +47,8 @@ const PLAYGROUND_VARS = encodeURIComponent(
 export const SHOWCASE_EMBED_ROUTES = {
   trace: {
     support: {
-      path: "/acme/support-bot/sessions/sess-0142",
-      demoPath: "/acme/support-bot/sessions/sess-0142",
+      path: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
+      demoPath: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
     },
     coding: {
       path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",

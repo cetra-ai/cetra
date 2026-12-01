@@ -20,7 +20,7 @@ function isListLayout(value: string | null): value is ListLayout {
 
 function readStored(): ListLayout {
   if (isEmbedMode()) {
-    return fallback ?? DEFAULT_LIST_LAYOUT;
+    return fallback ?? "bottom";
   }
   try {
     const value = localStorage.getItem(LIST_LAYOUT_STORAGE_KEY);

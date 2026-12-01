@@ -521,7 +521,7 @@ type PlaygroundSearch = {
    - In `useFacetsOpen()`: initialize `open` to `isEmbedMode() ? false : readStored(OPEN_KEY) !== "0"`, and skip `writeStored` when `isEmbedMode()` is `true`.
 8. `web/src/lib/list-layout.ts`:
    - Import `isEmbedMode` from `@/lib/embed`.
-   - In `readStored()`: when `isEmbedMode()` is `true`, return `fallback ?? DEFAULT_LIST_LAYOUT` (without reading `localStorage`, so `AlertsPage` uses side-by-side `"drawer"` at full showcase width cleanly and never collides with `demo.cetra.sh`'s stored preference).
+   - In `readStored()`: when `isEmbedMode()` is `true`, return `fallback ?? "bottom"` (without reading `localStorage`, so `AlertsPage` shows the full-width rules table with sparklines above and full-width rule panel below, never colliding with `demo.cetra.sh`'s stored preference).
    - In `setListLayout(next)`: skip `localStorage.setItem` when `isEmbedMode()` is `true` (keep `fallback = next` + `emit()` so the user can still switch layouts interactively inside the embed).
 9. `web/src/routes/$org/$project/playground/index.tsx`:
    - Import `isEmbedMode` from `@/lib/embed`.
@@ -651,8 +651,8 @@ const PLAYGROUND_VARS = encodeURIComponent(
 export const SHOWCASE_EMBED_ROUTES = {
   trace: {
     support: {
-      path: "/acme/support-bot/sessions/sess-0142",
-      demoPath: "/acme/support-bot/sessions/sess-0142",
+      path: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
+      demoPath: "/acme/support-bot/sessions/sess-0142?trace=a0000000000000000000000000000009",
     },
     coding: {
       path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript",
