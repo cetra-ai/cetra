@@ -43,8 +43,12 @@ use super::{
 const MIN_NARROW_TRIGRAM_STORED_BYTES: usize = 2560;
 /// Target SBBF false-positive probability.
 const BLOOM_FPP: f64 = 0.01;
-/// Tighter target SBBF false-positive probability for `trace_id` multi-ID lookups.
+/// Tighter target SBBF false-positive probability for L1 `trace_id` lookups (`16_000 < ndv <= 80_000`),
+/// keeping a 30k-trace L1 Hot Tail well under `DEFAULT_TAIL_HINT` (`192 KiB`).
 const TRACE_ID_BLOOM_FPP: f64 = 0.0001;
+/// Ultra-tight SBBF false-positive probability for L0-sized `trace_id` files (`ndv <= 16_000`)
+/// so multi-ID `IN` probes across hundreds of active L0 files produce ~0-1 false positives.
+const TRACE_ID_L0_BLOOM_FPP: f64 = 0.00003;
 /// Minimum Row Group rows required before spawning parallel RG worker threads.
 pub(super) const MIN_PARALLEL_RG_ROWS: usize = 1_024;
 /// Maximum bit density for narrow-column trigram blooms.
@@ -1954,7 +1958,11 @@ fn bloom_fpp_for_col(col_name: &str, ndv: usize) -> f64 {
     if ndv > 80_000 {
         0.04
     } else if col_name == "trace_id" {
-        TRACE_ID_BLOOM_FPP
+        if ndv <= 16_000 {
+            TRACE_ID_L0_BLOOM_FPP
+        } else {
+            TRACE_ID_BLOOM_FPP
+        }
     } else {
         BLOOM_FPP
     }

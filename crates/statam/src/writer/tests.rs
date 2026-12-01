@@ -3085,7 +3085,7 @@ fn trace_id_bloom_uses_tight_fpp_and_other_columns_keep_default() {
     let session_blocks: usize = session_rgs.iter().map(|b| b.num_blocks()).sum();
     assert!(
         trace_blocks > session_blocks,
-        "trace_id bloom ({trace_blocks} blocks at 0.01% FPP) must have strictly more blocks than session_id ({session_blocks} blocks at 1% FPP)"
+        "trace_id bloom ({trace_blocks} blocks at 0.003% FPP) must have strictly more blocks than session_id ({session_blocks} blocks at 1% FPP)"
     );
 
     for tid in &trace_ids {
@@ -3233,4 +3233,97 @@ fn trace_id_in_list_filter_with_foldhash_exact_matches() {
         })
         .unwrap();
     assert_eq!(collect_ids(&date_batches), expected_date_ids);
+}
+
+#[test]
+fn trace_id_l0_and_l1_bloom_tiers_stay_within_tail_hint() {
+    use crate::simd::bloom::{BloomIndex, Sbbf};
+
+    let schema =
+        Schema::try_new_arc(vec![Field::new("trace_id", DataType::FixedBytes16, false)]).unwrap();
+
+    let make_trace_batch = |n: usize| -> Batch {
+        let trace_ids: Vec<[u8; 16]> = (0..n)
+            .map(|i| {
+                let mut b = [0u8; 16];
+                b[0] = 0x22;
+                b[8..16].copy_from_slice(&(i as u64).to_le_bytes());
+                b
+            })
+            .collect();
+        Batch::try_new_all(
+            Arc::clone(&schema),
+            vec![Column::Flat(
+                FlatColumn::try_new(FlatData::FixedBytes16(trace_ids), None).unwrap(),
+            )],
+            n,
+        )
+        .unwrap()
+    };
+
+    // L0 tier (ndv = 5_000 <= 16_000 -> 3e-5 FPP)
+    let l0_ndv = 5_000usize;
+    let l0_batch = make_trace_batch(l0_ndv);
+    let l0_opts = WriteOptions::for_table(TableKind::Traces, WriteProfile::L0Fast);
+    let mut l0_bytes = Vec::new();
+    let mut l0_writer = StatamWriter::new(
+        std::io::Cursor::new(&mut l0_bytes),
+        Arc::clone(&schema),
+        l0_opts,
+        None,
+    )
+    .unwrap();
+    l0_writer.write_batch(&l0_batch).unwrap();
+    let l0_stats = l0_writer.finish().unwrap();
+    assert!(
+        l0_stats.hot_tail_bytes < DEFAULT_TAIL_HINT,
+        "L0 trace_id Hot Tail ({} B) must stay < DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        l0_stats.hot_tail_bytes
+    );
+    let l0_reader = StatamReader::open(Arc::new(SliceReader::new(l0_bytes)), None).unwrap();
+    assert_ne!(
+        l0_reader.meta().col_dir[0].col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL,
+        0,
+        "L0 trace_id bloom must reside in Hot Tail"
+    );
+    let l0_bloom = l0_reader
+        .meta()
+        .hot_bloom(0)
+        .unwrap()
+        .expect("L0 hot_bloom must be present");
+    let BloomIndex::PerRowGroup(l0_rgs) = l0_bloom.as_ref() else {
+        panic!("expected PerRowGroup bloom");
+    };
+    let l0_blocks: usize = l0_rgs.iter().map(Sbbf::num_blocks).sum();
+    let default_blocks = Sbbf::new_for_ndv(l0_ndv, 0.01).num_blocks();
+    assert!(
+        l0_blocks > default_blocks,
+        "L0 3e-5 bloom ({l0_blocks} blocks) must exceed 0.01 bloom ({default_blocks} blocks)"
+    );
+
+    // L1 tier (16_000 < ndv = 30_000 <= 80_000 -> 1e-4 FPP)
+    let l1_ndv = 30_000usize;
+    let l1_batch = make_trace_batch(l1_ndv);
+    let l1_opts = WriteOptions::for_table(TableKind::Traces, WriteProfile::L1Compact);
+    let mut l1_bytes = Vec::new();
+    let mut l1_writer = StatamWriter::new(
+        std::io::Cursor::new(&mut l1_bytes),
+        Arc::clone(&schema),
+        l1_opts,
+        None,
+    )
+    .unwrap();
+    l1_writer.write_batch(&l1_batch).unwrap();
+    let l1_stats = l1_writer.finish().unwrap();
+    assert!(
+        l1_stats.hot_tail_bytes < DEFAULT_TAIL_HINT,
+        "L1 30k-trace Hot Tail ({} B) must stay < DEFAULT_TAIL_HINT ({DEFAULT_TAIL_HINT} B)",
+        l1_stats.hot_tail_bytes
+    );
+    let l1_reader = StatamReader::open(Arc::new(SliceReader::new(l1_bytes)), None).unwrap();
+    assert_ne!(
+        l1_reader.meta().col_dir[0].col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL,
+        0,
+        "L1 trace_id bloom must reside in Hot Tail"
+    );
 }
