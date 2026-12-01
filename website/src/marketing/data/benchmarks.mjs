@@ -318,7 +318,14 @@ export function validate(b, now) {
   ) {
     problems.push(`headline must list ${HEADLINE_COUNT} different results`);
   }
+  const resultIds = new Set(
+    Array.isArray(b.results)
+      ? b.results.map((r) => r?.id).filter((id) => typeof id === "string")
+      : [],
+  );
   for (const id of headline ?? []) {
+    if (Array.isArray(b.results) && !resultIds.has(id))
+      problems.push(`headline ${id}: no such result`);
     const r = passed.get(id);
     if (!r) continue;
     const best = lead(r);

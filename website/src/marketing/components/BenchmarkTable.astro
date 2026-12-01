@@ -74,6 +74,8 @@ const { group, results, products } = Astro.props;
     margin-top: var(--space-1);
   }
   td {
+    /* Contains the absolutely positioned "not in this test" text, which would otherwise widen the page on phones. */
+    position: relative;
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     white-space: nowrap;

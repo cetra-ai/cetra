@@ -277,3 +277,10 @@ test("not an object", () => {
   assert.doesNotThrow(() => validate({}, today()));
   assert.doesNotThrow(() => validate({ products: 3, groups: "x", results: {} }, today()));
 });
+
+test("a headline id that names no result is rejected", () => {
+  const b = data();
+  b.headline[0] = "nope";
+  b.home = ["visibility-lag", "disk", "idle-memory"];
+  assert.ok(validate(b, today()).includes("headline nope: no such result"));
+});
