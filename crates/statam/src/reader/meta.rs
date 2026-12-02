@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use bytes::Bytes;
 use cetra_column::{DataType, Schema};
@@ -241,6 +241,8 @@ pub struct StatamFileMeta {
     pub(crate) inline_lazy: HashMap<usize, Bytes>,
     /// Lazily loaded `CR01` bucketed chunk->row indexes, keyed by `phys_col_id`.
     pub(crate) chunk_row_indexes: Mutex<HashMap<usize, Arc<ChunkRowIndexCache>>>,
+    /// Lazily decoded Hot-Tail SBBF bloom indexes, indexed by physical column ID (`col_dir` order).
+    hot_bloom_cache: Vec<OnceLock<Arc<BloomIndex>>>,
 }
 
 impl Clone for StatamFileMeta {
@@ -250,6 +252,7 @@ impl Clone for StatamFileMeta {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        let num_cols = self.col_dir.len();
         Self {
             file_len: self.file_len,
             postscript: self.postscript,
@@ -263,6 +266,7 @@ impl Clone for StatamFileMeta {
             hot_tail_start: self.hot_tail_start,
             inline_lazy: self.inline_lazy.clone(),
             chunk_row_indexes: Mutex::new(cr01_clone),
+            hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
         }
     }
 }
@@ -377,6 +381,25 @@ impl StatamFileMeta {
                     .saturating_add(cache.memory_bytes());
             }
         }
+        total = total.saturating_add(
+            self.hot_bloom_cache
+                .len()
+                .saturating_mul(size_of::<OnceLock<Arc<BloomIndex>>>()),
+        );
+        for slot in &self.hot_bloom_cache {
+            if let Some(bloom) = slot.get() {
+                let bloom_bytes = match bloom.as_ref() {
+                    BloomIndex::File(bf) => bf.num_blocks().saturating_mul(32),
+                    BloomIndex::PerRowGroup(rgs) => rgs
+                        .iter()
+                        .map(|bf| bf.num_blocks().saturating_mul(32))
+                        .sum(),
+                };
+                total = total
+                    .saturating_add(size_of::<BloomIndex>())
+                    .saturating_add(bloom_bytes);
+            }
+        }
         total
     }
 
@@ -456,6 +479,55 @@ impl StatamFileMeta {
             });
         }
 
+        let meta = Self::parse_hot_tail(
+            file_len,
+            hot_tail_start,
+            ps,
+            header_opt,
+            stored_body,
+            Some((tail_start, tail_start, tail.as_ref())),
+        )?;
+        Ok((meta, tail_start, tail))
+    }
+
+    /// Builds a [`StatamFileMeta`] directly from the in-memory Hot Tail, Postscript, and
+    /// `lazy_data_buf` (written at `lazy_data_start..hot_tail_start`) just emitted by
+    /// [`crate::StatamWriter`], preserving `inline_lazy` entries within the trailing
+    /// `DEFAULT_TAIL_HINT` window for 0-GET remote parity without re-reading disk.
+    pub(crate) fn from_written_tail(
+        file_len: u64,
+        hot_tail_start: u64,
+        ps: Postscript,
+        hot_tail_stored: &[u8],
+        lazy_data_start: u64,
+        lazy_data_buf: &[u8],
+    ) -> Result<Self, StatamError> {
+        let prefetch_floor = file_len.saturating_sub(u64::from(DEFAULT_TAIL_HINT));
+        let tail_prefetch =
+            (!lazy_data_buf.is_empty()).then_some((prefetch_floor, lazy_data_start, lazy_data_buf));
+        Self::parse_hot_tail(
+            file_len,
+            hot_tail_start,
+            ps,
+            None,
+            hot_tail_stored,
+            tail_prefetch,
+        )
+    }
+
+    /// Decodes and validates the Hot Tail body into a [`StatamFileMeta`].
+    ///
+    /// `tail_prefetch` is `Some((prefetch_floor_off, buf_start_off, buf))`: any lazy index entry
+    /// whose `[offset .. offset + len)` lies inside `[prefetch_floor_off.max(buf_start_off) .. hot_tail_start)`
+    /// is copied into `inline_lazy` from `buf[(offset - buf_start_off) ..]`.
+    fn parse_hot_tail(
+        file_len: u64,
+        hot_tail_start: u64,
+        ps: Postscript,
+        header_opt: Option<FileHeader>,
+        stored_body: &[u8],
+        tail_prefetch: Option<(u64, u64, &[u8])>,
+    ) -> Result<Self, StatamError> {
         let hot_codec = if ps.flags & FLAG_HOT_TAIL_LZ4 != 0 {
             Codec::Lz4
         } else {
@@ -721,16 +793,20 @@ impl StatamFileMeta {
             }
             let is_first_for_key = seen_lazy_keys.insert((entry.kind as u8, entry.phys_col_id));
             if is_first_for_key
-                && entry.offset >= tail_start
-                && end <= hot_tail_start
-                && let Ok(rel_s) = usize::try_from(entry.offset - tail_start)
-                && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
-                && let Some(slice) = tail.get(rel_s..rel_e)
-                && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
-                && next_total <= tail.len()
+                && let Some((prefetch_floor_off, buf_start_off, buf)) = tail_prefetch
             {
-                inline_lazy_bytes = next_total;
-                inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                let effective_floor = prefetch_floor_off.max(buf_start_off);
+                if entry.offset >= effective_floor
+                    && end <= hot_tail_start
+                    && let Ok(rel_s) = usize::try_from(entry.offset - buf_start_off)
+                    && let Some(rel_e) = rel_s.checked_add(entry.len as usize)
+                    && let Some(slice) = buf.get(rel_s..rel_e)
+                    && let Some(next_total) = inline_lazy_bytes.checked_add(slice.len())
+                    && next_total <= buf.len()
+                {
+                    inline_lazy_bytes = next_total;
+                    inline_lazy.insert(idx, Bytes::copy_from_slice(slice));
+                }
             }
             lazy_dir.push(entry);
         }
@@ -762,24 +838,22 @@ impl StatamFileMeta {
             }
         }
 
-        Ok((
-            Self {
-                file_len,
-                postscript: ps,
-                schema_meta,
-                col_dir,
-                rg_dir,
-                block_dir,
-                hot_bloom_bytes,
-                hot_dict_bytes,
-                lazy_dir,
-                hot_tail_start,
-                inline_lazy,
-                chunk_row_indexes: Mutex::new(HashMap::new()),
-            },
-            tail_start,
-            tail,
-        ))
+        let num_cols = col_dir.len();
+        Ok(Self {
+            file_len,
+            postscript: ps,
+            schema_meta,
+            col_dir,
+            rg_dir,
+            block_dir,
+            hot_bloom_bytes,
+            hot_dict_bytes,
+            lazy_dir,
+            hot_tail_start,
+            inline_lazy,
+            chunk_row_indexes: Mutex::new(HashMap::new()),
+            hot_bloom_cache: (0..num_cols).map(|_| OnceLock::new()).collect(),
+        })
     }
 
     /// Returns the logical [`Schema`].
@@ -797,13 +871,18 @@ impl StatamFileMeta {
         self.rg_dir.len()
     }
 
-    /// Decodes a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
-    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<BloomIndex>, StatamError> {
+    /// Decodes (and caches) a Hot-Tail-resident SBBF bloom index (`BF01`/`BF02`) for physical column `pidx`, if present.
+    pub fn hot_bloom(&self, pidx: usize) -> Result<Option<Arc<BloomIndex>>, StatamError> {
         let Some(cd) = self.col_dir.get(pidx) else {
             return Ok(None);
         };
         if cd.bloom_len == 0 || (cd.col_flags & COL_FLAG_BLOOM_IN_HOT_TAIL) == 0 {
             return Ok(None);
+        }
+        if let Some(slot) = self.hot_bloom_cache.get(pidx)
+            && let Some(cached) = slot.get()
+        {
+            return Ok(Some(Arc::clone(cached)));
         }
         let start = cd.bloom_offset as usize;
         let end = start + cd.bloom_len as usize;
@@ -815,7 +894,14 @@ impl StatamFileMeta {
                 reason: "per-RG bloom count does not match num_row_groups",
             });
         }
-        Ok(Some(bloom))
+        let arc = Arc::new(bloom);
+        if let Some(slot) = self.hot_bloom_cache.get(pidx) {
+            let _ = slot.set(Arc::clone(&arc));
+            if let Some(cached) = slot.get() {
+                return Ok(Some(Arc::clone(cached)));
+            }
+        }
+        Ok(Some(arc))
     }
 
     fn expected_dict_data_type(&self, pidx: usize) -> Result<DataType, StatamError> {
@@ -1124,7 +1210,7 @@ impl StatamReader {
                         reason: "per-RG bloom count does not match num_row_groups",
                     });
                 }
-                guard.blooms.insert(pidx, bloom);
+                guard.blooms.insert(pidx, Arc::new(bloom));
             }
             LazyIndexKind::NarrowTrigram => {
                 if bytes.len() != entry.len as usize {

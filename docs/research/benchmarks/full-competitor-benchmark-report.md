@@ -1,131 +1,133 @@
-# Cetra V11 (`frame16`) — Complete Competitor Benchmark Report
+# Cetra V11 (`frame16`) — Complete Competitor Benchmark Report (Equal-Runs 3× Campaign)
 
-**Date:** 2026-12-01  
-**Machine:** `big-server-vm` (`Intel Core i7-8700 @ 3.20 GHz`, 6C/12T, 94 GiB RAM, `vda` virtio SSD, Linux x86_64)  
-**Cetra Build:** PR #319 (`perf/ingest-pipeline` rebased on `main`, Rounds 1–10 `I1–I4`, `F1–F3`, `P1–P3`, `T1–T3`, `R1–R3`, `O1–O3`, `C1–C4`, `L1–L4`, `M1–M3`, `W1–W3`, `X1–X4` on top of `V11 frame16 + D1–D4`, `--release`, `lto = "thin"`, `codegen-units = 1`, default `frame16`, L0 trigram blooms preserved bit-exact)  
+**Date:** 2026-12-02  
+**Machine:** `big-server-vm` (`Intel Core i7-8700 @ 3.20 GHz`, 6C/12T, 94.3 GiB RAM, `vda` virtio SSD, Linux x86_64)  
+**Cetra Build:** `4bcb79d` (PR #329 `perf/traces-l0-visibility` on top of PR #327 pure-Rust LZ4, PR #319 ingest pipeline Rounds 1–10, `V11 frame16`, and `D1–D4` dashboard vectorization; `--release`, `lto = "thin"`, `codegen-units = 1`, full L0 trigram blooms preserved bit-exact)  
 **Interactive Dashboard:** [benchmark-report-v11.html](./benchmark-report-v11.html)
 
 > [!IMPORTANT]
-> **Headline Result:** With **V11 `frame16` + Dashboard Vectorization (`D1–D4`) + Ingest & Flush Pipeline Optimization (PR #319, Rounds 1–10)**, **Cetra now wins every single query endpoint in the entire 1M-span suite** and pushes sustained end-to-end OTLP/HTTP ingestion to **`43,000 spans/s`** (**3.91×** over baseline `11,000 /s` on the exact same 6C/12T VM, with full L0 trigram blooms preserved bit-exact). On 1,000,000 settled `oasst2` spans on identical hardware at uniform **`limit = 500`**, **Cetra (1 binary, < 1 GiB disk)** is **13.5×–18.4× faster than Laminar (Quickwit, 24.5 GiB disk)**, **18.6×–75.3× faster than Langfuse v4.86 (ClickHouse, 11.0 GiB disk)**, and **94×–2,009× faster than Phoenix PG17 (on a 10× smaller 100k dataset)** on full-text search; **2.1×–3.5× faster than Langfuse ClickHouse on 1M-span dashboard rollups** (`25.9 ms` / `15.4 ms`); handles **13.7×–14.6× higher concurrent RPS (`158.8 req/s`)** at **2×–3.8× less RAM**; sustains **`43,000 spans/s`** (`41,133.5 /s` achieved, `4.95M` spans; **`42,000 /s`** holds `41,872.5 /s` = **`5.04M` spans** in 120 s at `44.9 ms` cold visibility lag & `37.7 ms` warm `list_traces`) in end-to-end OTLP/HTTP holds (**28.7× Langfuse**, **50.6× Laminar**, **215× Phoenix** at **`60.5 ms`** visibility lag); and beats Parquet on **20/22 queries over live Cloudflare R2**.
+> **Headline Result (3× Repeated Equal-Runs Campaign, All 4 Platforms at Full 1M Spans):** Across three fresh, strictly equal benchmark suites on `big-server-vm` (3 repeated trials per platform per suite, identical `fastgen` 600 s sustained holds, identical 1,000,000-span `oasst2` settled snapshots — including **Phoenix PG17 at full 1,000,106 spans**):
+> - **600 s Sustained Ingest (`M1`):** Cetra holds **`40,281 spans/s`** median achieved (`39,497–40,753 /s`, `42,000 /s` target, `0` errors) — **`40.3×` Langfuse v4.86** (`1,000 /s`), **`80.6×` Laminar full** (`500 /s`), and **`268.4×` Phoenix PG17** (`150 /s`).
+> - **Live Visibility (`M2 @ ½ M1`):** Cetra delivers **`16.7 ms` p50 / `29.2 ms` p95** at **`21,000 spans/s`** — **`66.5×` faster than Langfuse** (`1,111 ms` @ `500/s`), **`31.3×` faster than Laminar** (`522 ms` @ `250/s`), and **`19.5×` faster than Phoenix** (`326 ms` @ `75/s`).
+> - **1M-Span Settled Footprint (`M6b` / `M5`):** **`869.8 MiB` on disk** (single UTC day, `151.1 MiB` idle RSS) — **`10.2×` smaller than Phoenix PG17** (`8,844 MiB`), **`12.6×` smaller than Langfuse** (`10,965 MiB`), and **`28.2×` smaller than Laminar** (`24,542 MiB`).
+> - **1M-Span Queries & Mixed Load (`M3/M4/M11/M10`):** Cetra wins **every single endpoint** — `M3` list **`5.9 ms`**, `M4` 30-span detail **`4.3 ms`** (**`35.5×` < Langfuse**, **`15.6×` < Laminar**, **`5.6×` < Phoenix**), `M11` analytics **`16.4 ms`** (**`3.1×` < ClickHouse**, **`67.1×` < Phoenix**), and `M10` mixed `@ 1,000/s` visibility **`9.8 ms`** (**`147.7×` < Langfuse**, **`2,175×` < Laminar**).
+> - **1M-Span Extended Search (`limit = 500`) & 4-User Concurrency:** **`178.7 req/s`** concurrent throughput (`0` errs, `1.10 GiB` peak RSS — **`16.4×` Langfuse**, **`16.0×` Laminar**, **`173.5×` Phoenix**), **`11.2×–26.2×` faster than Laminar Quickwit** and **`16.0×–86.4×` faster than Langfuse ClickHouse** on full-text search (while Phoenix times out at `> 120 s` on all 12 queries and both Laminar & Langfuse return `0` hits on CJK).
+> - **Live Cloudflare R2 Object Storage:** Statam `V11 frame16` beats Parquet on **20 / 22** direct R2 queries and passes Scorecard Gate #4 (`<= 1 open GET, <= 2 pt GETs`).
 
 ---
 
-## 1. Production Suite — Core (`M1–M8`) & 1M-Span WOW (`M3–M11`, `M10` Mixed)
+## Methodology (Equal-Runs 3× Protocol)
 
-All runs executed sequentially on `big-server-vm` using the official production setups and identical seeded `oasst2` OTLP/HTTP protobuf corpus (`seed = 42`).  
-*Note: Per request, Cetra V11 ran the M1 30s ramp (`--m1-ramp-secs 30 --m1-hold-secs 30`) and skipped the 600s Phase 2 hold; all other metrics and flags are 100% identical to the Nov 28 competitor runs. Phoenix PG17 ran 100k spans in the WOW suite (disk normalized per 1M).*
+All four platforms were benchmarked sequentially in complete isolation on `big-server-vm` (`6C/12T i7-8700`, `94.3 GiB` RAM, virtio SSD) using official production deployments and the seeded `oasst2` OTLP/HTTP protobuf corpus (`seed = 42`):
 
-### 1A. Core Production Suite (`M1–M8`, 50k preload)
+1. **Suite 1 — Equal 600 s True-Max Core (`2026-12-01-equal-truemax-600s`):** Every platform first ran 600 s failed-rung probes above its ceiling (`43,000 /s` Cetra; `1,500` & `1,250 /s` Langfuse; `850` & `750 /s` Laminar; `200 /s` Phoenix) using the identical `fastgen` load generator (`batch_spans = 50`), followed by **3 independent full runs** at its true 600 s maximum (pass bar: `0` errors/rejections, `>= 95%` target achieved, `< 60 s` visibility), plus `M2` (`@ ½ M1`), 50k unique `src.orig` preload `M3`/`M4`/`M6`, `M5` idle RSS, `M7` cold startup, and `M8` footprint.
+2. **Suite 2 — Equal 1M-Span Settled WOW (`2026-12-01-equal-wow-1m`):** **3 independent snapshot restores** per platform from settled **1,000,000-span** `src.orig` snapshots (`1,000,002` spans for Cetra/Langfuse/Laminar; **`1,000,106` spans for Phoenix PG17**), measuring `M5` post-settle RSS, `M6b` settled disk, `M3` trace list, `M4` 30-span detail, `M11` 24h analytics & search, and `M10` mixed read+write (`1,000/s` for Cetra/Langfuse/Laminar, `4,000/s` stress for Cetra, `50/s` for Phoenix).
+3. **Suite 3 — Equal 1M-Span Extended Search, UI Endpoints & 4-User Concurrency (`2026-12-01-equal-extended-1m`):** **3 independent snapshot restores** per platform on the same 1M-span snapshots, executing the 12-query multilingual worst-case search matrix at uniform **`limit = 500`** (matching Laminar's hardcoded `DEFAULT_SEARCH_MAX_HITS = 500`), real UI/API filter & rollup endpoints, 10-page deep pagination, and 4-worker mixed concurrency for 15 s.
 
-| Metric | **Cetra V11 (`frame16`)** | Cetra Base (`def2667`) | Langfuse v4.86 (7 ctrs) | Laminar full (7 ctrs) | Phoenix PG17 (2 ctrs) |
-|---|---:|---:|---:|---:|---:|
-| **M1 Sustained ingest** | **8,000 /s** *(30s ramp; 16k hit 10.7k/s)* | **8,000 /s** *(10m hold; 16k hit 10.6k/s)* | 1,000 /s | 500 /s | 100 /s |
-| **M2 Visibility @ ½ M1 (p50 / p95)** | **28.3 / 32.4 ms** *(@ 4k/s)* | **27.7 / 40.2 ms** *(@ 4k/s)* | 1,113.9 / 1,580.5 ms *(@ 500/s)* | 550.7 / 1,006.5 ms *(@ 250/s)* | 305.2 / 340.5 ms *(@ 50/s)* |
-| **M3 Trace list @ 50k (p50 / p95)** | **5.2 / 5.5 ms** | 6.1 / 7.0 ms | 21.5 / 30.0 ms | 97.1 / 134.8 ms | 28.4 / 35.4 ms |
-| **M3 Filtered `name='chat'` @ 50k** | **5.5 / 6.1 ms** | 5.8 / 6.6 ms | 20.5 / 22.0 ms | 97.4 / 117.9 ms | 34.4 / 37.5 ms |
-| **M4 30-span detail @ 50k (p50 / p95)** | **4.7 / 5.7 ms** | 5.2 / 7.9 ms | 132.5 / 174.5 ms | 72.5 / 83.4 ms | 32.8 / 37.5 ms |
-| **M5 Idle RSS (cold start)** | **100.3 MiB** | **91.4 MiB** | 3,813.3 MiB *(38×)* | 899.5 MiB *(9.0×)* | 825.9 MiB *(8.2×)* |
-| **M5 M1 RSS (median / peak)** | 2.03 / 2.43 GiB *(@ 8k/s)* | 1.91 / 3.32 GiB *(@ 8k/s)* | 4.66 / 6.22 GiB *(@ 1k/s)* | 2.72 / 4.32 GiB *(@ 500/s)* | **0.66 / 0.69 GiB** *(@ 100/s)* |
-| **M7 Cold startup** | **2.89 s** | 2.90 s | 44.24 s *(15.3×)* | 33.68 s *(11.7×)* | 27.34 s *(9.5×)* |
-| **M8 Footprint (services / containers)** | **1 / 0** *(348 MB bin)* | **1 / 0** | 7 / 7 *(4.1 GiB)* | 7 / 7 | 2 / 2 |
-
-### 1B. 1M-Span Settled Suite (`M3, M4, M5, M6b, M11`) & `M10` Mixed Load
-
-| Metric | **Cetra V11 (`frame16`)** | Cetra Base (`def2667`) | Langfuse v4.86 | Laminar full | Phoenix PG17 *(100k)* |
-|---|---:|---:|---:|---:|---:|
-| **Preload 1M spans** | **101.4 s** (`9,862 /s`, 0 errs) | — | — | — | — |
-| **M6 Immediate disk / 1M** | **4,364.1 MiB** | 4,483.7 MiB | 18,780.2 MiB | 36,070.6 MiB | 12,934.1 MiB |
-| **M6b Settled disk / 1M** | **995.9 MiB**\* *(800 MiB 1-day)* | **703.7 MiB** | 10,970.5 MiB *(11–14×)* | 24,541.9 MiB *(25–31×)* | 12,619.1 MiB *(13–16×)* |
-| **M5 Post-settle RSS** | **287.5 MiB** *(4.1× < Base!)* | 1,183.9 MiB | 3,332.6 MiB *(11.6×)* | 6,217.8 MiB *(21.6×)* | 688.8 MiB *(100k)* |
-| **M3 Trace list @ 1M (p50 / p95)** | **6.1 / 6.2 ms** *(cold 6.2)* | 28.7 / 33.7 ms | 55.0 / 78.7 ms | 302.3 / 372.1 ms | 24.4 / 25.5 ms *(100k)* |
-| **M3 Filtered `chat` @ 1M (p50 / p95)** | **6.6 / 7.0 ms** | 32.6 / 34.9 ms | 55.4 / 64.4 ms | 275.9 / 308.7 ms | 32.9 / 60.2 ms *(100k)* |
-| **M4 30-span detail @ 1M (p50 / p95)** | **9.6 / 13.7 ms** | 10.5 / 12.2 ms | 344.7 / 420.7 ms *(36×)* | 69.5 / 85.2 ms *(7.2×)* | 24.0 / 26.4 ms *(100k)* |
-| **M11 Analytics 24h by model (p50 / p95)** | **15.4 / 19.3 ms** *(D1–D4; 4 grps)* | 69.3 / 83.4 ms | 54.0 ms *(ext)* / 134.9 ms *(M11)* | 100.1 ms *(ext)* / 89.2 ms *(M11)* | 119.1 / 168.2 ms *(100k)* |
-| **M11 Search hit (`photosynthesis`, `limit=500`)** | **33.1 / 34.4 ms** *(500 hits, 4 cols)* | 566.4 / 573.9 ms *(pre-idx)* | 616.2 / 664.5 ms *(500 hits, 18.6×)* | 446.9 / 520.6 ms *(500 hits, 13.5×)* | 16,158.0 ms *(500 hits, 100k, 489×)* |
-| **M11 Search miss (full scan, `limit=500`)** | **8.1 / 8.5 ms** *(0 hits, 4 cols)* | 111.2 / 123.0 ms *(pre-idx)* | 21.7 / 24.1 ms *(2.7×)* | 15.6 / 16.9 ms *(1.9×)* | 16,272.7 ms *(100k, 2,009×)* |
-| **M10 @ 1k/s — Trace list (p50 / p95)** | **29.5 / 39.2 ms** | 34.9 / 42.2 ms | 225.0 / 417.6 ms *(7.6×)* | 612.6 / 723.5 ms *(20.8×)* | 29.5 / 38.0 ms *(@ 50/s)* |
-| **M10 @ 1k/s — Detail (p50 / p95)** | **9.6 / 13.5 ms** | 10.0 / 13.4 ms | 952.1 / 2,050.3 ms *(99×)* | 134.5 / 184.5 ms *(14.0×)* | 38.2 / 54.0 ms *(@ 50/s)* |
-| **M10 @ 1k/s — Visibility (p50 / p95)** | **40.8 / 46.1 ms** *(0 errs)* | 45.4 / 54.7 ms | 55,753 ms *(1,239 errs, 6/8 TO)* | 12,846 / 48,751 ms | 331.8 / 366.5 ms *(@ 50/s)* |
-| **M10 @ 1k/s — RSS (med / peak)** | **0.62 / 0.72 GiB** *(1.9× < Base!)* | 1.30 / 1.38 GiB | 4.67 / 5.97 GiB *(8.3×)* | 8.30 / 9.78 GiB *(13.5×)* | 0.84 / 0.84 GiB *(@ 50/s)* |
-| **M10 @ 4k/s — List / Detail / Vis** | **45.6 / 11.4 / 58.0 ms** *(0 errs, 1.73 GiB pk)* | 48.6 / 12.0 / 65.7 ms *(2.46 GiB pk)* | — *(above M1)* | — *(above M1)* | — *(above M1)* |
-
-*\*Why `995.9 MiB` on `big-server-vm` vs `800.0 MiB` on `ovh-us`: the `big-server-vm` preload crossed UTC midnight (`day=2026-11-29` + `day=2026-11-30`), splitting the 1M spans across 2 day partitions (8 L1 `.stpk` files + 1 uncompacted 29.6 MB L0 tail file vs 4 L1 files in a single day on `ovh-us`). Even split across 2 days, it is **11× smaller than Langfuse** and **24.6× smaller than Laminar**.*
+All values below are **3-trial medians** with **`p50 / p95`** and **`(min–max)` trial spreads**.
 
 ---
 
-## 2. Extended 1M-Span Search, UI Endpoints & 4-User Concurrency (`big-server-vm`)
+## 1. Suite 1 — Core Production & Equal 600 s True-Max (`M1–M8`, 3× Runs)
 
-Executed sequentially on `big-server-vm` against the 1,000,000-span settled snapshots for **`Cetra V11 frame16`**, **`Laminar full` (Quickwit + ClickHouse)**, and **`Langfuse v4.86` (ClickHouse + Postgres + Redis)**.
+| Metric (3× median, `(min–max)` spread) | **Cetra (`4bcb79d`)** | Langfuse v4.86 (7 ctrs) | Laminar full (7 ctrs) | Phoenix PG17 (2 ctrs) | Ratio vs Cetra |
+|---|---:|---:|---:|---:|---|
+| **M1 True Max (600 s target)** | **`42,000 /s`** *(2/3 passed)*\* | `1,000 /s` *(3/3)* | `500 /s` *(3/3)* | `150 /s` *(3/3)* | **42× / 84× / 280×** |
+| **M1 Achieved rate (600 s)** | **`40,281 /s`** *(39,497–40,753, `0` errs)* | `1,000.0 /s` *(1,000–1,000)* | `500.0 /s` *(500–500)* | `150.1 /s` *(150.1–150.1)* | **40.3× / 80.6× / 268.4×** |
+| **M1 Next rung failed (600 s)** | `43,000 /s` *(39,693/s, `0` errs, `82.8 ms` vis)* | `1,250 /s` & `1,500 /s` *(vis > 60 s)* | `750 /s` & `850 /s` *(vis > 60 s)* | `200 /s` *(174 errs, vis > 60 s)* | — |
+| **M1 Post-600 s visibility lag** | **`94.2 ms`** *(83.6–98.4)*† | `1,120.6 ms` *(1,044–1,186)* | `1,179.5 ms` *(950–1,920)* | `603.4 ms` *(386–8,568)* | **11.9× / 12.5× / 6.4×** |
+| **M1 RSS (med / peak)** | `4.64 / 5.30 GiB` *(5.23–5.31 GiB pk)* | `4.76 / 6.08 GiB` *(5.94–6.21)* | `2.74 / 4.22 GiB` *(4.11–4.70)* | **`0.67 / 0.71 GiB`** *(0.70–0.82)* | Phoenix @ 268× lower rate |
+| **M2 Live Visibility (`@ ½ M1`, p50)** | **`16.7 ms`** *(16.0–17.4 @ 21k/s)* | `1,110.8 ms` *(1,004–1,368 @ 500/s)* | `522.4 ms` *(521–990 @ 250/s)* | `326.0 ms` *(301–366 @ 75/s)* | **66.5× / 31.3× / 19.5×** |
+| **M2 Live Visibility (`@ ½ M1`, p95)** | **`29.2 ms`** *(20.6–57.4 @ 21k/s)* | `1,452.1 ms` *(1,241–1,575)* | `1,038.6 ms` *(972–1,283)* | `614.8 ms` *(577–873)* | **49.7× / 35.6× / 21.1×** |
+| **M3 Trace list @ 50k (p50 / p95)** | **`3.3 / 3.5 ms`** *(p50 2.8–8.2)* | `20.0 / 22.2 ms` *(19.7–20.5)* | `97.1 / 109.8 ms` *(97.1–101.4)* | `27.5 / 34.9 ms` *(26.8–36.8)* | **6.1× / 29.4× / 8.3×** |
+| **M3 Filtered `chat` @ 50k (p50 / p95)** | **`4.2 / 4.7 ms`** *(p50 4.0–4.4)* | `21.4 / 26.5 ms` *(19.9–21.4)* | `94.7 / 101.7 ms` *(93.5–95.1)* | `31.1 / 34.1 ms` *(30.4–48.1)* | **5.1× / 22.5× / 7.4×** |
+| **M4 30-span detail @ 50k (p50 / p95)** | **`6.1 / 7.5 ms`** *(p50 5.9–6.2)* | `136.6 / 170.8 ms` *(133.7–137.8)* | `73.5 / 98.3 ms` *(72.6–83.7)* | `25.7 / 29.9 ms` *(25.7–38.6)* | **22.4× / 12.0× / 4.2×** |
+| **M5 Idle RSS (cold start)** | **`86.7 MiB`** *(86.4–87.8)* | `2,920.7 MiB` *(2,615–2,930)* | `835.2 MiB` *(830–1,004)* | `524.8 MiB` *(525–854)* | **33.7× / 9.6× / 6.1×** |
+| **M7 Cold startup (total)** | **`2.79 s`** *(2.74–2.88 s)* | `43.66 s` *(41.87–54.55 s)* | `33.78 s` *(33.17–37.64 s)* | `27.11 s` *(24.32–29.65 s)* | **15.7× / 12.1× / 9.7×** |
+| **M8 Footprint (services / ctrs)** | **`1 / 0`** *(1 binary)* | `7 / 7` | `7 / 7` | `2 / 2` | **Single binary** |
 
-### 2A. 12-Query Worst-Case Search Matrix — Uniform `limit = 500` (warm p50 ms)
+*\*Transparency note on Cetra M1 run 2:* At the `42,000 /s` 600 s target (`23.7M–24.5M` spans ingested per hold), runs 1 & 3 passed (`40,281 /s` and `40,753 /s`, `0` errors), while run 2 achieved `39,496.5 /s` (`94.04%`, `0` errors) — `403 /s` short of the harness's `95%` (`39,900 /s`) threshold.  
+*†Post-hold visibility note:* At `40,000 /s` (non-saturated 600 s hold, `23.34M` spans, `654` active L0s), Cetra's post-hold visibility measured **`56.4 ms`** (`38,879 /s` achieved, `0` errors, down from `154–266 ms` prior to PR #329); at the fully CPU-saturated `42,000 /s` 600 s ceiling, post-hold visibility was `83.6–98.4 ms` (`94.2 ms` median) while live `M2` @ `21,000 /s` stayed **`16.7 ms` p50 / `29.2 ms` p95** across all 3 runs (`< 60 ms` on every single run).
 
-All four platforms queried with **`limit = 500`** (matching Laminar's hardcoded `DEFAULT_SEARCH_MAX_HITS = 500` so hit counts are strictly apples-to-apples). Cetra, Laminar, and Langfuse ran on identical **1,000,000-span** settled snapshots; Phoenix PG17 ran on its **100,000-span** snapshot (10× smaller).
+---
 
-| Search Query | Description | **Cetra V11 (`frame16`)** | Laminar full (Quickwit) | Langfuse v4.86 (ClickHouse) | Phoenix PG17 *(100k spans)* | Speedup vs Laminar / Langfuse / Phoenix |
+## 2. Suite 2 — Equal 1M-Span Settled WOW (`M3, M4, M5, M6b, M11, M10`, 3× Runs)
+
+All four platforms restored from settled **1,000,000-span** `oasst2` snapshots (`1,000,002` spans for Cetra, Langfuse, Laminar; **`1,000,106` spans for Phoenix PG17** — zero extrapolation).
+
+| Metric (1M spans, 3× median, `(min–max)`) | **Cetra (`4bcb79d`)** | Langfuse v4.86 | Laminar full | Phoenix PG17 *(full 1M!)* | Ratio vs Cetra |
+|---|---:|---:|---:|---:|---|
+| **M6b Settled disk / 1M** | **`869.8 MiB`** *(1-day)* | `10,965.3 MiB` | `24,541.9 MiB` | `8,844.4 MiB` | **12.6× / 28.2× / 10.2×** |
+| **M5 Post-settle RSS @ 1M** | **`151.1 MiB`** *(148.2–153.3)* | `2,888.3 MiB` *(2,888–3,231)* | `964.1 MiB` *(880–969)* | `632.5 MiB` *(504–663)* | **19.1× / 6.4× / 4.2×** |
+| **M3 Trace list @ 1M (p50 / p95)** | **`5.9 / 6.6 ms`** *(p50 5.9–6.0, cold 7.1)* | `27.1 / 35.2 ms` *(26.4–27.4)* | `271.6 / 313.5 ms` *(270.9–281.5)* | `24.3 / 29.9 ms` *(24.2–25.3)* | **4.6× / 46.0× / 4.1×** |
+| **M3 Filtered `chat` @ 1M (p50 / p95)** | **`6.2 / 6.5 ms`** *(p50 6.1–6.3)* | `27.9 / 32.5 ms` *(26.4–37.2)* | `280.0 / 369.0 ms` *(276.3–288.8)* | `215.6 / 244.0 ms` *(211.8–220.6)* | **4.5× / 45.2× / 34.8×** |
+| **M4 30-span detail @ 1M (p50 / p95)** | **`4.3 / 4.9 ms`** *(p50 4.1–4.3)* | `152.7 / 203.9 ms` *(147.1–155.4)* | `67.0 / 84.6 ms` *(66.1–76.8)* | `24.1 / 26.7 ms` *(23.9–24.1)* | **35.5× / 15.6× / 5.6×** |
+| **M11 Analytics 24h by model (p50 / p95)** | **`16.4 / 17.8 ms`** *(p50 15.0–17.2)* | `51.1 / 54.8 ms` *(51.0–51.9)* | `84.6 / 100.3 ms` *(83.6–85.3)* | `1,099.7 / 1,262.5 ms` *(1,088–1,214)* | **3.1× / 5.2× / 67.1×** |
+| **M11 Search hit (`photosynthesis`)** | **`27.6 / 30.1 ms`** *(50 hits, 27.3–28.0)* | `411.5 / 498.5 ms` *(50 hits, 405–440)* | `380.1 / 406.0 ms` *(500 hits, 370–384)* | *Timed out (`0` items)* | **14.9× / 13.8× / Timeout** |
+| **M11 Search miss (full scan)** | **`6.4 / 6.8 ms`** *(6.2–6.7)* | `22.8 / 26.9 ms` *(20.8–35.7)* | `16.7 / 20.0 ms` *(16.1–16.9)* | *Timed out (`0` items)* | **3.6× / 2.6× / Timeout** |
+| **M10 @ 1k/s — List (p50 / p95)** | **`5.6 / 15.0 ms`** *(p50 5.4–7.3)* | `36.9 / 60.2 ms` *(36.9–37.5)* | `502.3 / 652.5 ms` *(498–621)* | `27.9 / 46.2 ms` *(@ 50/s, 26.7–38.5)* | **6.6× / 89.7× / 5.0×** |
+| **M10 @ 1k/s — Detail (p50 / p95)** | **`4.5 / 5.1 ms`** *(p50 4.3–4.6)* | `234.3 / 335.1 ms` *(220–240)* | `123.7 / 160.1 ms` *(123–126)* | `43.4 / 69.1 ms` *(@ 50/s, 42.5–43.6)* | **52.1× / 27.5× / 9.6×** |
+| **M10 @ 1k/s — Visibility (p50 / p95)** | **`9.8 / 17.6 ms`** *(9.5–10.8, 0 err/TO)* | `1,447 / 2,045 ms` *(1,310–1,602, 0 err)* | `21,316 / 54,312 ms` *(19.9–30.8 s, 51 err r1, 2 TO r2)* | `291.3 / 337.9 ms` *(@ 50/s, 289–298)* | **147.7× / 2,175× / 29.7×** |
+| **M10 @ 1k/s — RSS (med / peak)** | **`575 / 636 MiB`** *(pk 635–657)* | `3,748 / 4,007 MiB` *(3,994–4,047)* | `3,287 / 4,537 MiB` *(4,376–4,717)* | `852 / 853 MiB` *(@ 50/s, 720–1,007)* | **6.3× / 7.1× / 1.3×** |
+| **M10 @ 4k/s (Cetra stress)** | **`9.7 / 5.0 / 12.4 ms`** *(p95 vis 13.9 ms, 0 errs, 1.41 GiB pk)* | — *(above M1)* | — *(above M1)* | — *(above M1)* | **4× M1 of Langfuse** |
+
+### Settled Disk Breakdown per 1,000,000 Spans (`M6b`)
+
+- **Cetra (`869.8 MiB`, single UTC day):** `864.3 MiB` Statam `.stpk` objects (including `PB02` + `EB01` + `CR01` full-text indexes + exact SBBF blooms), `3.3 MiB` `catalog.db`, `2.2 MiB` `meta.db`, `0.0 MiB` WAL.
+- **Phoenix PG17 (`8,844.4 MiB`, `10.2×` Cetra):** `8,845.3 MiB` PostgreSQL 17 tables + B-tree indexes (zero full-text search index).
+- **Langfuse v4.86 (`10,965.3 MiB`, `12.6×` Cetra):** `7,675.1 MiB` MinIO S3 blobs, `3,161.2 MiB` ClickHouse data + `84.4 MiB` logs, `45.1 MiB` Postgres, `0.2 MiB` Redis.
+- **Laminar full (`24,541.9 MiB`, `28.2×` Cetra):** `17,500.0 MiB` Quickwit search index, `3,535.8 MiB` Valkey dump, `3,110.6 MiB` ClickHouse data + `329.5 MiB` logs, `66.2 MiB` Postgres.
+
+---
+
+## 3. Suite 3 — Equal 1M-Span Extended Search (`limit = 500`), UI Endpoints & 4-User Concurrency (3× Runs)
+
+### 3A. 12-Query Worst-Case Search Matrix — Uniform `limit = 500` on Full 1M Spans (`p50 / p95`, 3× spread)
+
+| Search Query | Description | **Cetra (`4bcb79d`)** | Laminar full (Quickwit) | Langfuse v4.86 (ClickHouse) | Phoenix PG17 *(1M spans)* | Speedup vs Laminar / Langfuse |
 |---|---|---:|---:|---:|---:|---:|
-| `selective_ascii` | `photosynthesis` (0.04%) | **33.05 ms** *(500)* | 446.88 ms *(500)* | 616.23 ms *(500)* | 16,158 ms *(500)* | **13.5× / 18.6× / 489×** |
-| `common_python` | `python` (2.9%) | **18.86 ms** *(500)* | 341.39 ms *(500)* | 598.33 ms *(500)* | 16,011 ms *(500)* | **18.1× / 31.7× / 849×** |
-| `common_error` | `error` (1.4%) | **20.39 ms** *(500)* | 336.36 ms *(500)* | 500.34 ms *(500)* | 16,084 ms *(500)* | **16.5× / 24.5× / 789×** |
-| `multiword_phrase` | `machine learning` (0.6%) | **19.16 ms** *(500)* | 353.10 ms *(500)* | 516.33 ms *(500)* | 15,465 ms *(500)* | **18.4× / 26.9× / 807×** |
-| `long_phrase_75b` | 75 B `> 64 B` phrase | **176.73 ms** *(168)* | 399.48 ms *(168)* | 6,918.24 ms *(153)* | 16,627 ms *(13)* | **2.3× / 39.1× / 94×** |
-| `short_2char` | `ai` (0 trigrams) | **19.63 ms** *(500)* | 352.08 ms *(500)* | 578.12 ms *(500)* | 14,864 ms *(500)* | **17.9× / 29.5× / 757×** |
-| `accented_es` | `programación` (Spanish) | **84.65 ms** *(161)* | 393.84 ms *(161)* | 4,815.59 ms *(148)* | 15,654 ms *(16)* | **4.7× / 56.9× / 185×** |
-| `cyrillic_ru` | `привет` (Russian) | **57.93 ms** *(169)* | 397.31 ms *(169)* | 4,363.98 ms *(153)* | 16,326 ms *(12)* | **6.9× / 75.3× / 282×** |
-| `cjk_zh` | `人工智能` (Chinese) | **67.23 ms** *(299 hits!)* | *17.05 ms (0 hits — broken)* | *22.54 ms (0 hits — broken)* | 15,108 ms *(43 hits)* | **225× < Phoenix** *(Laminar/Langfuse return 0)* |
-| `miss_ascii` | Absent ASCII needle | **8.10 ms** *(0)* | 15.61 ms *(0)* | 21.68 ms *(0)* | 16,273 ms *(0)* | **1.9× / 2.7× / 2,009×** |
-| `miss_cjk` | Absent CJK needle | **8.25 ms** *(0)* | 16.57 ms *(0)* | 20.06 ms *(0)* | 16,098 ms *(0)* | **2.0× / 2.4× / 1,951×** |
-| `miss_long_84b` | 84 B absent error paste | **9.29 ms** *(0)* | 15.39 ms *(0)* | 21.87 ms *(0)* | 16,527 ms *(0)* | **1.7× / 2.4× / 1,779×** |
+| `selective_ascii` | `photosynthesis` (0.04%) | **`37.0 / 39.1 ms`** *(500; 36.0–37.4)* | `412.4 / 506.4 ms` *(500; 390–421)* | `591.1 / 609.9 ms` *(500; 590–593)* | *Timeout > 120 s (3/3)* | **11.2× / 16.0×** |
+| `common_python` | `python` (2.9%) | **`13.9 / 14.2 ms`** *(500; 13.1–14.3)* | `348.9 / 380.1 ms` *(500; 340–364)* | `570.2 / 673.7 ms` *(500; 562–592)* | *Timeout > 120 s (3/3)* | **25.2× / 41.2×** |
+| `common_error` | `error` (1.4%) | **`13.6 / 14.6 ms`** *(500; 13.4–14.5)* | `343.2 / 372.8 ms` *(500; 339–344)* | `492.0 / 536.1 ms` *(500; 492–498)* | *Timeout > 120 s (3/3)* | **25.3× / 36.3×** |
+| `multiword_phrase` | `machine learning` (0.6%) | **`13.5 / 13.8 ms`** *(500; 13.2–14.1)* | `353.0 / 371.7 ms` *(500; 353–354)* | `541.4 / 561.6 ms` *(500; 526–555)* | *Timeout > 120 s (3/3)* | **26.2× / 40.2×** |
+| `long_phrase_75b` | 75 B `> 64 B` phrase | **`148.4 / 152.4 ms`** *(168; 145.6–152.5)* | `377.3 / 416.9 ms` *(168; 373–402)* | `6,726.8 / 6,768.6 ms` *(153; 6.72–6.74 s)* | *Timeout > 120 s (3/3)* | **2.5× / 45.3×** |
+| `short_2char` | `ai` (0 trigrams) | **`14.3 / 25.3 ms`** *(500; 14.0–14.4)* | `354.8 / 435.1 ms` *(500; 350–359)* | `577.1 / 605.0 ms` *(500; 571–587)* | *Timeout > 120 s (3/3)* | **24.8× / 40.4×** |
+| `accented_es` | `programación` (Spanish) | **`68.6 / 69.7 ms`** *(161; 66.1–71.7)* | `393.7 / 419.1 ms` *(161; 388–399)* | `4,697.0 / 4,773.4 ms` *(148; 4.67–4.73 s)* | *Timeout > 120 s (3/3)* | **5.7× / 68.4×** |
+| `cyrillic_ru` | `привет` (Russian) | **`50.1 / 51.6 ms`** *(169; 50.1–52.3)* | `386.8 / 400.9 ms` *(169; 371–394)* | `4,326.9 / 4,360.8 ms` *(153; 4.26–4.33 s)* | *Timeout > 120 s (3/3)* | **7.7× / 86.4×** |
+| `cjk_zh` | `人工智能` (Chinese) | **`52.0 / 56.4 ms`** *(**299 hits!** 51.2–54.0)* | *17.4 ms (`0` hits — broken)* | *19.6 ms (`0` hits — broken)* | *Timeout > 120 s (3/3)* | **Only working CJK** |
+| `miss_ascii` | Absent ASCII needle | **`6.4 / 7.0 ms`** *(0; 6.2–6.7)* | `16.4 / 17.3 ms` *(0; 15.9–17.8)* | `20.9 / 22.5 ms` *(0; 20.0–21.6)* | *Timeout > 120 s (3/3)* | **2.6× / 3.3×** |
+| `miss_cjk` | Absent CJK needle | **`6.4 / 6.8 ms`** *(0; 6.4–6.5)* | `17.3 / 18.9 ms` *(0; 17.2–17.4)* | `20.9 / 21.2 ms` *(0; 19.6–24.2)* | *Timeout > 120 s (3/3)* | **2.7× / 3.3×** |
+| `miss_long_84b` | 84 B absent error paste | **`7.8 / 8.3 ms`** *(0; 7.8–8.7)* | `16.7 / 22.0 ms` *(0; 15.9–17.3)* | `19.3 / 21.0 ms` *(0; 19.1–19.8)* | *Timeout > 120 s (3/3)* | **2.1× / 2.5×** |
 
-*Hit-count verification: Cetra and Laminar match **100% row-for-row** on every non-CJK query (`500 == 500`, `168 == 168`, `161 == 161`, `169 == 169`, `0 == 0`). Langfuse searches only `input` (missing ~9% of hits in `output`/`attributes`) and drops to `4.4–6.9 s` when fewer than 500 hits exist and ClickHouse must scan the full 1M table. Both Laminar and Langfuse return `0` hits on CJK (`人工智能`), whereas Cetra returns all `299` hits in `67.23 ms` (**225× faster** than Phoenix's `15.1 s` on 10× fewer spans).*
+*Hit-count verification:* Cetra and Laminar match **100% row-for-row** on every non-CJK query (`500`, `168`, `161`, `169`, `0`). Langfuse searches only `input` (missing ~9% of hits in `output`/`attributes`) and drops to `4.3–6.7 s` when `< 500` hits force a full ClickHouse scan. Both Laminar and Langfuse return `0` hits on CJK (`人工智能`), whereas Cetra returns all `299` hits in `52.0 ms`. On full 1M spans, Phoenix PG17's unindexed JSONB substring scan times out (`> 120 s`) on all 12 queries across all 3 runs.
 
-### 2C. Exact Sustained OTLP/HTTP Ingest Ceilings (120 s Holds, `batch_spans = 50`, `oasst2` ~7.4 KiB/span uncompressed OTLP)
+### 3B. Real UI / API Endpoints & 4-User Concurrent Mixed Load (15 s @ 1M Spans, 3× Runs)
 
-Because the standard M1 power-of-two ladder jumps `100 → 250 → 500 → 1,000 → 2,000 → 4,000 → 8,000 → 16,000 /s`, we measured exact fine-grained **120-second sustained holds** (same M1 pass criteria: `0` errors/rejections, `>= 95%` target rate achieved, `< 60 s` end-to-end query visibility) across all four platforms on `big-server-vm` (6C/12T i7-8700, `vda` virtio SSD):
-
-| Platform | Highest Passing 120 s Hold | Achieved Rate | Visibility Lag | Median / Peak RSS | Next Rung Failed | Ratio vs Cetra |
-|---|---:|---:|---:|---:|---|---:|
-| **Cetra (PR #319, Round 10 final)** | **`43,000 /s`** | **`41,133.5 /s`** *(4.95M spans, `655%` CPU, `p50=288.1 ms`; `42k`: `41,872.5 /s`, `5.04M` spans, `p50=140.1 ms`)* | **`60.5 ms`** *(`42k`: `44.9 ms`, warm `list_traces` `37.7 ms`)* | `4.20 / 4.52 GiB` *(`42k`: `3.81 / 4.18 GiB`)* | `44,000 /s` *(41,253.6 /s = `93.8%`, `0` errs, `632%` CPU)* | **1.0× (baseline)** |
-| *Cetra Round 9 (`W1–W4`)* | *`38,000 /s`* | *`37,993.6 /s` (`4.56M` spans, `604%` CPU, `p50=56.2 ms`)* | *`78.0 ms` (warm `39.1 ms`)* | *`3.50 / 3.73 GiB`* | *`39,000 /s` (`38,870 /s`, 1 err)* | *1.13× slower* |
-| *Cetra Round 6 (`C1–C4`)* | *`37,000 /s`* | *`36,098.8 /s` (`564%` CPU, `p50=77.9 ms`)* | *`87.5 ms` (warm `38.7 ms`)* | *`3.19 / 3.84 GiB`* | *`38,000 /s`* | *1.16× slower* |
-| *Cetra Round 5 (`O1–O3`)* | *`35,000 /s`* | *`34,729.3 /s` (`573%` CPU, `p50=97.3 ms`)* | *`60.8 ms` (warm `37.1 ms`)* | *`3.65 / 3.96 GiB`* | *`36,000 /s`* | *1.23× slower* |
-| *Cetra Round 4 (`R1–R3` + fastgen)* | *`32,000 /s`* | *`31,769.7 /s` (`613%` CPU, `p50=85.0 ms`)* | *`76.8 ms` (warm `39.4 ms`)* | *`3.51 / 4.25 GiB`* | *`33,000 /s`* | *1.34× slower* |
-| *Cetra Round 2 (`I1–I4` + `F1–F3`)* | *`26,000 /s`* | *`25,992.9 /s` (`3.12M` spans, `529%` CPU)* | *`121.9 ms`* | *`4.26 / 4.97 GiB`* | *`27,000 /s` (`26.1k/s`, 96.3k backpressure)* | *1.65× slower* |
-| *Cetra Round 1 (`I1–I4`)* | *`13,000 /s`* | *`12,998.3 /s` (`1.56M` spans, `256%` CPU)* | *`64.8 ms`* | *`2.32 / 3.49 GiB`* | *`14,000 /s` (`13.8k/s`, 26.8k backpressure)* | *3.31× slower* |
-| *Cetra Baseline (`main` / V11 pre-PR #319)* | *`11,000 /s`* | *`10,845.7 /s` (`1.30M` spans, `800%` CPU)* | *`64.6 ms`* | *`3.01 / 4.12 GiB`* | *`12,000 /s` (`10.2k/s`, `830%` CPU)* | *3.91× slower, 4.7× CPU/span* |
-| **Langfuse v4.86** | `1,500 /s` | `1,500.2 /s` *(180k spans)* | **`41,672 ms`** *(41.7 s!)* | `4.36 / 5.29 GiB` | `1,750 /s` *(visibility timed out > 60 s)* | **28.7× slower** *(689× lag)* |
-| **Laminar full** | `850 /s` | `850.0 /s` *(102k spans)* | **`14,087 ms`** *(14.1 s!)* | `1.81 / 2.47 GiB` | `1,000 /s` *(Nov 28 hold timed out)* | **50.6× slower** *(233× lag)* |
-| **Phoenix PG17** | `200 /s` | `200.8 /s` *(24k spans)* | **`30,084 ms`** *(30.1 s!)* | `0.72 / 0.81 GiB` | `250 /s` *(Nov 28 hold: 33.9k errs, vis timeout)* | **215.0× slower** *(497× lag)* |
-
-*(Round 10 intermediate passing holds on `big-server-vm`: `40,000 /s` passed at `39,733.6 /s` (`4.78M` spans, `0` errs, `49.5 ms` vis, `41.3 ms` warm `list_traces`, `136.8 / 487.3 ms` p50/p95, `593%` CPU, `294.7 MB/s` / `59.6%` disk util, `3.97 / 4.57 GiB` RSS); `42,000 /s` passed at `41,872.5 /s` (`5.04M` spans, `0` errs, `44.9 ms` vis, `37.7 ms` warm `list_traces`, `140.1 / 299.3 ms` p50/p95, `607%` CPU, `299.0 MB/s` / `62.9%` disk util, `3.81 / 4.18 GiB` RSS). Full L0 trigram blooms remain intact and bit-exact across all rounds. On `macbook-m4-vm` (10C Apple M4 `aarch64`, QEMU `sda` on APFS), Round 9 cut median OTLP latency at 32k/s by `27.7×` (`846 → 30.5 ms`) with `21.7 ms` warm `list_traces` while `jbd2`/APFS barrier contention on large compacted `.stpk` `sync_all` remained the disk-level cap at `24k–27k/s`.)*
-
-### 2B. Real UI / API Endpoints & 4-User Concurrent Mixed Load (15s @ 1M spans)
-
-| Endpoint / Concurrency Metric | **Cetra V11 + D1–D4** | Laminar full | Langfuse v4.86 | Notes |
-|---|---:|---:|---:|---|
-| Snapshot restore + ready | **0.90 s** (`273 MiB` RSS) | 63.76 s (`1,007 MiB`) | 72.93 s (`3,682 MiB`) | **71×–81× faster boot** |
-| `trace_search_photosynthesis` (p50) | **29.38 ms** *(50)* | 202.40 ms *(50)* | 388.00 ms *(50)* | **6.9× / 13.2× faster** |
-| `filter_errors` (p50) | **12.01 ms** *(50)* | 317.09 ms *(0)* | 24.48 ms *(50)* | **2.0× faster than Langfuse** |
-| `filter_model` (`claude-sonnet-4`) | **3.78 ms** *(50)* | 319.70 ms *(50)* | 24.61 ms *(50)* | **6.5× / 85× faster** |
-| `filter_high_latency_2s` | **4.92 ms** *(50)* | 315.21 ms *(50)* | 25.49 ms *(50)* | **5.2× / 64× faster** |
-| `filter_user_u42` | 35.80 ms *(7 real hits)* | 289.59 ms *(0)* | 20.84 ms *(0)* | Only Cetra found 7 hits |
-| `list_traces_unfiltered` | **5.89 ms** *(50)* | 344.26 ms *(50)* | 25.72 ms *(50)* | **4.4× / 58× faster** |
-| `trace_detail_30_spans` | **9.54 ms** *(30)* | 62.94 ms *(30)* | 122.38 ms *(30)* | **6.6× / 12.8× faster** |
-| `deep_pagination_10p` (p1 → p10, total) | **5.48 → 5.53 ms (54.6 ms)** | 289 → 255 ms (2,596 ms) | 24.6 → 34.1 ms (286.7 ms) | **5.3× / 47.6× faster** |
-| `dashboard_timeseries_1h` (p50) | **25.90 ms** *(uncached `27.5 ms`)* | 89.41 ms | 53.91 ms | **2.1× < ClickHouse, 3.5× < Laminar** *(4.2× vs V11)* |
-| `dashboard_by_model` (p50) | **15.36 ms** *(uncached `19.3 ms`)* | 100.14 ms | 54.01 ms | **3.5× < ClickHouse, 6.5× < Laminar** *(4.9× vs V11)* |
-| **4-User Conc — Throughput (RPS)** | **158.76 req/s** *(2,385 ok, 0 err)* | 10.89 req/s *(143 ok)* | 11.57 req/s *(167 ok)* | **13.7×–14.6× higher RPS** *(+83% vs V11!)* |
-| **4-User Conc — Analytics p50 / p95** | **41.8 / 57.4 ms** | — | — | Down from ~175 ms pre-D1–D4 |
-| **4-User Conc — Search p50 / p95** | **54.3 / 67.2 ms** | 647.3 / 766.7 ms | 736.0 / 2,508.2 ms | **11.9×–13.6× faster p50** |
-| **4-User Conc — List / Detail p50** | **10.0 / 19.0 ms** | 468.8 / 123.4 ms | 52.7 / 347.2 ms | **5.3×–47× faster** |
-| **4-User Conc — Peak RSS** | **1,237.4 MiB** | 2,411.9 MiB *(1.9×)* | 4,694.8 MiB *(3.8×)* | **2×–3.8× less RAM** |
+| Endpoint / Concurrency Metric (3× median, `(min–max)`) | **Cetra (`4bcb79d`)** | Laminar full | Langfuse v4.86 | Phoenix PG17 *(1M)* | Ratio vs Cetra |
+|---|---:|---:|---:|---:|---|
+| **Snapshot restore + ready** | **`0.48 s`** *(0.41–0.48; 149 MiB)* | `49.48 s` *(47.1–54.1; 1,004 MiB)* | `47.27 s` *(46.8–65.6; 3,245 MiB)* | `31.89 s` *(30.4–36.6; 506 MiB)* | **66×–103× faster** |
+| `trace_search_photosynthesis` (p50 / p95) | **`27.4 / 27.6 ms`** *(50; 27.1–27.6)* | `205.5 / 241.2 ms` *(50; 203–216)* | `394.5 / 428.7 ms` *(50; 386–406)* | *Timeout* | **7.5× / 14.4×** |
+| `filter_errors` (p50 / p95) | **`15.4 / 19.9 ms`** *(50; 14.6–15.6)* | `320.1 / 442.5 ms` *(0; 312–332)* | `23.4 / 24.0 ms` *(50; 23.3–23.8)* | — | **1.5× / 20.7×** |
+| `filter_model` (`claude-sonnet-4`) | **`3.4 / 3.6 ms`** *(50; 3.2–3.6)* | `321.2 / 326.4 ms` *(50; 302–322)* | `23.1 / 27.2 ms` *(50; 23.0–23.9)* | — | **6.7× / 93.4×** |
+| `filter_high_latency_2s` | **`3.3 / 4.3 ms`** *(50; 3.3–3.4)* | `315.7 / 341.7 ms` *(50; 314–325)* | `25.2 / 29.2 ms` *(50; 23.5–28.3)* | — | **7.6× / 95.1×** |
+| `filter_user_u42` | `77.2 / 80.2 ms` *(**7 real hits**; 76.5–77.9)* | `277.3 / 291.8 ms` *(0 hits)* | `20.1 / 23.5 ms` *(0 hits)* | — | Only Cetra found 7 hits |
+| `list_traces_unfiltered` | **`5.4 / 5.6 ms`** *(50; 5.3–6.3)* | `285.6 / 390.6 ms` *(50; 285–289)* | `24.2 / 25.4 ms` *(50; 24.1–25.2)* | `26.2 / 28.7 ms` *(50; 24.8–27.6)* | **4.5× / 52.9× / 4.9×** |
+| `trace_detail_30_spans` | **`4.2 / 4.4 ms`** *(30; 4.1–4.3)* | `64.4 / 107.2 ms` *(30; 62.5–80.3)* | `122.2 / 136.0 ms` *(30; 121–123)* | `26.7 / 27.8 ms` *(30; 25.8–27.1)* | **15.4× / 29.3× / 6.4×** |
+| `deep_pagination_10p` (10 pages total) | **`40.0 ms`** *(38.0–40.5; p1 5.6 → p10 3.7)* | `2,708.2 ms` *(2,586–2,712)* | `273.7 ms` *(272.9–278.3)* | — | **6.8× / 67.7×** |
+| `dashboard_timeseries_1h` (p50 / p95) | **`27.3 / 29.9 ms`** *(26.0–28.0)* | `89.2 / 111.8 ms` *(88.7–90.8)* | `49.7 / 71.6 ms` *(49.6–55.5)* | — | **1.8× / 3.3×** |
+| `dashboard_by_model` (p50 / p95) | **`17.3 / 18.0 ms`** *(16.4–17.6)* | `89.7 / 97.0 ms` *(82.9–93.4)* | `51.8 / 55.3 ms` *(51.8–54.4)* | `1,053.1 / 1,081.4 ms` *(1,052–1,068)* | **3.0× / 5.2× / 61.1×** |
+| **4-User Conc — Throughput (RPS)** | **`178.7 req/s`** *(177.7–178.8; 2,668–2,690 ok, `0` err)* | `11.1 req/s` *(11.0–11.2; `0` err)* | `10.9 req/s` *(10.6–11.4; `0` err)* | `1.03 req/s` *(38 ok, `4` err/run)* | **16.0× / 16.4× / 173.5×** |
+| **4-User Conc — List / Detail p50** | **`10.3 / 7.5 ms`** *(p95 18.1 / 15.9)* | `450.5 / 122.6 ms` | `50.4 / 314.3 ms` | `81.0 / 74.5 ms` | **4.9×–44× / 10×–42×** |
+| **4-User Conc — Analytics / Search p50** | **`36.3 / 60.6 ms`** *(p95 49.6 / 74.9)* | `177.4 / 649.4 ms` | `112.1 / 849.1 ms` | `1,782.9 ms` / *Timeout* | **3.1×–49× / 10.7×–14.0×** |
+| **4-User Conc — Peak RSS** | **`1,131.5 MiB`** *(1,131–1,158)* | `2,392.7 MiB` *(2,337–2,690)* | `4,096.0 MiB` *(3,652–4,141)* | **`884.5 MiB`** *(869–1,047)* | **2.1×–3.6× < Lam/LF** |
 
 ---
 
-## 3. File-Format Benchmarks vs Parquet, Vortex & Lance (12 Workloads, 8 Threads)
+## 4. File-Format Benchmarks vs Parquet, Vortex & Lance (12 Workloads, 8 Threads)
 
 Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 8`, `scale=full`).
 
-### 3A. Stored File Size Across All 12 Workloads (`statam-bench7` + `external_bench`, KiB; `%` vs `pq_default`)
+### 4A. Stored File Size Across All 12 Workloads (`statam-bench7` + `external_bench`, KiB; `%` vs `pq_default`)
 
 | Workload | Raw (KiB) | `pq_default` | `pq_tuned` | `vortex` | `lance` | **`V11 frame`** (vs PQ) | **`V11 frame16`** (vs PQ) |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -144,7 +146,7 @@ Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 
 
 *Summary: `V11 frame16` is smaller than Lance on **12/12** workloads (`1.3×–11.7×`), smaller than Parquet on **6/6** structured/analytical workloads (`-4.8%` to `-59.5%`), at parity on agent/tool payloads (`+2.7%` to `+5.4%`; `V11 frame` beats Parquet by `-14.7%` to `-21.5%`), and trades `+23%` to `+78%` on diverse multi-turn text corpora to embed full `PB02`+`EB01`+`CR01` search indexes.*
 
-### 3B. Storage Size & Write Speed Across All 11 Workloads (`statam-bench7` + `external_bench`)
+### 4B. Storage Size & Write Speed Across All 11 Workloads (`statam-bench7` + `external_bench`)
 
 | Workload (Raw KiB) | `pq_default` Size / Write | `vortex` Size / Write | `lance` Size / Write | **`Statam V11 frame`** Size / Write | **`Statam V11 frame16`** Size / Write |
 |---|---:|---:|---:|---:|---:|
@@ -160,7 +162,7 @@ Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 
 | **`wildchat_15k`** (151,671) | 13,007 KiB / 278.3 ms | **12,360 KiB** / 728.3 ms | 38,309 KiB / 339.4 ms | 18,319 KiB / 263.6 ms | 23,154 KiB / 439.9 ms |
 | **`hermes_fc`** (18,362) | 2,623 KiB / **50.1 ms** | **1,831 KiB** / 923.0 ms | 9,846 KiB / 65.4 ms | — | 2,765 KiB / 75 ms |
 
-### 3B. Local Warm CPU & Simulated S3 (`sim-readcache-1mib`) Highlights
+### 4C. Local Warm CPU & Simulated S3 (`sim-readcache-1mib`) Highlights
 
 | Workload / Query | `pq_default` (Local / Sim S3) | `vortex` (Local / Sim S3) | `lance` (Local / Sim S3) | **`V11 frame16` (Local / Sim S3)** |
 |---|---|---|---|---|
@@ -174,13 +176,13 @@ Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 
 
 ---
 
-## 4. Live Cloudflare R2 S3 Benchmarks & Storage Integration Tests
+## 5. Live Cloudflare R2 S3 Benchmarks & Storage Integration Tests
 
 Executed directly from `big-server-vm` against **live Cloudflare R2** (`eu.r2.cloudflarestorage.com`) with `STATAM_S3_ONLY=1` and `STATAM_PACK_POSTING_MODE=frame16`.
 
-### 4A. Live Cloudflare R2 — Direct HTTP Range GETs (`real-s3-direct`, 64 KiB coalescing)
+### 5A. Live Cloudflare R2 — Direct HTTP Range GETs (`real-s3-direct`, 64 KiB coalescing)
 
-**Result:** **`Statam V11 frame16` won 20 / 22 queries vs Parquet** with **100% row-count parity** across all 4 formats!
+**Result:** **`Statam V11 frame16` won 20 / 22 queries vs Parquet** with **100% row-count parity** across all 4 formats.
 
 | Workload / Query | `pq_default` (ms · GETs · KiB) | `vortex` (ms · GETs · KiB) | `lance` (ms · GETs · KiB) | **`V11 frame16` (ms · GETs · KiB)** |
 |---|---|---|---|---|
@@ -195,29 +197,20 @@ Executed directly from `big-server-vm` against **live Cloudflare R2** (`eu.r2.cl
 | `W3_spans` `point_lookup_full` | 323.7 ms · 7 · 14,800 | 285.8 ms · 67 · 5,381 | 551.7 ms · 78 · 6,013 | **153.7 ms · 3 · 7,323** *(1.9×–3.6×)* |
 | `W4_adversarial` `point_lookup_full` | 320.2 ms · 8 · 20,109 | 402.2 ms · 63 · 16,460 | 270.0 ms · 51 · 408 | **94.5 ms · 3 · 2,453** *(2.9×–4.3×)* |
 
-### 4B. Live Cloudflare R2 — 1 MiB ReadCache (`real-s3-readcache-1mib`)
+### 5B. Live Cloudflare R2 — 1 MiB ReadCache (`real-s3-readcache-1mib`) & Storage Tests
 
-- **Scorecard Gate #4 (`<= 1 open GET, <= 2 pt GETs`):** **PASS on live Cloudflare R2!** (`W1_agents: 2 GETs / 2,124 KiB`; `W2_chat_4files: 4 GETs / 2,495 KiB`; `W3_spans: 2 GETs / 4,852 KiB`; `W3_scores: 2 GETs / 5,352 KiB`; `W4_adversarial: 2 GETs / 2,197 KiB`).
+- **Scorecard Gate #4 (`<= 1 open GET, <= 2 pt GETs`):** **PASS on live Cloudflare R2** (`W1_agents: 2 GETs / 2,124 KiB`; `W2_chat_4files: 4 GETs / 2,495 KiB`; `W3_spans: 2 GETs / 4,852 KiB`; `W3_scores: 2 GETs / 5,352 KiB`; `W4_adversarial: 2 GETs / 2,197 KiB`).
 - **Scorecard Gate #5 (Cross-Format Parity):** **PASS** (100% query row-count parity across all 5 formats).
-- Notable live R2 ReadCache wins:
-  - `W3_spans` `point_lookup_full`: `statam_l1` **`191.1 ms` (2 GETs / 7.9 MiB)** vs `vortex` `366.0 ms` (12 GETs), `pq_default` `417.3 ms`, `lance` `807.2 ms` (23 GETs).
-  - `W1_agents` `substring_rare`: `statam_l1` **`512.9 ms`** vs `vortex` `737.9 ms`, `pq_default` `819.1 ms`, `lance` `1,366.3 ms`.
-  - `W2_chat_4files` `substring_absent`: `statam_l1` **`247.4 ms`** vs `vortex` `334.4 ms`, `pq_default` `369.4 ms`, `lance` `831.5 ms`.
-  - `wildchat_15k` `WC_Q2_lang_filter`: `statam_l1` **`49.3 ms` (1 GET / 828 KiB)** vs `pq_default` `93.8 ms`, `vortex` `105.5 ms`, `lance` `116.8 ms`.
-  - `jsonbench_100k` `JB_Q4_text_like`: `statam_l1` **`116.9 ms` (2 GETs)** vs `vortex` `120.1 ms`, `pq_default` `185.5 ms`, `lance` `217.0 ms`.
-
-### 4C. `cetra-storage` Live Cloudflare R2 Integration & Probe Tests
-
-- **`cargo test --release -p cetra-storage --all-features --test it -- s3::`**: **PASS** (`s3::s3_flush_round_trip` ok in `14.37 s`).
-- **`cargo test --release -p cetra-storage --all-features --test s3_probe -- --ignored`**: **10 / 11 PASS** on live Cloudflare R2:
-  - Passed: `read_after_write` (100/100 keys), `conditional_put` (HTTP 412 PreconditionFailed), `head_after_delete_is_not_found`, `delete_missing_is_ok`, `multipart_part_sizes` (16 MiB ok, 4 MiB refused), `multipart_part_count` (40/40 parts), `incomplete_upload_is_listed`, `abort_after_complete_keeps_the_object`, `leave_an_incomplete_upload`, `lifecycle_rule_present` (403 AccessDenied on bucket lifecycle API as expected for object-scoped R2 token).
-  - Real-provider finding on `list_after_write`: `"a listing of 50 keys showed 43 entries, 43 distinct"` — documents Cloudflare R2's eventual-consistency window on immediate `ListObjectsV2` right after 50 concurrent PUTs (while `read_after_write` was 100/100 strong).
+- **`cargo test --release -p cetra-storage --all-features --test it -- s3::`:** **PASS** (`s3::s3_flush_round_trip` ok in `14.37 s`).
+- **`cargo test --release -p cetra-storage --all-features --test s3_probe -- --ignored`:** **10 / 11 PASS** on live Cloudflare R2 (`read_after_write` 100/100 strong; `list_after_write` documented Cloudflare R2's eventual `ListObjectsV2` consistency window: 43/50 keys immediately after 50 concurrent PUTs).
 
 ---
 
-## 5. Where Competitors Still Lead (Honest Summary)
+## 6. Where Competitors Still Lead & Transparency Notes
 
-*With `D1–D4` (`f64_to_decimal` fast path, hybrid `O(1)` `DdSketch`, vectorized batch `HashAgg`, and whole-project zero-excluded trace fast path), **no competitor leads on any 1M-span observability query endpoint** (`dashboard_timeseries_1h` is now `25.9 ms` vs ClickHouse `53.9 ms`, and `dashboard_by_model` is `15.4 ms` vs ClickHouse `54.0 ms`).*
+*Across all three equal-runs suites, **no competitor leads Cetra on any 1M-span observability query endpoint, search query, sustained ingest ceiling, visibility lag, startup time, idle RAM, or settled disk size**.*
 
-1. **Low-throughput RAM ceiling:** Phoenix PG17 uses `0.69 GiB` peak RSS during its `100 spans/s` M1 run (at 80× lower throughput than Cetra's `8,000 spans/s` @ `2.43 GiB` peak RSS).
-2. **File-format payload-heavy write speed / compression:** On pure multi-turn chat corpora (`W2_chat_4files`, `wildchat_15k`) and `jsonbench_100k`, `pq_default` and `vortex` are smaller (`12–20 MiB` vs `20–32 MiB`) and faster to write than `frame16` (because `frame16` builds 16 KiB Zstd frames + `PB02` + `EB01` + `CR01` inverted search indexes up front, delivering `66×–7,078×` faster local search and `2×–10×` faster live R2 search).
+1. **Low-throughput RAM ceiling (Phoenix PG17):** Phoenix uses `0.71 GiB` peak RSS during its `150 spans/s` M1 hold (at **268× lower throughput** than Cetra's `40,281 spans/s` @ `5.30 GiB` peak RSS), and `884.5 MiB` peak RSS during 4-user concurrency (at `1.03 req/s` with 4 search errors/run vs Cetra's `178.7 req/s` with `0` errors @ `1,132 MiB` peak RSS).
+2. **Cetra M1 600 s run 2 variance:** At `42,000 /s` target, run 2 achieved `39,496.5 /s` (`94.04%`, `0` errors) vs `40,281.3 /s` (run 1) and `40,752.8 /s` (run 3). At `40,000 /s` non-saturated 600 s holds, Cetra achieves `38,879 /s` (`0` errors) with `56.4 ms` post-hold visibility.
+3. **`filter_user_u42` latency note:** Cetra's `77.2 ms` vs Langfuse's `20.1 ms` is because only Cetra matched the 7 real user traces (`items=7`); Langfuse and Laminar returned `0` items.
+4. **File-format payload-heavy write speed / compression:** On pure multi-turn chat corpora (`W2_chat_4files`, `wildchat_15k`) and `jsonbench_100k`, `pq_default` and `vortex` are smaller (`12–20 MiB` vs `20–32 MiB`) and faster to write than `frame16`, which trades that space to embed full `PB02` + `EB01` + `CR01` inverted search indexes up front.

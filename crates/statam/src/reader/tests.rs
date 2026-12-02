@@ -652,10 +652,10 @@ fn cold_open_is_1_get_and_point_lookup_is_le_2_gets_on_simulated_s3() {
         file_bytes.len()
     );
 
-    let s3 = Arc::new(SimulatedS3Reader::from_bytes(
-        file_bytes,
-        SimulatedS3Config::default(),
-    ));
+    let s3 = Arc::new(
+        SimulatedS3Reader::from_bytes(file_bytes, SimulatedS3Config::default())
+            .with_remote_hint(true),
+    );
 
     // 1. Cold open must be strictly 1 GET!
     let reader = StatamReader::open(s3.clone(), None).unwrap();
@@ -2163,41 +2163,44 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
         w.finish().unwrap();
 
         let reader = StatamReader::open(Arc::new(SliceReader::new(bytes)), None).unwrap();
-        let res = reader
-            .scan(&ScanRequest {
-                id_lookups: vec![IdLookup {
-                    column: "trace_id".to_owned(),
-                    values: vec![target_tid.to_vec()],
-                }],
-                ..ScanRequest::default()
-            })
-            .unwrap();
+        for coalesce_mode in [CoalesceMode::Point, CoalesceMode::Scan] {
+            let res = reader
+                .scan(&ScanRequest {
+                    id_lookups: vec![IdLookup {
+                        column: "trace_id".to_owned(),
+                        values: vec![target_tid.to_vec()],
+                    }],
+                    coalesce_mode,
+                    ..ScanRequest::default()
+                })
+                .unwrap();
 
-        assert_eq!(res.len(), 1);
-        let out = &res[0];
-        let active: Vec<usize> = match out.selection() {
-            Selection::Mask(bm) => bm.iter_ones().collect(),
-            _ => panic!("expected Selection::Mask"),
-        };
-        assert_eq!(active, vec![17, 259]);
+            assert_eq!(res.len(), 1);
+            let out = &res[0];
+            let active: Vec<usize> = match out.selection() {
+                Selection::Mask(bm) => bm.iter_ones().collect(),
+                _ => panic!("expected Selection::Mask"),
+            };
+            assert_eq!(active, vec![17, 259]);
 
-        for (cidx, field) in schema.fields().iter().enumerate() {
-            let expected_col = batch.columns()[cidx].materialize(None).unwrap();
-            let got_col = out.columns()[cidx].materialize(None).unwrap();
-            for &r in &active {
-                assert_eq!(
-                    got_col.is_null(r),
-                    expected_col.is_null(r),
-                    "profile {profile:?} col {} row {r}",
-                    field.name
-                );
-                if !expected_col.is_null(r) {
+            for (cidx, field) in schema.fields().iter().enumerate() {
+                let expected_col = batch.columns()[cidx].materialize(None).unwrap();
+                let got_col = out.columns()[cidx].materialize(None).unwrap();
+                for &r in &active {
                     assert_eq!(
-                        got_col.get_scalar(r).unwrap(),
-                        expected_col.get_scalar(r).unwrap(),
-                        "profile {profile:?} col {} row {r}",
+                        got_col.is_null(r),
+                        expected_col.is_null(r),
+                        "profile {profile:?} mode {coalesce_mode:?} col {} row {r}",
                         field.name
                     );
+                    if !expected_col.is_null(r) {
+                        assert_eq!(
+                            got_col.get_scalar(r).unwrap(),
+                            expected_col.get_scalar(r).unwrap(),
+                            "profile {profile:?} mode {coalesce_mode:?} col {} row {r}",
+                            field.name
+                        );
+                    }
                 }
             }
         }
@@ -14997,5 +15000,216 @@ fn load_l0_dir_handles_directory_larger_than_64kib_initial_read() {
     };
     for (idx, &row) in end_rows.iter().enumerate() {
         assert_eq!(u2.get(idx), Some(payloads[row as usize].as_str()));
+    }
+}
+
+#[test]
+fn local_auto_id_lookup_uses_late_mat_and_skips_payload_on_miss_and_non_matching_mbs() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct CountingLocalReader {
+        inner: SliceReader,
+        bytes_read: AtomicU64,
+    }
+
+    impl CountingLocalReader {
+        fn new(data: Vec<u8>) -> Self {
+            Self {
+                inner: SliceReader::new(data),
+                bytes_read: AtomicU64::new(0),
+            }
+        }
+
+        fn reset_bytes(&self) {
+            self.bytes_read.store(0, Ordering::Relaxed);
+        }
+
+        fn bytes_read(&self) -> u64 {
+            self.bytes_read.load(Ordering::Relaxed)
+        }
+    }
+
+    impl RangeReader for CountingLocalReader {
+        fn file_len(&self) -> u64 {
+            self.inner.file_len()
+        }
+
+        fn read_range(&self, range: Range<u64>) -> Result<Bytes, StatamError> {
+            self.bytes_read
+                .fetch_add(range.end - range.start, Ordering::Relaxed);
+            self.inner.read_range(range)
+        }
+
+        fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, StatamError> {
+            let total: u64 = ranges.iter().map(|r| r.end - r.start).sum();
+            self.bytes_read.fetch_add(total, Ordering::Relaxed);
+            self.inner.read_ranges(ranges)
+        }
+    }
+
+    let schema = Schema::try_new_arc(vec![
+        Field::new("trace_id", DataType::FixedBytes16, false),
+        Field::new("start_time", DataType::TimestampNs { utc: true }, false),
+        Field::new("input_preview", DataType::Utf8, true),
+    ])
+    .unwrap();
+
+    let n = 1_536usize;
+    let mut trace_ids = Vec::with_capacity(n);
+    let mut start_times = Vec::with_capacity(n);
+    let mut previews = Vec::with_capacity(n);
+    let mut rng = 0x9e37_79b9_7f4a_7c15_u64;
+    for i in 0..n {
+        let mut tid = [0u8; 16];
+        tid[0..8].copy_from_slice(&(i as u64).to_be_bytes());
+        tid[15] = 0x5A;
+        trace_ids.push(tid);
+        start_times.push(1_700_000_000_000_000_000i64 + (i as i64) * 1_000_000);
+
+        let mut s = String::with_capacity(1_600);
+        for _ in 0..1_600 {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            s.push((b'!' + ((rng >> 56) as u8 % 90)) as char);
+        }
+        previews.push(s);
+    }
+
+    let batch = Batch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            Column::Flat(
+                FlatColumn::try_new(FlatData::FixedBytes16(trace_ids.clone()), None).unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::TimestampNs {
+                        values: start_times.clone(),
+                        utc: true,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            Column::Flat(
+                FlatColumn::try_new(
+                    FlatData::Utf8(
+                        Utf8Data::try_from_slices(previews.iter().map(String::as_str)).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::for_table(TableKind::Traces, WriteProfile::L0Fast);
+    opts.mini_block_size = 256;
+    opts.bloom_cols.clear();
+    opts.hot_bloom_col = None;
+
+    let mut file_bytes = Vec::new();
+    let mut writer = StatamWriter::new(
+        std::io::Cursor::new(&mut file_bytes),
+        Arc::clone(&schema),
+        opts,
+        None,
+    )
+    .unwrap();
+    writer.write_batch(&batch).unwrap();
+    writer.finish().unwrap();
+
+    let file_len = file_bytes.len() as u64;
+    assert!(
+        file_len > 2 * 1024 * 1024,
+        "expected > 2 MiB file with incompressible input_preview, got {file_len}"
+    );
+
+    let local_reader = Arc::new(CountingLocalReader::new(file_bytes));
+    assert!(!local_reader.is_remote());
+    let reader = Arc::new(StatamReader::open(local_reader.clone(), None).unwrap());
+    assert!(
+        reader.meta().rg_blocks(0, 0).len() >= 4,
+        "expected >= 4 mini-blocks, got {}",
+        reader.meta().rg_blocks(0, 0).len()
+    );
+
+    let absent_id = [0xEEu8; 16];
+    let target_row = 600usize; // inside mini-block 2 of 6
+    let present_id = trace_ids[target_row];
+
+    // 1. Absent trace_id via scan and scan_iter with CoalesceMode::Auto:
+    //    must return 0 rows and read < 20% of file size (skipping input_preview).
+    for use_iter in [false, true] {
+        local_reader.reset_bytes();
+        let req = ScanRequest {
+            id_lookups: vec![IdLookup::eq("trace_id", absent_id)],
+            coalesce_mode: CoalesceMode::Auto,
+            ..ScanRequest::default()
+        };
+        let batches = if use_iter {
+            let mut iter = Arc::clone(&reader).scan_iter(req).unwrap();
+            let mut out = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                out.push(b);
+            }
+            out
+        } else {
+            reader.scan(&req).unwrap()
+        };
+        let merged = concat_scanned_batches(&schema, &batches);
+        assert_eq!(merged.num_rows(), 0);
+        let read_bytes = local_reader.bytes_read();
+        assert!(
+            read_bytes * 5 < file_len,
+            "miss (use_iter={use_iter}) read {read_bytes} / {file_len} bytes (>= 20%)"
+        );
+    }
+
+    // 2. Present trace_id matching 1 row in 1 mini-block via scan and scan_iter with CoalesceMode::Auto:
+    //    must return the exact row and read < 50% of file size (skipping non-matching mini-blocks).
+    for use_iter in [false, true] {
+        local_reader.reset_bytes();
+        let req = ScanRequest {
+            id_lookups: vec![IdLookup::eq("trace_id", present_id)],
+            coalesce_mode: CoalesceMode::Auto,
+            ..ScanRequest::default()
+        };
+        let batches = if use_iter {
+            let mut iter = Arc::clone(&reader).scan_iter(req).unwrap();
+            let mut out = Vec::new();
+            while let Some(b) = iter.next_batch(None, None).unwrap() {
+                out.push(b);
+            }
+            out
+        } else {
+            reader.scan(&req).unwrap()
+        };
+        let merged = concat_scanned_batches(&schema, &batches);
+        assert_eq!(merged.num_rows(), 1);
+        let got_tid = merged.column(0).unwrap().materialize(None).unwrap();
+        let FlatData::FixedBytes16(tids) = got_tid.data() else {
+            panic!("expected FixedBytes16");
+        };
+        assert_eq!(tids[0], present_id);
+        let got_ts = merged.column(1).unwrap().materialize(None).unwrap();
+        let FlatData::TimestampNs { values: ts, .. } = got_ts.data() else {
+            panic!("expected TimestampNs");
+        };
+        assert_eq!(ts[0], start_times[target_row]);
+        let got_preview = merged.column(2).unwrap().materialize(None).unwrap();
+        let FlatData::Utf8(u) = got_preview.data() else {
+            panic!("expected Utf8");
+        };
+        assert_eq!(u.get(0), Some(previews[target_row].as_str()));
+
+        let read_bytes = local_reader.bytes_read();
+        assert!(
+            read_bytes * 2 < file_len,
+            "single-row hit (use_iter={use_iter}) read {read_bytes} / {file_len} bytes (>= 50%)"
+        );
     }
 }

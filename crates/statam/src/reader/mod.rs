@@ -160,7 +160,7 @@ impl PackResolver for InMemoryPackResolver {
 /// I/O coalescing strategy for [`StatamReader::scan`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CoalesceMode {
-    /// Automatically uses `Point` when `id_lookups` is non-empty, else `Scan`.
+    /// Automatically uses `Point` when `id_lookups` is non-empty on remote readers (`is_remote()`), else `Scan`.
     #[default]
     Auto,
     /// Single contiguous RG slice read (`core..wide` + optional `l0_payload`) for <= 2-GET point lookups.
@@ -439,7 +439,7 @@ impl ScanRequest {
 
 #[derive(Default)]
 pub(super) struct ReaderCaches {
-    pub(super) blooms: HashMap<usize, BloomIndex>,
+    pub(super) blooms: HashMap<usize, Arc<BloomIndex>>,
     pub(super) dicts: HashMap<usize, Arc<FileDict>>,
     pub(super) narrow_trigrams: HashMap<usize, Vec<Option<TrigramBloom>>>,
     pub(super) packs: HashMap<[u8; 16], Arc<ChunkPackReader>>,
@@ -1210,7 +1210,7 @@ impl StatamReader {
 
         let mode = match req.coalesce_mode {
             CoalesceMode::Auto => {
-                if !req.id_lookups.is_empty() {
+                if !req.id_lookups.is_empty() && self.reader.is_remote() {
                     CoalesceMode::Point
                 } else {
                     CoalesceMode::Scan

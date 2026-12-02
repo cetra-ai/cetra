@@ -74,6 +74,44 @@ impl fmt::Debug for Sbbf {
     }
 }
 
+/// Computes the exact Split-Block Bloom Filter false-positive probability for an
+/// 8-word (256-bit) block with average load `lambda = 256.0 / bits_per_key` keys/block:
+/// `sum_{k=1..} Poisson(k; lambda) * (1 - (31/32)^k)^8`.
+fn sbbf_expected_fpp(bits_per_key: f64) -> f64 {
+    let lambda = 256.0 / bits_per_key;
+    // For `bits_per_key >= 1.0`, `lambda <= 256.0`, so `(-lambda).exp() >= 6.6e-112 > 0`
+    // (never underflows `f64::MIN_POSITIVE`).
+    let mut term = (-lambda).exp(); // P(K = 0)
+    let mut sum = 0.0_f64;
+    let max_k = ((lambda + 10.0 * lambda.sqrt() + 32.0).ceil() as usize).clamp(32, 4_096);
+    let mut pow_31_32 = 1.0_f64;
+    for k in 1..=max_k {
+        term *= lambda / (k as f64);
+        pow_31_32 *= 31.0 / 32.0;
+        let block_fpp = (1.0 - pow_31_32).powi(8);
+        sum += term * block_fpp;
+        if (k as f64) > lambda && term < 1e-15 {
+            break;
+        }
+    }
+    sum
+}
+
+/// Returns the minimum `bits_per_key` in `[1.0, 256.0]` whose exact SBBF FPP is `<= target_fpp`.
+fn sbbf_bits_per_key_for_fpp(target_fpp: f64) -> f64 {
+    let mut lo = 1.0_f64;
+    let mut hi = 256.0_f64;
+    for _ in 0..32 {
+        let mid = 0.5 * (lo + hi);
+        if sbbf_expected_fpp(mid) <= target_fpp {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
 impl Sbbf {
     /// Allocates an empty SBBF sized for `ndv` distinct values at target `fpp`.
     pub fn new_for_ndv(ndv: usize, fpp: f64) -> Self {
@@ -83,9 +121,8 @@ impl Sbbf {
         } else {
             0.01
         };
-        // Standard 8-probe split-block sizing with 1.05x Poisson load-variance margin.
-        let denom = -(1.0 - clamped_fpp.powf(1.0 / 8.0)).ln();
-        let bits = ((8.0 * ndv_f / denom) * 1.05).ceil();
+        let bpk = sbbf_bits_per_key_for_fpp(clamped_fpp);
+        let bits = (ndv_f * bpk).ceil();
         let max_blocks = (MAX_BLOOM_BYTES - SBBF_HEADER_LEN) / 32;
         let num_blocks = if bits.is_finite() && bits > 0.0 {
             ((bits as usize).div_ceil(256)).clamp(1, max_blocks)
@@ -630,6 +667,61 @@ mod tests {
             Sbbf::from_bytes(&oversized),
             Err(StatamError::BoundsExceeded { .. })
         ));
+        assert!(Sbbf::new_for_ndv(usize::MAX, 1e-6).encoded_len() <= MAX_BLOOM_BYTES);
+    }
+
+    #[test]
+    fn sbbf_new_for_ndv_meets_tight_fpp_targets() {
+        let ndv = 5_000usize;
+        let bf_default = Sbbf::new_for_ndv(ndv, 0.01);
+        let mut bf_l1 = Sbbf::new_for_ndv(ndv, 0.0001);
+        let mut bf_l0 = Sbbf::new_for_ndv(ndv, 0.00003);
+
+        assert!(
+            bf_default.encoded_len() < bf_l1.encoded_len()
+                && bf_l1.encoded_len() < bf_l0.encoded_len(),
+            "expected monotonic encoded_len growth: 0.01={} < 0.0001={} < 0.00003={}",
+            bf_default.encoded_len(),
+            bf_l1.encoded_len(),
+            bf_l0.encoded_len(),
+        );
+
+        for i in 0..ndv {
+            let key = format!("present-{i:08x}");
+            let h = statam_bloom_hash(key.as_bytes());
+            bf_l1.insert_hash(h);
+            bf_l0.insert_hash(h);
+        }
+        for i in 0..ndv {
+            let key = format!("present-{i:08x}");
+            let h = statam_bloom_hash(key.as_bytes());
+            assert!(bf_l1.contains_hash(h));
+            assert!(bf_l0.contains_hash(h));
+        }
+
+        let probes = 200_000usize;
+        let mut fp_l1 = 0usize;
+        let mut fp_l0 = 0usize;
+        for i in 0..probes {
+            let probe = format!("absent-tight-{i:08x}");
+            let h = statam_bloom_hash(probe.as_bytes());
+            if bf_l1.contains_hash(h) {
+                fp_l1 += 1;
+            }
+            if bf_l0.contains_hash(h) {
+                fp_l0 += 1;
+            }
+        }
+        let obs_l1 = (fp_l1 as f64) / (probes as f64);
+        let obs_l0 = (fp_l0 as f64) / (probes as f64);
+        assert!(
+            obs_l1 <= 0.00025,
+            "observed 1e-4 FPP {obs_l1:.6} ({fp_l1}/{probes}) exceeded 0.00025"
+        );
+        assert!(
+            obs_l0 <= 0.0001,
+            "observed 3e-5 FPP {obs_l0:.6} ({fp_l0}/{probes}) exceeded 0.0001"
+        );
         assert!(Sbbf::new_for_ndv(usize::MAX, 1e-6).encoded_len() <= MAX_BLOOM_BYTES);
     }
 

@@ -3012,7 +3012,7 @@ fn eval_ord_slice<T: Ord + Copy + std::hash::Hash + Eq>(
     if let ZonePred::In(vs) = pred
         && vs.len() > 8
     {
-        let set: HashSet<T> = vs.iter().filter_map(&extract).collect();
+        let set: foldhash::HashSet<T> = vs.iter().filter_map(&extract).collect();
         if set.is_empty() {
             return out;
         }
@@ -3061,7 +3061,7 @@ fn eval_bytes_rows<'a>(
     if let ZonePred::In(vs) = pred
         && vs.len() > 8
     {
-        let set: HashSet<&[u8]> = vs
+        let set: foldhash::HashSet<&[u8]> = vs
             .iter()
             .filter_map(|v| match v {
                 ZoneValue::Bytes(t) => Some(t.as_slice()),
