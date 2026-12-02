@@ -98,6 +98,8 @@ impl Counters {
             compactions_conflict: load(&self.compactions_conflict),
             compaction_bytes_written: load(&self.compaction_bytes_written),
             gc_objects_deleted: load(&self.gc_objects_deleted),
+            // The restart counters live on `Storage`, which fills them in `stats`.
+            task_restarts: [0; 3],
         }
     }
 }

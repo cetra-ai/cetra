@@ -3,47 +3,475 @@ import BenchmarkCard from "../components/BenchmarkCard.astro";
 import Button from "../components/Button.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
-import { competitorNames, findResult, loadBenchmarks } from "../data/benchmarks.mjs";
+import {
+  barPercent,
+  competitorNames,
+  findResult,
+  formatValue,
+  loadBenchmarks,
+} from "../data/benchmarks.mjs";
 import { formatDate } from "../data/compare.mjs";
 
 const b = loadBenchmarks();
 const names = competitorNames(b);
 const shown = b.home.map((id) => findResult(b, id));
+const lag = findResult(b, "visibility-lag");
+const raceMax = Math.max(...Object.values(lag.values).map((v) => v.value));
+const raceLanes = b.products
+  .map((product) => {
+    const v = lag.values[product.id];
+    if (!v) return null;
+    return {
+      id: product.id,
+      name: product.name,
+      ms: v.value,
+      formatted: formatValue(v.value, lag.unit),
+      width: barPercent(v.value, raceMax),
+      ours: product.id === "cetra",
+    };
+  })
+  .filter((lane): lane is NonNullable<typeof lane> => lane !== null)
+  .sort((a, z) => a.ms - z.ms);
 ---
 
-<Section tone="teal" divider labelledby="speed-title">
-  <SectionHeading
-    eyebrow="Benchmarks"
-    title="Faster than the stacks it replaces."
-    id="speed-title"
-    lede={`One binary against ${names}, on the same machine with the same traces.`}
-  />
-  <div class="cards">
+<Section tone="teal" pad="md" labelledby="speed-title">
+  <div class="head-row">
+    <SectionHeading
+      eyebrow="Benchmarks"
+      title="Faster than the stacks it replaces."
+      id="speed-title"
+      lede={`One binary against ${names}, on the same machine with the same traces.`}
+    />
+    <div class="head-actions">
+      <Button href="/benchmarks/" variant="secondary">All {b.results.length} benchmarks</Button>
+      <Button href={b.reproduce} variant="ghost" external>Reproduce →</Button>
+    </div>
+  </div>
+
+  <div class="race" data-lag-race data-max-ms={raceMax}>
+    <div class="race-head">
+      <div>
+        <p class="eyebrow">Live visibility race</p>
+        <h3 class="race-title">How long until a new span appears under load</h3>
+      </div>
+      <div class="race-controls">
+        <div class="speed-toggle" role="group" aria-label="Simulation speed">
+          <button type="button" class="speed-btn" data-speed="5" aria-pressed="true">5× speed</button>
+          <button type="button" class="speed-btn" data-speed="1" aria-pressed="false">1× real time</button>
+        </div>
+        <button type="button" class="run-btn" data-race-run>Replay race</button>
+      </div>
+    </div>
+
+    <ul class="lanes" role="list">
+      {
+        raceLanes.map((lane) => (
+          <li
+            class:list={["lane", lane.ours && "lane--ours"]}
+            data-lane-ms={lane.ms}
+            data-lane-final={lane.formatted}
+          >
+            <span class="lane-name">{lane.name}</span>
+            <span class="lane-track" aria-hidden="true">
+              <span class="lane-fill" style={`--final-w: ${lane.width}%; width: ${lane.width}%`} />
+            </span>
+            <span class="lane-time" data-lane-time>{lane.formatted}</span>
+            <span class="lane-badge" data-lane-badge>
+              {lane.ours ? "instant" : "lagging"}
+            </span>
+          </li>
+        ))
+      }
+    </ul>
+    <p class="race-note muted" data-race-status aria-live="polite">
+      Measured at each tool's top sustained ingest rate. Lower is better.
+    </p>
+  </div>
+
+  <div class="cards" data-bench-animate>
     {shown.map((r) => <BenchmarkCard result={r} products={b.products} />)}
   </div>
-  <p class="muted run">Results as of {formatDate(b.date)} · {b.machine} · versions and method on the benchmarks page</p>
-  <div class="more">
-    <Button href="/benchmarks/" variant="secondary">See every benchmark</Button>
-  </div>
+
+  <p class="muted run">
+    Results as of {formatDate(b.date)} · {b.machine} · full setup and scripts on the{" "}
+    <a href="/benchmarks/">benchmarks page</a>
+  </p>
 </Section>
 
 <style>
+  .head-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: var(--space-5);
+  }
+  .head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .race {
+    margin-top: var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: 0 1px 0 rgb(45 212 191 / 0.1) inset;
+  }
+  .race-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-4);
+  }
+  .race-title {
+    font-size: var(--text-lg);
+    margin-top: var(--space-1);
+  }
+  .race-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .speed-toggle {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--band-bg);
+  }
+  .speed-btn {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 0;
+    border-radius: 999px;
+    padding: 0.3rem 0.7rem;
+    cursor: pointer;
+  }
+  .speed-btn[aria-pressed="true"] {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
+  .run-btn {
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--accent-fg);
+    background: var(--accent);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.42rem 1rem;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .run-btn:hover {
+    background: color-mix(in srgb, var(--accent) 88%, var(--fg));
+  }
+  .lanes {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr) 5.5rem 5.5rem;
+    column-gap: var(--space-3);
+    row-gap: var(--space-3);
+  }
+  .lane {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    font-size: var(--text-sm);
+  }
+  .lane-name {
+    font-weight: 500;
+  }
+  .lane-track {
+    height: 0.65rem;
+    background: var(--band-bg);
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .lane-fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: var(--fg-muted);
+  }
+  .lane--ours .lane-name,
+  .lane--ours .lane-time {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .lane--ours .lane-fill {
+    background: var(--accent);
+    box-shadow: 0 0 12px rgb(45 212 191 / 0.6);
+  }
+  .lane-time {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .lane-badge {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    text-align: center;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    color: var(--fg-muted);
+  }
+  .lane--ours .lane-badge,
+  .lane.is-done.lane--ours .lane-badge {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .lane.is-running .lane-badge {
+    color: var(--fg);
+    border-color: var(--line-strong);
+  }
+  .race-note {
+    margin-top: var(--space-4);
+    font-size: var(--text-xs);
+  }
   .cards {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--space-5);
-    margin-top: var(--space-7);
+    margin-top: var(--space-5);
+  }
+  .cards :global(.bench-card) {
+    display: flex;
+    flex-direction: column;
+  }
+  .cards :global(.bench-card .label) {
+    min-height: 2.6em;
+  }
+  .cards :global(.bench-card .bars) {
+    margin-top: auto;
+    padding-top: var(--space-5);
+  }
+  /* Scroll-triggered bar grow on the 3 benchmark cards. */
+  .cards :global(.fill) {
+    transform-origin: left center;
+    transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .cards.is-armed :global(.fill) {
+    transform: scaleX(0);
+    transition: none;
+  }
+  .cards.is-armed.is-visible :global(.fill) {
+    transform: scaleX(1);
+    transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+    transition-delay: var(--bar-delay, 0ms);
   }
   .run {
     margin-top: var(--space-5);
     font-size: var(--text-sm);
   }
-  .more {
-    margin-top: var(--space-6);
+  @media (max-width: 1020px) {
+    .cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
-  @media (max-width: 1200px) {
+  @media (max-width: 720px) {
     .cards {
       grid-template-columns: minmax(0, 1fr);
     }
+    .race {
+      padding: var(--space-4);
+    }
+    .lanes {
+      grid-template-columns: 5.5rem minmax(0, 1fr) 4.75rem;
+    }
+    .lane-badge {
+      display: none;
+    }
   }
 </style>
+
+<script>
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Scroll-triggered staggered bar grow for the benchmark cards.
+  const cards = document.querySelector<HTMLElement>("[data-bench-animate]");
+  if (cards && !reduced && "IntersectionObserver" in window) {
+    const articles = Array.from(cards.querySelectorAll<HTMLElement>(".bench-card"));
+    articles.forEach((article, cardIdx) => {
+      const fills = Array.from(article.querySelectorAll<HTMLElement>(".fill"));
+      fills.forEach((fill, rowIdx) => {
+        fill.style.setProperty("--bar-delay", `${cardIdx * 110 + rowIdx * 55}ms`);
+      });
+    });
+
+    cards.classList.add("is-armed");
+    const revealCards = () => {
+      // Wait two frames so the browser commits the scaleX(0) paint before transitioning.
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          cards.classList.add("is-visible");
+        });
+      });
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          revealCards();
+        }
+      },
+      { threshold: 0.35, rootMargin: "0px 0px -10% 0px" },
+    );
+    observer.observe(cards);
+  }
+
+  // Interactive visibility-lag race (auto-plays once when scrolled into view).
+  const race = document.querySelector<HTMLElement>("[data-lag-race]");
+  if (race) {
+    const maxMs = Number(race.dataset.maxMs ?? "41672");
+    const runBtn = race.querySelector<HTMLButtonElement>("[data-race-run]");
+    const status = race.querySelector<HTMLElement>("[data-race-status]");
+    const speedBtns = Array.from(race.querySelectorAll<HTMLButtonElement>("[data-speed]"));
+    const lanes = Array.from(race.querySelectorAll<HTMLElement>("[data-lane-ms]")).map((el) => ({
+      el,
+      ms: Number(el.dataset.laneMs ?? "0"),
+      finalText: el.dataset.laneFinal ?? "",
+      fill: el.querySelector<HTMLElement>(".lane-fill"),
+      time: el.querySelector<HTMLElement>("[data-lane-time]"),
+      badge: el.querySelector<HTMLElement>("[data-lane-badge]"),
+      ours: el.classList.contains("lane--ours"),
+    }));
+
+    let speed = 5;
+    let raf = 0;
+    let running = false;
+    let autoPlayed = false;
+
+    const formatClock = (ms: number) => {
+      if (ms >= 1000) return `${(ms / 1000).toFixed(1)} s`;
+      return `${Math.round(ms)} ms`;
+    };
+
+    const stop = () => {
+      window.cancelAnimationFrame(raf);
+      running = false;
+      if (runBtn) runBtn.textContent = "Replay race";
+    };
+
+    const primeZero = () => {
+      for (const lane of lanes) {
+        lane.el.classList.remove("is-running", "is-done");
+        if (lane.fill) lane.fill.style.width = "0%";
+        if (lane.time) lane.time.textContent = "0 ms";
+        if (lane.badge) lane.badge.textContent = "ready";
+      }
+    };
+
+    const settle = () => {
+      stop();
+      for (const lane of lanes) {
+        lane.el.classList.remove("is-running", "is-done");
+        const pct = Math.max(1, (lane.ms / maxMs) * 100);
+        if (lane.fill) lane.fill.style.width = `${pct.toFixed(1)}%`;
+        if (lane.time) lane.time.textContent = lane.finalText;
+        if (lane.badge) lane.badge.textContent = lane.ours ? "instant" : "lagging";
+      }
+    };
+
+    for (const btn of speedBtns) {
+      btn.addEventListener("click", () => {
+        speed = Number(btn.dataset.speed ?? "5");
+        for (const other of speedBtns) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        if (running) startRace();
+      });
+    }
+
+    const startRace = () => {
+      stop();
+      running = true;
+      autoPlayed = true;
+      if (runBtn) runBtn.textContent = "Stop";
+      const startedAt = performance.now();
+      if (status) {
+        status.textContent = `Simulating span arrival at ${speed}× speed...`;
+      }
+
+      const tick = (now: number) => {
+        const simMs = (now - startedAt) * speed;
+        let allDone = true;
+
+        for (const lane of lanes) {
+          const done = simMs >= lane.ms;
+          const shownMs = Math.min(simMs, lane.ms);
+          const pct = Math.max(done ? 1 : 0.4, (shownMs / maxMs) * 100);
+          if (lane.fill) lane.fill.style.width = `${pct.toFixed(2)}%`;
+
+          if (done) {
+            lane.el.classList.remove("is-running");
+            lane.el.classList.add("is-done");
+            if (lane.time) lane.time.textContent = lane.finalText;
+            if (lane.badge) lane.badge.textContent = lane.ours ? "visible" : "done";
+          } else {
+            allDone = false;
+            lane.el.classList.add("is-running");
+            lane.el.classList.remove("is-done");
+            if (lane.time) lane.time.textContent = formatClock(shownMs);
+            if (lane.badge) lane.badge.textContent = "waiting";
+          }
+        }
+
+        if (allDone) {
+          stop();
+          if (status) {
+            const first = lanes[0]?.finalText ?? "";
+            const second = lanes[1]?.finalText ?? "";
+            const slowest = lanes.at(-1)?.finalText ?? "";
+            status.textContent = `Done: cetra surfaced the span in ${first} while the others took ${second} to ${slowest}.`;
+          }
+          return;
+        }
+        raf = window.requestAnimationFrame(tick);
+      };
+
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    runBtn?.addEventListener("click", () => {
+      if (running) {
+        settle();
+        if (status) {
+          status.textContent = "Measured at each tool's top sustained ingest rate. Lower is better.";
+        }
+      } else {
+        startRace();
+      }
+    });
+
+    if (!reduced && "IntersectionObserver" in window) {
+      primeZero();
+      const raceObserver = new IntersectionObserver(
+        (entries) => {
+          if (!autoPlayed && entries.some((entry) => entry.isIntersecting)) {
+            raceObserver.disconnect();
+            window.requestAnimationFrame(() => startRace());
+          }
+        },
+        { threshold: 0.45, rootMargin: "0px 0px -8% 0px" },
+      );
+      raceObserver.observe(race);
+    }
+  }
+</script>

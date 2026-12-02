@@ -21,6 +21,7 @@ pub(crate) mod trace_load;
 pub(crate) mod trigger;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -255,53 +256,86 @@ pub(crate) fn spawn(state: &AppState, timing: EvalTiming) -> EvalTasks {
     let stop = state.eval.stopped();
     let mut handles = Vec::new();
     if !state.config.restore_mode {
-        handles.push(tokio::spawn(run_dispatcher(
-            state.clone(),
-            stop.clone(),
-            timing,
-        )));
+        handles.push(spawn_loop(
+            "eval_dispatcher",
+            state,
+            &stop,
+            move |state, stop| run_dispatcher(state, stop, timing),
+        ));
     }
-    handles.push(tokio::spawn(run_janitor(
-        state.clone(),
-        stop.clone(),
-        timing.janitor_every,
-    )));
-    handles.push(tokio::spawn(run_prune(
-        state.clone(),
-        stop.clone(),
-        timing.prune_every,
-    )));
-    handles.push(tokio::spawn(run_flusher(
-        state.clone(),
-        stop.clone(),
-        timing.flush_every,
-    )));
-    handles.push(tokio::spawn(run_sweeper(
-        state.clone(),
-        stop.clone(),
-        timing.sweep_every,
-    )));
+    handles.push(spawn_loop(
+        "eval_janitor",
+        state,
+        &stop,
+        move |state, stop| run_janitor(state, stop, timing.janitor_every),
+    ));
+    handles.push(spawn_loop(
+        "eval_prune",
+        state,
+        &stop,
+        move |state, stop| run_prune(state, stop, timing.prune_every),
+    ));
+    handles.push(spawn_loop(
+        "eval_flusher",
+        state,
+        &stop,
+        move |state, stop| run_flusher(state, stop, timing.flush_every),
+    ));
+    handles.push(spawn_loop(
+        "eval_sweeper",
+        state,
+        &stop,
+        move |state, stop| run_sweeper(state, stop, timing.sweep_every),
+    ));
     if !state.config.restore_mode {
-        handles.push(tokio::spawn(run_backfills(
-            state.clone(),
-            stop.clone(),
-            timing.backfill_every,
-        )));
-        handles.push(tokio::spawn(issues::worker::run_workers(
-            state.clone(),
-            stop.clone(),
-        )));
-        handles.push(tokio::spawn(issues::refit::run_refits(
-            state.clone(),
-            stop.clone(),
-        )));
+        handles.push(spawn_loop(
+            "eval_backfills",
+            state,
+            &stop,
+            move |state, stop| run_backfills(state, stop, timing.backfill_every),
+        ));
+        handles.push(spawn_loop(
+            "issue_workers",
+            state,
+            &stop,
+            issues::worker::run_workers,
+        ));
+        handles.push(spawn_loop(
+            "issue_refits",
+            state,
+            &stop,
+            issues::refit::run_refits,
+        ));
     }
-    handles.push(tokio::spawn(run_budget(
-        state.clone(),
-        stop,
-        timing.budget_every,
-    )));
+    handles.push(spawn_loop(
+        "eval_budget",
+        state,
+        &stop,
+        move |state, stop| run_budget(state, stop, timing.budget_every),
+    ));
     EvalTasks { handles, timing }
+}
+
+/// Runs one eval loop as the task `name` under supervision (D198): a panic restarts it, and a stop
+/// on `stop` ends it, during a backoff too. Each run gets its own clones of `state` and `stop`.
+fn spawn_loop<F, Fut>(
+    name: &'static str,
+    state: &AppState,
+    stop: &watch::Receiver<bool>,
+    make: F,
+) -> JoinHandle<()>
+where
+    F: Fn(AppState, watch::Receiver<bool>) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let state = state.clone();
+    let stop = stop.clone();
+    cetra_storage::supervise::spawn_restarting(
+        name,
+        Some(stop.clone()),
+        crate::serve::count_restart(&state, name),
+        move || make(state.clone(), stop.clone()),
+    )
 }
 
 impl EvalTasks {
@@ -342,6 +376,8 @@ fn ticker(every: Duration) -> tokio::time::Interval {
     interval
 }
 
+/// The dispatcher. If it panics, its `JoinSet` drops during the unwind and aborts its workers;
+/// their jobs stay `running` until the janitor re-queues them (D-I-12, D198).
 async fn run_dispatcher(state: AppState, mut stop: watch::Receiver<bool>, timing: EvalTiming) {
     let mut running: JoinSet<()> = JoinSet::new();
     let mut interval = ticker(timing.dispatch_every);

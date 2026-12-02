@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isEmbedMode } from "@/lib/embed";
 import { STORAGE_PREFIX } from "@/product";
 
 export const PAYLOAD_FORMAT_KEY = `${STORAGE_PREFIX}payload-format`;
@@ -12,13 +13,21 @@ const MODES: { mode: PayloadMode; label: string }[] = [
 ];
 
 const listeners = new Set<() => void>();
+let memoryMode: PayloadMode = "pretty";
 
 export function readPayloadMode(): PayloadMode {
-  const stored = localStorage.getItem(PAYLOAD_FORMAT_KEY);
-  if (stored === "pretty" || stored === "json" || stored === "raw") {
-    return stored;
+  if (isEmbedMode()) {
+    return memoryMode;
   }
-  return "pretty";
+  try {
+    const stored = localStorage.getItem(PAYLOAD_FORMAT_KEY);
+    if (stored === "pretty" || stored === "json" || stored === "raw") {
+      return stored;
+    }
+    return "pretty";
+  } catch {
+    return memoryMode;
+  }
 }
 
 /** The Pretty / JSON / Raw choice, shared by every payload on the page and remembered per user. */
@@ -34,7 +43,14 @@ export function usePayloadFormat(): [PayloadMode, (mode: PayloadMode) => void] {
     };
   }, []);
   const update = (next: PayloadMode) => {
-    localStorage.setItem(PAYLOAD_FORMAT_KEY, next);
+    memoryMode = next;
+    if (!isEmbedMode()) {
+      try {
+        localStorage.setItem(PAYLOAD_FORMAT_KEY, next);
+      } catch {
+        // Blocked storage: keep the in-memory choice for this page.
+      }
+    }
     setMode(next);
     for (const listener of listeners) {
       listener();

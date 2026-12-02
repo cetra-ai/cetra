@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DENSITY_STORAGE_KEY,
   PALETTE_STORAGE_KEY,
@@ -9,6 +9,7 @@ import {
   useRowHeight,
   useTheme,
 } from "@/components/theme-provider";
+import { resetEmbedModeForTests } from "@/lib/embed";
 import { setPrefersDark } from "@/test/match-media";
 
 function SchemeHarness() {
@@ -274,5 +275,57 @@ describe("ThemeProvider palette", () => {
     await user.click(screen.getByRole("button", { name: "obsidian" }));
     expect(document.documentElement.dataset.palette).toBeUndefined();
     expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("obsidian");
+  });
+});
+
+function EmbedHarness() {
+  const { theme, palette, density, setTheme, setPalette, setDensity } = useTheme();
+  return (
+    <div>
+      <span data-testid="values">{`${theme}:${palette}:${density}`}</span>
+      <button
+        type="button"
+        onClick={() => {
+          setTheme("system");
+          setPalette("linear");
+          setDensity("compact");
+        }}
+      >
+        mutate
+      </button>
+    </div>
+  );
+}
+
+describe("ThemeProvider embed mode", () => {
+  afterEach(() => {
+    resetEmbedModeForTests();
+    delete document.documentElement.dataset.palette;
+    delete document.documentElement.dataset.density;
+  });
+
+  it("forces dark/obsidian/compact in embed mode even when localStorage has light/linear/comfortable", async () => {
+    const user = userEvent.setup();
+    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    localStorage.setItem(PALETTE_STORAGE_KEY, "linear");
+    localStorage.setItem(DENSITY_STORAGE_KEY, "comfortable");
+    resetEmbedModeForTests(true);
+
+    render(
+      <ThemeProvider>
+        <EmbedHarness />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByTestId("values")).toHaveTextContent("dark:obsidian:compact");
+    expect(document.documentElement).toHaveClass("dark");
+    expect(document.documentElement).not.toHaveClass("light");
+    expect(document.documentElement.dataset.palette).toBeUndefined();
+    expect(document.documentElement.dataset.density).toBe("compact");
+
+    await user.click(screen.getByRole("button", { name: "mutate" }));
+    expect(localStorage.getItem(THEME_STORAGE_KEY)).toBe("light");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("linear");
+    expect(localStorage.getItem(DENSITY_STORAGE_KEY)).toBe("comfortable");
   });
 });

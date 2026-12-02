@@ -20,10 +20,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cetra_otel::{PriceError, PriceTable, builtin_price_rows};
-use cetra_storage::Storage;
 use cetra_storage::error::OpenError;
+use cetra_storage::{Storage, StorageHealth};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::admin_socket;
@@ -31,6 +31,7 @@ use crate::auth::Limits;
 use crate::clock::Clock;
 use crate::config::{ConfigError, ServerConfig};
 use crate::crypto::{CryptoError, KeySource, SecretBox, finish_rotation, load_key};
+use crate::http::health::sticky_failures;
 use crate::http::{AppInner, AppState, otlp_router, router};
 use crate::ingest::{Ingest, grpc};
 use crate::meta::instance_settings::{ENCRYPTION_CHECK, get_setting};
@@ -157,6 +158,12 @@ pub enum ServeError {
     /// Creating `data_dir`, or the accept loop, failed.
     #[error(transparent)]
     Serve(io::Error),
+    /// A component that only a restart fixes failed; the server shut down (D198).
+    #[error("{cause} failed; restart cetra")]
+    Fatal {
+        /// A `http::health::sticky_failures` name or a listener name below. Never payload.
+        cause: &'static str,
+    },
     /// The built-in price table did not compile. A build defect, not a config value.
     #[error("built-in price table")]
     Prices(#[source] PriceError),
@@ -218,7 +225,7 @@ pub struct Running {
     grpc_shutdown_tx: Option<oneshot::Sender<()>>,
     metrics_serve: Option<JoinHandle<io::Result<()>>>,
     metrics_shutdown_tx: Option<oneshot::Sender<()>>,
-    usage_stop_tx: Option<oneshot::Sender<()>>,
+    usage_stop_tx: Option<watch::Sender<bool>>,
     usage_task: Option<JoinHandle<()>>,
     state: Option<AppState>,
     /// The control socket's accept task, when it bound (D-N-17). Shutdown stops it
@@ -282,8 +289,56 @@ pub async fn run(
 ) -> Result<(), ServeError> {
     // Boxed: `bind`'s future is large, and the CLI awaits this one (clippy's `large_futures`).
     let running = Box::pin(bind(config, ui)).await?;
-    shutdown.await;
-    running.shutdown().await
+    let mut shutdown = Box::pin(shutdown);
+    let cause = tokio::select! {
+        () = &mut shutdown => None,
+        cause = running.fatal() => Some(cause),
+    };
+    match cause {
+        None => running.shutdown().await,
+        Some(cause) => {
+            tracing::error!(
+                cause,
+                "a component failed that only a restart fixes; shutting down"
+            );
+            // Keep listening for signals: a first SIGTERM or SIGINT during this shutdown arms the CLI's second-signal exit, and a second one exits at once (130).
+            tokio::spawn(shutdown);
+            if let Err(error) = running.shutdown().await {
+                tracing::error!(error = %error, "shutdown after a fatal failure");
+            }
+            Err(ServeError::Fatal { cause })
+        }
+    }
+}
+
+/// How often [`Running::fatal`] looks (D198).
+const WATCH_EVERY: Duration = Duration::from_secs(1);
+
+/// The listener names [`Running::fatal`] reports.
+const HTTP_LISTENER: &str = "HTTP listener";
+const OTLP_HTTP_LISTENER: &str = "OTLP/HTTP listener";
+const OTLP_GRPC_LISTENER: &str = "OTLP/gRPC listener";
+const METRICS_LISTENER: &str = "metrics listener";
+
+/// The first fatal failure: a sticky storage failure (in `sticky_failures` order), then a
+/// finished listener, as `(name, finished)` pairs in the order HTTP, OTLP/HTTP, OTLP/gRPC,
+/// metrics. `None` while all is well (D198).
+fn fatal_cause(
+    health: &StorageHealth,
+    listeners: [(&'static str, bool); 4],
+) -> Option<&'static str> {
+    if let Some(cause) = sticky_failures(health).first().copied() {
+        return Some(cause);
+    }
+    listeners
+        .into_iter()
+        .find_map(|(name, finished)| finished.then_some(name))
+}
+
+/// Whether a listener's accept task has stopped. A listener that is not configured is not
+/// finished.
+fn finished(serve: &Option<JoinHandle<io::Result<()>>>) -> bool {
+    serve.as_ref().is_some_and(JoinHandle::is_finished)
 }
 
 /// Create `data_dir`, open storage and `meta.db`, and start accepting. See [`run`] for `ui`.
@@ -622,7 +677,7 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
     tasks.push(crate::agent_context::spawn_agent_context_sweep(
         state.clone(),
     ));
-    let (usage_stop_tx, usage_stop_rx) = oneshot::channel();
+    let (usage_stop_tx, usage_stop_rx) = watch::channel(false);
     let usage_task = spawn_usage(state.clone(), usage_stop_rx);
     tasks.push(spawn_usage_prune(state.clone()));
     // Usage notices send email, the org-SSO recheck looks up DNS, the SAML metadata refresh
@@ -654,6 +709,8 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
     if let Some(worker) = analytics_worker {
         tasks.push(tokio::spawn(worker.run()));
     }
+    // Not supervised (D198): its per-connection work already runs in its own tasks, and a dead
+    // accept loop costs only the control socket.
     let admin_socket = admin_socket::spawn(state.clone(), &data_dir);
     tracing::info!(%local_addr, "listening");
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
@@ -777,248 +834,353 @@ async fn bind_listener(addr: SocketAddr) -> Result<(TcpListener, SocketAddr), Se
 }
 
 fn spawn_purge(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PURGE_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "session_purge",
+        None,
+        count_restart(&state, "session_purge"),
+        move || session_purge_loop(state.clone()),
+    )
+}
+
+async fn session_purge_loop(state: AppState) {
+    let mut interval = tokio::time::interval(PURGE_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            let purged = state
-                .meta
-                .write(move |conn| {
-                    Box::pin(async move {
-                        crate::meta::web_sessions::purge_expired_sessions(conn, now).await
-                    })
+        let now = state.clock.now_ns();
+        let purged = state
+            .meta
+            .write(move |conn| {
+                Box::pin(async move {
+                    crate::meta::web_sessions::purge_expired_sessions(conn, now).await
                 })
-                .await;
-            match purged {
-                Ok(removed) if removed > 0 => {
-                    tracing::info!(removed, "purged expired sessions");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::error!(error = %error, "session purge failed");
-                }
+            })
+            .await;
+        match purged {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(removed, "purged expired sessions");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "session purge failed");
             }
         }
-    })
+    }
 }
 
 fn spawn_audit_purge(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(AUDIT_PURGE_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "audit_purge",
+        None,
+        count_restart(&state, "audit_purge"),
+        move || audit_purge_loop(state.clone()),
+    )
+}
+
+async fn audit_purge_loop(state: AppState) {
+    let mut interval = tokio::time::interval(AUDIT_PURGE_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            let purged = crate::audit::retention::purge(&state, now).await;
-            match purged {
-                Ok(removed) if removed > 0 => {
-                    tracing::info!(removed, "purged old audit records");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::error!(error = %error, "audit purge failed");
-                }
+        let now = state.clock.now_ns();
+        let purged = crate::audit::retention::purge(&state, now).await;
+        match purged {
+            Ok(removed) if removed > 0 => {
+                tracing::info!(removed, "purged old audit records");
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "audit purge failed");
             }
         }
-    })
+    }
 }
 
 fn spawn_audit_stream(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(AUDIT_STREAM_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "audit_stream",
+        None,
+        count_restart(&state, "audit_stream"),
+        move || audit_stream_loop(state.clone()),
+    )
+}
+
+async fn audit_stream_loop(state: AppState) {
+    let mut interval = tokio::time::interval(AUDIT_STREAM_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            if let Err(error) = crate::ee::audit::stream::deliver_once(&state, now).await {
-                tracing::error!(error = %error, "audit stream delivery failed");
-            }
+        let now = state.clock.now_ns();
+        if let Err(error) = crate::ee::audit::stream::deliver_once(&state, now).await {
+            tracing::error!(error = %error, "audit stream delivery failed");
         }
-    })
+    }
 }
 
 fn spawn_last_used(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(LAST_USED_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "last_used",
+        None,
+        count_restart(&state, "last_used"),
+        move || last_used_loop(state.clone()),
+    )
+}
+
+async fn last_used_loop(state: AppState) {
+    let mut interval = tokio::time::interval(LAST_USED_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            if let Err(error) = state.last_used.flush(&state.meta).await {
-                tracing::error!(error = %error, "last_used flush failed");
-            }
-            if let Err(error) = state.token_last_used.flush(&state.meta).await {
-                tracing::error!(error = %error, "last_used flush failed");
-            }
-            if let Err(error) = state.scim_last_used.flush(&state.meta).await {
-                tracing::error!(error = %error, "last_used flush failed");
-            }
+        if let Err(error) = state.last_used.flush(&state.meta).await {
+            tracing::error!(error = %error, "last_used flush failed");
         }
-    })
+        if let Err(error) = state.token_last_used.flush(&state.meta).await {
+            tracing::error!(error = %error, "last_used flush failed");
+        }
+        if let Err(error) = state.scim_last_used.flush(&state.meta).await {
+            tracing::error!(error = %error, "last_used flush failed");
+        }
+    }
 }
 
 fn spawn_deletions(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = crate::deletion::run_once(&state).await {
-                tracing::error!(error = %error, "deletion run failed");
-            }
-            tokio::select! {
-                () = state.deletions.wake.notified() => {}
-                () = tokio::time::sleep(crate::deletion::TICK) => {}
-            }
+    cetra_storage::supervise::spawn_restarting(
+        "deletions",
+        None,
+        count_restart(&state, "deletions"),
+        move || deletions_loop(state.clone()),
+    )
+}
+
+async fn deletions_loop(state: AppState) {
+    loop {
+        if let Err(error) = crate::deletion::run_once(&state).await {
+            tracing::error!(error = %error, "deletion run failed");
         }
-    })
+        tokio::select! {
+            () = state.deletions.wake.notified() => {}
+            () = tokio::time::sleep(crate::deletion::TICK) => {}
+        }
+    }
 }
 
 fn spawn_retention(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        tokio::time::sleep(crate::retention::FIRST_RUN).await;
-        loop {
-            match crate::retention::retention_once(&state).await {
-                Ok(run) if run.files > 0 || run.failures > 0 => {
-                    tracing::info!(
-                        projects = run.projects,
-                        failures = run.failures,
-                        files = run.files,
-                        "retention run"
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => tracing::error!(error = %error, "retention run failed"),
-            }
-            tokio::time::sleep(crate::retention::EVERY).await;
-        }
-    })
+    cetra_storage::supervise::spawn_restarting(
+        "retention",
+        None,
+        count_restart(&state, "retention"),
+        move || retention_loop(state.clone()),
+    )
 }
 
-/// The usage flush loop. A send on `stop` (or dropping it) ends the loop. The flush runs in the
-/// branch body rather than inside the `select!`, so a stop that arrives during a flush waits for
-/// that flush to commit; it is never cancelled mid-write (D-G-11).
-fn spawn_usage(state: AppState, mut stop: oneshot::Receiver<()>) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(USAGE_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {
-                    if let Err(error) = state.usage.flush(&state.meta).await {
-                        tracing::error!(error = %error, "usage flush failed");
-                    }
-                }
-                _ = &mut stop => break,
+async fn retention_loop(state: AppState) {
+    tokio::time::sleep(crate::retention::FIRST_RUN).await;
+    loop {
+        match crate::retention::retention_once(&state).await {
+            Ok(run) if run.files > 0 || run.failures > 0 => {
+                tracing::info!(
+                    projects = run.projects,
+                    failures = run.failures,
+                    files = run.files,
+                    "retention run"
+                );
             }
+            Ok(_) => {}
+            Err(error) => tracing::error!(error = %error, "retention run failed"),
         }
-    })
+        tokio::time::sleep(crate::retention::EVERY).await;
+    }
+}
+
+/// The usage flush loop. A stop (`true` sent, or the sender dropped) ends the loop. The flush runs
+/// in the branch body rather than inside the `select!`, so a stop that arrives during a flush waits
+/// for that flush to commit; it is never cancelled mid-write (D-G-11).
+fn spawn_usage(state: AppState, stop: watch::Receiver<bool>) -> JoinHandle<()> {
+    cetra_storage::supervise::spawn_restarting(
+        "usage",
+        Some(stop.clone()),
+        count_restart(&state, "usage"),
+        move || usage_loop(state.clone(), stop.clone()),
+    )
+}
+
+async fn usage_loop(state: AppState, mut stop: watch::Receiver<bool>) {
+    let mut interval = tokio::time::interval(USAGE_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                if let Err(error) = state.usage.flush(&state.meta).await {
+                    tracing::error!(error = %error, "usage flush failed");
+                }
+            }
+            () = stopped(&mut stop) => break,
+        }
+    }
+}
+
+/// Waits until `stop` holds `true`, or its sender is dropped. It returns `()`, not the watch
+/// guard, so a `select!` that runs a flush in its branch body stays `Send`.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stopped| *stopped).await;
+}
+
+/// The `on_restart` of a supervised server loop: counts the restart (D198).
+pub(crate) fn count_restart(
+    state: &AppState,
+    task: &'static str,
+) -> impl Fn() + Send + Sync + 'static {
+    let state = state.clone();
+    move || state.telemetry.task_restarted(task)
 }
 
 fn spawn_org_sso(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(ORG_SSO_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "org_sso",
+        None,
+        count_restart(&state, "org_sso"),
+        move || org_sso_loop(state.clone()),
+    )
+}
+
+async fn org_sso_loop(state: AppState) {
+    let mut interval = tokio::time::interval(ORG_SSO_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            crate::ee::org_sso::refresh(&state).await;
-        }
-    })
+        crate::ee::org_sso::refresh(&state).await;
+    }
 }
 
 fn spawn_org_sso_recheck(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(ORG_SSO_RECHECK_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "org_sso_recheck",
+        None,
+        count_restart(&state, "org_sso_recheck"),
+        move || org_sso_recheck_loop(state.clone()),
+    )
+}
+
+async fn org_sso_recheck_loop(state: AppState) {
+    let mut interval = tokio::time::interval(ORG_SSO_RECHECK_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            match crate::ee::org_sso::recheck::recheck_once(&state, state.clock.now_ns()).await {
-                Ok(run) if run.lapsed > 0 || run.failed > 0 => tracing::info!(
-                    kept = run.kept,
-                    lapsed = run.lapsed,
-                    failed = run.failed,
-                    "org sso domain recheck"
-                ),
-                Ok(_) => {}
-                Err(error) => tracing::warn!(error = %error, "org sso domain recheck failed"),
-            }
+        match crate::ee::org_sso::recheck::recheck_once(&state, state.clock.now_ns()).await {
+            Ok(run) if run.lapsed > 0 || run.failed > 0 => tracing::info!(
+                kept = run.kept,
+                lapsed = run.lapsed,
+                failed = run.failed,
+                "org sso domain recheck"
+            ),
+            Ok(_) => {}
+            Err(error) => tracing::warn!(error = %error, "org sso domain recheck failed"),
         }
-    })
+    }
 }
 
 fn spawn_org_sso_saml_refresh(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(ORG_SSO_SAML_REFRESH_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "org_sso_saml_refresh",
+        None,
+        count_restart(&state, "org_sso_saml_refresh"),
+        move || org_sso_saml_refresh_loop(state.clone()),
+    )
+}
+
+async fn org_sso_saml_refresh_loop(state: AppState) {
+    let mut interval = tokio::time::interval(ORG_SSO_SAML_REFRESH_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            match crate::ee::org_sso::saml_refresh::refresh_once(&state, state.clock.now_ns()).await
-            {
-                Ok(run) if run.rotated > 0 || run.failed > 0 => tracing::info!(
-                    refreshed = run.refreshed,
-                    rotated = run.rotated,
-                    failed = run.failed,
-                    "org sso saml metadata refresh"
-                ),
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(error = %error, "org sso saml metadata refresh failed");
-                }
+        match crate::ee::org_sso::saml_refresh::refresh_once(&state, state.clock.now_ns()).await {
+            Ok(run) if run.rotated > 0 || run.failed > 0 => tracing::info!(
+                refreshed = run.refreshed,
+                rotated = run.rotated,
+                failed = run.failed,
+                "org sso saml metadata refresh"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error, "org sso saml metadata refresh failed");
             }
         }
-    })
+    }
 }
 
 fn spawn_usage_prune(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        tokio::time::sleep(USAGE_PRUNE_FIRST).await;
-        loop {
-            match crate::usage::prune_dropped_orgs(&state.meta, state.clock.now_ns()).await {
-                Ok(0) => {}
-                Ok(rows) => tracing::info!(rows, "dropped orgs' usage pruned"),
-                Err(error) => tracing::warn!(error = %error, "usage prune failed"),
-            }
-            tokio::time::sleep(USAGE_PRUNE_EVERY).await;
+    cetra_storage::supervise::spawn_restarting(
+        "usage_prune",
+        None,
+        count_restart(&state, "usage_prune"),
+        move || usage_prune_loop(state.clone()),
+    )
+}
+
+async fn usage_prune_loop(state: AppState) {
+    tokio::time::sleep(USAGE_PRUNE_FIRST).await;
+    loop {
+        match crate::usage::prune_dropped_orgs(&state.meta, state.clock.now_ns()).await {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "dropped orgs' usage pruned"),
+            Err(error) => tracing::warn!(error = %error, "usage prune failed"),
         }
-    })
+        tokio::time::sleep(USAGE_PRUNE_EVERY).await;
+    }
 }
 
 fn spawn_notices(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(NOTICES_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "notices",
+        None,
+        count_restart(&state, "notices"),
+        move || notices_loop(state.clone()),
+    )
+}
+
+async fn notices_loop(state: AppState) {
+    let mut interval = tokio::time::interval(NOTICES_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            match crate::entitlements::notices::notices_once(&state).await {
-                Ok(0) => {}
-                Ok(count) => {
-                    tracing::info!(notices = count, "usage notices recorded");
-                }
-                Err(error) => tracing::warn!(error = %error, "usage notices failed"),
+        match crate::entitlements::notices::notices_once(&state).await {
+            Ok(0) => {}
+            Ok(count) => {
+                tracing::info!(notices = count, "usage notices recorded");
             }
+            Err(error) => tracing::warn!(error = %error, "usage notices failed"),
         }
-    })
+    }
 }
 
 fn spawn_prune(state: AppState) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(PRUNE_EVERY);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "prune",
+        None,
+        count_restart(&state, "prune"),
+        move || prune_loop(state.clone()),
+    )
+}
+
+async fn prune_loop(state: AppState) {
+    let mut interval = tokio::time::interval(PRUNE_EVERY);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            state.limits.prune(now);
-            state.device.sweep(now);
-        }
-    })
+        let now = state.clock.now_ns();
+        state.limits.prune(now);
+        state.device.sweep(now);
+    }
 }
 
 impl Running {
@@ -1028,6 +1190,28 @@ impl Running {
         self.state
             .as_ref()
             .expect("state is present until shutdown")
+    }
+
+    /// Waits until [`fatal_cause`] names a failure, checking every [`WATCH_EVERY`]. It keeps
+    /// waiting after shutdown has taken the state, which is when `run` no longer calls it.
+    async fn fatal(&self) -> &'static str {
+        let mut tick = tokio::time::interval(WATCH_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            let Some(state) = self.state.as_ref() else {
+                continue;
+            };
+            let listeners = [
+                (HTTP_LISTENER, finished(&self.serve)),
+                (OTLP_HTTP_LISTENER, finished(&self.otlp_serve)),
+                (OTLP_GRPC_LISTENER, finished(&self.grpc_serve)),
+                (METRICS_LISTENER, finished(&self.metrics_serve)),
+            ];
+            if let Some(cause) = fatal_cause(&state.storage.health(), listeners) {
+                return cause;
+            }
+        }
     }
 
     /// Stop the control socket, stop accepting, drain HTTP, stop the eval loops and background
@@ -1086,7 +1270,7 @@ impl Running {
             .or(metrics_result);
         // The usage loop stops cooperatively, so an in-flight flush commits before the final one.
         if let Some(sender) = self.usage_stop_tx.take() {
-            let _ = sender.send(());
+            let _ = sender.send(true);
         }
         // Bounded so a stuck `meta.db` cannot hold shutdown past the grace period. On expiry the
         // task is aborted, and an aborted flush keeps its counts for the final flush.
@@ -1760,9 +1944,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let running = bind(config(dir.path()), None).await.unwrap();
         let state = running.state.as_ref().unwrap().clone();
-        let (stop_tx, stop_rx) = oneshot::channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
         let task = spawn_usage(state, stop_rx);
-        stop_tx.send(()).unwrap();
+        stop_tx.send(true).unwrap();
         // Not aborted: the loop returns by itself, well before its 10 s interval.
         tokio::time::timeout(Duration::from_secs(5), task)
             .await
@@ -2427,5 +2611,131 @@ mod tests {
 
         let again = bind(config(dir.path()), None).await.unwrap();
         again.shutdown().await.unwrap();
+    }
+
+    /// Storage health with no failure set.
+    fn healthy() -> StorageHealth {
+        StorageHealth {
+            spans_wal_failed: false,
+            scores_wal_failed: false,
+            spans_flush_failed: false,
+            scores_flush_failed: false,
+            objects_sync_failed: false,
+            catalog_failed: false,
+            memtable_bytes: 0,
+            memtable_hard_limit: 0,
+            disk_low: false,
+            disk_free_bytes: u64::MAX,
+            disk_min_free_bytes: 0,
+        }
+    }
+
+    /// Four listeners, none finished.
+    const RUNNING: [(&str, bool); 4] = [
+        (HTTP_LISTENER, false),
+        (OTLP_HTTP_LISTENER, false),
+        (OTLP_GRPC_LISTENER, false),
+        (METRICS_LISTENER, false),
+    ];
+
+    #[test]
+    fn fatal_cause_is_none_when_all_is_well() {
+        assert_eq!(fatal_cause(&healthy(), RUNNING), None);
+    }
+
+    #[test]
+    fn each_sticky_failure_is_fatal() {
+        let cases = [
+            (
+                StorageHealth {
+                    spans_wal_failed: true,
+                    ..healthy()
+                },
+                "spans WAL",
+            ),
+            (
+                StorageHealth {
+                    scores_wal_failed: true,
+                    ..healthy()
+                },
+                "scores WAL",
+            ),
+            (
+                StorageHealth {
+                    spans_flush_failed: true,
+                    ..healthy()
+                },
+                "spans flush",
+            ),
+            (
+                StorageHealth {
+                    scores_flush_failed: true,
+                    ..healthy()
+                },
+                "scores flush",
+            ),
+            (
+                StorageHealth {
+                    objects_sync_failed: true,
+                    ..healthy()
+                },
+                "object fsync",
+            ),
+            (
+                StorageHealth {
+                    catalog_failed: true,
+                    ..healthy()
+                },
+                "catalog",
+            ),
+        ];
+        for (health, name) in cases {
+            assert_eq!(fatal_cause(&health, RUNNING), Some(name));
+        }
+    }
+
+    #[test]
+    fn sticky_failures_come_before_listeners() {
+        let health = StorageHealth {
+            catalog_failed: true,
+            ..healthy()
+        };
+        let finished_http = [(HTTP_LISTENER, true), RUNNING[1], RUNNING[2], RUNNING[3]];
+        assert_eq!(fatal_cause(&health, finished_http), Some("catalog"));
+    }
+
+    #[test]
+    fn each_finished_listener_is_fatal() {
+        for index in 0..4 {
+            let mut listeners = RUNNING;
+            listeners[index].1 = true;
+            assert_eq!(
+                fatal_cause(&healthy(), listeners),
+                Some(RUNNING[index].0),
+                "listener {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unconfigured_listener_is_not_finished() {
+        assert!(!finished(&None));
+    }
+
+    #[tokio::test]
+    async fn the_server_reports_a_dead_http_listener() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = bind(config(dir.path()), None).await.unwrap();
+        running.serve.as_ref().unwrap().abort();
+
+        let cause = tokio::time::timeout(Duration::from_secs(3), running.fatal())
+            .await
+            .expect("the watch named the listener");
+        assert_eq!(cause, HTTP_LISTENER);
+
+        let Err(error) = running.shutdown().await else {
+            panic!("a dead listener is reported at shutdown");
+        };
+        assert!(matches!(error, ServeError::Serve(_)), "{error:?}");
     }
 }

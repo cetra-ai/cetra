@@ -8,7 +8,7 @@ const ingest = findResult(b, "ingest-rate");
 const lag = findResult(b, "visibility-lag");
 ---
 
-<Section tone="ink" width="narrow" labelledby="faq-title">
+<Section tone="ink" pad="md" width="narrow" labelledby="faq-title">
   <SectionHeading eyebrow="Questions" title="Before you try it" id="faq-title" />
   <div class="faq">
     <details>
@@ -21,7 +21,7 @@ const lag = findResult(b, "visibility-lag");
     </details>
     <details>
       <summary><span class="question">What if the project stops?</span></summary>
-      <p class="muted">The core is MIT-licensed, and your traces are Parquet files on your disk that you can read without cetra.</p>
+      <p class="muted">The core and storage format are MIT-licensed, and your traces sit on your own disk or S3 bucket with export built in.</p>
     </details>
     <details>
       <summary><span class="question">Cloud or self-hosted?</span></summary>

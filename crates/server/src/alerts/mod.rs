@@ -64,81 +64,102 @@ pub(crate) fn spawn_loops(state: &AppState, timing: AlertTiming) -> Vec<JoinHand
 }
 
 fn spawn_evaluation_loop(state: AppState, every: Duration) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(every);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "alert_evaluation",
+        None,
+        crate::serve::count_restart(&state, "alert_evaluation"),
+        move || evaluation_loop(state.clone(), every),
+    )
+}
+
+async fn evaluation_loop(state: AppState, every: Duration) {
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            match evaluate::evaluate_once(&state, now).await {
-                Ok(report) if report.evaluated > 0 => tracing::debug!(
-                    evaluated = report.evaluated,
-                    failed = report.failed,
-                    events = report.events,
-                    stale = report.stale,
-                    "alert evaluation pass"
-                ),
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::error!(error = %error, "alert evaluation pass failed");
-                }
-            }
-            match issue_notify::notify_issues(&state, now).await {
-                Ok(report) if report.notifications > 0 || report.failed > 0 => tracing::debug!(
-                    due = report.due,
-                    notifications = report.notifications,
-                    failed = report.failed,
-                    "issue notification pass"
-                ),
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::error!(error = %error, "issue notification pass failed");
-                }
+        let now = state.clock.now_ns();
+        match evaluate::evaluate_once(&state, now).await {
+            Ok(report) if report.evaluated > 0 => tracing::debug!(
+                evaluated = report.evaluated,
+                failed = report.failed,
+                events = report.events,
+                stale = report.stale,
+                "alert evaluation pass"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "alert evaluation pass failed");
             }
         }
-    })
+        match issue_notify::notify_issues(&state, now).await {
+            Ok(report) if report.notifications > 0 || report.failed > 0 => tracing::debug!(
+                due = report.due,
+                notifications = report.notifications,
+                failed = report.failed,
+                "issue notification pass"
+            ),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "issue notification pass failed");
+            }
+        }
+    }
 }
 
 fn spawn_delivery_loop(state: AppState, every: Duration) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(every);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "alert_delivery",
+        None,
+        crate::serve::count_restart(&state, "alert_delivery"),
+        move || delivery_loop(state.clone(), every),
+    )
+}
+
+async fn delivery_loop(state: AppState, every: Duration) {
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            match deliver::deliver_once(&state, now).await {
-                Ok(report) if report.sent + report.retried + report.failed > 0 => {
-                    tracing::debug!(
-                        sent = report.sent,
-                        retried = report.retried,
-                        failed = report.failed,
-                        "alert delivery pass"
-                    );
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::error!(error = %error, "alert delivery pass failed");
-                }
+        let now = state.clock.now_ns();
+        match deliver::deliver_once(&state, now).await {
+            Ok(report) if report.sent + report.retried + report.failed > 0 => {
+                tracing::debug!(
+                    sent = report.sent,
+                    retried = report.retried,
+                    failed = report.failed,
+                    "alert delivery pass"
+                );
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::error!(error = %error, "alert delivery pass failed");
             }
         }
-    })
+    }
 }
 
 fn spawn_history_prune_loop(state: AppState, every: Duration) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(every);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    cetra_storage::supervise::spawn_restarting(
+        "alert_history_prune",
+        None,
+        crate::serve::count_restart(&state, "alert_history_prune"),
+        move || history_prune_loop(state.clone(), every),
+    )
+}
+
+async fn history_prune_loop(state: AppState, every: Duration) {
+    let mut interval = tokio::time::interval(every);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    interval.tick().await;
+    loop {
         interval.tick().await;
-        loop {
-            interval.tick().await;
-            let now = state.clock.now_ns();
-            if let Err(error) = deliver::prune_once(&state, now).await {
-                tracing::error!(error = %error, "alert prune failed");
-            }
+        let now = state.clock.now_ns();
+        if let Err(error) = deliver::prune_once(&state, now).await {
+            tracing::error!(error = %error, "alert prune failed");
         }
-    })
+    }
 }
 
 #[cfg(test)]

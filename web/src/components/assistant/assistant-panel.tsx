@@ -113,8 +113,8 @@ function streamingUpdate(
  * The assistant panel: the chat list, the transcript of the selected chat, the composer and the
  * connection notice. Mounted inside the project layout and keyed by project by its caller.
  */
-/** Where the panel is shown: in a window over the page, or in the narrow window's sheet. */
-export type PanelLayout = "floating" | "sheet";
+/** Where the panel is shown: in a window over the page, in a narrow sheet, or full-bleed inside an embed. */
+export type PanelLayout = "floating" | "sheet" | "embed";
 
 export function AssistantPanel({ layout }: { layout: PanelLayout }) {
   const { org, project, ref, data: projectData } = useProject();
@@ -146,14 +146,19 @@ export function AssistantPanel({ layout }: { layout: PanelLayout }) {
 
   // The page context now: read at call time, so SQL typed since the last render is included.
   function contextNow(): PageContext {
-    const tab = activeTabOf(readTabs(ref));
-    const full = pageContext({
-      org,
-      project,
-      pathname: location.pathname,
-      search: location.search,
-      sql: { query: tab.draft.query, params: tab.draft.params },
-    });
+    let full: PageContext;
+    if (layout === "embed") {
+      full = { page: "traces", range: "7d" };
+    } else {
+      const tab = activeTabOf(readTabs(ref));
+      full = pageContext({
+        org,
+        project,
+        pathname: location.pathname,
+        search: location.search,
+        sql: { query: tab.draft.query, params: tab.draft.params },
+      });
+    }
     const keys = removed.page === full.page ? removed.keys : [];
     return keys.reduce((context, key) => withoutField(context, key), full);
   }
@@ -291,7 +296,7 @@ export function AssistantPanel({ layout }: { layout: PanelLayout }) {
     <TooltipProvider>
       <section
         aria-label="Assistant"
-        className="flex h-full min-h-0 flex-col bg-background text-body"
+        className={`flex h-full min-h-0 flex-col bg-background text-body${layout === "embed" ? " flex-1" : ""}`}
         onKeyDown={(event) => {
           // Esc leaves the panel's controls for the page. It does not close the panel (D-AS-27).
           if (event.key === "Escape") {
@@ -316,15 +321,17 @@ export function AssistantPanel({ layout }: { layout: PanelLayout }) {
           <HeaderButton label="New chat" disabled={pending} onClick={newChat}>
             <SquarePen />
           </HeaderButton>
-          <HeaderButton
-            label="Close the assistant"
-            hint={`Close (${shortcutLabel("⌘I", navigator.userAgent)})`}
-            onClick={() => {
-              setPanelOpen(false);
-            }}
-          >
-            <X />
-          </HeaderButton>
+          {layout !== "embed" ? (
+            <HeaderButton
+              label="Close the assistant"
+              hint={`Close (${shortcutLabel("⌘I", navigator.userAgent)})`}
+              onClick={() => {
+                setPanelOpen(false);
+              }}
+            >
+              <X />
+            </HeaderButton>
+          ) : null}
         </header>
         {status.isPending ? (
           <div className="flex flex-col gap-2 p-4">

@@ -82,6 +82,7 @@ export function SessionConversation({
   scrollTarget,
   onScrolled,
   onCloseTrace,
+  conversationOnly = false,
 }: {
   turns: readonly Schema<"SessionTurn">[];
   steps: SessionSteps;
@@ -94,6 +95,8 @@ export function SessionConversation({
   onScrolled: () => void;
   /** Closes the trace. Omitted, the trace has no close button. */
   onCloseTrace?: () => void;
+  /** Renders only the single-panel conversation list without toolbar, strip, or trace split. */
+  conversationOnly?: boolean;
 }) {
   const { ref } = useProject();
   const [span, setSpan] = useState<{ traceId?: string; spanId?: string }>({});
@@ -221,6 +224,46 @@ export function SessionConversation({
     }
   }
 
+  const conversationSection = (
+    <section
+      aria-label="Conversation"
+      // biome-ignore lint/a11y/noNoninteractiveTabindex: the conversation is one keyboard stop that takes j and k, like a list
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      className="focus-ring flex min-h-0 flex-1 flex-col"
+    >
+      {entries.length === 0 && turns.length > 0 ? (
+        <div className="p-4">
+          <div className="mx-auto max-w-[760px] rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
+            <p className="text-body text-muted-foreground">No turns match.</p>
+          </div>
+        </div>
+      ) : (
+        <TurnList
+          entries={entries}
+          selectedTraceId={trace}
+          steps={steps}
+          density={density}
+          scrollTo={pendingScroll}
+          onScrolled={() => {
+            setPendingScroll(null);
+          }}
+          onSelect={onSelectTrace}
+          onSelectStep={selectStep}
+          projectRef={ref}
+        />
+      )}
+    </section>
+  );
+
+  if (conversationOnly) {
+    return (
+      <div className="relative min-h-0 flex-1">
+        <div className="absolute inset-0 flex min-h-0 flex-col">{conversationSection}</div>
+      </div>
+    );
+  }
+
   return (
     <div className="relative min-h-0 flex-1">
       <div className="absolute inset-0">
@@ -237,35 +280,7 @@ export function SessionConversation({
                 stepsReady={stepsReady}
               />
               <TurnStrip turns={turns} visible={visibleIds} selectedTraceId={trace} onPick={pick} />
-              <section
-                aria-label="Conversation"
-                // biome-ignore lint/a11y/noNoninteractiveTabindex: the conversation is one keyboard stop that takes j and k, like a list
-                tabIndex={0}
-                onKeyDown={onKeyDown}
-                className="focus-ring flex min-h-0 flex-1 flex-col"
-              >
-                {entries.length === 0 && turns.length > 0 ? (
-                  <div className="p-4">
-                    <div className="mx-auto max-w-[760px] rounded-lg border border-dashed border-border/75 bg-foreground/[0.015] px-4 py-8 text-center">
-                      <p className="text-body text-muted-foreground">No turns match.</p>
-                    </div>
-                  </div>
-                ) : (
-                  <TurnList
-                    entries={entries}
-                    selectedTraceId={trace}
-                    steps={steps}
-                    density={density}
-                    scrollTo={pendingScroll}
-                    onScrolled={() => {
-                      setPendingScroll(null);
-                    }}
-                    onSelect={onSelectTrace}
-                    onSelectStep={selectStep}
-                    projectRef={ref}
-                  />
-                )}
-              </section>
+              {conversationSection}
             </div>
           }
           end={

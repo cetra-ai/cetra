@@ -4,6 +4,7 @@ import { FacetSection } from "@/components/facets/facet-section";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { splitConjuncts } from "@/lib/dsl/dsl";
+import { isEmbedMode } from "@/lib/embed";
 import { FACETS, type FacetDef, type FacetView } from "@/lib/facets";
 
 /** The window and flags a facet's counts are taken over: the list's own (D1, D3). */
@@ -78,10 +79,14 @@ function writeStored(key: string, value: string): void {
 
 /** Whether the facet panel is open. Defaults to open; kept per browser (D3). */
 export function useFacetsOpen(): [boolean, (open: boolean) => void] {
-  const [open, setOpenState] = useState(() => readStored(OPEN_KEY) !== "0");
+  const [open, setOpenState] = useState(() =>
+    isEmbedMode() ? false : readStored(OPEN_KEY) !== "0",
+  );
   function setOpen(next: boolean) {
     setOpenState(next);
-    writeStored(OPEN_KEY, next ? "1" : "0");
+    if (!isEmbedMode()) {
+      writeStored(OPEN_KEY, next ? "1" : "0");
+    }
   }
   return [open, setOpen];
 }

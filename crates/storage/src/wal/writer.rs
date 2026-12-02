@@ -7,6 +7,7 @@
 //! the group may be replayed after a restart. Nothing is retried.
 
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,6 +15,7 @@ use std::time::Duration;
 
 use cetra_column::Batch;
 use cetra_core::ids::ProjectId;
+use futures::FutureExt as _;
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
@@ -69,6 +71,9 @@ const ROTATE_CAPACITY: usize = 1;
 #[derive(Debug)]
 pub(crate) struct WriterShared {
     failed: AtomicBool,
+    /// The writer task panicked (D198). Also sets `failed`. The memtable may be half-updated,
+    /// so the flush task takes nothing from it any more; the restart replays the WAL.
+    panicked: AtomicBool,
     /// Set by [`crate::Storage::flush_now`]: the flush task flushes whatever the
     /// memtable holds, regardless of `flush.max_bytes` and `flush.max_age`.
     force_flush: AtomicBool,
@@ -90,6 +95,12 @@ impl WriterShared {
     /// The writer task has stopped on an I/O error.
     pub(crate) fn failed(&self) -> bool {
         self.failed.load(Ordering::Acquire)
+    }
+
+    /// The memtable may be half-updated: the writer task panicked, or a panic poisoned the
+    /// memtable lock (D198). The flush task takes nothing from it once this is true.
+    pub(crate) fn panicked(&self) -> bool {
+        self.panicked.load(Ordering::Acquire) || self.memtable.is_poisoned()
     }
 
     /// Set or clear the forced flush of [`crate::Storage::flush_now`].
@@ -151,7 +162,7 @@ pub(crate) struct WalWriterHandle {
 pub(crate) enum WriterExit {
     /// The task stopped after a WAL error.
     Failed,
-    /// The task panicked.
+    /// The task was cancelled or aborted; a panic is caught and reported as `Failed` (D198).
     Panicked,
 }
 
@@ -336,6 +347,7 @@ pub(crate) fn spawn(mut params: WriterParams) -> WalWriterHandle {
     let memtable = std::mem::replace(&mut params.memtable, Memtable::new(params.table));
     let state = Arc::new(WriterShared {
         failed: AtomicBool::new(false),
+        panicked: AtomicBool::new(false),
         force_flush: AtomicBool::new(false),
         memtable_bytes: AtomicU64::new(bytes),
         memtable: Mutex::new(memtable),
@@ -343,7 +355,23 @@ pub(crate) fn spawn(mut params: WriterParams) -> WalWriterHandle {
         flush_notify: Arc::new(Notify::new()),
     });
     let task_state = Arc::clone(&state);
-    let task = tokio::spawn(run(params, rx, rotate_rx, task_state));
+    let table = params.table;
+    let panic_state = Arc::clone(&state);
+    let task = tokio::spawn(async move {
+        // A panic is a sticky WAL failure (D198): the memtable may be half-updated, so no
+        // flush takes from it, and appends are refused until a restart replays the WAL.
+        let outcome = AssertUnwindSafe(run(params, rx, rotate_rx, task_state))
+            .catch_unwind()
+            .await;
+        if outcome.is_err() {
+            panic_state.panicked.store(true, Ordering::Release);
+            panic_state.failed.store(true, Ordering::Release);
+            tracing::error!(
+                table = table.name(),
+                "WAL writer panicked; appends are refused until a restart"
+            );
+        }
+    });
     WalWriterHandle {
         tx: Mutex::new(Some(tx)),
         state,
@@ -988,7 +1016,11 @@ fn insert_all(
                     reason: "prepared WAL batch already consumed",
                 })
             })?;
-            memtable.insert(item.project, batch, item.seq)?;
+            if let Err(error) = memtable.insert(item.project, batch, item.seq) {
+                // The memtable may hold part of the group, so no flush takes from it (D198).
+                shared.panicked.store(true, Ordering::Release);
+                return Err(error);
+            }
         }
         let threshold = usize::try_from(flush_max_bytes).unwrap_or(usize::MAX);
         let pre_froze = memtable.freeze_active_if_over(threshold);

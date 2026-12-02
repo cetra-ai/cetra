@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { targetKey } from "@/lib/annotation";
 import { cn } from "@/lib/cn";
 import { categoryClasses } from "@/lib/colors";
+import { isEmbedMode } from "@/lib/embed";
 import { formatCost, formatTokens } from "@/lib/format";
 import { useListReturn } from "@/lib/list-return";
 import { canAnnotate } from "@/lib/roles";
@@ -38,9 +39,12 @@ import { nextFailed } from "@/lib/session-turns";
 export function SessionView({
   sessionId,
   search,
+  conversationOnly = false,
 }: {
   sessionId: string;
   search: SessionPageSearch;
+  /** Renders only the single-panel conversation list without header or trace split. */
+  conversationOnly?: boolean;
 }) {
   const { org, project } = useProject();
   const detail = useQuery(
@@ -66,7 +70,14 @@ export function SessionView({
     );
   }
 
-  return <SessionLoaded data={detail.data} search={search} sessionId={sessionId} />;
+  return (
+    <SessionLoaded
+      data={detail.data}
+      search={search}
+      sessionId={sessionId}
+      conversationOnly={conversationOnly}
+    />
+  );
 }
 
 /** The session page once its detail is loaded: the header and the turns with their steps. */
@@ -74,10 +85,12 @@ function SessionLoaded({
   data,
   search,
   sessionId,
+  conversationOnly = false,
 }: {
   data: Schema<"SessionDetail">;
   search: SessionPageSearch;
   sessionId: string;
+  conversationOnly?: boolean;
 }) {
   const { org, project } = useProject();
   const navigate = useNavigate();
@@ -117,10 +130,12 @@ function SessionLoaded({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <SessionHeader
-        session={session}
-        onShowErrors={failedIndex >= 0 ? showNextError : undefined}
-      />
+      {conversationOnly ? null : (
+        <SessionHeader
+          session={session}
+          onShowErrors={failedIndex >= 0 ? showNextError : undefined}
+        />
+      )}
       {truncated ? (
         <div className="shrink-0 border-b bg-surface/50 px-4 py-1.5 text-caption text-muted-foreground">
           Showing the first 1 000 turns
@@ -140,6 +155,7 @@ function SessionLoaded({
         onScrolled={() => {
           setScrollTarget(null);
         }}
+        conversationOnly={conversationOnly}
         onCloseTrace={() => {
           return navigate({
             to: "/$org/$project/sessions/$sessionId",
@@ -172,33 +188,37 @@ function SessionHeader({
   return (
     <header className="flex shrink-0 flex-col gap-1.5 border-b bg-background px-4 py-2.5">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <BackLink
-          fallback={
-            <Link
-              to="/$org/$project/sessions"
-              params={{ org, project }}
-              search={parseSessionsSearch(ret?.search ?? {})}
-              state={(current) => ({
-                ...current,
-                listRestore: ret
-                  ? {
-                      anchorId: ret.anchorId,
-                      anchorOffset: ret.anchorOffset,
-                      openedId: ret.openedId,
-                    }
-                  : undefined,
-              })}
-              aria-label="Back to sessions"
-              className={BACK_LINK_CLASS}
-            >
-              <ChevronLeft aria-hidden="true" className="size-3.5" />
-              Sessions
-            </Link>
-          }
-        />
-        <span aria-hidden="true" className="text-muted-foreground/60">
-          /
-        </span>
+        {isEmbedMode() ? null : (
+          <>
+            <BackLink
+              fallback={
+                <Link
+                  to="/$org/$project/sessions"
+                  params={{ org, project }}
+                  search={parseSessionsSearch(ret?.search ?? {})}
+                  state={(current) => ({
+                    ...current,
+                    listRestore: ret
+                      ? {
+                          anchorId: ret.anchorId,
+                          anchorOffset: ret.anchorOffset,
+                          openedId: ret.openedId,
+                        }
+                      : undefined,
+                  })}
+                  aria-label="Back to sessions"
+                  className={BACK_LINK_CLASS}
+                >
+                  <ChevronLeft aria-hidden="true" className="size-3.5" />
+                  Sessions
+                </Link>
+              }
+            />
+            <span aria-hidden="true" className="text-muted-foreground/60">
+              /
+            </span>
+          </>
+        )}
         <span className="min-w-0 truncate font-mono text-title font-semibold select-text">
           {session.session_id}
         </span>

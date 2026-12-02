@@ -28,6 +28,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { isEmbedMode } from "@/lib/embed";
 import {
   type CompareOnly,
   compareIdList,
@@ -173,10 +174,14 @@ function CompareView() {
   return (
     <div className="flex h-full min-h-0 w-full flex-col">
       <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-2 border-b border-border/75 bg-surface/45 px-3 py-1.5">
-        {backLink}
-        <span aria-hidden="true" className="text-muted-foreground/60">
-          /
-        </span>
+        {isEmbedMode() ? null : (
+          <>
+            {backLink}
+            <span aria-hidden="true" className="text-muted-foreground/60">
+              /
+            </span>
+          </>
+        )}
         <h2 className="text-ui font-medium">Compare experiments</h2>
         {failed ? null : (
           <>

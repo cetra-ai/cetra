@@ -1,4 +1,5 @@
 import type { Schema } from "@/api/types";
+import { type EmbedFocus, isEmbedMode } from "@/lib/embed";
 import {
   FILTER_MAX,
   parseEnum,
@@ -21,14 +22,21 @@ export type TraceMode = (typeof TRACE_MODES)[number];
 export type TracePageSearch = {
   span?: string;
   mode?: TraceMode;
+  /** Embed-only single-pane focus mode (`transcript` hides TraceHeader; `chat` renders only the span ChatTab). */
+  focus?: EmbedFocus;
 };
 
 export function parseTracePageSearch(search: Record<string, unknown>): TracePageSearch {
   const span = parseHex(search.span, 16);
   const mode = parseEnum(search.mode, TRACE_MODES);
+  const focus =
+    isEmbedMode() && (search.focus === "transcript" || search.focus === "chat")
+      ? search.focus
+      : undefined;
   return {
     ...(span ? { span } : {}),
     ...(mode ? { mode } : {}),
+    ...(focus ? { focus } : {}),
   };
 }
 
@@ -75,10 +83,15 @@ export type TracesSearch = {
   mode?: TraceMode;
   /** `1` while the traces list follows the live stream. */
   live?: 1;
+  /** Embed-only single-pane focus mode: renders only the data table and totals footer. */
+  focus?: EmbedFocus;
 };
 
 /** Disabled reason for the live toggle. Undefined when a preset range sorted by start time, newest first, can follow the stream. */
 export function traceLiveReason(search: TracesSearch): string | undefined {
+  if (isEmbedMode()) {
+    return "Live updates are unavailable in embedded preview";
+  }
   if (search.from !== undefined && search.to !== undefined) {
     return "Live needs a relative time range";
   }
@@ -110,6 +123,7 @@ export function parseTracesSearch(search: Record<string, unknown>): TracesSearch
   const view = parseViewId(search.view);
   const mode = parseEnum(search.mode, TRACE_MODES);
   const live = parseFlag(search.live);
+  const focus = isEmbedMode() && search.focus === "table" ? "table" : undefined;
   return {
     ...(sort ? { sort } : {}),
     ...(order ? { order } : {}),
@@ -125,6 +139,7 @@ export function parseTracesSearch(search: Record<string, unknown>): TracesSearch
     ...(view ? { view } : {}),
     ...(mode ? { mode } : {}),
     ...(live ? { live: 1 } : {}),
+    ...(focus ? { focus } : {}),
   };
 }
 

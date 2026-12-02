@@ -1315,15 +1315,26 @@ mod tests {
         assert!(!in_parallel_scope());
 
         // 6. Caller panic recovery: `IN_PARALLEL_SCOPE` unpoisoned & `PoolJob` pruned.
+        // A helper's panic only makes the call return `Err` (step 5); the caller unwinds only
+        // when it runs an item itself. Each of the 3 helpers waits on its first item until the
+        // caller has taken one, so at most 3 items are held and the 4th is left for the caller.
         let sentinel = Arc::new(());
         let weak = Arc::downgrade(&sentinel);
+        let caller_took_one = Arc::new(AtomicBool::new(false));
         let caller_panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
             let _ = parallel_map_in_order_static(
                 vec![0usize, 1, 2, 3],
                 4,
                 move |_x| -> Result<usize, _> {
                     let _keep = &sentinel;
-                    panic!("intentional caller+worker panic");
+                    if std::thread::current().id() == caller_tid {
+                        caller_took_one.store(true, Ordering::Release);
+                        panic!("intentional caller panic");
+                    }
+                    while !caller_took_one.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    panic!("intentional worker panic");
                 },
             );
         }));
