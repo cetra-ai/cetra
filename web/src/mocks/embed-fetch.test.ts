@@ -73,6 +73,18 @@ describe("installEmbedFetch", () => {
     expect(secondBody.trace.trace_id).toBe("a0000000000000000000000000000003");
     expect(datasetSpies.calls).toHaveLength(1);
     expect(baseFetch).not.toHaveBeenCalled();
+
+    const scoresRes = await fetch(
+      "/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=a0000000000000000000000000000003&target=trace&limit=1000",
+    );
+    expect(scoresRes.status).toBe(200);
+    const scoresBody = (await scoresRes.json()) as {
+      data: { name: string; source: string; reason?: string }[];
+    };
+    expect(scoresBody.data.map((s) => s.name)).toEqual(["correctness", "relevance"]);
+    expect(scoresBody.data.every((s) => typeof s.reason === "string" && s.reason.length > 0)).toBe(
+      true,
+    );
   });
 
   it("serves extraction experiment compare and voice audio trace on demand", async () => {

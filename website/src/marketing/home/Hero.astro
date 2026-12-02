@@ -2,7 +2,7 @@
 import Button from "../components/Button.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
 import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
-import { panelsOf, STORIES } from "../data/stories.mjs";
+import { panelsOf } from "../data/stories.mjs";
 import { CLOUD, DEMO_URL } from "../site";
 
 const initialHero = panelsOf("hero").find((panel) => panel.story === "support");
@@ -40,28 +40,6 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
 
     <div class="visual">
       <div class="visual-glow" aria-hidden="true"></div>
-      <div
-        id="story-hero"
-        class="tablist story-tablist"
-        role="tablist"
-        aria-label="Story: Trace view"
-        data-story-picker
-      >
-        {
-          STORIES.map((story, i) => (
-            <button
-              type="button"
-              role="tab"
-              data-story={story.id}
-              aria-controls="hero-embed"
-              aria-selected={i === 0 ? "true" : "false"}
-              tabindex={i === 0 ? 0 : -1}
-            >
-              {story.label}
-            </button>
-          ))
-        }
-      </div>
       <LiveEmbed
         id="hero-embed"
         iframeTitle="Interactive cetra trace view"
@@ -222,42 +200,22 @@ const initialDemoUrl = buildFullDemoUrl(demoOrigin, HERO_EMBED_ROUTES.support.de
 <script>
   import { buildFullDemoUrl, HERO_EMBED_ROUTES } from "../data/embeds.mjs";
   import { panelsOf } from "../data/stories.mjs";
-  import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
-  import { initStorySync, STORY_CHANGE_EVENT, type StoryId } from "../lib/story-sync";
+  import { mountEmbedHost } from "../lib/embed-host";
 
   const root = document.getElementById("hero-embed");
-  if (root) {
-    const targets = Object.fromEntries(
-      panelsOf("hero").map((panel) => {
-        const story = panel.story as StoryId;
-        const route = HERO_EMBED_ROUTES[story];
-        return [
-          story,
-          {
-            key: story,
-            path: route.path,
-            demoPath: route.demoPath,
-            label: panel.label,
-            caption: panel.caption,
-          } satisfies EmbedTarget,
-        ];
-      }),
-    ) as Record<StoryId, EmbedTarget>;
-
-    const initialStory = initStorySync();
-    const host = mountEmbedHost(root, targets[initialStory]);
-    const nudgeLink = document.querySelector<HTMLAnchorElement>("[data-hero-demo-link]");
-    const updateNudge = (story: StoryId) => {
-      if (nudgeLink) {
-        nudgeLink.href = buildFullDemoUrl(host.origin, targets[story].demoPath);
-      }
-    };
-    updateNudge(initialStory);
-
-    document.addEventListener(STORY_CHANGE_EVENT, (event) => {
-      const story = (event as CustomEvent<{ story: StoryId }>).detail.story;
-      host.select(targets[story]);
-      updateNudge(story);
+  const panel = panelsOf("hero").find((entry) => entry.story === "support");
+  if (root && panel) {
+    const route = HERO_EMBED_ROUTES.support;
+    const host = mountEmbedHost(root, {
+      key: "support",
+      path: route.path,
+      demoPath: route.demoPath,
+      label: panel.label,
+      caption: panel.caption,
     });
+    const nudgeLink = document.querySelector<HTMLAnchorElement>("[data-hero-demo-link]");
+    if (nudgeLink) {
+      nudgeLink.href = buildFullDemoUrl(host.origin, route.demoPath);
+    }
   }
 </script>
