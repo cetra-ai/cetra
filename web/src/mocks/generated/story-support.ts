@@ -419,10 +419,211 @@ function supportMarks(
   return marks;
 }
 
+const HERO_ERROR_QUESTION = "Can I export 250,000 traces to CSV on the Pro plan?";
+const HERO_ERROR_ANSWER = [
+  "Yes — on the Pro plan you can export up to 500,000 traces directly from the Traces page.",
+  "",
+  "- Open Traces and apply your filter",
+  "- Click Export → CSV",
+  "- Large exports download automatically once ready",
+].join("\n");
+
+/**
+ * The homepage hero support trace (`a000000000000000000000000000000b`): a timed-out billing tool call
+ * (`check_export_limits`, span `0000000b0000000a`) causes the agent to guess a 500k CSV limit, which the
+ * online judge catches (`correctness: 0.25`, `relevance: false`).
+ */
+export const SUPPORT_HERO_ERROR_SHOWCASE: Showcase = {
+  index: 11,
+  ageMs: 90_000,
+  service: "support-bot",
+  user: "user-012",
+  tags: ["email", "tool-timeout"],
+  models: ["claude-sonnet-4-5", "claude-haiku-4-5", "gpt-4.1-mini"],
+  scores: [
+    { name: "correctness", source: "llm_judge", value: { data_type: "numeric", value: 0.25 } },
+    { name: "relevance", source: "human", value: { data_type: "boolean", value: false } },
+  ],
+  spans: [
+    { name: "support-agent", kind: "agent", from: 0, to: 6_420 },
+    { name: "prompt-injection check", kind: "guardrail", parent: 0, from: 20, to: 130 },
+    {
+      name: "classify intent",
+      kind: "llm",
+      parent: 0,
+      from: 140,
+      to: 520,
+      model: "claude-haiku-4-5",
+      provider: "anthropic",
+      inputTokens: 412,
+      outputTokens: 9,
+      cost: 0.000457,
+      ttftMs: 290,
+    },
+    { name: "retrieve docs", kind: "retriever", parent: 0, from: 540, to: 1_360 },
+    {
+      name: "embed query",
+      kind: "embedding",
+      parent: 3,
+      from: 550,
+      to: 710,
+      model: "text-embedding-3-small",
+      provider: "openai",
+    },
+    { name: "vector search", kind: "retriever", parent: 3, from: 720, to: 1_060 },
+    {
+      name: "rerank",
+      kind: "reranker",
+      parent: 3,
+      from: 1_070,
+      to: 1_350,
+      model: "rerank-v3.5",
+      provider: "cohere",
+    },
+    {
+      name: "plan",
+      kind: "llm",
+      parent: 0,
+      from: 1_380,
+      to: 2_260,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 1_840,
+      outputTokens: 142,
+      cost: 0.00765,
+      ttftMs: 390,
+    },
+    { name: "get_account", kind: "tool", parent: 0, from: 2_280, to: 2_540 },
+    {
+      name: "check_export_limits",
+      kind: "tool",
+      parent: 0,
+      from: 2_280,
+      to: 4_310,
+      status: "error",
+      statusMessage: "504 Gateway Timeout",
+    },
+    {
+      name: "draft answer",
+      kind: "llm",
+      parent: 0,
+      from: 4_330,
+      to: 5_820,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 2_380,
+      outputTokens: 184,
+      cost: 0.0099,
+      ttftMs: 370,
+      prompt: { name: "support-reply", version: 2 },
+    },
+    { name: "pii scrub", kind: "guardrail", parent: 0, from: 5_830, to: 5_900 },
+    {
+      name: "judge helpfulness",
+      kind: "evaluator",
+      parent: 0,
+      from: 5_910,
+      to: 6_410,
+      model: "gpt-4.1-mini",
+      provider: "openai",
+      inputTokens: 710,
+      outputTokens: 48,
+      cost: 0.00036,
+    },
+  ],
+  story: {
+    inputPreview: HERO_ERROR_QUESTION,
+    outputPreview:
+      "Yes — on the Pro plan you can export up to 500,000 traces directly from the Traces page.",
+    payloads: [
+      { input: textPayload(HERO_ERROR_QUESTION), output: textPayload(HERO_ERROR_ANSWER) },
+      {
+        input: textPayload(HERO_ERROR_QUESTION),
+        output: jsonPayload({ safe: true, score: 0.01 }),
+      },
+      chatPayloads(
+        "Classify the support question into one label: billing, export, auth, other.",
+        HERO_ERROR_QUESTION,
+        "export",
+      ),
+      {
+        input: jsonPayload({ query: HERO_ERROR_QUESTION, top_k: 4 }),
+        output: jsonPayload({
+          documents: [
+            {
+              id: "export.md",
+              score: 0.93,
+              text: "CSV exports support up to 100,000 traces per job.",
+            },
+            { id: "api-export.md", score: 0.87, text: "For larger exports, use the cursor API." },
+          ],
+        }),
+      },
+      {
+        input: jsonPayload({ input: HERO_ERROR_QUESTION, model: "text-embedding-3-small" }),
+        output: jsonPayload({ dimensions: 1536, tokens: 15 }),
+      },
+      {
+        input: jsonPayload({ top_k: 8, namespace: "help-center" }),
+        output: jsonPayload({ matches: ["export.md", "api-export.md", "plans.md"] }),
+      },
+      {
+        input: jsonPayload({ query: HERO_ERROR_QUESTION, candidates: 8 }),
+        output: jsonPayload({ top: ["export.md", "api-export.md"] }),
+      },
+      chatPayloads(
+        "Decide which account tools to call before drafting an answer.",
+        HERO_ERROR_QUESTION,
+        "Call get_account and check_export_limits(org='acme', plan='pro', requested_rows=250000).",
+      ),
+      {
+        input: jsonPayload({ user_id: "user-012" }),
+        output: jsonPayload({ org: "acme", plan: "pro", seats: 12 }),
+      },
+      {
+        input: jsonPayload({ org: "acme", plan: "pro", requested_rows: 250_000 }),
+        output: jsonPayload({
+          error: "GatewayTimeout",
+          status: 504,
+          service: "billing-api",
+          message: "upstream billing-api timed out after 2000ms",
+        }),
+        error: {
+          type: "GatewayTimeout",
+          message: "504 Gateway Timeout (billing-api after 2000ms)",
+          stacktrace:
+            "GatewayTimeout: upstream billing-api timed out after 2000ms\n    at checkExportLimits (tools/billing.ts:42:11)\n    at runTool (agent/tools.ts:118:19)",
+        },
+      },
+      chatPayloads(
+        `${SUPPORT_AGENT_SYSTEM}\n\nTool check_export_limits failed: 504 Gateway Timeout.`,
+        HERO_ERROR_QUESTION,
+        HERO_ERROR_ANSWER,
+      ),
+      {
+        input: textPayload(HERO_ERROR_ANSWER),
+        output: jsonPayload({ redacted: false, entities: [] }),
+      },
+      {
+        input: jsonPayload({
+          question: HERO_ERROR_QUESTION,
+          answer: HERO_ERROR_ANSWER,
+          expected_limit: 100_000,
+        }),
+        output: jsonPayload({
+          correctness: 0.25,
+          reason:
+            "Claimed a 500,000-row CSV limit after check_export_limits timed out; actual limit is 100,000 rows.",
+        }),
+      },
+    ],
+  },
+};
+
 /** The support story's profile: the M16 support profile with the conversation and the marks (M17, P2). */
 export const SUPPORT_STORY_PROFILE: Profile = {
   ...SUPPORT_PROFILE,
-  showcases: [...SUPPORT_PROFILE.showcases, ...SESSION_SHOWCASES],
+  showcases: [...SUPPORT_PROFILE.showcases, ...SESSION_SHOWCASES, SUPPORT_HERO_ERROR_SHOWCASE],
   marks: supportMarks,
 };
 

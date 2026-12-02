@@ -45,8 +45,9 @@ export const PICTURES = [
     },
     stories: {
       support: {
-        alt: "The cetra trace view: a support agent's trace, with its span tree, timeline, models, tokens and costs, and the root span's input and output.",
-        caption: "See what each step of a support answer cost and how long it took.",
+        alt: "The cetra trace view: a support agent's trace where check_export_limits times out with a 504 error, the agent guesses a wrong limit, and the online judge flags a 0.25 correctness score.",
+        caption:
+          "Spot the timed-out tool call that caused a wrong answer and a 0.25 correctness score.",
       },
       coding: {
         alt: "The cetra trace view: a coding agent's trace, where the first test run fails and the second passes after a fix, with its timeline, models, tokens and costs.",

@@ -645,11 +645,20 @@ function oneSpan(
 }
 
 const SUPPORT_HERO_TRACE_ID = "a0000000000000000000000000000003";
+const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
 const MOCK_PROJECT_ID = "01900000-0000-7000-8000-000000000001";
 const MOCK_EVALUATOR_ID = "01900000-0000-7000-8000-000000000501";
 const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
 
 function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">): string {
+  if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
+    if (name === "correctness") {
+      return "Claimed a 500,000-row CSV limit after check_export_limits timed out; actual limit is 100,000 rows.";
+    }
+    if (name === "relevance") {
+      return "Missed the billing-api timeout and gave an inaccurate export limit.";
+    }
+  }
   if (traceId === SUPPORT_HERO_TRACE_ID) {
     if (name === "correctness") {
       return "Covers CSV export steps accurately, including the 100k row limit and API fallback.";
@@ -726,36 +735,70 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
   if (target !== "trace" && spanId) {
     const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
     if (matchedSpan && matchedSpan.name === "draft answer") {
-      scores.push(
-        {
-          score_id: deterministicScoreId(traceId, 101),
-          project_id: MOCK_PROJECT_ID,
-          target: { type: "span", trace_id: traceId, span_id: spanId },
-          name: "tone",
-          value: { data_type: "categorical", value: { label: "friendly" } },
-          source: "llm_judge",
-          reason: "Concise, polite, and easy to scan.",
-          evaluator_id: MOCK_EVALUATOR_ID,
-          created_at: timestamp,
-          updated_at: timestamp,
-          ingest_time: timestamp,
-          deleted: false,
-        },
-        {
-          score_id: deterministicScoreId(traceId, 102),
-          project_id: MOCK_PROJECT_ID,
-          target: { type: "span", trace_id: traceId, span_id: spanId },
-          name: "quality",
-          value: { data_type: "numeric", value: 0.94 },
-          source: "llm_judge",
-          reason: "Every claim is grounded in the retrieved support docs.",
-          evaluator_id: MOCK_EVALUATOR_ID,
-          created_at: timestamp,
-          updated_at: timestamp,
-          ingest_time: timestamp,
-          deleted: false,
-        },
-      );
+      if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
+        scores.push(
+          {
+            score_id: deterministicScoreId(traceId, 101),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "faithfulness",
+            value: { data_type: "numeric", value: 0.2 },
+            source: "llm_judge",
+            reason:
+              "Fabricated a 500,000-row limit after check_export_limits returned 504 Gateway Timeout.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+          {
+            score_id: deterministicScoreId(traceId, 102),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "failure_mode",
+            value: { data_type: "categorical", value: { label: "tool_error" } },
+            source: "llm_judge",
+            reason: "Continued drafting without handling the failed billing-api tool response.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+        );
+      } else {
+        scores.push(
+          {
+            score_id: deterministicScoreId(traceId, 101),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "tone",
+            value: { data_type: "categorical", value: { label: "friendly" } },
+            source: "llm_judge",
+            reason: "Concise, polite, and easy to scan.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+          {
+            score_id: deterministicScoreId(traceId, 102),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "quality",
+            value: { data_type: "numeric", value: 0.94 },
+            source: "llm_judge",
+            reason: "Every claim is grounded in the retrieved support docs.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+        );
+      }
     }
   }
 
