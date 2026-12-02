@@ -7,14 +7,14 @@
 
 ### Open-source LLM observability in one binary.<br>Traces, evals, prompts, issues and alerts, in our cloud or on your server.
 
-**[Start free](https://app.cetra.sh/signup)** · [Live demo](https://demo.cetra.sh) · [Self-host](https://cetra.sh/docs/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Compare](https://cetra.sh/compare/)
+**[Start free](https://app.cetra.sh/signup)** · [Self-host](https://cetra.sh/docs/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Compare](https://cetra.sh/compare/)
 
 [![Release](https://img.shields.io/github/v/release/cetra-ai/cetra?include_prereleases&label=release)](https://github.com/cetra-ai/cetra/releases)
 [![PyPI](https://img.shields.io/pypi/v/cetra-sdk?label=pypi%20cetra-sdk)](https://pypi.org/project/cetra-sdk/)
 [![npm](https://img.shields.io/npm/v/@cetra-ai/sdk/next?label=npm%20%40cetra-ai%2Fsdk)](https://www.npmjs.com/package/@cetra-ai/sdk)
 [![Licence: MIT core](https://img.shields.io/badge/licence-MIT%20core-blue)](LICENSE)
 
-<a href="https://demo.cetra.sh"><img src="website/src/assets/screenshots/marketing-trace-view.png" alt="The cetra trace view: a support bot's span tree with durations and costs, and the root span's input and output." width="900"></a>
+<img src="website/src/assets/screenshots/marketing-trace-view.png" alt="The cetra trace view: a support bot's span tree with durations and costs, and the root span's input and output." width="900">
 
 <sub>Click the screenshot to open the live demo: the real UI on sample data, no sign-up.</sub>
 
