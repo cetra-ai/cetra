@@ -173,8 +173,8 @@ struct Deleted {
     hashes: Vec<String>,
 }
 
-/// `POST /api/internal/v1/users/delete`. An unknown user answers 200 with no orgs, so a
-/// retry after a lost response succeeds.
+/// `POST /api/internal/v1/users/delete`. An unknown user answers 200 with no user id and no
+/// orgs, so a retry after a lost response succeeds.
 async fn delete(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -186,6 +186,7 @@ async fn delete(
     };
     let Some(user) = managed_user(&state, &body).await? else {
         return Ok(error::Json(InternalUserDeleted {
+            user_id: None,
             sole_owner_of: Vec::new(),
         }));
     };
@@ -259,6 +260,7 @@ async fn delete(
         .await?;
     evict(&state, &deleted.hashes);
     Ok(error::Json(InternalUserDeleted {
+        user_id: Some(user),
         sole_owner_of: deleted.sole_owner_of,
     }))
 }
@@ -561,7 +563,10 @@ mod tests {
         let deleted = post_user(&app, "delete", token, "sub-del", "del@example.com").await;
         assert_eq!(deleted.status, 200);
         let body: Value = deleted.json();
-        assert_eq!(body, json!({ "sole_owner_of": [sole.to_string()] }));
+        assert_eq!(
+            body,
+            json!({ "user_id": user.id.to_string(), "sole_owner_of": [sole.to_string()] })
+        );
 
         assert!(user_row(&app, user.id).await.is_none());
         assert_eq!(orgs_with(&app, &pat).await.status, 401);
@@ -801,7 +806,7 @@ mod tests {
         assert_eq!(deleted.status, 200);
         assert_eq!(
             deleted.json::<Value>(),
-            json!({ "sole_owner_of": [sole.to_string()] })
+            json!({ "user_id": user.to_string(), "sole_owner_of": [sole.to_string()] })
         );
         assert!(user_row(&app, user).await.is_none());
     }
@@ -844,6 +849,7 @@ mod tests {
         let b = email_only_user(&app, "b@example.com").await;
         let deleted = post_user(&app, "delete", "users", "sub-a", "b@example.com").await;
         assert_eq!(deleted.status, 200);
+        assert_eq!(deleted.json::<Value>()["user_id"], json!(a.id.to_string()));
         assert!(user_row(&app, a.id).await.is_none());
         assert!(user_row(&app, b).await.is_some());
     }

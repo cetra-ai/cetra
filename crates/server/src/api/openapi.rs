@@ -2720,13 +2720,13 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         "Delete a user",
     )
     .description(Some(
-        "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 with an empty list, so a retry is safe. An instance admin cannot be managed (403 `forbidden`).",
+        "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).",
     ))
     .securities(Some(internal_user_security()))
     .request_body(Some(json_body("InternalUserRef")))
     .responses(responses(
         "200",
-        json_of::<InternalUserDeleted>("The user is deleted, with the orgs it solely owned."),
+        json_of::<InternalUserDeleted>("The user is deleted, with its id and the orgs it solely owned."),
         &[400, 401, 403, 429],
     ))
     .build();
