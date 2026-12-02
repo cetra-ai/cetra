@@ -401,17 +401,17 @@ const payloadJson = JSON.stringify({
     margin-top: var(--space-4);
     overflow-x: auto;
   }
-  .curve-svg {
+  .svg-wrap :global(.curve-svg) {
     display: block;
     width: 100%;
     min-width: 560px;
     height: auto;
     user-select: none;
   }
-  .curve-svg :global(.col-hit) {
+  .svg-wrap :global(.col-hit) {
     cursor: pointer;
   }
-  .curve-svg :global(.col-hit:hover) {
+  .svg-wrap :global(.col-hit:hover) {
     fill: rgb(45 212 191 / 0.08);
   }
   .rate-bar {
@@ -448,43 +448,43 @@ const payloadJson = JSON.stringify({
     gap: var(--space-3);
     margin-top: var(--space-4);
   }
-  .readout {
+  .readouts :global(.readout) {
     padding: var(--space-3) var(--space-4);
     border: 1px solid var(--line);
     border-radius: var(--radius);
     background: var(--band-bg);
   }
-  .readout--ours {
+  .readouts :global(.readout--ours) {
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   }
-  .readout-top {
+  .readouts :global(.readout-top) {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     gap: var(--space-2);
   }
-  .readout-name {
+  .readouts :global(.readout-name) {
     font-size: var(--text-xs);
     font-weight: 600;
   }
-  .readout-rate {
+  .readouts :global(.readout-rate) {
     font-family: var(--font-mono);
     font-size: 0.75rem;
   }
-  .readout-val {
+  .readouts :global(.readout-val) {
     margin-top: var(--space-1);
     font-family: var(--font-mono);
     font-size: var(--text-lg);
     font-weight: 700;
     font-variant-numeric: tabular-nums;
   }
-  .readout--ours .readout-val {
+  .readouts :global(.readout--ours .readout-val) {
     color: var(--accent);
   }
-  .readout-val--bad {
+  .readouts :global(.readout-val--bad) {
     color: #fca5a5;
   }
-  .readout-sub {
+  .readouts :global(.readout-sub) {
     margin-top: 0.15rem;
     font-size: 0.75rem;
     font-family: var(--font-mono);
