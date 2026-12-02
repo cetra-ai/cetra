@@ -8,6 +8,7 @@ import {
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
+  EMBED_VISIBLE_EVENT,
   HERO_EMBED_ROUTES,
   resolveDemoOrigin,
   SHOWCASE_EMBED_ROUTES,
@@ -17,6 +18,7 @@ import { PICTURES, STORIES } from "./stories.mjs";
 test("embed bridge event constants are defined", () => {
   assert.equal(DEFAULT_DEMO_ORIGIN, "https://demo.cetra.sh");
   assert.equal(EMBED_NAVIGATE_EVENT, "cetra:navigate");
+  assert.equal(EMBED_VISIBLE_EVENT, "cetra:embed-visible");
   assert.equal(EMBED_READY_EVENT, "cetra:embed-ready");
   assert.equal(EMBED_BLOCKED_EVENT, "cetra:embed-blocked");
 });

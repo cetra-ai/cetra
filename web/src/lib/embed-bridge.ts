@@ -2,8 +2,10 @@ import {
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
+  EMBED_VISIBLE_EVENT,
   type EmbedChildMessage,
   isSafeEmbedTarget,
+  markEmbedVisible,
   shouldBlockEmbedNavigation,
 } from "@/lib/embed";
 import type { AppRouter } from "@/router";
@@ -53,6 +55,10 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
       return;
     }
     const data = event.data as { type?: unknown; to?: unknown };
+    if (data.type === EMBED_VISIBLE_EVENT) {
+      markEmbedVisible();
+      return;
+    }
     if (data.type === EMBED_NAVIGATE_EVENT && isSafeEmbedTarget(data.to)) {
       if (router.state.resolvedLocation?.href === data.to) {
         postReady(data.to);

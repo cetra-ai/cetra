@@ -4,6 +4,7 @@ import {
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
+  EMBED_VISIBLE_EVENT,
   resolveDemoOrigin,
 } from "../data/embeds.mjs";
 
@@ -41,9 +42,17 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let current = initial;
   let started = false;
   let ready = false;
+  let inView = !("IntersectionObserver" in window);
+  let visibleSent = false;
   let pendingPath: string | null = null;
   let toastTimer: number | null = null;
   let toastPaused = false;
+
+  const notifyVisible = () => {
+    if (visibleSent || !ready || !inView || !iframe?.contentWindow) return;
+    visibleSent = true;
+    iframe.contentWindow.postMessage({ type: EMBED_VISIBLE_EVENT }, origin);
+  };
 
   const clearToastTimer = () => {
     if (toastTimer !== null) {
@@ -141,7 +150,22 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
 
     ready = true;
     root.dataset.embedReady = "true";
+    notifyVisible();
   });
+
+  if ("IntersectionObserver" in window) {
+    const viewObserver = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          viewObserver.disconnect();
+          inView = true;
+          notifyVisible();
+        }
+      },
+      { threshold: 0.25 },
+    );
+    viewObserver.observe(root);
+  }
 
   if (root.dataset.embedLazy === "true" && "IntersectionObserver" in window) {
     const observer = new IntersectionObserver(

@@ -1,4 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  isEmbedVisible,
+  resetEmbedModeForTests,
+  resetEmbedVisibleForTests,
+  subscribeEmbedVisible,
+} from "@/lib/embed";
 import type { AppRouter } from "@/router";
 import { installEmbedBridge } from "./embed-bridge";
 
@@ -99,6 +105,8 @@ describe("embed-bridge", () => {
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
+    resetEmbedModeForTests();
+    resetEmbedVisibleForTests();
   });
 
   it("posts cetra:embed-ready immediately when router already resolved and on subsequent onResolved events", () => {
@@ -218,6 +226,26 @@ describe("embed-bridge", () => {
       false,
     );
     expect(parent.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("marks embed visible when parentWindow posts cetra:embed-visible", () => {
+    const parent = createFakeParent();
+    const otherWindow = createFakeParent();
+    const { router } = createFakeRouter("/acme/code-agent/dashboard/1");
+    const onVisible = vi.fn();
+
+    resetEmbedModeForTests(true);
+    resetEmbedVisibleForTests(false);
+    const unsub = subscribeEmbedVisible(onVisible);
+    cleanups.push(unsub);
+    cleanups.push(installEmbedBridge(router, { parentWindow: parent }));
+
+    dispatchMessage(otherWindow, { type: "cetra:embed-visible" });
+    expect(onVisible).not.toHaveBeenCalled();
+
+    dispatchMessage(parent, { type: "cetra:embed-visible" });
+    expect(onVisible).toHaveBeenCalledTimes(1);
+    expect(isEmbedVisible()).toBe(true);
   });
 
   it("stops listening, unblocks history, and unsubscribes on cleanup", () => {

@@ -1,16 +1,23 @@
 /** Message posted by the parent marketing site to navigate the embedded router in-place. */
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate" as const;
 
+/** Message posted by the parent marketing site once the embed frame enters the viewport. */
+export const EMBED_VISIBLE_EVENT = "cetra:embed-visible" as const;
+
 /** Message posted by the embedded app after its router resolves a location. */
 export const EMBED_READY_EVENT = "cetra:embed-ready" as const;
 
 /** Message posted by the embedded app when a user clicks a blocked navigation target. */
 export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked" as const;
 
-export type EmbedParentMessage = {
-  type: typeof EMBED_NAVIGATE_EVENT;
-  to: string;
-};
+export type EmbedParentMessage =
+  | {
+      type: typeof EMBED_NAVIGATE_EVENT;
+      to: string;
+    }
+  | {
+      type: typeof EMBED_VISIBLE_EVENT;
+    };
 
 export type EmbedChildMessage =
   | {
@@ -133,4 +140,49 @@ export function notifyEmbedBlocked(targetWindow?: Window | null): void {
   if (parent && parent !== window) {
     parent.postMessage({ type: EMBED_BLOCKED_EVENT } satisfies EmbedChildMessage, "*");
   }
+}
+
+let embedVisible = false;
+const embedVisibleListeners = new Set<() => void>();
+
+/**
+ * Returns `true` when the embed frame has entered the parent viewport (or outside framed embed
+ * mode, where views are immediately visible). Used to defer scroll-reveal animations until visible.
+ */
+export function isEmbedVisible(): boolean {
+  if (!isEmbedMode()) {
+    return true;
+  }
+  if (typeof window === "undefined" || window.parent === window) {
+    return true;
+  }
+  return embedVisible;
+}
+
+/** Marks the embedded frame visible and notifies subscribers. */
+export function markEmbedVisible(): void {
+  if (!EMBED_ALLOWED || embedVisible) {
+    return;
+  }
+  embedVisible = true;
+  for (const listener of embedVisibleListeners) {
+    listener();
+  }
+}
+
+/** Subscribes to embed viewport visibility transitions (for `useSyncExternalStore`). */
+export function subscribeEmbedVisible(listener: () => void): () => void {
+  if (!EMBED_ALLOWED) {
+    return () => {};
+  }
+  embedVisibleListeners.add(listener);
+  return () => {
+    embedVisibleListeners.delete(listener);
+  };
+}
+
+/** Resets embed visibility state (for unit tests only). */
+export function resetEmbedVisibleForTests(visible = false): void {
+  embedVisible = visible;
+  embedVisibleListeners.clear();
 }

@@ -7,6 +7,8 @@ interface Props {
   pad?: "md" | "lg";
   /** A rim divider at the top of the section. */
   divider?: boolean;
+  /** A subtle faded 1px hairline at the top edge of the section. */
+  hairline?: boolean;
   /** The id of the heading that names this section (aria-labelledby). */
   labelledby?: string;
 }
@@ -19,10 +21,15 @@ const {
   width = "default",
   pad = "lg",
   divider = false,
+  hairline = false,
   labelledby,
 } = Astro.props;
 ---
-<section id={id} class:list={["section", `tone-${tone}`, `pad-${pad}`]} aria-labelledby={labelledby}>
+<section
+  id={id}
+  class:list={["section", `tone-${tone}`, `pad-${pad}`, hairline && "section--hairline"]}
+  aria-labelledby={labelledby}
+>
   <div class:list={["container", width !== "default" && `container--${width}`]}>
     {divider && <div class="divider"><RimDivider /></div>}
     <slot />
@@ -30,9 +37,30 @@ const {
 </section>
 <style>
   .section {
+    position: relative;
     background: var(--band-bg);
     color: var(--fg);
     overflow: hidden;
+  }
+  .section--hairline::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(1140px, calc(100% - 48px));
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--c-line-strong) 20%,
+      var(--c-line-strong) 80%,
+      transparent
+    );
+    pointer-events: none;
+  }
+  .section.tone-teal {
+    border-block: 1px solid var(--line);
   }
   .pad-md {
     padding-block: var(--space-8);

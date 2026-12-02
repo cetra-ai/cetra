@@ -1,5 +1,6 @@
 export const DEFAULT_DEMO_ORIGIN = "https://demo.cetra.sh";
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate";
+export const EMBED_VISIBLE_EVENT = "cetra:embed-visible";
 export const EMBED_READY_EVENT = "cetra:embed-ready";
 export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked";
 
