@@ -94,6 +94,7 @@ export function OccurrenceChart({
             width={36}
             tick={AXIS_TICK}
             ticks={yAxis.ticks}
+            interval={0}
             domain={[0, yAxis.ticks.at(-1) ?? "auto"]}
             tickFormatter={(value) => (typeof value === "number" ? yAxis.format(value) : "")}
             axisLine={false}

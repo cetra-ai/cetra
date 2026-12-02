@@ -96,7 +96,7 @@ export function SpanDetail({
           onValueChange={select}
           className={cn("min-h-0 flex-1 gap-0 transition-opacity", slow && "opacity-60")}
         >
-          <TabsList variant="line" className="h-9 w-full justify-start border-b px-4">
+          <TabsList variant="line" className="h-9 w-full justify-start gap-3 border-b px-4">
             {messages ? (
               <TabsTrigger value="chat" className="text-body">
                 Chat

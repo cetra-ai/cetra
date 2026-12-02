@@ -191,8 +191,8 @@ export const RunColumn = memo(function RunColumn({
           title={parametersSummary(column)}
           className={
             parameterError
-              ? `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full font-mono text-destructive`
-              : `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full font-normal font-mono text-muted-foreground hover:text-foreground`
+              ? `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full shrink font-mono text-destructive`
+              : `${versions !== undefined ? "ml-auto " : ""}min-w-0 max-w-full shrink font-normal font-mono text-muted-foreground hover:text-foreground`
           }
         >
           <SlidersHorizontal aria-hidden="true" className="shrink-0" />
@@ -229,7 +229,7 @@ export const RunColumn = memo(function RunColumn({
   return (
     <section
       aria-label={`Model ${number}`}
-      className="flex min-h-0 min-w-[260px] flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
+      className="flex min-h-0 min-w-[300px] flex-1 flex-col overflow-hidden rounded-lg border border-border/75 bg-card card-elevated"
     >
       <div className="flex flex-col gap-1.5 border-b border-border/75 bg-surface/55 p-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
@@ -240,7 +240,7 @@ export const RunColumn = memo(function RunColumn({
               onChange(id, { connectionId });
             }}
           >
-            <SelectTrigger aria-label="Connection" className="w-28 min-w-0 shrink-0">
+            <SelectTrigger aria-label="Connection" className="w-[88px] min-w-0 shrink-0">
               <SelectValue placeholder="Connection" />
             </SelectTrigger>
             <SelectContent>
@@ -253,7 +253,7 @@ export const RunColumn = memo(function RunColumn({
           </Select>
           <Input
             aria-label="Model"
-            className="h-7 min-w-24 flex-1 border-border/50 bg-foreground/[0.04] font-mono text-body"
+            className="h-7 min-w-20 flex-1 border-border/50 bg-foreground/[0.04] font-mono text-body"
             placeholder={connection?.default_model ?? "Model"}
             value={column.model}
             onChange={(event) => {
@@ -294,7 +294,7 @@ export const RunColumn = memo(function RunColumn({
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label={`Remove model ${number}`}
               onClick={() => {
                 onRemove(id);

@@ -57,7 +57,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "prefix",
-      size: 164,
+      size: 152,
       header: "Prefix",
       enableSorting: false,
       cell: ({ row }) => <span className="font-mono">{row.original.prefix}</span>,
@@ -71,7 +71,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "status",
-      size: 88,
+      size: 84,
       header: "Status",
       enableSorting: false,
       cell: ({ row }) => {
@@ -81,7 +81,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "created",
-      size: 72,
+      size: 80,
       header: "Created",
       enableSorting: true,
       accessorFn: (row) => Date.parse(row.created_at),
@@ -107,7 +107,7 @@ function tokenColumns(onRevoke: (token: Token) => void): DataTableColumn<Token>[
     },
     {
       id: "actions",
-      size: 60,
+      size: 68,
       header: "Actions",
       enableSorting: false,
       meta: { align: "right" },
