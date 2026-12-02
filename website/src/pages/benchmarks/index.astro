@@ -4,6 +4,7 @@ import BenchmarkTable from "../../marketing/components/BenchmarkTable.astro";
 import Button from "../../marketing/components/Button.astro";
 import Section from "../../marketing/components/Section.astro";
 import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import VisibilityCurve from "../../marketing/components/VisibilityCurve.astro";
 import { competitorNames, findResult, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
@@ -56,6 +57,9 @@ const setupTone = tones[(b.groups.length + 1) % 2];
           results={b.results.filter((r) => r.group === group.id)}
           products={b.products}
         />
+        {group.id === "ingest" && (
+          <VisibilityCurve sweep={b.visibilitySweep} products={b.products} />
+        )}
       </Section>
     ))
   }

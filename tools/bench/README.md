@@ -17,6 +17,7 @@ Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **La
   - `bench.py`: Single-tool `smoke`, `run`, `wow`, and `summarize` commands.
   - `run_equal_truemax_600s.py`: Suite 1 — 3-run `600 s` sustained ingest ceiling, half-rate live visibility, `50k`-span core queries, idle memory, and cold startup.
   - `run_equal_1m_suites.py`: Suites 2 & 3 — 3-run `1M`-span settled disk, mixed read+write load, 12-query `limit=500` search matrix, UI/API endpoints, and 4-user concurrency.
+  - `run_visibility_sweep.py`: Equal-rate `120 s` burst visibility-lag sweep across `100` to `40,000` spans/s on all four products with no visibility timeout (`--timeout-secs 0`).
   - `extended_suite.py`: Standalone `1M`-span search matrix, UI endpoints, and 4-user concurrency runner.
 
 ## Prerequisites
@@ -78,6 +79,16 @@ uv --project tools/bench/driver run python tools/bench/driver/run_equal_1m_suite
   --wow-out target/bench-results/equal-wow-1m \
   --ext-out target/bench-results/equal-extended-1m \
   --limit 500
+```
+
+### Equal-Rate 120 s Burst Visibility Sweep (`100` to `40,000` spans/s)
+
+```bash
+uv --project tools/bench/driver run python tools/bench/driver/run_visibility_sweep.py \
+  --tools cetra phoenix laminar langfuse \
+  --hold-secs 120 \
+  --timeout-secs 0 \
+  --out-dir target/bench-results/visibility-sweep-120s
 ```
 
 ## Pass / Fail Rules (600 s Hold)
