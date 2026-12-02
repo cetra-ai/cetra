@@ -268,41 +268,41 @@ const sweepPayload = JSON.stringify({
     margin: var(--space-5) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 9.5rem minmax(0, 1fr) 5.5rem 5.5rem;
+    grid-template-columns: 9.5rem minmax(0, 1fr) 5.5rem 6.2rem;
     column-gap: var(--space-3);
     row-gap: var(--space-3);
   }
-  .lane {
+  .lanes :global(.lane) {
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
     align-items: center;
     font-size: var(--text-sm);
   }
-  .lane-name {
+  .lanes :global(.lane-name) {
     font-weight: 500;
   }
-  .lane-rate {
+  .lanes :global(.lane-rate) {
     display: block;
     font-family: var(--font-mono);
     font-size: 0.75rem;
     font-weight: 400;
     line-height: 1.25;
   }
-  .lane-track {
+  .lanes :global(.lane-track) {
     height: 0.65rem;
     background: var(--band-bg);
     border: 1px solid var(--line);
     border-radius: 999px;
     overflow: hidden;
   }
-  .lane-fill {
+  .lanes :global(.lane-fill) {
     display: block;
     height: 100%;
     border-radius: 999px;
     background: var(--fg-muted);
   }
-  .lane-fill--rejected {
+  .lanes :global(.lane-fill--rejected) {
     width: 100%;
     background: repeating-linear-gradient(
       -45deg,
@@ -312,25 +312,25 @@ const sweepPayload = JSON.stringify({
       rgb(251 113 133 / 0.15) 12px
     );
   }
-  .lane--ours .lane-name,
-  .lane--ours .lane-time {
+  .lanes :global(.lane--ours .lane-name),
+  .lanes :global(.lane--ours .lane-time) {
     color: var(--accent);
     font-weight: 600;
   }
-  .lane--ours .lane-fill {
+  .lanes :global(.lane--ours .lane-fill) {
     background: var(--accent);
     box-shadow: 0 0 12px rgb(45 212 191 / 0.6);
   }
-  .lane--rejected .lane-time {
+  .lanes :global(.lane--rejected .lane-time) {
     color: #fca5a5;
   }
-  .lane-time {
+  .lanes :global(.lane-time) {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  .lane-badge {
+  .lanes :global(.lane-badge) {
     font-family: var(--font-mono);
     font-size: 0.75rem;
     text-align: center;
@@ -339,17 +339,17 @@ const sweepPayload = JSON.stringify({
     border: 1px solid var(--line);
     color: var(--fg-muted);
   }
-  .lane--ours .lane-badge,
-  .lane.is-done.lane--ours .lane-badge {
+  .lanes :global(.lane--ours .lane-badge),
+  .lanes :global(.lane.is-done.lane--ours .lane-badge) {
     border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
     background: color-mix(in srgb, var(--accent) 14%, transparent);
     color: var(--accent);
   }
-  .lane--rejected .lane-badge {
+  .lanes :global(.lane--rejected .lane-badge) {
     border-color: rgb(251 113 133 / 0.45);
     color: #fca5a5;
   }
-  .lane.is-running .lane-badge {
+  .lanes :global(.lane.is-running .lane-badge) {
     color: var(--fg);
     border-color: var(--line-strong);
   }
@@ -407,7 +407,7 @@ const sweepPayload = JSON.stringify({
     .lanes {
       grid-template-columns: 7.5rem minmax(0, 1fr) 4.75rem;
     }
-    .lane-badge {
+    .lanes :global(.lane-badge) {
       display: none;
     }
   }
