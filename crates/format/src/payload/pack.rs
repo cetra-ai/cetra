@@ -3159,6 +3159,475 @@ impl fmt::Debug for ChunkPackReader {
     }
 }
 
+/// Validates that reading `chunk_ids` (and their unique owning frames) stays within
+/// `MAX_BATCH_DECODED_BYTES`, accumulating into caller-owned running totals.
+pub(crate) fn check_chunks_budget_with_toc(
+    toc: &PackToc,
+    chunk_ids: &[u32],
+    total_chunk_bytes: &mut usize,
+    total_frame_bytes: &mut usize,
+) -> Result<(), FormatError> {
+    let mut seen_chunks = BTreeSet::new();
+    let mut seen_frames = BTreeSet::new();
+    for &cid in chunk_ids {
+        let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+            reason: "chunk_id out of bounds",
+        })?;
+        if seen_chunks.insert(cid) {
+            *total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
+                FormatError::BoundsExceeded {
+                    reason: "pack chunk decoded bytes overflow",
+                },
+            )?;
+            if *total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "requested pack chunk bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+        if seen_frames.insert(loc.frame_id) {
+            let entry = &toc.frames[loc.frame_id as usize];
+            *total_frame_bytes = total_frame_bytes
+                .checked_add(entry.raw_len as usize)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "pack frame decoded bytes overflow",
+                })?;
+            if *total_frame_bytes > MAX_BATCH_DECODED_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "requested pack frame bytes exceed MAX_BATCH_DECODED_BYTES",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validated absolute range of the trained Zstd dictionary section, `Ok(None)` when the pack has none.
+pub(crate) fn validated_dict_range_for_toc(
+    toc: &PackToc,
+    data_end: u64,
+    file_len: u64,
+) -> Result<Option<Range<u64>>, FormatError> {
+    let ps = &toc.postscript;
+    if (ps.flags & PACK_FLAG_HAS_DICT) == 0 || ps.dict_len == 0 {
+        return Ok(None);
+    }
+    let start = ps.dict_off;
+    let end = start
+        .checked_add(u64::from(ps.dict_len))
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "pack dict range overflow",
+        })?;
+    let file_bound = data_end.min(file_len);
+    if start < PACK_HEADER_LEN as u64 || end > file_bound {
+        return Err(FormatError::Corrupt {
+            reason: "pack dict section out of bounds",
+        });
+    }
+    Ok(Some(start..end))
+}
+
+/// Decodes the framed dictionary section under `dict_init` (`_guard`) and caches it on `toc`.
+pub(crate) fn install_decoder_dict_locked_for_toc(
+    toc: &PackToc,
+    _guard: &std::sync::MutexGuard<'_, ()>,
+    framed: &[u8],
+) -> Result<Arc<PackDecoderDict>, FormatError> {
+    let ps = &toc.postscript;
+    if framed.len() != ps.dict_len as usize {
+        return Err(FormatError::Corrupt {
+            reason: "short read on pack dict section",
+        });
+    }
+    if let Some(cached) = toc.dict_cache.get() {
+        return Ok(Arc::clone(cached));
+    }
+    let (_, flags, dict_bytes) = read_framed_pack_frame(framed, MAX_PACK_DICT_BYTES)?;
+    if flags != 0 {
+        return Err(FormatError::Corrupt {
+            reason: "pack dict section frame has unexpected flags",
+        });
+    }
+    let decoder_dict = Arc::new(PackDecoderDict::new(&dict_bytes)?);
+    let _ = toc.dict_cache.set(Arc::clone(&decoder_dict));
+    Ok(decoder_dict)
+}
+
+/// Decodes a framed dictionary section fetched outside the lock, taking `dict_init` only for the install.
+pub(crate) fn install_decoder_dict_from_framed_for_toc(
+    toc: &PackToc,
+    framed: &[u8],
+) -> Result<Arc<PackDecoderDict>, FormatError> {
+    let ps = &toc.postscript;
+    if framed.len() != ps.dict_len as usize {
+        return Err(FormatError::Corrupt {
+            reason: "short read on pack dict section",
+        });
+    }
+    if let Some(cached) = toc.dict_cache.get() {
+        return Ok(Arc::clone(cached));
+    }
+    let guard = toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
+    install_decoder_dict_locked_for_toc(toc, &guard, framed)
+}
+
+/// Resolves the dictionary a frame wave needs: the cached one, one decoded from `inline_dict_framed`,
+/// or a trailing dictionary range appended to `ranges` (`has_trailing_dict = true`).
+pub(crate) fn resolve_or_append_dict_range_for_toc(
+    toc: &PackToc,
+    data_end: u64,
+    file_len: u64,
+    inline_dict_framed: Option<&[u8]>,
+    needs_dict: bool,
+    ranges: &mut Vec<Range<u64>>,
+) -> Result<(Option<Arc<PackDecoderDict>>, bool), FormatError> {
+    let ps = &toc.postscript;
+    if !needs_dict || (ps.flags & PACK_FLAG_HAS_DICT) == 0 || ps.dict_len == 0 {
+        return Ok((None, false));
+    }
+    if let Some(cached) = toc.dict_cache.get() {
+        return Ok((Some(Arc::clone(cached)), false));
+    }
+    if let Some(inline) = inline_dict_framed {
+        let guard = toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(cached) = toc.dict_cache.get() {
+            return Ok((Some(Arc::clone(cached)), false));
+        }
+        return Ok((
+            Some(install_decoder_dict_locked_for_toc(toc, &guard, inline)?),
+            false,
+        ));
+    }
+    if let Some(dict_range) = validated_dict_range_for_toc(toc, data_end, file_len)? {
+        ranges.push(dict_range);
+        Ok((None, true))
+    } else {
+        Ok((None, false))
+    }
+}
+
+/// Plans the frame groups, the frame (and trailing dictionary) ranges for `chunk_ids`.
+pub(crate) fn prepare_frame_chunk_groups_for_toc(
+    toc: &PackToc,
+    data_end: u64,
+    file_len: u64,
+    inline_dict_framed: Option<&[u8]>,
+    chunk_ids: &[u32],
+) -> Result<PreparedFrameGroups, FormatError> {
+    let use_flat = !toc.frames.is_empty()
+        && chunk_ids.len() >= FLAT_FRAME_GROUP_MIN_CHUNKS
+        && toc.frames.len() <= chunk_ids.len().saturating_mul(4);
+
+    let mut frame_groups = Vec::new();
+    let mut ranges = Vec::new();
+    let mut needs_dict = false;
+
+    if use_flat {
+        let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); toc.frames.len()];
+        let mut needs_sort: Vec<bool> = vec![false; toc.frames.len()];
+        let mut non_empty_frames = 0usize;
+        for &cid in chunk_ids {
+            let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+                reason: "chunk_id out of bounds",
+            })?;
+            let fid = loc.frame_id as usize;
+            let bucket = buckets.get_mut(fid).ok_or(FormatError::Corrupt {
+                reason: "frame_id out of bounds",
+            })?;
+            if bucket.is_empty() {
+                non_empty_frames += 1;
+            } else if cid <= bucket[bucket.len() - 1] {
+                needs_sort[fid] = true;
+            }
+            bucket.push(cid);
+        }
+
+        frame_groups.reserve(non_empty_frames);
+        ranges.reserve(non_empty_frames + 1);
+        for (fid, cids) in buckets.into_iter().enumerate() {
+            if !cids.is_empty() {
+                ChunkPackReader::push_prepared_frame_group(
+                    toc,
+                    fid as u32,
+                    cids,
+                    needs_sort[fid],
+                    &mut frame_groups,
+                    &mut ranges,
+                    &mut needs_dict,
+                )?;
+            }
+        }
+    } else {
+        let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for &cid in chunk_ids {
+            let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+                reason: "chunk_id out of bounds",
+            })?;
+            by_frame.entry(loc.frame_id).or_default().push(cid);
+        }
+
+        frame_groups.reserve(by_frame.len());
+        ranges.reserve(by_frame.len() + 1);
+        for (fid, cids) in by_frame {
+            ChunkPackReader::push_prepared_frame_group(
+                toc,
+                fid,
+                cids,
+                true,
+                &mut frame_groups,
+                &mut ranges,
+                &mut needs_dict,
+            )?;
+        }
+    }
+
+    let (dict, has_trailing_dict) = resolve_or_append_dict_range_for_toc(
+        toc,
+        data_end,
+        file_len,
+        inline_dict_framed,
+        needs_dict,
+        &mut ranges,
+    )?;
+
+    Ok((frame_groups, ranges, dict, has_trailing_dict))
+}
+
+/// Steps 1–4 of `read_trigram_section_uncached`: `Ok(None)` when `trigram_len == 0`, then the
+/// length, overflow and bounds checks, returning the section's absolute range.
+pub(crate) fn trigram_section_bounds_for_toc(
+    toc: &PackToc,
+    data_end: u64,
+    file_len: u64,
+) -> Result<Option<Range<u64>>, FormatError> {
+    let ps = &toc.postscript;
+    if ps.trigram_len == 0 {
+        return Ok(None);
+    }
+    if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "pack trigram_len exceeds MAX_BLOOM_BYTES",
+        });
+    }
+
+    let start = ps.trigram_off;
+    let end = start
+        .checked_add(u64::from(ps.trigram_len))
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "trigram section range overflow",
+        })?;
+    let file_bound = data_end.min(file_len);
+    if start < PACK_HEADER_LEN as u64 || end > file_bound {
+        return Err(FormatError::Corrupt {
+            reason: "trigram section out of pack bounds",
+        });
+    }
+    Ok(Some(start..end))
+}
+
+/// Plans the `TS03` read: `Ok(None)` when the trigram section is cached, empty (`trigram_len == 0`),
+/// or inline; otherwise its range. Bounds errors surface before the inline bytes are used.
+pub(crate) fn plan_trigram_range_for_toc(
+    toc: &PackToc,
+    data_end: u64,
+    file_len: u64,
+    inline_trigram: Option<&[u8]>,
+) -> Result<Option<Range<u64>>, FormatError> {
+    if toc.trigram_cache.get().is_some() {
+        return Ok(None);
+    }
+    let Some(range) = trigram_section_bounds_for_toc(toc, data_end, file_len)? else {
+        return Ok(None);
+    };
+    if inline_trigram.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(range))
+}
+
+/// Installs the `TS03` section under `trigram_init` (`_guard`): returns the cached section if set,
+/// otherwise decodes `fetched` (else the inline bytes) and caches it. Callers hold the lock across the read.
+pub(crate) fn install_trigram_section_locked_for_toc<'a>(
+    toc: &'a PackToc,
+    _guard: &std::sync::MutexGuard<'_, ()>,
+    inline_trigram: Option<&[u8]>,
+    fetched: Option<&[u8]>,
+) -> Result<&'a TrigramSectionData, FormatError> {
+    if let Some(cached) = toc.trigram_cache.get() {
+        return Ok(cached);
+    }
+    let data = if toc.postscript.trigram_len == 0 {
+        empty_trigram_section()
+    } else {
+        let section = match fetched.or(inline_trigram) {
+            Some(bytes) => bytes,
+            None => {
+                return Err(FormatError::Corrupt {
+                    reason: "pack trigram section not fetched",
+                });
+            }
+        };
+        ChunkPackReader::decode_trigram_section(toc, section)?
+    };
+    let _ = toc.trigram_cache.set(data);
+    toc.trigram_cache.get().ok_or(FormatError::Corrupt {
+        reason: "trigram cache uninitialized",
+    })
+}
+
+/// Returns the cached `TS03` section, or installs it from `fetched` / the inline bytes. Takes
+/// `trigram_init` only during the install, never across a read.
+pub(crate) fn install_trigram_section_for_toc<'a>(
+    toc: &'a PackToc,
+    inline_trigram: Option<&[u8]>,
+    fetched: Option<&[u8]>,
+) -> Result<&'a TrigramSectionData, FormatError> {
+    if let Some(cached) = toc.trigram_cache.get() {
+        return Ok(cached);
+    }
+    let guard = toc.trigram_init.lock().unwrap_or_else(|p| p.into_inner());
+    install_trigram_section_locked_for_toc(toc, &guard, inline_trigram, fetched)
+}
+
+/// Plans the `PB02` posting-bucket reads for `bucket_ids` (the pure part of `load_posting_buckets`):
+/// serves cache hits, inserts empty buckets into the cache, and lists the distinct missing buckets.
+pub(crate) fn plan_posting_bucket_ranges_for_toc(
+    toc: &PackToc,
+    ts: &TrigramSectionData,
+    bucket_ids: &[u16],
+) -> Result<PostingBucketPlan, FormatError> {
+    let Some(ref meta) = ts.posting_meta else {
+        return Err(FormatError::Corrupt {
+            reason: "posting index missing from pack",
+        });
+    };
+    for &bid in bucket_ids {
+        if usize::from(bid) >= usize::from(meta.num_buckets) {
+            return Err(FormatError::Corrupt {
+                reason: "posting bucket id out of range",
+            });
+        }
+    }
+    let ps = &toc.postscript;
+    let posting_off = ps
+        .trigram_off
+        .checked_sub(u64::from(ps.posting_len))
+        .ok_or(FormatError::Corrupt {
+            reason: "pack posting_off underflows trigram_off",
+        })?;
+
+    let mut out: Vec<Option<Arc<PostingBucket>>> = vec![None; bucket_ids.len()];
+    let mut missing: Vec<PostingBucketFetch> = Vec::new();
+    let mut seen_missing: Vec<u16> = Vec::new();
+    {
+        let mut cache = toc
+            .posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (i, &bid) in bucket_ids.iter().enumerate() {
+            if let Some(cached) = cache.get(&bid) {
+                out[i] = Some(Arc::clone(cached));
+                continue;
+            }
+            let b_start = meta.bucket_offsets[usize::from(bid)];
+            let b_end = meta.bucket_offsets[usize::from(bid) + 1];
+            if b_start == b_end {
+                let empty = Arc::new(PostingBucket::empty());
+                cache.insert(bid, Arc::clone(&empty));
+                out[i] = Some(empty);
+                continue;
+            }
+            if !seen_missing.contains(&bid) {
+                seen_missing.push(bid);
+                let start = posting_off.checked_add(u64::from(b_start)).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "posting bucket offset overflow",
+                    },
+                )?;
+                let end = posting_off.checked_add(u64::from(b_end)).ok_or(
+                    FormatError::BoundsExceeded {
+                        reason: "posting bucket end overflow",
+                    },
+                )?;
+                missing.push(PostingBucketFetch {
+                    bid,
+                    range: start..end,
+                    rel: b_start..b_end,
+                });
+            }
+        }
+    }
+
+    Ok(PostingBucketPlan {
+        bucket_ids: bucket_ids.to_vec(),
+        out,
+        missing,
+    })
+}
+
+/// Decodes the `fetched` buffers (one per `plan.missing` entry, in order) into posting buckets, caches
+/// them, and returns the buckets in `bucket_ids` order.
+pub(crate) fn install_posting_buckets_for_toc(
+    toc: &PackToc,
+    plan: PostingBucketPlan,
+    fetched: Vec<Bytes>,
+) -> Result<Vec<Arc<PostingBucket>>, FormatError> {
+    let PostingBucketPlan {
+        bucket_ids,
+        mut out,
+        missing,
+    } = plan;
+    if fetched.len() != missing.len() {
+        return Err(FormatError::Corrupt {
+            reason: "posting bucket fetch count mismatch",
+        });
+    }
+    if out.len() != bucket_ids.len() {
+        return Err(FormatError::Corrupt {
+            reason: "posting bucket plan slot count mismatch",
+        });
+    }
+    let mut decoded_missing: Vec<(u16, Arc<PostingBucket>)> = Vec::with_capacity(missing.len());
+    for (m, raw) in missing.into_iter().zip(fetched) {
+        let expected = m
+            .range
+            .end
+            .checked_sub(m.range.start)
+            .ok_or(FormatError::Corrupt {
+                reason: "posting bucket range end precedes start",
+            })?;
+        if raw.len() as u64 != expected {
+            return Err(FormatError::Corrupt {
+                reason: "short read on pb02 posting bucket",
+            });
+        }
+        decoded_missing.push((m.bid, Arc::new(PostingBucket::decode(&raw)?)));
+    }
+
+    {
+        let mut cache = toc
+            .posting_buckets
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (bid, bucket) in decoded_missing {
+            cache.entry(bid).or_insert(bucket);
+        }
+        for (i, slot) in out.iter_mut().enumerate() {
+            if slot.is_none() {
+                let bid = bucket_ids.get(i).ok_or(FormatError::Corrupt {
+                    reason: "posting bucket plan slot index out of range",
+                })?;
+                let cached = cache.get(bid).ok_or(FormatError::Corrupt {
+                    reason: "posting bucket cache missing after decode",
+                })?;
+                *slot = Some(Arc::clone(cached));
+            }
+        }
+    }
+
+    Ok(out.into_iter().flatten().collect())
+}
+
 impl ChunkPackReader {
     /// Opens a `.ctpk` pack by reading its tail in 1 GET (`384 KiB` on remote readers for packs
     /// `<= 4 MiB`, else `PACK_DEFAULT_TAIL_HINT` = `256 KiB`).
@@ -3261,65 +3730,22 @@ impl ChunkPackReader {
     }
 
     pub(crate) fn validated_dict_range(&self) -> Result<Option<Range<u64>>, FormatError> {
-        let ps = &self.toc.postscript;
-        if (ps.flags & PACK_FLAG_HAS_DICT) == 0 || ps.dict_len == 0 {
-            return Ok(None);
-        }
-        let start = ps.dict_off;
-        let end = start
-            .checked_add(u64::from(ps.dict_len))
-            .ok_or(FormatError::BoundsExceeded {
-                reason: "pack dict range overflow",
-            })?;
-        let file_bound = self.data_end.min(self.reader.file_len());
-        if start < PACK_HEADER_LEN as u64 || end > file_bound {
-            return Err(FormatError::Corrupt {
-                reason: "pack dict section out of bounds",
-            });
-        }
-        Ok(Some(start..end))
+        validated_dict_range_for_toc(&self.toc, self.data_end, self.reader.file_len())
     }
 
     fn install_decoder_dict_locked(
         &self,
-        _guard: &std::sync::MutexGuard<'_, ()>,
+        guard: &std::sync::MutexGuard<'_, ()>,
         framed: &[u8],
     ) -> Result<Arc<PackDecoderDict>, FormatError> {
-        let ps = &self.toc.postscript;
-        if framed.len() != ps.dict_len as usize {
-            return Err(FormatError::Corrupt {
-                reason: "short read on pack dict section",
-            });
-        }
-        if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok(Arc::clone(cached));
-        }
-        let (_, flags, dict_bytes) = read_framed_pack_frame(framed, MAX_PACK_DICT_BYTES)?;
-        if flags != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "pack dict section frame has unexpected flags",
-            });
-        }
-        let decoder_dict = Arc::new(PackDecoderDict::new(&dict_bytes)?);
-        let _ = self.toc.dict_cache.set(Arc::clone(&decoder_dict));
-        Ok(decoder_dict)
+        install_decoder_dict_locked_for_toc(&self.toc, guard, framed)
     }
 
     pub(crate) fn install_decoder_dict_from_framed(
         &self,
         framed: &[u8],
     ) -> Result<Arc<PackDecoderDict>, FormatError> {
-        let ps = &self.toc.postscript;
-        if framed.len() != ps.dict_len as usize {
-            return Err(FormatError::Corrupt {
-                reason: "short read on pack dict section",
-            });
-        }
-        if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok(Arc::clone(cached));
-        }
-        let guard = self.toc.dict_init.lock().unwrap_or_else(|p| p.into_inner());
-        self.install_decoder_dict_locked(&guard, framed)
+        install_decoder_dict_from_framed_for_toc(&self.toc, framed)
     }
 
     fn resolve_or_append_dict_range(
@@ -3327,21 +3753,14 @@ impl ChunkPackReader {
         needs_dict: bool,
         ranges: &mut Vec<Range<u64>>,
     ) -> Result<(Option<Arc<PackDecoderDict>>, bool), FormatError> {
-        if !needs_dict {
-            return Ok((None, false));
-        }
-        if let Some(cached) = self.toc.dict_cache.get() {
-            return Ok((Some(Arc::clone(cached)), false));
-        }
-        if self.inline_dict_framed.is_some() {
-            return Ok((self.load_decoder_dict()?, false));
-        }
-        if let Some(dict_range) = self.validated_dict_range()? {
-            ranges.push(dict_range);
-            Ok((None, true))
-        } else {
-            Ok((None, false))
-        }
+        resolve_or_append_dict_range_for_toc(
+            &self.toc,
+            self.data_end,
+            self.reader.file_len(),
+            self.inline_dict_framed.as_deref(),
+            needs_dict,
+            ranges,
+        )
     }
 
     fn read_ranges_remote_coalesced(
@@ -3484,43 +3903,7 @@ impl ChunkPackReader {
         total_chunk_bytes: &mut usize,
         total_frame_bytes: &mut usize,
     ) -> Result<(), FormatError> {
-        let mut seen_chunks = BTreeSet::new();
-        let mut seen_frames = BTreeSet::new();
-        for &cid in chunk_ids {
-            let loc = self
-                .toc
-                .chunks
-                .get(cid as usize)
-                .ok_or(FormatError::Corrupt {
-                    reason: "chunk_id out of bounds",
-                })?;
-            if seen_chunks.insert(cid) {
-                *total_chunk_bytes = total_chunk_bytes.checked_add(loc.raw_len as usize).ok_or(
-                    FormatError::BoundsExceeded {
-                        reason: "pack chunk decoded bytes overflow",
-                    },
-                )?;
-                if *total_chunk_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(FormatError::BoundsExceeded {
-                        reason: "requested pack chunk bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-            if seen_frames.insert(loc.frame_id) {
-                let entry = &self.toc.frames[loc.frame_id as usize];
-                *total_frame_bytes = total_frame_bytes
-                    .checked_add(entry.raw_len as usize)
-                    .ok_or(FormatError::BoundsExceeded {
-                        reason: "pack frame decoded bytes overflow",
-                    })?;
-                if *total_frame_bytes > MAX_BATCH_DECODED_BYTES {
-                    return Err(FormatError::BoundsExceeded {
-                        reason: "requested pack frame bytes exceed MAX_BATCH_DECODED_BYTES",
-                    });
-                }
-            }
-        }
-        Ok(())
+        check_chunks_budget_with_toc(&self.toc, chunk_ids, total_chunk_bytes, total_frame_bytes)
     }
 
     /// Reads all requested `chunk_ids`, coalescing frame reads into a single `read_ranges` wave.
@@ -3626,85 +4009,13 @@ impl ChunkPackReader {
         &self,
         chunk_ids: &[u32],
     ) -> Result<PreparedFrameGroups, FormatError> {
-        let use_flat = !self.toc.frames.is_empty()
-            && chunk_ids.len() >= FLAT_FRAME_GROUP_MIN_CHUNKS
-            && self.toc.frames.len() <= chunk_ids.len().saturating_mul(4);
-
-        let mut frame_groups = Vec::new();
-        let mut ranges = Vec::new();
-        let mut needs_dict = false;
-
-        if use_flat {
-            let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); self.toc.frames.len()];
-            let mut needs_sort: Vec<bool> = vec![false; self.toc.frames.len()];
-            let mut non_empty_frames = 0usize;
-            for &cid in chunk_ids {
-                let loc = self
-                    .toc
-                    .chunks
-                    .get(cid as usize)
-                    .ok_or(FormatError::Corrupt {
-                        reason: "chunk_id out of bounds",
-                    })?;
-                let fid = loc.frame_id as usize;
-                let bucket = buckets.get_mut(fid).ok_or(FormatError::Corrupt {
-                    reason: "frame_id out of bounds",
-                })?;
-                if bucket.is_empty() {
-                    non_empty_frames += 1;
-                } else if cid <= bucket[bucket.len() - 1] {
-                    needs_sort[fid] = true;
-                }
-                bucket.push(cid);
-            }
-
-            frame_groups.reserve(non_empty_frames);
-            ranges.reserve(non_empty_frames + 1);
-            for (fid, cids) in buckets.into_iter().enumerate() {
-                if !cids.is_empty() {
-                    Self::push_prepared_frame_group(
-                        &self.toc,
-                        fid as u32,
-                        cids,
-                        needs_sort[fid],
-                        &mut frame_groups,
-                        &mut ranges,
-                        &mut needs_dict,
-                    )?;
-                }
-            }
-        } else {
-            let mut by_frame: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-            for &cid in chunk_ids {
-                let loc = self
-                    .toc
-                    .chunks
-                    .get(cid as usize)
-                    .ok_or(FormatError::Corrupt {
-                        reason: "chunk_id out of bounds",
-                    })?;
-                by_frame.entry(loc.frame_id).or_default().push(cid);
-            }
-
-            frame_groups.reserve(by_frame.len());
-            ranges.reserve(by_frame.len() + 1);
-            for (fid, cids) in by_frame {
-                Self::push_prepared_frame_group(
-                    &self.toc,
-                    fid,
-                    cids,
-                    true,
-                    &mut frame_groups,
-                    &mut ranges,
-                    &mut needs_dict,
-                )?;
-            }
-        }
-
-        let (dict, has_trailing_dict) =
-            self.resolve_or_append_dict_range(needs_dict, &mut ranges)?;
-
-        Ok((frame_groups, ranges, dict, has_trailing_dict))
+        prepare_frame_chunk_groups_for_toc(
+            &self.toc,
+            self.data_end,
+            self.reader.file_len(),
+            self.inline_dict_framed.as_deref(),
+            chunk_ids,
+        )
     }
 
     fn push_prepared_frame_group(
@@ -4499,74 +4810,7 @@ impl ChunkPackReader {
         ts: &TrigramSectionData,
         bucket_ids: &[u16],
     ) -> Result<PostingBucketPlan, FormatError> {
-        let Some(ref meta) = ts.posting_meta else {
-            return Err(FormatError::Corrupt {
-                reason: "posting index missing from pack",
-            });
-        };
-        for &bid in bucket_ids {
-            if usize::from(bid) >= usize::from(meta.num_buckets) {
-                return Err(FormatError::Corrupt {
-                    reason: "posting bucket id out of range",
-                });
-            }
-        }
-        let ps = &self.toc.postscript;
-        let posting_off = ps
-            .trigram_off
-            .checked_sub(u64::from(ps.posting_len))
-            .ok_or(FormatError::Corrupt {
-                reason: "pack posting_off underflows trigram_off",
-            })?;
-
-        let mut out: Vec<Option<Arc<PostingBucket>>> = vec![None; bucket_ids.len()];
-        let mut missing: Vec<PostingBucketFetch> = Vec::new();
-        let mut seen_missing: Vec<u16> = Vec::new();
-        {
-            let mut cache = self
-                .toc
-                .posting_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            for (i, &bid) in bucket_ids.iter().enumerate() {
-                if let Some(cached) = cache.get(&bid) {
-                    out[i] = Some(Arc::clone(cached));
-                    continue;
-                }
-                let b_start = meta.bucket_offsets[usize::from(bid)];
-                let b_end = meta.bucket_offsets[usize::from(bid) + 1];
-                if b_start == b_end {
-                    let empty = Arc::new(PostingBucket::empty());
-                    cache.insert(bid, Arc::clone(&empty));
-                    out[i] = Some(empty);
-                    continue;
-                }
-                if !seen_missing.contains(&bid) {
-                    seen_missing.push(bid);
-                    let start = posting_off.checked_add(u64::from(b_start)).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "posting bucket offset overflow",
-                        },
-                    )?;
-                    let end = posting_off.checked_add(u64::from(b_end)).ok_or(
-                        FormatError::BoundsExceeded {
-                            reason: "posting bucket end overflow",
-                        },
-                    )?;
-                    missing.push(PostingBucketFetch {
-                        bid,
-                        range: start..end,
-                        rel: b_start..b_end,
-                    });
-                }
-            }
-        }
-
-        Ok(PostingBucketPlan {
-            bucket_ids: bucket_ids.to_vec(),
-            out,
-            missing,
-        })
+        plan_posting_bucket_ranges_for_toc(&self.toc, ts, bucket_ids)
     }
 
     /// Decodes the `fetched` buffers (one per `plan.missing` entry, in order) into posting buckets, caches
@@ -4576,61 +4820,7 @@ impl ChunkPackReader {
         plan: PostingBucketPlan,
         fetched: Vec<Bytes>,
     ) -> Result<Vec<Arc<PostingBucket>>, FormatError> {
-        let PostingBucketPlan {
-            bucket_ids,
-            mut out,
-            missing,
-        } = plan;
-        if fetched.len() != missing.len() {
-            return Err(FormatError::Corrupt {
-                reason: "posting bucket fetch count mismatch",
-            });
-        }
-        if out.len() != bucket_ids.len() {
-            return Err(FormatError::Corrupt {
-                reason: "posting bucket plan slot count mismatch",
-            });
-        }
-        let mut decoded_missing: Vec<(u16, Arc<PostingBucket>)> = Vec::with_capacity(missing.len());
-        for (m, raw) in missing.into_iter().zip(fetched) {
-            let expected = m
-                .range
-                .end
-                .checked_sub(m.range.start)
-                .ok_or(FormatError::Corrupt {
-                    reason: "posting bucket range end precedes start",
-                })?;
-            if raw.len() as u64 != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "short read on pb02 posting bucket",
-                });
-            }
-            decoded_missing.push((m.bid, Arc::new(PostingBucket::decode(&raw)?)));
-        }
-
-        {
-            let mut cache = self
-                .toc
-                .posting_buckets
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            for (bid, bucket) in decoded_missing {
-                cache.entry(bid).or_insert(bucket);
-            }
-            for (i, slot) in out.iter_mut().enumerate() {
-                if slot.is_none() {
-                    let bid = bucket_ids.get(i).ok_or(FormatError::Corrupt {
-                        reason: "posting bucket plan slot index out of range",
-                    })?;
-                    let cached = cache.get(bid).ok_or(FormatError::Corrupt {
-                        reason: "posting bucket cache missing after decode",
-                    })?;
-                    *slot = Some(Arc::clone(cached));
-                }
-            }
-        }
-
-        Ok(out.into_iter().flatten().collect())
+        install_posting_buckets_for_toc(&self.toc, plan, fetched)
     }
 
     /// Loads and caches the requested `PB02` posting buckets in a single coalesced remote wave.
@@ -4925,40 +5115,15 @@ impl ChunkPackReader {
         self.install_edge_posting_buckets(plan, fetched)
     }
 
-    /// Steps 1–4 of `read_trigram_section_uncached`: `Ok(None)` when `trigram_len == 0`, then the
-    /// length, overflow and bounds checks, returning the section's absolute range.
-    fn trigram_section_bounds(&self) -> Result<Option<Range<u64>>, FormatError> {
-        let ps = &self.toc.postscript;
-        if ps.trigram_len == 0 {
-            return Ok(None);
-        }
-        if (ps.trigram_len as usize) > MAX_BLOOM_BYTES {
-            return Err(FormatError::BoundsExceeded {
-                reason: "pack trigram_len exceeds MAX_BLOOM_BYTES",
-            });
-        }
-
-        let start = ps.trigram_off;
-        let end =
-            start
-                .checked_add(u64::from(ps.trigram_len))
-                .ok_or(FormatError::BoundsExceeded {
-                    reason: "trigram section range overflow",
-                })?;
-        let file_bound = self.data_end.min(self.reader.file_len());
-        if start < PACK_HEADER_LEN as u64 || end > file_bound {
-            return Err(FormatError::Corrupt {
-                reason: "trigram section out of pack bounds",
-            });
-        }
-        Ok(Some(start..end))
-    }
-
     /// Step 6 of `read_trigram_section_uncached`: decodes a `TS03` section (`section` is exactly
     /// the `trigram_len` bytes at `trigram_off`, read or inline) into [`TrigramSectionData`].
-    fn decode_trigram_section(&self, section: &[u8]) -> Result<TrigramSectionData, FormatError> {
-        let ps = &self.toc.postscript;
-        let frame_count = self.toc.frames.len();
+    /// Reads only `toc`, so the `*_for_toc` installers call it without a reader.
+    fn decode_trigram_section(
+        toc: &PackToc,
+        section: &[u8],
+    ) -> Result<TrigramSectionData, FormatError> {
+        let ps = &toc.postscript;
+        let frame_count = toc.frames.len();
         if section.len() != ps.trigram_len as usize {
             return Err(FormatError::Corrupt {
                 reason: "short read on pack trigram section",
@@ -5274,55 +5439,36 @@ impl ChunkPackReader {
     /// Plans the `TS03` read: `Ok(None)` when the trigram section is cached, empty (`trigram_len == 0`),
     /// or inline; otherwise its range. Bounds errors surface before the inline bytes are used.
     pub(crate) fn plan_trigram_range(&self) -> Result<Option<Range<u64>>, FormatError> {
-        if self.toc.trigram_cache.get().is_some() {
-            return Ok(None);
-        }
-        let Some(range) = self.trigram_section_bounds()? else {
-            return Ok(None);
-        };
-        if self.inline_trigram.is_some() {
-            return Ok(None);
-        }
-        Ok(Some(range))
+        plan_trigram_range_for_toc(
+            &self.toc,
+            self.data_end,
+            self.reader.file_len(),
+            self.inline_trigram.as_deref(),
+        )
     }
 
     /// Installs the `TS03` section under `trigram_init` (`_guard`): returns the cached section if set,
     /// otherwise decodes `fetched` (else the inline bytes) and caches it. Callers hold the lock across the read.
     pub(crate) fn install_trigram_section_locked(
         &self,
-        _guard: &std::sync::MutexGuard<'_, ()>,
-        fetched: Option<Bytes>,
+        guard: &std::sync::MutexGuard<'_, ()>,
+        fetched: Option<&[u8]>,
     ) -> Result<&TrigramSectionData, FormatError> {
-        if let Some(cached) = self.toc.trigram_cache.get() {
-            return Ok(cached);
-        }
-        let data = if self.toc.postscript.trigram_len == 0 {
-            empty_trigram_section()
-        } else {
-            let section = match fetched {
-                Some(bytes) => bytes,
-                None => match self.inline_trigram.clone() {
-                    Some(bytes) => bytes,
-                    None => {
-                        return Err(FormatError::Corrupt {
-                            reason: "pack trigram section not fetched",
-                        });
-                    }
-                },
-            };
-            self.decode_trigram_section(&section)?
-        };
-        let _ = self.toc.trigram_cache.set(data);
-        self.toc.trigram_cache.get().ok_or(FormatError::Corrupt {
-            reason: "trigram cache uninitialized",
-        })
+        install_trigram_section_locked_for_toc(
+            &self.toc,
+            guard,
+            self.inline_trigram.as_deref(),
+            fetched,
+        )
     }
 
     fn read_trigram_section_uncached(
         &self,
         bypass_inline: bool,
     ) -> Result<TrigramSectionData, FormatError> {
-        let Some(range) = self.trigram_section_bounds()? else {
+        let Some(range) =
+            trigram_section_bounds_for_toc(&self.toc, self.data_end, self.reader.file_len())?
+        else {
             return Ok(empty_trigram_section());
         };
         let section = if !bypass_inline && let Some(ref inline) = self.inline_trigram {
@@ -5330,7 +5476,7 @@ impl ChunkPackReader {
         } else {
             self.reader.read_range(range)?
         };
-        self.decode_trigram_section(&section)
+        Self::decode_trigram_section(&self.toc, &section)
     }
 
     pub(crate) fn trigram_section_cached(&self) -> Result<&TrigramSectionData, FormatError> {
@@ -5346,7 +5492,7 @@ impl ChunkPackReader {
             .plan_trigram_range()?
             .map(|range| self.reader.read_range(range))
             .transpose()?;
-        self.install_trigram_section_locked(&guard, fetched)
+        self.install_trigram_section_locked(&guard, fetched.as_deref())
     }
 
     /// Reads and decodes the `EdgeTable` into a compact [`FlatEdgeTable`], cached on [`PackToc`].
@@ -6094,7 +6240,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decompress_and_run_frame_with_toc<'a, S, T, F>(
+pub(crate) fn decompress_and_run_frame_with_toc<'a, S, T, F>(
     toc: &PackToc,
     fid: u32,
     raw: &[u8],
@@ -6119,7 +6265,7 @@ where
     f(state, fid, decoded, cids)
 }
 
-fn decompress_frame_chunks_as_bytes_with_toc<'a>(
+pub(crate) fn decompress_frame_chunks_as_bytes_with_toc<'a>(
     toc: &PackToc,
     fid: u32,
     raw: &Bytes,

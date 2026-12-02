@@ -45,7 +45,6 @@ pub use column::{
     DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
 };
 pub use error::FormatError;
-pub use format::L0_LOCAL_PACK_IDX;
 pub use format::{
     BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES,
     BLOCK_ENTRY_LEN, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BLOOM_MAGIC,
@@ -64,6 +63,7 @@ pub use format::{
     Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir,
     ShreddedMapKeyEntry, ShreddedStructDir, ShreddedStructField, validate_relative_pack_path,
 };
+pub use format::{L0_LOCAL_PACK_IDX, PackDecoderDict};
 #[cfg(feature = "write")]
 pub use gdpr::{
     GdprFileInput, GdprRewriteReport, GdprRewriteResult, GdprRewriteStats, RewrittenCetraFile,
@@ -104,7 +104,8 @@ pub use reader::{
     TimeRange, TopKSpec,
 };
 pub use sans_io::{
-    OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackOpenMachine, PackOpenStep,
+    OpenMachine, OpenStep, OpenedCetraMeta, OpenedPackToc, PackFetchMachine, PackFetchStep,
+    PackOpenMachine, PackOpenStep, PackSearchMachine, PackSearchOutput, PackSearchStep,
 };
 pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
 pub use types::{

@@ -37,9 +37,9 @@ pub(crate) const MAX_EDGE_NEEDLE_LEN: usize = 64;
 /// Maximum total `.ctpk` chunk bytes retained from Phase-1 substring scans for Phase-2 reuse (`64 MiB`).
 pub(crate) const PHASE1_RETAINED_CHUNKS_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Maximum posting probes issued per query on local packs (R2).
-const MAX_LOCAL_POSTING_PROBES: usize = 64;
+pub(crate) const MAX_LOCAL_POSTING_PROBES: usize = 64;
 /// Maximum posting probes issued per query on remote/S3 packs (R2: bounded to 1 coalesced wave).
-const MAX_REMOTE_POSTING_PROBES: usize = 8;
+pub(crate) const MAX_REMOTE_POSTING_PROBES: usize = 8;
 /// Maximum disjoint pigeonhole probes issued for long needles on local packs.
 const MAX_DISJOINT_LOCAL_PROBES: usize = 32;
 /// Maximum disjoint pigeonhole probes issued for long needles on remote/S3 packs.
@@ -3761,7 +3761,7 @@ fn prepare_long_needle_posting_pruning(
         SinglePlan::KeepAll => collect_set_bits(single_needed_bits),
         SinglePlan::Intersect(exact, disj) => {
             let intersection = intersect_from_bucket_slice(
-                pack,
+                pack.toc(),
                 meta,
                 &prefetch_bids,
                 &prefetched_buckets,
@@ -5004,7 +5004,10 @@ fn postscript_can_short_circuit_needle(
 }
 
 #[inline]
-fn pack_bloom_rejects_probes(ts: &TrigramSectionData, probes: &NeedleTrigramProbes) -> bool {
+pub(crate) fn pack_bloom_rejects_probes(
+    ts: &TrigramSectionData,
+    probes: &NeedleTrigramProbes,
+) -> bool {
     if !ts.unindexed_frames.is_empty() || probes.is_empty() {
         return false;
     }
@@ -5281,7 +5284,7 @@ fn key_rank_sum(k: u32) -> u16 {
         .saturating_add(score(((k >> 16) & 0xFF) as u8))
 }
 
-fn select_probe_subset(
+pub(crate) fn select_probe_subset(
     probes: &NeedleTrigramProbes,
     max_probes: usize,
 ) -> (Vec<u32>, Vec<TrigramAlt>) {
@@ -5324,8 +5327,8 @@ fn select_probe_subset(
     (exact, disj)
 }
 
-fn intersect_from_bucket_slice(
-    pack: &ChunkPackReader,
+pub(crate) fn intersect_from_bucket_slice(
+    toc: &PackToc,
     meta: &PostingIndexMeta,
     bucket_ids: &[u16],
     buckets: &[Arc<PostingBucket>],
@@ -5371,18 +5374,18 @@ fn intersect_from_bucket_slice(
         &exact_entries,
         &disj_entries,
         meta.unit_count,
-        pack.postscript().frame_count,
+        toc.postscript.frame_count,
         meta.granularity,
-        |cid| pack.toc().chunks.get(cid as usize).map(|c| c.frame_id),
+        |cid| toc.chunks.get(cid as usize).map(|c| c.frame_id),
     )
 }
 
-fn load_and_intersect_probes(
-    pack: &ChunkPackReader,
+/// Sorted, deduplicated `PB02` bucket ids that the `exact` and `disjunctive` probes land in.
+pub(crate) fn posting_bucket_ids_for_probes(
     meta: &PostingIndexMeta,
     exact: &[u32],
     disjunctive: &[TrigramAlt],
-) -> Result<PostingIntersection, FormatError> {
+) -> Vec<u16> {
     let mut bids: Vec<u16> = Vec::with_capacity(exact.len() + disjunctive.len() * 2);
     for &k in exact {
         bids.push(posting_bucket_for_key(k, meta.num_buckets));
@@ -5394,11 +5397,21 @@ fn load_and_intersect_probes(
     }
     bids.sort_unstable();
     bids.dedup();
+    bids
+}
+
+fn load_and_intersect_probes(
+    pack: &ChunkPackReader,
+    meta: &PostingIndexMeta,
+    exact: &[u32],
+    disjunctive: &[TrigramAlt],
+) -> Result<PostingIntersection, FormatError> {
+    let bids = posting_bucket_ids_for_probes(meta, exact, disjunctive);
     if bids.is_empty() {
         return Ok(PostingIntersection::All);
     }
     let buckets = pack.load_posting_buckets(&bids)?;
-    intersect_from_bucket_slice(pack, meta, &bids, &buckets, exact, disjunctive)
+    intersect_from_bucket_slice(pack.toc(), meta, &bids, &buckets, exact, disjunctive)
 }
 
 pub(crate) enum BoundarySideFilter {
@@ -5774,7 +5787,7 @@ pub(crate) fn lookup_edge_posting_boundary(
                 let inter = if exact.is_empty() && disj.is_empty() {
                     PostingIntersection::All
                 } else {
-                    intersect_from_bucket_slice(pack, meta, bids, buckets, &exact, &disj)?
+                    intersect_from_bucket_slice(pack.toc(), meta, bids, buckets, &exact, &disj)?
                 };
                 Ok(BoundarySideFilter::from_intersection(
                     inter,
@@ -5937,7 +5950,12 @@ pub(crate) fn boundary_pair_rejects_all(
                 } else {
                     Ok(matches!(
                         intersect_from_bucket_slice(
-                            pack, meta, &all_bids, &buckets, &exact, &disj
+                            pack.toc(),
+                            meta,
+                            &all_bids,
+                            &buckets,
+                            &exact,
+                            &disj
                         )?,
                         PostingIntersection::Empty
                     ))
@@ -6007,7 +6025,14 @@ fn build_boundary_pair_filter_from_main_pb02(
                     let inter = if exact.is_empty() && disj.is_empty() {
                         PostingIntersection::All
                     } else {
-                        intersect_from_bucket_slice(pack, meta, &all_bids, &buckets, &exact, &disj)?
+                        intersect_from_bucket_slice(
+                            pack.toc(),
+                            meta,
+                            &all_bids,
+                            &buckets,
+                            &exact,
+                            &disj,
+                        )?
                     };
                     Ok(BoundarySideFilter::from_intersection(
                         inter,
@@ -7240,23 +7265,30 @@ fn filter_candidates_by_trigram(
     if matches!(intersection, PostingIntersection::Empty) && ts.unindexed_frames.is_empty() {
         return Ok(Vec::new());
     }
+    filter_chunk_ids_with_intersection(pack.toc(), ts, meta, chunk_ids, &intersection)
+}
 
+/// Keeps the `chunk_ids` that the posting `intersection` does not rule out (unindexed frames always
+/// survive). Output keeps the input order.
+pub(crate) fn filter_chunk_ids_with_intersection(
+    toc: &PackToc,
+    ts: &TrigramSectionData,
+    meta: &PostingIndexMeta,
+    chunk_ids: &[u32],
+    intersection: &PostingIntersection,
+) -> Result<Vec<u32>, FormatError> {
     let mut surviving = Vec::with_capacity(chunk_ids.len());
     for &cid in chunk_ids {
-        let loc = pack
-            .toc()
-            .chunks
-            .get(cid as usize)
-            .ok_or(FormatError::Corrupt {
-                reason: "chunk_id out of bounds during trigram filter",
-            })?;
+        let loc = toc.chunks.get(cid as usize).ok_or(FormatError::Corrupt {
+            reason: "chunk_id out of bounds during trigram filter",
+        })?;
         if !ts.unindexed_frames.is_empty()
             && ts.unindexed_frames.binary_search(&loc.frame_id).is_ok()
         {
             surviving.push(cid);
             continue;
         }
-        let matched = match (meta.granularity, &intersection) {
+        let matched = match (meta.granularity, intersection) {
             (_, PostingIntersection::All) => true,
             (_, PostingIntersection::Empty) => false,
             (PackPostingGranularity::Frame, PostingIntersection::UnitIds(fids))
