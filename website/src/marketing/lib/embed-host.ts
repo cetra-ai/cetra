@@ -9,6 +9,7 @@ import {
 } from "../data/embeds.mjs";
 
 const TOAST_DURATION_MS = 5000;
+const SWITCH_FALLBACK_MS = 900;
 
 export interface EmbedTarget {
   key: string;
@@ -47,6 +48,21 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
   let pendingPath: string | null = null;
   let toastTimer: number | null = null;
   let toastPaused = false;
+  let switchTimer: number | null = null;
+
+  const clearSwitching = () => {
+    if (switchTimer !== null) {
+      window.clearTimeout(switchTimer);
+      switchTimer = null;
+    }
+    delete root.dataset.embedSwitching;
+  };
+
+  const beginSwitching = () => {
+    clearSwitching();
+    root.dataset.embedSwitching = "true";
+    switchTimer = window.setTimeout(clearSwitching, SWITCH_FALLBACK_MS);
+  };
 
   const notifyVisible = () => {
     if (visibleSent || !ready || !inView || !iframe?.contentWindow) return;
@@ -150,6 +166,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
 
     ready = true;
     root.dataset.embedReady = "true";
+    clearSwitching();
     notifyVisible();
   });
 
@@ -190,6 +207,7 @@ export function mountEmbedHost(root: HTMLElement, initial: EmbedTarget): EmbedHo
       hideToast();
       applyMeta(target);
       if (ready && iframe?.contentWindow) {
+        beginSwitching();
         iframe.contentWindow.postMessage({ type: EMBED_NAVIGATE_EVENT, to: target.path }, origin);
         pendingPath = null;
       } else if (started) {

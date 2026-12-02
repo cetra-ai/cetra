@@ -45,8 +45,9 @@ export const PICTURES = [
     },
     stories: {
       support: {
-        alt: "The cetra trace view: a support agent's trace, with its span tree, timeline, models, tokens and costs, and the root span's input and output.",
-        caption: "See what each step of a support answer cost and how long it took.",
+        alt: "The cetra trace view: a support agent's trace where draft answer hits 429 rate_limit_exceeded on claude-sonnet-4-5 and falls back to gpt-4.1, adding 2.2 s of hidden latency.",
+        caption:
+          "Spot a rate-limited LLM call and the fallback that added 2 s before users notice.",
       },
       coding: {
         alt: "The cetra trace view: a coding agent's trace, where the first test run fails and the second passes after a fix, with its timeline, models, tokens and costs.",

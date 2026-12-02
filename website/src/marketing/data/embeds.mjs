@@ -9,12 +9,14 @@ export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked";
 /** @type {Record<"support" | "coding" | "voice" | "extraction", EmbedRoute>} */
 export const HERO_EMBED_ROUTES = {
   support: {
-    path: "/acme/support-bot/traces/a0000000000000000000000000000003?mode=timeline",
-    demoPath: "/acme/support-bot/traces/a0000000000000000000000000000003?mode=timeline",
+    path: "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009",
+    demoPath:
+      "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009",
   },
   coding: {
-    path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline",
-    demoPath: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline",
+    path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=0000000400000009",
+    demoPath:
+      "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=0000000400000009",
   },
   voice: {
     path: "/acme/voice-desk/traces/a0000000000000000000000000000005?mode=timeline",

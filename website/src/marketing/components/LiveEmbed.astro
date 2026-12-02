@@ -255,6 +255,10 @@ const styleVars = [
     visibility: visible;
     pointer-events: auto;
   }
+  .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
+    opacity: 0.28;
+    transition: opacity 0.12s ease;
+  }
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
@@ -330,9 +334,14 @@ const styleVars = [
     .embed-toast {
       animation: none;
     }
+    .embed-iframe,
+    .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
+      transition: none;
+    }
   }
   .embed-caption {
     margin-top: var(--space-3);
+    min-height: 1.5em;
     text-align: center;
     font-size: var(--text-sm);
     color: var(--fg-muted);

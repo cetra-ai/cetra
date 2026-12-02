@@ -645,11 +645,20 @@ function oneSpan(
 }
 
 const SUPPORT_HERO_TRACE_ID = "a0000000000000000000000000000003";
+const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
 const MOCK_PROJECT_ID = "01900000-0000-7000-8000-000000000001";
 const MOCK_EVALUATOR_ID = "01900000-0000-7000-8000-000000000501";
 const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
 
 function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">): string {
+  if (traceId === SUPPORT_HERO_ERROR_TRACE_ID) {
+    if (name === "correctness") {
+      return "Covers CSV export steps and the 100k row limit accurately after gpt-4.1 fallback.";
+    }
+    if (name === "relevance") {
+      return "Directly answers the user's question despite the primary model rate limit.";
+    }
+  }
   if (traceId === SUPPORT_HERO_TRACE_ID) {
     if (name === "correctness") {
       return "Covers CSV export steps accurately, including the 100k row limit and API fallback.";
@@ -725,37 +734,57 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
 
   if (target !== "trace" && spanId) {
     const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
-    if (matchedSpan && matchedSpan.name === "draft answer") {
-      scores.push(
-        {
+    if (
+      matchedSpan &&
+      (matchedSpan.name === "draft answer" || matchedSpan.name === "draft answer (fallback)")
+    ) {
+      if (traceId === SUPPORT_HERO_ERROR_TRACE_ID && matchedSpan.name === "draft answer") {
+        scores.push({
           score_id: deterministicScoreId(traceId, 101),
           project_id: MOCK_PROJECT_ID,
           target: { type: "span", trace_id: traceId, span_id: spanId },
-          name: "tone",
-          value: { data_type: "categorical", value: { label: "friendly" } },
-          source: "llm_judge",
-          reason: "Concise, polite, and easy to scan.",
+          name: "provider_error",
+          value: { data_type: "categorical", value: { label: "rate_limit_429" } },
+          source: "check",
+          reason: "Anthropic claude-sonnet-4-5 returned 429 rate_limit_exceeded after 1.12 s.",
           evaluator_id: MOCK_EVALUATOR_ID,
           created_at: timestamp,
           updated_at: timestamp,
           ingest_time: timestamp,
           deleted: false,
-        },
-        {
-          score_id: deterministicScoreId(traceId, 102),
-          project_id: MOCK_PROJECT_ID,
-          target: { type: "span", trace_id: traceId, span_id: spanId },
-          name: "quality",
-          value: { data_type: "numeric", value: 0.94 },
-          source: "llm_judge",
-          reason: "Every claim is grounded in the retrieved support docs.",
-          evaluator_id: MOCK_EVALUATOR_ID,
-          created_at: timestamp,
-          updated_at: timestamp,
-          ingest_time: timestamp,
-          deleted: false,
-        },
-      );
+        });
+      } else {
+        scores.push(
+          {
+            score_id: deterministicScoreId(traceId, 101),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "tone",
+            value: { data_type: "categorical", value: { label: "friendly" } },
+            source: "llm_judge",
+            reason: "Concise, polite, and easy to scan.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+          {
+            score_id: deterministicScoreId(traceId, 102),
+            project_id: MOCK_PROJECT_ID,
+            target: { type: "span", trace_id: traceId, span_id: spanId },
+            name: "quality",
+            value: { data_type: "numeric", value: 0.94 },
+            source: "llm_judge",
+            reason: "Every claim is grounded in the retrieved support docs.",
+            evaluator_id: MOCK_EVALUATOR_ID,
+            created_at: timestamp,
+            updated_at: timestamp,
+            ingest_time: timestamp,
+            deleted: false,
+          },
+        );
+      }
     }
   }
 

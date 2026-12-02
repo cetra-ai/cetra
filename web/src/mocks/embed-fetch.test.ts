@@ -85,6 +85,38 @@ describe("installEmbedFetch", () => {
     expect(scoresBody.data.every((s) => typeof s.reason === "string" && s.reason.length > 0)).toBe(
       true,
     );
+
+    const heroErrorRes = await fetch(
+      "/api/v1/projects/acme%2Fsupport-bot/traces/a000000000000000000000000000000b",
+    );
+    expect(heroErrorRes.status).toBe(200);
+    const heroErrorBody = (await heroErrorRes.json()) as {
+      trace: { trace_id: string; status: string; error_count: number };
+      spans: { span: { span_id: string; name: string; status: string } }[];
+    };
+    expect(heroErrorBody.trace.trace_id).toBe("a000000000000000000000000000000b");
+    expect(heroErrorBody.trace.status).toBe("error");
+    expect(heroErrorBody.trace.error_count).toBe(1);
+    expect(
+      heroErrorBody.spans.find((row) => row.span.span_id === "0000000b00000009")?.span,
+    ).toMatchObject({ name: "draft answer", status: "error" });
+    expect(
+      heroErrorBody.spans.find((row) => row.span.span_id === "0000000b0000000a")?.span,
+    ).toMatchObject({ name: "draft answer (fallback)", status: "ok" });
+
+    const heroErrorScoresRes = await fetch(
+      "/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=a000000000000000000000000000000b&target=trace&limit=1000",
+    );
+    expect(heroErrorScoresRes.status).toBe(200);
+    const heroErrorScoresBody = (await heroErrorScoresRes.json()) as {
+      data: {
+        name: string;
+        value: { data_type: string; value: number | boolean };
+        reason?: string;
+      }[];
+    };
+    expect(heroErrorScoresBody.data[0]?.value).toEqual({ data_type: "numeric", value: 0.9 });
+    expect(heroErrorScoresBody.data[0]?.reason).toContain("gpt-4.1 fallback");
   });
 
   it("serves extraction experiment compare and voice audio trace on demand", async () => {
