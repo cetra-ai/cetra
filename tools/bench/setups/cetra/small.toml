@@ -1,0 +1,20 @@
+# Documented small-machine configuration from:
+# website/src/content/docs/docs/self-hosting/resources.md ("A small machine", 2-4 GiB RAM)
+
+[storage.memtable]
+hard_limit = "128MiB"
+
+[storage.flush]
+max_bytes = "32MiB"
+upload_concurrency = 2
+
+[storage.compaction]
+max_memory = "128MiB"
+threads = 1
+
+[storage.query]
+max_memory_total = "256MiB"
+max_memory = "128MiB"
+initial_memory = "16MiB"
+metadata_cache_bytes = "64MiB"
+target_partitions = 2

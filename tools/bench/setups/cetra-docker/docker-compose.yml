@@ -1,0 +1,22 @@
+# cetra single-container Docker setup for apples-to-apples container comparison
+services:
+  cetra:
+    image: cetra-bench:local
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${BENCH_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:4318:4318"
+    environment:
+      - CETRA_DATA_DIR=/data
+      - CETRA_PUBLIC_URL=http://127.0.0.1:8080
+      - CETRA_INIT_ADMIN_EMAIL=bench@cetra.local
+      - CETRA_INIT_ADMIN_PASSWORD=BenchPassword123!
+      - CETRA_INIT_ORG=bench
+      - CETRA_INIT_PROJECT=bench
+      - CETRA_INIT_SECRET_KEY=sk-cetra-bench000000000000000000000000000
+    volumes:
+      - cetra_data:/data
+
+volumes:
+  cetra_data:
+    driver: local
