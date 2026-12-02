@@ -482,8 +482,9 @@ function SpansPage() {
                   }}
                 />
                 <div className="flex min-h-0 flex-1">
-                  {facetsOpen && !hold ? (
+                  {!hold ? (
                     <FacetPanel
+                      open={facetsOpen}
                       view="spans"
                       filter={search.filter ?? ""}
                       onFilter={(text) => {

@@ -735,8 +735,9 @@ function TracesPage() {
                   }}
                 />
                 <div className="flex min-h-0 flex-1">
-                  {facetsOpen && !hold && !onboarding ? (
+                  {!hold && !onboarding ? (
                     <FacetPanel
+                      open={facetsOpen}
                       view="traces"
                       filter={search.filter ?? ""}
                       onFilter={(text) => {

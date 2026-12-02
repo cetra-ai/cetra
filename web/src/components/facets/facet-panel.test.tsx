@@ -463,3 +463,25 @@ it("resizes the filter sidebar with keyboard and persists width in localStorage"
   expect(separator).toHaveAttribute("aria-valuenow", "248");
   expect(window.localStorage.getItem("cetra.facets.width")).toBe("248");
 });
+
+it("animates open/close state and unmounts the facet body after closing", async () => {
+  answerField("status", STATUS);
+  const { user } = await renderApp(TRACES);
+  const toggle = await screen.findByRole("button", { name: /^Filters/ });
+  const shell = document.querySelector("[data-slot='facet-panel-shell']");
+  expect(shell).toHaveAttribute("data-state", "open");
+  expect(shell).toHaveStyle({ width: "248px" });
+
+  await user.click(toggle);
+  expect(shell).toHaveAttribute("data-state", "closed");
+  expect(shell).toHaveStyle({ width: "0px" });
+  expect(screen.queryByRole("complementary", { name: "Filter facets" })).not.toBeInTheDocument();
+  await waitFor(() => {
+    expect(shell?.querySelector("aside")).toBeNull();
+  });
+
+  await user.click(toggle);
+  expect(shell).toHaveAttribute("data-state", "open");
+  expect(shell).toHaveStyle({ width: "248px" });
+  expect(await screen.findByRole("complementary", { name: "Filter facets" })).toBeInTheDocument();
+});

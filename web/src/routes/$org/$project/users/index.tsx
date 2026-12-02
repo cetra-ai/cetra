@@ -418,8 +418,9 @@ function UsersPage() {
                   views={<SavedViewsMenu kind="users" search={search} onApply={applyView} />}
                 />
                 <div className="flex min-h-0 flex-1">
-                  {facetsOpen && !hold ? (
+                  {!hold ? (
                     <FacetPanel
+                      open={facetsOpen}
                       view="traces"
                       filter={search.filter ?? ""}
                       onFilter={(text) => {
