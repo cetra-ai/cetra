@@ -221,7 +221,10 @@ export function storyDashboards(): Dashboard[] {
           query: {
             source: "traces",
             filter: REPOSITORY,
-            measures: [{ agg: "sum", field: "cost_total", label: "Cost" }],
+            measures: [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Traces" },
+            ],
             breakdown: { field: "metadata['repository']", limit: 5, other: false },
           },
         },

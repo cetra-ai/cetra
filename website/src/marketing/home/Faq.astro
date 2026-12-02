@@ -8,7 +8,7 @@ const ingest = findResult(b, "ingest-rate");
 const lag = findResult(b, "visibility-lag");
 ---
 
-<Section tone="ink" pad="md" width="narrow" labelledby="faq-title">
+<Section tone="ink" pad="md" width="narrow" hairline labelledby="faq-title">
   <SectionHeading eyebrow="Questions" title="Before you try it" id="faq-title" />
   <div class="faq">
     <details>
@@ -16,8 +16,8 @@ const lag = findResult(b, "visibility-lag");
       <p class="muted">cetra is built for analytical queries over many spans. Recent spans stay in memory; older ones go to compressed columnar files that queries scan in parallel, on local disk or in S3. On the benchmark machine it took in {formatValue(ingest.values.cetra.value, ingest.unit)} with no rejected span, and new spans showed in the trace list after about {formatValue(lag.values.cetra.value, lag.unit)}. <a href="/benchmarks/">See the benchmarks</a></p>
     </details>
     <details>
-      <summary><span class="question">Is one binary a toy?</span></summary>
-      <p class="muted">No. cetra has organizations and projects, roles, OpenID Connect sign-in, API keys, LLM judges, annotation queues, datasets, experiments, prompts and a playground, issue detection, alerts, an AI assistant, a SQL console and an MCP server. One binary is how it is packaged, not a limit on what it does.</p>
+      <summary><span class="question">What's included in the single binary?</span></summary>
+      <p class="muted">cetra ships with organizations and projects, roles, OpenID Connect sign-in, API keys, LLM judges, annotation queues, datasets, experiments, prompts and a playground, issue detection, alerts, an AI assistant, a SQL console and an MCP server. One binary is how it is packaged, not a limit on what it does.</p>
     </details>
     <details>
       <summary><span class="question">What if the project stops?</span></summary>

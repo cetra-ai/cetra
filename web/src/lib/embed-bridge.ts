@@ -1,8 +1,12 @@
 import {
+  EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
+  EMBED_VISIBLE_EVENT,
   type EmbedChildMessage,
   isSafeEmbedTarget,
+  markEmbedVisible,
+  shouldBlockEmbedNavigation,
 } from "@/lib/embed";
 import type { AppRouter } from "@/router";
 
@@ -14,17 +18,34 @@ export type EmbedBridgeOptions = {
 /**
  * Connects an embedded router to its parent page:
  * - Posts `{ type: "cetra:embed-ready", href }` once the current route resolves and after each resolved navigation.
- * - Listens for `{ type: "cetra:navigate", to }` from `parentWindow` and calls `router.navigate({ href: to, replace: true })`.
- * Returns a cleanup function that removes the listener and unsubscribes from router events.
+ * - Listens for `{ type: "cetra:navigate", to }` from `parentWindow` and calls `router.navigate({ href: to, replace: true, ignoreBlocker: true })`.
+ * - Blocks user-initiated navigations that leave the current pathname or open list detail drawers,
+ *   posting `{ type: "cetra:embed-blocked" }` so the parent frame can show a subtle preview notice.
+ * Returns a cleanup function that removes all listeners, unblocks history, and unsubscribes from router events.
  */
 export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptions): () => void {
   const parentWindow = options?.parentWindow === undefined ? window.parent : options.parentWindow;
 
-  const postReady = (href: string) => {
+  const postToParent = (message: EmbedChildMessage) => {
     if (parentWindow && parentWindow !== window) {
-      parentWindow.postMessage({ type: EMBED_READY_EVENT, href } satisfies EmbedChildMessage, "*");
+      parentWindow.postMessage(message, "*");
     }
   };
+
+  const postReady = (href: string) => {
+    postToParent({ type: EMBED_READY_EVENT, href });
+  };
+
+  const unblock = router.history.block({
+    enableBeforeUnload: false,
+    blockerFn: ({ currentLocation, nextLocation }) => {
+      if (shouldBlockEmbedNavigation(currentLocation, nextLocation)) {
+        postToParent({ type: EMBED_BLOCKED_EVENT });
+        return true;
+      }
+      return false;
+    },
+  });
 
   const onMessage = (event: MessageEvent) => {
     if (!parentWindow || parentWindow === window || event.source !== parentWindow) {
@@ -34,11 +55,15 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
       return;
     }
     const data = event.data as { type?: unknown; to?: unknown };
+    if (data.type === EMBED_VISIBLE_EVENT) {
+      markEmbedVisible();
+      return;
+    }
     if (data.type === EMBED_NAVIGATE_EVENT && isSafeEmbedTarget(data.to)) {
       if (router.state.resolvedLocation?.href === data.to) {
         postReady(data.to);
       } else {
-        void router.navigate({ href: data.to, replace: true });
+        void router.navigate({ href: data.to, replace: true, ignoreBlocker: true });
       }
     }
   };
@@ -53,6 +78,7 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
 
   return () => {
     window.removeEventListener("message", onMessage);
+    unblock();
     unsubscribe();
   };
 }

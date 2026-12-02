@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { setCurrentConversation, useCurrentConversation } from "@/lib/assistant/panel";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import { formatRelative } from "@/lib/format";
 
 const CONVERSATION_PATH = "/api/v1/projects/{project}/assistant/conversations/{id}";
@@ -56,6 +57,10 @@ export function useNewChat(org: string, project: string, onError: () => void) {
     onError,
   });
   function newChat(): void {
+    if (isEmbedMode()) {
+      notifyEmbedBlocked();
+      return;
+    }
     create.mutate(
       { params: { path: { project: ref } } },
       {

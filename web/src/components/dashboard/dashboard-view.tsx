@@ -19,6 +19,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useDashboardStore } from "@/lib/dashboards/store";
 import type { Widget as WidgetModel } from "@/lib/dashboards/types";
 import { hasTopLevelOr, serializeChip } from "@/lib/dsl/dsl";
+import { isEmbedMode } from "@/lib/embed";
 import type { DashboardSearch } from "@/lib/search/dashboard";
 import { type RangeState, rangeFromSearch, resolveRange } from "@/lib/time-range";
 import { DashboardBody } from "./dashboard-body";
@@ -241,6 +242,29 @@ export function DashboardView({
     );
   } else {
     content = <Skeleton className="h-64" />;
+  }
+
+  const focusedWidgetId = isEmbedMode() ? search.widget : undefined;
+  if (focusedWidgetId !== undefined) {
+    const definition =
+      dashboardId === undefined ? overview.data?.definition : dashboard.data?.definition;
+    const focusedWidget = definition?.widgets.find((w) => w.id === focusedWidgetId);
+    const loadError = dashboardId === undefined ? overview.error : dashboard.error;
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto p-3">
+        <TooltipProvider>
+          {focusedWidget ? (
+            <div className="flex min-h-0 flex-1 flex-col">{renderWidget(focusedWidget)}</div>
+          ) : loadError ? (
+            <p role="alert" className="text-destructive text-body">
+              {problemMessage(loadError, "Could not load the dashboard.")}
+            </p>
+          ) : (
+            <Skeleton className="h-64 flex-1" />
+          )}
+        </TooltipProvider>
+      </div>
+    );
   }
 
   return (

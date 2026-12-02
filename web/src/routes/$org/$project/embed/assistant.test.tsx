@@ -1,6 +1,7 @@
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { setCurrentConversation } from "@/lib/assistant/panel";
 import { resetEmbedModeForTests } from "@/lib/embed";
 import { assistantHandlers } from "@/mocks/assistant";
@@ -81,4 +82,33 @@ it("does not render TopBar, DemoBanner, or ProjectSidebar in embed mode", async 
   expect(screen.queryByRole("status", { name: "Demo" })).not.toBeInTheDocument();
   expect(document.querySelector("[data-slot='sidebar']")).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Traces" })).not.toBeInTheDocument();
+});
+
+it("blocks New chat in embed mode without creating a conversation", async () => {
+  const user = userEvent.setup();
+  const created = vi.fn();
+  resetEmbedModeForTests(true);
+  server.use(
+    ...assistantHandlers(0),
+    http.post("/api/v1/projects/:project/assistant/conversations", () => {
+      created();
+      return HttpResponse.json({}, { status: 201 });
+    }),
+  );
+
+  await renderApp(`/acme/support-bot/embed/assistant?conversation=${STORY_CONVERSATION_ID}`);
+
+  const region = await screen.findByRole("region", { name: "Assistant" });
+  expect(
+    await within(region).findByText("Which of our prompts got worse this week?"),
+  ).toBeInTheDocument();
+
+  await user.click(within(region).getByRole("button", { name: "New chat" }));
+
+  expect(created).not.toHaveBeenCalled();
+  expect(
+    within(region).getByRole("button", {
+      name: "Chats: Which of our prompts got worse this week?",
+    }),
+  ).toBeInTheDocument();
 });

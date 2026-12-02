@@ -1,18 +1,32 @@
 /** Message posted by the parent marketing site to navigate the embedded router in-place. */
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate" as const;
 
+/** Message posted by the parent marketing site once the embed frame enters the viewport. */
+export const EMBED_VISIBLE_EVENT = "cetra:embed-visible" as const;
+
 /** Message posted by the embedded app after its router resolves a location. */
 export const EMBED_READY_EVENT = "cetra:embed-ready" as const;
 
-export type EmbedParentMessage = {
-  type: typeof EMBED_NAVIGATE_EVENT;
-  to: string;
-};
+/** Message posted by the embedded app when a user clicks a blocked navigation target. */
+export const EMBED_BLOCKED_EVENT = "cetra:embed-blocked" as const;
 
-export type EmbedChildMessage = {
-  type: typeof EMBED_READY_EVENT;
-  href: string;
-};
+export type EmbedParentMessage =
+  | {
+      type: typeof EMBED_NAVIGATE_EVENT;
+      to: string;
+    }
+  | {
+      type: typeof EMBED_VISIBLE_EVENT;
+    };
+
+export type EmbedChildMessage =
+  | {
+      type: typeof EMBED_READY_EVENT;
+      href: string;
+    }
+  | {
+      type: typeof EMBED_BLOCKED_EVENT;
+    };
 
 /** Single-pane embed focus modes accepted on specific routes in embed mode. */
 export type EmbedFocus = "conversation" | "transcript" | "chat" | "table";
@@ -66,4 +80,109 @@ export function isSafeEmbedTarget(to: unknown): to is string {
     }
   }
   return true;
+}
+
+function normalizeEmbedPath(pathname: string): string {
+  return pathname.length > 1 && pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
+}
+
+/**
+ * Returns `true` when an in-embed user navigation should be blocked:
+ * - any navigation that changes the route pathname (leaving the showcased view), or
+ * - opening a list detail drawer (`?rule=` on `/alerts`, `?trace=` on `/traces`).
+ * Same-page interactions (selecting spans, switching trace view modes, filtering status chips,
+ * sorting columns, Playground runs) remain allowed.
+ */
+export function shouldBlockEmbedNavigation(
+  current: { pathname: string; search: string },
+  next: { pathname: string; search: string },
+): boolean {
+  const currentPath = normalizeEmbedPath(current.pathname);
+  const nextPath = normalizeEmbedPath(next.pathname);
+  if (nextPath !== currentPath) {
+    return true;
+  }
+
+  const currentParams = new URLSearchParams(current.search);
+  const nextParams = new URLSearchParams(next.search);
+
+  if (currentPath.endsWith("/alerts")) {
+    const nextRule = nextParams.get("rule");
+    if (nextRule && nextRule !== currentParams.get("rule")) {
+      return true;
+    }
+  }
+
+  if (currentPath.endsWith("/traces")) {
+    const nextTrace = nextParams.get("trace");
+    if (nextTrace && nextTrace !== currentParams.get("trace")) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Notifies the parent marketing frame that a user clicked a blocked control in embed mode,
+ * prompting the parent to show its subtle "Preview only" toast. No-ops outside embed mode.
+ */
+export function notifyEmbedBlocked(targetWindow?: Window | null): void {
+  if (!isEmbedMode()) {
+    return;
+  }
+  const parent =
+    targetWindow === undefined
+      ? typeof window !== "undefined"
+        ? window.parent
+        : null
+      : targetWindow;
+  if (parent && parent !== window) {
+    parent.postMessage({ type: EMBED_BLOCKED_EVENT } satisfies EmbedChildMessage, "*");
+  }
+}
+
+let embedVisible = false;
+const embedVisibleListeners = new Set<() => void>();
+
+/**
+ * Returns `true` when the embed frame has entered the parent viewport (or outside framed embed
+ * mode, where views are immediately visible). Used to defer scroll-reveal animations until visible.
+ */
+export function isEmbedVisible(): boolean {
+  if (!isEmbedMode()) {
+    return true;
+  }
+  if (typeof window === "undefined" || window.parent === window) {
+    return true;
+  }
+  return embedVisible;
+}
+
+/** Marks the embedded frame visible and notifies subscribers. */
+export function markEmbedVisible(): void {
+  if (!EMBED_ALLOWED || embedVisible) {
+    return;
+  }
+  embedVisible = true;
+  for (const listener of embedVisibleListeners) {
+    listener();
+  }
+}
+
+/** Subscribes to embed viewport visibility transitions (for `useSyncExternalStore`). */
+export function subscribeEmbedVisible(listener: () => void): () => void {
+  if (!EMBED_ALLOWED) {
+    return () => {};
+  }
+  embedVisibleListeners.add(listener);
+  return () => {
+    embedVisibleListeners.delete(listener);
+  };
+}
+
+/** Resets embed visibility state (for unit tests only). */
+export function resetEmbedVisibleForTests(visible = false): void {
+  embedVisible = visible;
+  embedVisibleListeners.clear();
 }

@@ -3,9 +3,12 @@ import { test } from "node:test";
 import {
   buildEmbedSrc,
   buildFullDemoUrl,
+  CODING_COST_EMBED_ROUTE,
   DEFAULT_DEMO_ORIGIN,
+  EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
+  EMBED_VISIBLE_EVENT,
   HERO_EMBED_ROUTES,
   resolveDemoOrigin,
   SHOWCASE_EMBED_ROUTES,
@@ -15,7 +18,9 @@ import { PICTURES, STORIES } from "./stories.mjs";
 test("embed bridge event constants are defined", () => {
   assert.equal(DEFAULT_DEMO_ORIGIN, "https://demo.cetra.sh");
   assert.equal(EMBED_NAVIGATE_EVENT, "cetra:navigate");
+  assert.equal(EMBED_VISIBLE_EVENT, "cetra:embed-visible");
   assert.equal(EMBED_READY_EVENT, "cetra:embed-ready");
+  assert.equal(EMBED_BLOCKED_EVENT, "cetra:embed-blocked");
 });
 
 test("every story has a valid hero embed route and trace showcase route", () => {
@@ -58,6 +63,17 @@ test("every shared showcase chapter has a valid embed path and non-embed demoPat
   const promptsDemo = new URL(SHOWCASE_EMBED_ROUTES.prompts.demoPath, DEFAULT_DEMO_ORIGIN);
   assert.equal(promptsDemo.searchParams.get("autorun"), null);
   assert.equal(promptsDemo.searchParams.get("vars"), null);
+  const alertsEmbed = new URL(SHOWCASE_EMBED_ROUTES.alert.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
+  assert.equal(alertsEmbed.searchParams.get("rule"), null);
+
+  const codingCostEmbed = new URL(CODING_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(
+    codingCostEmbed.pathname,
+    "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405",
+  );
+  assert.equal(codingCostEmbed.searchParams.get("widget"), "cost-per-repository");
+  assert.equal(codingCostEmbed.searchParams.get("embed"), null);
 });
 
 test("buildEmbedSrc appends embed=1 while preserving existing query parameters", () => {

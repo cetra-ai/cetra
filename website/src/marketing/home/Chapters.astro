@@ -1,20 +1,9 @@
 ---
-import LiveEmbed, { type EmbedPoster } from "../components/LiveEmbed.astro";
+import LiveEmbed from "../components/LiveEmbed.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
 import { panelsOf, STORIES } from "../data/stories.mjs";
-import type { StoryId } from "../lib/story-sync";
-
-type SharedChapterId = "explore" | "issues" | "evaluate" | "prompts" | "alert";
-
-const SHARED_CHAPTERS: readonly SharedChapterId[] = [
-  "explore",
-  "issues",
-  "evaluate",
-  "prompts",
-  "alert",
-];
 
 const PANELS = [
   {
@@ -73,37 +62,18 @@ const PANELS = [
   },
 ] as const;
 
-const showcasePosters: EmbedPoster[] = [
-  ...panelsOf("trace").map((panel) => {
-    const story = panel.story as StoryId;
-    return {
-      key: `trace:${story}`,
-      shot: panel.shot,
-      alt: panel.alt,
-      label: panel.label,
-      caption: panel.caption,
-      demoPath: SHOWCASE_EMBED_ROUTES.trace[story].demoPath,
-    };
-  }),
-  ...SHARED_CHAPTERS.map((chapter) => {
-    const [panel] = panelsOf(chapter);
-    if (!panel) throw new Error(`Chapters: missing panel for "${chapter}"`);
-    return {
-      key: chapter,
-      shot: panel.shot,
-      alt: panel.alt,
-      label: panel.label,
-      caption: panel.caption,
-      demoPath: SHOWCASE_EMBED_ROUTES[chapter].demoPath,
-    };
-  }),
-];
+const TRACE_STORIES = STORIES.filter((story) => story.id !== "extraction").sort((a, b) =>
+  a.id === "coding" ? -1 : b.id === "coding" ? 1 : 0,
+);
+
+const initialShowcase = panelsOf("trace").find((panel) => panel.story === "coding");
+if (!initialShowcase) throw new Error('Chapters: missing "coding" trace panel');
 ---
 
-<Section tone="raised" pad="md" id="product" labelledby="product-title">
+<Section tone="ink" pad="md" hairline id="product" labelledby="product-title">
   <SectionHeading
     eyebrow="The full platform"
-    title="Everything you need in one binary."
+    title="Inspect every call. Catch every regression."
     id="product-title"
     lede="Traces, sub-30 ms search, automatic issues, LLM judges, versioned prompts and alerts—without bolting on another tool."
   />
@@ -163,14 +133,13 @@ const showcasePosters: EmbedPoster[] = [
           class="tablist story-tablist"
           role="tablist"
           aria-label="Story: Trace"
-          data-story-picker
           data-trace-stories
         >
-          {STORIES.map((story, j) => (
+          {TRACE_STORIES.map((story, j) => (
             <button
               type="button"
               role="tab"
-              data-story={story.id}
+              data-trace-story={story.id}
               aria-controls="showcase-embed"
               aria-selected={j === 0 ? "true" : "false"}
               tabindex={j === 0 ? 0 : -1}
@@ -182,11 +151,13 @@ const showcasePosters: EmbedPoster[] = [
         <LiveEmbed
           id="showcase-embed"
           iframeTitle="Interactive cetra product showcase"
-          posters={showcasePosters}
-          initialKey="trace:support"
+          label={initialShowcase.label}
+          caption={initialShowcase.caption}
+          demoPath={SHOWCASE_EMBED_ROUTES.trace.coding.demoPath}
           lazy={true}
-          eagerPoster={false}
           height={540}
+          mobileHeight={480}
+          mobileMinWidth={760}
           captionAlign="start"
         />
       </div>
@@ -325,12 +296,12 @@ const showcasePosters: EmbedPoster[] = [
   import { SHOWCASE_EMBED_ROUTES } from "../data/embeds.mjs";
   import { panelsOf } from "../data/stories.mjs";
   import { type EmbedTarget, mountEmbedHost } from "../lib/embed-host";
-  import { initStorySync, STORY_CHANGE_EVENT, type StoryId } from "../lib/story-sync";
   import { wireTabs } from "../lib/tabs";
 
+  type TraceStoryId = "coding" | "support" | "voice";
   type ChapterId = "trace" | "explore" | "issues" | "evaluate" | "prompts" | "alert";
 
-  function resolveTarget(tab: ChapterId, story: StoryId): EmbedTarget {
+  function resolveTarget(tab: ChapterId, story: TraceStoryId): EmbedTarget {
     if (tab === "trace") {
       const panel = panelsOf("trace").find((p) => p.story === story);
       const route = SHOWCASE_EMBED_ROUTES.trace[story];
@@ -361,6 +332,9 @@ const showcasePosters: EmbedPoster[] = [
     const tablist = showcase.querySelector<HTMLElement>(".showcase-tablist");
     const card = showcase.querySelector<HTMLElement>("[data-showcase-card]");
     const traceStories = showcase.querySelector<HTMLElement>("[data-trace-stories]");
+    const storyTabs = Array.from(
+      showcase.querySelectorAll<HTMLElement>("[data-trace-stories] > [role=tab]"),
+    );
     const tabs = Array.from(
       showcase.querySelectorAll<HTMLElement>(".showcase-tablist > [role=tab]"),
     );
@@ -395,7 +369,7 @@ const showcasePosters: EmbedPoster[] = [
         }
       }
 
-      let currentStory = initStorySync();
+      let currentStory: TraceStoryId = "coding";
       let activeTab = (tabs[initialIndex]?.dataset.chapter ?? "trace") as ChapterId;
       syncLayout(tabs[initialIndex], activeTab);
 
@@ -414,8 +388,10 @@ const showcasePosters: EmbedPoster[] = [
         host.select(resolveTarget(activeTab, currentStory));
       });
 
-      document.addEventListener(STORY_CHANGE_EVENT, (event) => {
-        currentStory = (event as CustomEvent<{ story: StoryId }>).detail.story;
+      wireTabs(storyTabs, [], (index) => {
+        const story = storyTabs[index]?.dataset.traceStory as TraceStoryId | undefined;
+        if (!story) return;
+        currentStory = story;
         if (activeTab === "trace") {
           host.select(resolveTarget("trace", currentStory));
         }

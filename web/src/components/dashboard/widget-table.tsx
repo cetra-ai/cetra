@@ -1,5 +1,7 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { formatValue } from "@/lib/dashboards/format";
 import type { TablePlot } from "@/lib/dashboards/plot";
+import { isEmbedVisible, subscribeEmbedVisible } from "@/lib/embed";
 import { PALETTE } from "@/lib/metrics";
 
 /** A map field reads as its key: `metadata['repository']` is "repository". */
@@ -21,10 +23,13 @@ function metricSuffix(label: string): string {
   return label.toLowerCase();
 }
 
-function pluralGroupLabel(field: string | undefined, count: number): string {
+export function pluralGroupLabel(field: string | undefined, count: number): string {
   const base = groupHeading(field).toLowerCase();
   if (count === 1 || base.endsWith("s")) {
     return `${count} ${base}`;
+  }
+  if (/[^aeiou]y$/.test(base)) {
+    return `${count} ${base.slice(0, -1)}ies`;
   }
   return `${count} ${base}s`;
 }
@@ -48,6 +53,22 @@ export function WidgetTable({
 }) {
   const modelGroups = breakdownField === "model" || breakdownField === "models";
   const hasShare = plot.rows.some((row) => row.share !== undefined);
+  const embedVisible = useSyncExternalStore(subscribeEmbedVisible, isEmbedVisible, () => true);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    if (!hasShare) {
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      setMounted(true);
+    });
+    return () => {
+      window.cancelAnimationFrame(frame);
+    };
+  }, [hasShare]);
+
+  const barsRevealed = embedVisible && mounted;
 
   if (hasShare) {
     const primaryColumn = plot.columns[0];
@@ -132,8 +153,14 @@ export function WidgetTable({
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.06]">
                       <div
                         aria-hidden="true"
-                        className="h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none"
-                        style={{ width: `${share * 100}%`, backgroundColor: color }}
+                        className={`h-full origin-left rounded-full transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:scale-x-100 motion-reduce:transition-none ${
+                          barsRevealed ? "scale-x-100" : "scale-x-0"
+                        }`}
+                        style={{
+                          width: `${share * 100}%`,
+                          backgroundColor: color,
+                          transitionDelay: `${index * 75}ms`,
+                        }}
                       />
                     </div>
                   </td>
