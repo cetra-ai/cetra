@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::column::DecodedColumn;
-use crate::types::{FormatSchema, PhysicalType};
+use crate::types::{FormatSchema, PhysicalType, TimeUnit};
 use bytes::Bytes;
 
 use crate::FormatError;
@@ -15,8 +15,8 @@ use crate::codec::dict::FileDict;
 use crate::codec::nested::ShreddedSubCol;
 use crate::codec::{ZonePred, ZoneValue, zone_map_always_matches, zone_map_may_match};
 use crate::format::{
-    BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_MIN_MAX_VALID, BLOCK_FRAME_HEADER_LEN, BlockEntry,
-    COL_FLAG_HAS_TRIGRAM_INDEX, Codec, Encoding, LocalityGroup, MAX_BLOCK_RAW_BYTES,
+    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_MIN_MAX_VALID, BLOCK_FRAME_HEADER_LEN,
+    BlockEntry, COL_FLAG_HAS_TRIGRAM_INDEX, Codec, Encoding, LocalityGroup, MAX_BLOCK_RAW_BYTES,
     read_framed_block_checked_cow,
 };
 use crate::io::RangeReader;
@@ -28,10 +28,19 @@ use crate::payload::search::{
 use crate::payload::{FlatPayloadRefs, PayloadRefRow};
 
 use super::eval::id_lookup_zone_pred;
+use super::meta::ProjectedStructNode;
 use super::{
     CetraReader, FilterExpr, IdLookup, MapReadMode, Predicate, REMOTE_SCAN_COALESCE_MAX_GAP,
     SCAN_COALESCE_MAX_GAP, SCAN_COALESCE_MAX_SPAN, SubstringQuery, TimeRange,
 };
+
+#[derive(Clone, Debug)]
+pub(super) struct ResolvedSubTarget {
+    pub(super) phys_col: usize,
+    pub(super) query: SubstringQuery,
+    pub(super) ancestor_headers: Vec<usize>,
+    pub(super) is_varlen_child: bool,
+}
 
 #[derive(Clone)]
 pub(super) enum ResolvedFilterExpr {
@@ -44,6 +53,7 @@ pub(super) enum ResolvedFilterExpr {
 pub(super) struct RgIoPlan {
     pub(super) phase1_phys_cols: Vec<usize>,
     pub(super) phase2_only_phys_cols: Vec<usize>,
+    pub(super) phase2_phys_cols: HashSet<usize>,
     pub(super) phase1_map_fast_path: HashSet<(usize, usize)>,
     pub(super) phase2_map_fast_path: HashSet<(usize, usize)>,
     pub(super) phase2_skip_subcols: HashSet<(usize, usize)>,
@@ -202,10 +212,11 @@ pub(super) enum DecodedPhase1 {
     ShreddedSub(ShreddedSubCol),
     FlatPayloadRefs(Arc<FlatPayloadRefs>),
     SelectedPayloadRefs(Vec<(usize, PayloadRefRow)>),
+    OuterNulls(Option<Bitmap>),
 }
 
 impl CetraReader {
-    /// Verifies that `sort_cols[0]` (`I64` or `TimestampNs`) is non-decreasing across every
+    /// Verifies that `sort_cols[0]` (`Int64` or `Timestamp`) is non-decreasing across every
     /// consecutive `(rg_idx, mb_idx)` mini-block in the file, with valid non-null inline bounds
     /// and non-`Dict` encoding. Covers all `num_rgs >= 1` (never skips small RG counts).
     pub(super) fn is_sort_col0_mb_monotonic(&self) -> bool {
@@ -222,7 +233,7 @@ impl CetraReader {
         };
         if !matches!(
             field.data_type,
-            PhysicalType::Int64 | PhysicalType::TimestampNs { .. }
+            PhysicalType::Int64 | PhysicalType::Timestamp { .. }
         ) {
             return false;
         }
@@ -288,11 +299,9 @@ impl CetraReader {
                     .ok_or(FormatError::SchemaMismatch {
                         reason: "predicate column not found in schema",
                     })?;
-                if pred.map_key.is_some()
-                    && schema.fields()[cidx].data_type != PhysicalType::MapUtf8
-                {
+                if pred.map_key.is_some() && !schema.fields()[cidx].data_type.is_map_utf8() {
                     return Err(FormatError::SchemaMismatch {
-                        reason: "map_key predicate on non-MapUtf8 column",
+                        reason: "map_key predicate on non-Map<Utf8, Utf8, nullable> column",
                     });
                 }
                 if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
@@ -369,12 +378,20 @@ impl CetraReader {
             return (0..n).collect();
         }
 
-        // Binary-search RG bounds on sort_cols[0] when it is an I64/TimestampNs column
+        // Binary-search RG bounds on sort_cols[0] when it is an Int64/Timestamp column
         // with strictly valid non-null min/max across every RG.
         let dt = &self.meta.schema_meta.schema.fields()[sc0_idx].data_type;
-        if !matches!(dt, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) {
+        if !matches!(dt, PhysicalType::Int64 | PhysicalType::Timestamp { .. }) {
             return (0..n).collect();
         }
+        let is_ts_col = matches!(dt, PhysicalType::Timestamp { .. });
+        let extract_i64 = |zv: &ZoneValue| -> Option<i64> {
+            match zv {
+                ZoneValue::I64(v) => Some(*v),
+                ZoneValue::TimestampNs(v) if is_ts_col => Some(*v),
+                _ => None,
+            }
+        };
 
         let mut lo_bound = i64::MIN;
         let mut hi_bound = i64::MAX;
@@ -385,28 +402,37 @@ impl CetraReader {
         let mut tighten = |cidx: usize, p: &Predicate| {
             if cidx == sc0_idx && p.map_key.is_none() {
                 match &p.pred {
-                    ZonePred::Eq(ZoneValue::I64(v) | ZoneValue::TimestampNs(v)) => {
-                        lo_bound = lo_bound.max(*v);
-                        hi_bound = hi_bound.min(*v);
+                    ZonePred::Eq(zv) => {
+                        if let Some(v) = extract_i64(zv) {
+                            lo_bound = lo_bound.max(v);
+                            hi_bound = hi_bound.min(v);
+                        }
                     }
-                    ZonePred::Between(
-                        ZoneValue::I64(a) | ZoneValue::TimestampNs(a),
-                        ZoneValue::I64(b) | ZoneValue::TimestampNs(b),
-                    ) => {
-                        lo_bound = lo_bound.max(*a);
-                        hi_bound = hi_bound.min(*b);
+                    ZonePred::Between(za, zb) => {
+                        if let (Some(a), Some(b)) = (extract_i64(za), extract_i64(zb)) {
+                            lo_bound = lo_bound.max(a);
+                            hi_bound = hi_bound.min(b);
+                        }
                     }
-                    ZonePred::Ge(ZoneValue::I64(v) | ZoneValue::TimestampNs(v)) => {
-                        lo_bound = lo_bound.max(*v);
+                    ZonePred::Ge(zv) => {
+                        if let Some(v) = extract_i64(zv) {
+                            lo_bound = lo_bound.max(v);
+                        }
                     }
-                    ZonePred::Gt(ZoneValue::I64(v) | ZoneValue::TimestampNs(v)) => {
-                        lo_bound = lo_bound.max(v.saturating_add(1));
+                    ZonePred::Gt(zv) => {
+                        if let Some(v) = extract_i64(zv) {
+                            lo_bound = lo_bound.max(v.saturating_add(1));
+                        }
                     }
-                    ZonePred::Le(ZoneValue::I64(v) | ZoneValue::TimestampNs(v)) => {
-                        hi_bound = hi_bound.min(*v);
+                    ZonePred::Le(zv) => {
+                        if let Some(v) = extract_i64(zv) {
+                            hi_bound = hi_bound.min(v);
+                        }
                     }
-                    ZonePred::Lt(ZoneValue::I64(v) | ZoneValue::TimestampNs(v)) => {
-                        hi_bound = hi_bound.min(v.saturating_sub(1));
+                    ZonePred::Lt(zv) => {
+                        if let Some(v) = extract_i64(zv) {
+                            hi_bound = hi_bound.min(v.saturating_sub(1));
+                        }
                     }
                     _ => {}
                 }
@@ -480,6 +506,13 @@ impl CetraReader {
         }
     }
 
+    #[inline]
+    fn is_block_all_null_or_empty(blk: &BlockEntry) -> bool {
+        blk.encoding == Encoding::ConstNull
+            || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+            || blk.null_count == blk.row_count
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prune_rg_mini_blocks(
         &self,
@@ -490,7 +523,7 @@ impl CetraReader {
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
     ) -> Result<Vec<usize>, FormatError> {
         let fields = self.meta.schema_meta.schema.fields();
@@ -580,9 +613,11 @@ impl CetraReader {
 
         let needs_pack_short_circuit = rg_has_no_l0_payload
             && !pack_ids.is_empty()
-            && self.packs.is_some()
+            && self.has_pack_source()
             && subs.iter().any(|clause| {
-                clause.iter().any(|&(cidx, ref sq)| {
+                clause.iter().any(|target| {
+                    let sq = &target.query;
+                    let cidx = target.phys_col;
                     if sq.needle.len() < 3 {
                         return false;
                     }
@@ -595,7 +630,8 @@ impl CetraReader {
                     let blks = self.meta.rg_blocks(cidx, rg_idx);
                     candidates.iter().any(|&mb_idx| {
                         let blk = &blks[mb_idx];
-                        blk.encoding == Encoding::PayloadRefs && blk.null_count < blk.row_count
+                        blk.encoding == Encoding::PayloadRefs
+                            && !Self::is_block_all_null_or_empty(blk)
                     })
                 })
             });
@@ -631,7 +667,9 @@ impl CetraReader {
         let mut pack_short_circuit_by_query: HashMap<(&[u8], bool), bool> = HashMap::new();
         let mut resolved_packs: Option<Option<CachedOrOpenPacks>> = None;
         for clause in subs {
-            for &(cidx, ref sq) in clause {
+            for target in clause {
+                let cidx = target.phys_col;
+                let sq = &target.query;
                 if sq.needle.len() < 3 {
                     continue;
                 }
@@ -644,7 +682,7 @@ impl CetraReader {
                 let blks = self.meta.rg_blocks(cidx, rg_idx);
                 if !candidates.iter().any(|&mb_idx| {
                     let blk = &blks[mb_idx];
-                    blk.encoding == Encoding::PayloadRefs && blk.null_count < blk.row_count
+                    blk.encoding == Encoding::PayloadRefs && !Self::is_block_all_null_or_empty(blk)
                 }) {
                     continue;
                 }
@@ -683,7 +721,11 @@ impl CetraReader {
                             let mut all_cached = true;
                             for (&pack_id, slot) in pack_ids.iter().zip(toc_slots.drain(..)) {
                                 let toc = slot.or_else(|| {
-                                    self.packs.as_ref().and_then(|r| r.cached_toc(pack_id))
+                                    if !self.meta.has_embedded_pack() {
+                                        self.packs.as_ref().and_then(|r| r.cached_toc(pack_id))
+                                    } else {
+                                        None
+                                    }
                                 });
                                 if let Some(t) = toc {
                                     loaded.push(t);
@@ -733,7 +775,7 @@ impl CetraReader {
         &self,
         rg_idx: usize,
         candidates: &[usize],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
         pack_short_circuit_by_query: &HashMap<(&[u8], bool), bool>,
         caches: &super::ReaderCaches,
@@ -745,7 +787,8 @@ impl CetraReader {
             .map(|clause| {
                 clause
                     .iter()
-                    .map(|(_, sq)| {
+                    .map(|target| {
+                        let sq = &target.query;
                         if sq.needle.is_empty() {
                             NeedleTrigramProbes::default()
                         } else {
@@ -763,10 +806,11 @@ impl CetraReader {
                 // Sound CNF OR pruning: a mini-block may ONLY be pruned if EVERY disjunct
                 // in this clause is pruned or provably empty/ConstNull.
                 let mut any_disjunct_may_match = false;
-                for (d_idx, (cidx, sq)) in clause.iter().enumerate() {
-                    let cidx = *cidx;
+                for (d_idx, target) in clause.iter().enumerate() {
+                    let cidx = target.phys_col;
+                    let sq = &target.query;
                     let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                    if blk.null_count == blk.row_count {
+                    if Self::is_block_all_null_or_empty(blk) {
                         continue;
                     }
                     let mut disjunct_ok = true;
@@ -854,13 +898,14 @@ impl CetraReader {
         rg_idx: usize,
         surviving_mbs: &[usize],
         proj_indices: &[usize],
+        projected_structs: &HashMap<usize, ProjectedStructNode>,
         map_proj_by_col: &HashMap<usize, MapReadMode>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
     ) -> RgIoPlan {
         let fields = self.meta.schema_meta.schema.fields();
         let mut phase1_set = BTreeSet::new();
@@ -926,7 +971,12 @@ impl CetraReader {
                             || !zone_map_always_matches(&blks[mb], dt, &pred.pred)
                         {
                             any_needed = true;
-                            if *dt == PhysicalType::MapUtf8 {
+                            if dt.is_map_utf8() {
+                                if matches!(map_proj_by_col.get(&cidx), Some(MapReadMode::KeysOnly))
+                                    && blks[mb].encoding == Encoding::ConstNull
+                                {
+                                    continue;
+                                }
                                 phase1_needs_residual.insert((mb, cidx));
                             }
                         }
@@ -958,14 +1008,17 @@ impl CetraReader {
         }
         phase1_map_fast_path.retain(|k| !phase1_needs_residual.contains(k));
         for clause in subs {
-            for (cidx, _) in clause {
-                phase1_set.insert(*cidx);
+            for target in clause {
+                phase1_set.insert(target.phys_col);
+                for &h in &target.ancestor_headers {
+                    phase1_set.insert(h);
+                }
             }
         }
 
         for &cidx in proj_indices {
             let dt = &self.meta.schema_meta.schema.fields()[cidx].data_type;
-            if *dt == PhysicalType::MapUtf8
+            if dt.is_map_utf8()
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -1035,6 +1088,17 @@ impl CetraReader {
                         }
                     }
                 }
+            } else if let Some(node) = projected_structs.get(&cidx) {
+                node.collect_phys_cols(&mut phase2_set);
+            } else if let Some(dir) = self
+                .meta
+                .schema_meta
+                .shredded_structs
+                .iter()
+                .find(|d| d.logical_col_idx as usize == cidx)
+            {
+                phase2_set.insert(cidx);
+                collect_shredded_struct_pidxs(&dir.children, &mut phase2_set);
             } else {
                 phase2_set.insert(cidx);
             }
@@ -1046,10 +1110,12 @@ impl CetraReader {
             .filter(|c| !phase1_set.contains(c))
             .copied()
             .collect();
+        let phase2_phys_cols: HashSet<usize> = phase2_set.into_iter().collect();
 
         RgIoPlan {
             phase1_phys_cols,
             phase2_only_phys_cols,
+            phase2_phys_cols,
             phase1_map_fast_path,
             phase2_map_fast_path,
             phase2_skip_subcols,
@@ -1062,6 +1128,18 @@ impl CetraReader {
         key: &str,
     ) -> Option<(usize, u32)> {
         find_shredded_subcol_in_meta(&self.meta, logical_col, key)
+    }
+}
+
+fn collect_shredded_struct_pidxs(
+    children: &[crate::format::ShreddedStructField],
+    out: &mut BTreeSet<usize>,
+) {
+    for sf in children {
+        out.insert(sf.phys_col_id as usize);
+        if !sf.children.is_empty() {
+            collect_shredded_struct_pidxs(&sf.children, out);
+        }
     }
 }
 
@@ -1160,8 +1238,10 @@ fn filter_expr_may_be_false(
             };
             let blk = &meta.rg_blocks(*cidx, rg_idx)[mb_idx];
             let dt = &meta.schema_meta.schema.fields()[*cidx].data_type;
-            if matches!(dt, PhysicalType::Float64)
-                && ((blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 || zone_pred_has_nan(&pred.pred))
+            if matches!(
+                dt,
+                PhysicalType::Float16 | PhysicalType::Float32 | PhysicalType::Float64
+            ) && ((blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0 || zone_pred_has_nan(&pred.pred))
             {
                 return true;
             }
@@ -1296,10 +1376,13 @@ pub(super) fn resolve_time_column(
     };
     if !matches!(
         schema.fields()[cidx].data_type,
-        PhysicalType::TimestampNs { .. }
+        PhysicalType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            ..
+        }
     ) {
         return Err(FormatError::SchemaMismatch {
-            reason: "time_range column is not TimestampNs",
+            reason: "time_range column is not nanosecond Timestamp",
         });
     }
     Ok(Some(cidx))

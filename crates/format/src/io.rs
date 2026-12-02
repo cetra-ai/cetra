@@ -59,6 +59,66 @@ pub trait RangeReader: Send + Sync {
     }
 }
 
+/// Views a sub-range `[base .. base + len)` of an inner [`RangeReader`] as offset `0..len`.
+pub struct SubRangeReader {
+    inner: Arc<dyn RangeReader>,
+    base: u64,
+    len: u64,
+}
+
+impl fmt::Debug for SubRangeReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubRangeReader")
+            .field("base", &self.base)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+impl SubRangeReader {
+    /// Rejects `base + len` overflow or `base + len > inner.file_len()` with [`FormatError::Corrupt`].
+    pub fn new(inner: Arc<dyn RangeReader>, base: u64, len: u64) -> Result<Self, FormatError> {
+        let end = base.checked_add(len).ok_or(FormatError::Corrupt {
+            reason: "sub-range end overflows u64",
+        })?;
+        if end > inner.file_len() {
+            return Err(FormatError::Corrupt {
+                reason: "sub-range exceeds inner file_len",
+            });
+        }
+        Ok(Self { inner, base, len })
+    }
+}
+
+impl RangeReader for SubRangeReader {
+    fn file_len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_range(&self, range: Range<u64>) -> Result<Bytes, FormatError> {
+        validate_range(&range, self.len)?;
+        self.inner
+            .read_range((self.base + range.start)..(self.base + range.end))
+    }
+
+    fn read_ranges(&self, ranges: &[Range<u64>]) -> Result<Vec<Bytes>, FormatError> {
+        let mut translated = Vec::with_capacity(ranges.len());
+        for r in ranges {
+            validate_range(r, self.len)?;
+            translated.push((self.base + r.start)..(self.base + r.end));
+        }
+        self.inner.read_ranges(&translated)
+    }
+
+    fn is_remote(&self) -> bool {
+        self.inner.is_remote()
+    }
+
+    fn supports_parallel_local_reads(&self) -> bool {
+        self.inner.supports_parallel_local_reads()
+    }
+}
+
 /// Wraps a remote [`RangeReader`] with the already-fetched tail buffer `[tail_start..tail_end)`,
 /// serving full hits with zero I/O and trimming straddling ranges to only their uncached prefix.
 pub(crate) struct TailCachedReader {
@@ -1866,5 +1926,66 @@ mod tests {
         };
         assert!(max_gets.simulated_latency_ms(&garage).is_finite());
         assert_eq!(max_gets.simulated_latency(&pos_inf_oh), Duration::MAX);
+    }
+
+    #[test]
+    fn sub_range_reader_bounds_and_batch_translation() {
+        let data = make_pattern_bytes(4096);
+        let slice = Arc::new(SliceReader::new(data.clone()));
+
+        assert!(matches!(
+            SubRangeReader::new(
+                Arc::clone(&slice) as Arc<dyn RangeReader>,
+                u64::MAX - 10,
+                20
+            ),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            SubRangeReader::new(Arc::clone(&slice) as Arc<dyn RangeReader>, 4000, 100),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let s3 = Arc::new(
+            SimulatedS3Reader::new(
+                Arc::clone(&slice) as Arc<dyn RangeReader>,
+                SimulatedS3Config::default().with_direct_mode(0),
+            )
+            .with_remote_hint(true),
+        );
+        let sub = SubRangeReader::new(Arc::clone(&s3) as Arc<dyn RangeReader>, 1000, 500).unwrap();
+        assert_eq!(sub.file_len(), 500);
+        assert!(sub.is_remote());
+        assert!(!sub.supports_parallel_local_reads());
+        let dbg = format!("{sub:?}");
+        assert!(dbg.contains("1000") && dbg.contains("500"));
+
+        let local_sub = SubRangeReader::new(slice as Arc<dyn RangeReader>, 1000, 500).unwrap();
+        assert!(!local_sub.is_remote());
+        assert!(local_sub.supports_parallel_local_reads());
+
+        assert_eq!(sub.read_range(10..50).unwrap().as_ref(), &data[1010..1050]);
+        assert!(sub.read_range(0..0).unwrap().is_empty());
+        assert!(matches!(
+            sub.read_range(Range { start: 20, end: 10 }),
+            Err(FormatError::Corrupt { .. })
+        ));
+        assert!(matches!(
+            sub.read_range(450..501),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        s3.reset_counters();
+        let parts = sub.read_ranges(&[0..16, 400..500, 50..50]).unwrap();
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].as_ref(), &data[1000..1016]);
+        assert_eq!(parts[1].as_ref(), &data[1400..1500]);
+        assert!(parts[2].is_empty());
+        assert_eq!(s3.counters().waves, 1);
+
+        assert!(matches!(
+            sub.read_ranges(&[0..10, 499..501]),
+            Err(FormatError::Corrupt { .. })
+        ));
     }
 }

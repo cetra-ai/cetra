@@ -8,8 +8,7 @@ use std::sync::Arc;
 use crate::column::{
     DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn, MapUtf8Buffer, RawUtf8Buffer,
 };
-use crate::types::PhysicalType;
-use crate::types::ScalarValue;
+use crate::types::{PhysicalType, ScalarValue, f16_to_f32};
 use bytes::Bytes;
 
 use crate::FormatError;
@@ -17,17 +16,20 @@ use crate::bitmap::Bitmap;
 use crate::codec::dict::{FileDict, decode_dict_codes_body};
 use crate::codec::fsst::{FsstBlockView, FsstSubchunkedView};
 use crate::codec::nested::{
-    ShreddedSubCol, decode_shredded_residual_block, decode_shredded_subcol, decode_single_map_key,
+    ShreddedSubCol, decode_shredded_list_header, decode_shredded_outer_nulls,
+    decode_shredded_residual_block, decode_shredded_struct_header, decode_shredded_subcol,
+    decode_single_map_key,
 };
 use crate::codec::numeric::{PlainSubchunkedView, read_optional_nulls};
 use crate::codec::{
-    FastUtf8Ref, ZonePred, ZoneValue, decode_mini_block, utf8_bytes_at, zone_map_always_matches,
-    zone_map_may_match,
+    FastUtf8Ref, ZonePred, ZoneValue, decode_mini_block, decode_varlen_child_block, utf8_bytes_at,
+    zone_map_always_matches, zone_map_may_match,
 };
 use crate::format::{
-    BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_HAS_NAN,
-    BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FLAG_PLAIN_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BlockEntry,
-    COL_FLAG_HAS_FILE_DICT, COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, LocalityGroup,
+    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
+    BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS,
+    BLOCK_FLAG_PLAIN_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BlockEntry, COL_FLAG_HAS_FILE_DICT,
+    COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, Encoding, LocalityGroup,
     MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
 };
 use crate::hooks::CancelFlag;
@@ -41,8 +43,8 @@ use crate::payload::search::{
 };
 use crate::payload::{
     FLAT_REF_NULL, FlatPayloadRefs, decode_payload_refs_flat, decode_payload_refs_selected,
-    scan_payload_refs_inline_substring, scan_split_inline_body_substring,
-    scan_split_inline_prefix_substring,
+    parse_varlen_payload_refs_body, scan_payload_refs_inline_substring,
+    scan_split_inline_body_substring, scan_split_inline_prefix_substring,
 };
 use crate::simd::bitpack::{packed_bytes_len, unpack_u32};
 use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, filter_u32};
@@ -50,10 +52,218 @@ use crate::simd::filter::{FilterOp, filter_f64, filter_i64, filter_i64_between, 
 use super::meta::CetraFileMeta;
 use super::payload::ParsedL0Payload;
 use super::plan::{
-    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan,
-    fetch_coalesced_blocks, find_shredded_subcol_in_meta,
+    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
+    RgIoPlan, fetch_coalesced_blocks, find_shredded_subcol_in_meta,
 };
-use super::{CetraReader, IdLookup, Predicate, SubstringQuery, TimeRange, effective_read_threads};
+use super::{CetraReader, IdLookup, Predicate, TimeRange, effective_read_threads};
+
+#[derive(Clone, Debug)]
+pub(crate) struct AncestorChainMap {
+    pub(crate) expected_item_count: usize,
+    pub(crate) top_offsets: Option<Vec<u32>>,
+    pub(crate) item_active: Option<Bitmap>,
+    pub(crate) item_kept_on_take: Option<Bitmap>,
+}
+
+impl AncestorChainMap {
+    pub(crate) fn expand_top_mask(
+        &self,
+        top_mask: &Bitmap,
+        apply_active: bool,
+    ) -> Result<Bitmap, FormatError> {
+        let Some(offs) = &self.top_offsets else {
+            if top_mask.len() != self.expected_item_count {
+                return Err(FormatError::Corrupt {
+                    reason: "top_mask length mismatch in AncestorChainMap",
+                });
+            }
+            return match (apply_active, &self.item_active) {
+                (true, Some(act)) => top_mask.and(act),
+                _ => Ok(top_mask.clone()),
+            };
+        };
+        if offs.len() != top_mask.len() + 1 {
+            return Err(FormatError::Corrupt {
+                reason: "top_offsets length mismatch in AncestorChainMap",
+            });
+        }
+        let mut out = Bitmap::new_zeroed(self.expected_item_count);
+        for r in top_mask.iter_ones() {
+            let s = offs[r] as usize;
+            let e = offs[r + 1] as usize;
+            for item_idx in s..e {
+                if !apply_active
+                    || self
+                        .item_active
+                        .as_ref()
+                        .is_none_or(|act| act.get(item_idx))
+                {
+                    let _ = out.set(item_idx, true);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn expand_top_mask_for_gdpr(
+        &self,
+        top_mask: &Bitmap,
+        did_take: bool,
+    ) -> Result<Bitmap, FormatError> {
+        let expanded = self.expand_top_mask(top_mask, false)?;
+        if did_take && let Some(kept) = &self.item_kept_on_take {
+            return expanded.and(kept);
+        }
+        Ok(expanded)
+    }
+
+    pub(crate) fn fold_item_hits_to_top(
+        &self,
+        item_hits: &Bitmap,
+        mb_row_count: usize,
+    ) -> Result<Bitmap, FormatError> {
+        let Some(offs) = &self.top_offsets else {
+            if item_hits.len() != mb_row_count {
+                return Err(FormatError::Corrupt {
+                    reason: "item_hits length mismatch in AncestorChainMap",
+                });
+            }
+            return match &self.item_active {
+                Some(act) => item_hits.and(act),
+                None => Ok(item_hits.clone()),
+            };
+        };
+        if offs.len() != mb_row_count + 1 {
+            return Err(FormatError::Corrupt {
+                reason: "top_offsets length mismatch in fold_item_hits_to_top",
+            });
+        }
+        let mut top = Bitmap::new_zeroed(mb_row_count);
+        if item_hits.all_zeros() {
+            return Ok(top);
+        }
+        for item_idx in item_hits.iter_ones() {
+            if self
+                .item_active
+                .as_ref()
+                .is_some_and(|act| !act.get(item_idx))
+            {
+                continue;
+            }
+            let r = top_row_for_item(offs, item_idx);
+            let _ = top.set(r, true);
+        }
+        Ok(top)
+    }
+}
+
+#[inline]
+pub(crate) fn top_row_for_item(offs: &[u32], item_idx: usize) -> usize {
+    offs[1..].partition_point(|&end| (end as usize) <= item_idx)
+}
+
+pub(crate) type AncestorReadFn<'a> = &'a dyn Fn(&BlockEntry) -> Result<Cow<'a, [u8]>, FormatError>;
+
+pub(crate) fn decode_ancestor_chain_map<'a>(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    mb_idx: usize,
+    mb_row_count: usize,
+    ancestor_headers: &[usize],
+    read_block: AncestorReadFn<'a>,
+) -> Result<AncestorChainMap, FormatError> {
+    let mut cur_len = mb_row_count;
+    let mut cur_active: Option<Bitmap> = None;
+    let mut top_offsets: Option<Vec<u32>> = None;
+    let mut item_kept_on_take: Option<Bitmap> = None;
+
+    for &h_pidx in ancestor_headers {
+        let list_depth = meta
+            .shredded_node_list_depth(h_pidx)
+            .ok_or(FormatError::Corrupt {
+                reason: "ancestor header not found in shredded_structs",
+            })?;
+        let is_h_varlen = (meta.col_dir[h_pidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+        let blk = &meta.rg_blocks(h_pidx, rg_idx)[mb_idx];
+        let raw = if blk.stored_len > 0 {
+            read_block(blk)?
+        } else {
+            Cow::Borrowed(&[][..])
+        };
+
+        if list_depth == 0 {
+            let s_nulls = decode_shredded_struct_header(&raw, blk, cur_len, is_h_varlen)?;
+            if let Some(s_bm) = s_nulls {
+                cur_active = Some(match cur_active {
+                    Some(prev) => prev.and(&s_bm)?,
+                    None => s_bm,
+                });
+            }
+        } else {
+            let hdr = decode_shredded_list_header(
+                &raw,
+                blk,
+                cur_len,
+                usize::from(list_depth),
+                is_h_varlen,
+            )?;
+            let mut composed = hdr.layers[0].0.clone();
+            for layer in &hdr.layers[1..] {
+                for off in &mut composed {
+                    let idx = *off as usize;
+                    *off = *layer.0.get(idx).ok_or(FormatError::Corrupt {
+                        reason: "composed list offset out of bounds",
+                    })?;
+                }
+            }
+            let next_len = hdr.total_struct_items;
+            let mut next_active = if let Some(prev) = &cur_active {
+                let mut bm = Bitmap::new_ones(next_len);
+                let mut has_zero = false;
+                for r in 0..prev.len() {
+                    if !prev.get(r) {
+                        let s = composed[r] as usize;
+                        let e = composed[r + 1] as usize;
+                        for item in s..e {
+                            let _ = bm.set(item, false);
+                            has_zero = true;
+                        }
+                    }
+                }
+                has_zero.then_some(bm)
+            } else {
+                None
+            };
+            item_kept_on_take = next_active.clone();
+            if let Some((_, Some(elem_nulls))) = hdr.layers.last() {
+                next_active = Some(match next_active {
+                    Some(prev) => prev.and(elem_nulls)?,
+                    None => elem_nulls.clone(),
+                });
+            }
+            cur_active = next_active;
+            cur_len = next_len;
+
+            if let Some(ref mut top) = top_offsets {
+                for off in top.iter_mut() {
+                    let idx = *off as usize;
+                    *off = *composed.get(idx).ok_or(FormatError::Corrupt {
+                        reason: "nested top list offset out of bounds",
+                    })?;
+                }
+            } else {
+                top_offsets = Some(composed);
+            }
+        }
+    }
+
+    Ok(AncestorChainMap {
+        expected_item_count: cur_len,
+        top_offsets,
+        item_active: cur_active,
+        item_kept_on_take,
+    })
+}
 
 impl CetraReader {
     fn preload_p1_dicts(&self, plan: &RgIoPlan) -> Arc<HashMap<usize, Arc<FileDict>>> {
@@ -76,12 +286,13 @@ impl CetraReader {
         surviving_mbs: &[usize],
         plan: &Arc<RgIoPlan>,
         proj_indices: &[usize],
+        proj_payload_cols: &[usize],
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
         l0_local: Option<&ParsedL0Payload>,
         read_block: &BlockCacheReader,
@@ -99,8 +310,8 @@ impl CetraReader {
         }
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let has_payload_sub = subs.iter().any(|clause| {
-            clause.iter().any(|&(cidx, _)| {
-                self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
+            clause.iter().any(|target| {
+                self.meta.col_dir[target.phys_col].locality_group == LocalityGroup::ExternalPayload
             })
         });
         if has_payload_sub && surviving_mbs.len() >= 2 && limit_remaining.is_none() {
@@ -108,7 +319,7 @@ impl CetraReader {
                 rg_idx,
                 surviving_mbs,
                 plan,
-                proj_indices,
+                proj_payload_cols,
                 time_col_idx,
                 time_range,
                 lookups,
@@ -153,7 +364,13 @@ impl CetraReader {
                 if plan.phase1_phys_cols.contains(&cidx)
                     && proj_indices.contains(&cidx)
                     && self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload
-                    && fields[cidx].data_type != PhysicalType::MapUtf8
+                    && !fields[cidx].data_type.is_map_utf8()
+                    && !self
+                        .meta
+                        .schema_meta
+                        .shredded_structs
+                        .iter()
+                        .any(|s| s.logical_col_idx as usize == cidx)
                 {
                     Some(cidx)
                 } else {
@@ -171,7 +388,7 @@ impl CetraReader {
             let owned_preds: Arc<Vec<(usize, Predicate)>> =
                 Arc::new(preds.iter().map(|&(c, p)| (c, (*p).clone())).collect());
             let owned_filter_exprs: Arc<Vec<ResolvedFilterExpr>> = Arc::new(filter_exprs.to_vec());
-            let owned_subs: Arc<Vec<Vec<(usize, SubstringQuery)>>> = Arc::new(subs.to_vec());
+            let owned_subs: Arc<Vec<Vec<ResolvedSubTarget>>> = Arc::new(subs.to_vec());
             let owned_dict_sub_bitmaps: Arc<Vec<Vec<Option<Bitmap>>>> =
                 Arc::new(dict_sub_bitmaps.to_vec());
             let time_bounds = time_range.bounds_ns();
@@ -214,7 +431,7 @@ impl CetraReader {
                 rg_idx,
                 mb_idx,
                 plan,
-                proj_indices,
+                proj_payload_cols,
                 time_col_idx,
                 time_range,
                 lookups,
@@ -261,13 +478,13 @@ impl CetraReader {
         rg_idx: usize,
         surviving_mbs: &[usize],
         plan: &Arc<RgIoPlan>,
-        proj_indices: &[usize],
+        proj_payload_cols: &[usize],
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
         l0_local: Option<&ParsedL0Payload>,
         read_block: &BlockCacheReader,
@@ -300,7 +517,7 @@ impl CetraReader {
             let owned_preds: Arc<Vec<(usize, Predicate)>> =
                 Arc::new(preds.iter().map(|&(c, p)| (c, (*p).clone())).collect());
             let owned_filter_exprs: Arc<Vec<ResolvedFilterExpr>> = Arc::new(filter_exprs.to_vec());
-            let owned_subs: Arc<Vec<Vec<(usize, SubstringQuery)>>> = Arc::new(subs.to_vec());
+            let owned_subs: Arc<Vec<Vec<ResolvedSubTarget>>> = Arc::new(subs.to_vec());
             let owned_dict_sub_bitmaps: Arc<Vec<Vec<Option<Bitmap>>>> =
                 Arc::new(dict_sub_bitmaps.to_vec());
             let time_bounds = time_range.bounds_ns();
@@ -366,8 +583,8 @@ impl CetraReader {
         // frame reads are deduplicated into a single wave per pack, evaluating narrow disjuncts
         // first to shrink per-MB remaining masks before touching ExternalPayload columns.
         for (ci, clause) in subs.iter().enumerate() {
-            let clause_has_payload = clause.iter().any(|(cidx, _)| {
-                self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            let clause_has_payload = clause.iter().any(|t| {
+                self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
             });
             if !clause_has_payload {
                 continue;
@@ -384,8 +601,9 @@ impl CetraReader {
                 active.iter().map(|(_, mask, _)| mask.clone()).collect();
 
             // 2a. Narrow disjuncts first across all active MBs.
-            for (di, (cidx, sq)) in clause.iter().enumerate() {
-                if self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload {
+            for (di, target) in clause.iter().enumerate() {
+                let cidx = target.phys_col;
+                if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload {
                     continue;
                 }
                 let dict_bm = dict_sub_bitmaps
@@ -402,8 +620,7 @@ impl CetraReader {
                         rg_idx,
                         *mb_idx,
                         mb_row_count,
-                        *cidx,
-                        sq,
+                        target,
                         dict_bm,
                         &remaining[pos],
                         &|c| self.get_cached_dict(c),
@@ -429,10 +646,11 @@ impl CetraReader {
                 }
 
                 let any_projected = group
-                    .col_indices
+                    .targets
                     .iter()
-                    .any(|cidx| proj_indices.contains(cidx));
-                let needs_fast_path_meta = group.col_indices.iter().any(|&cidx| {
+                    .any(|t| proj_payload_cols.contains(&t.phys_col));
+                let needs_fast_path_meta = group.targets.iter().any(|t| {
+                    let cidx = t.phys_col;
                     let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
                     active
                         .iter()
@@ -440,7 +658,7 @@ impl CetraReader {
                         .any(|(pos, (mb_idx, _, decoded_p1))| {
                             !remaining[pos].all_zeros()
                                 && !decoded_p1.contains_key(&cidx)
-                                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                                && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
                         })
                 });
                 let fast_meta = if needs_fast_path_meta {
@@ -451,7 +669,8 @@ impl CetraReader {
 
                 let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
                     Vec::new();
-                for &cidx in &group.col_indices {
+                for &t in &group.targets {
+                    let cidx = t.phys_col;
                     let col_inline_ok =
                         fast_meta.col_inline_ok.get(&cidx).copied().unwrap_or(false);
                     if !col_inline_ok {
@@ -463,7 +682,7 @@ impl CetraReader {
                             continue;
                         }
                         let blk = &rg_blocks[*mb_idx];
-                        if blk.encoding == Encoding::ConstNull {
+                        if is_payload_blk_all_null(blk) {
                             // Disjunct produces 0 hits for this MB (do NOT zero other OR branches).
                             continue;
                         }
@@ -511,7 +730,8 @@ impl CetraReader {
                     && !any_projected
                     && !group.needle.is_empty()
                 {
-                    let any_cr01_col = group.col_indices.iter().any(|&cidx| {
+                    let any_cr01_col = group.targets.iter().any(|t| {
+                        let cidx = t.phys_col;
                         let col_inline_ok =
                             fast_meta.col_inline_ok.get(&cidx).copied().unwrap_or(false);
                         !col_inline_ok && self.meta.has_chunk_row_index(cidx) && {
@@ -522,7 +742,7 @@ impl CetraReader {
                                 .any(|(pos, (mb_idx, _, decoded_p1))| {
                                     !remaining[pos].all_zeros()
                                         && !decoded_p1.contains_key(&cidx)
-                                        && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                                        && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
                                 })
                         }
                     });
@@ -546,10 +766,11 @@ impl CetraReader {
                     }
                 }
 
-                let mut batch_pairs: Vec<(usize, usize)> = Vec::new();
-                let mut missing: Vec<(usize, usize, usize, BlockEntry)> = Vec::new();
+                let mut batch_pairs: Vec<(usize, &ResolvedSubTarget)> = Vec::new();
+                let mut missing: Vec<(usize, &ResolvedSubTarget, usize, BlockEntry)> = Vec::new();
 
-                for &cidx in &group.col_indices {
+                for &t in &group.targets {
+                    let cidx = t.phys_col;
                     let col_inline_ok =
                         fast_meta.col_inline_ok.get(&cidx).copied().unwrap_or(false);
                     let rg_blocks = self.meta.rg_blocks(cidx, rg_idx);
@@ -557,9 +778,9 @@ impl CetraReader {
                         for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
                             if !remaining[pos].all_zeros()
                                 && decoded_p1.contains_key(&cidx)
-                                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                                && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
                             {
-                                batch_pairs.push((pos, cidx));
+                                batch_pairs.push((pos, t));
                             }
                         }
                         continue;
@@ -570,9 +791,9 @@ impl CetraReader {
                         for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
                             if !remaining[pos].all_zeros()
                                 && decoded_p1.contains_key(&cidx)
-                                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                                && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
                             {
-                                batch_pairs.push((pos, cidx));
+                                batch_pairs.push((pos, t));
                             }
                         }
                         self.eval_cr01_col_in_rg(
@@ -596,36 +817,83 @@ impl CetraReader {
                             continue;
                         }
                         let blk = &rg_blocks[*mb_idx];
-                        if blk.encoding == Encoding::ConstNull {
+                        if is_payload_blk_all_null(blk) {
                             // Disjunct produces 0 hits for this MB (do NOT zero other OR branches).
                             continue;
                         }
                         let mb_row_count =
                             self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
                         if !decoded_p1.contains_key(&cidx) {
-                            missing.push((pos, cidx, mb_row_count, *blk));
+                            missing.push((pos, t, mb_row_count, *blk));
                         }
-                        batch_pairs.push((pos, cidx));
+                        batch_pairs.push((pos, t));
                     }
                 }
 
                 if !batch_pairs.is_empty() {
                     missing.retain(|&(pos, _, _, _)| !remaining[pos].all_zeros());
+                    let active_pairs: Vec<(usize, &ResolvedSubTarget)> = batch_pairs
+                        .into_iter()
+                        .filter(|&(pos, _)| !remaining[pos].all_zeros())
+                        .collect();
+
+                    let mut needed_blks: Vec<BlockEntry> =
+                        missing.iter().map(|&(_, _, _, blk)| blk).collect();
+                    for &(pos, t) in &active_pairs {
+                        let mb_idx = active[pos].0;
+                        for &h in &t.ancestor_headers {
+                            needed_blks.push(self.meta.rg_blocks(h, rg_idx)[mb_idx]);
+                        }
+                    }
+                    let on_demand_reader = self.load_blocks_on_demand(&needed_blks, read_block)?;
+
+                    let mut anc_by_pair: HashMap<(usize, usize), AncestorChainMap> = HashMap::new();
+                    for &(pos, t) in &active_pairs {
+                        if t.ancestor_headers.is_empty()
+                            || anc_by_pair.contains_key(&(pos, t.phys_col))
+                        {
+                            continue;
+                        }
+                        let mb_idx = active[pos].0;
+                        let mb_row_count =
+                            self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
+                        let anc = decode_ancestor_chain_map(
+                            &self.meta,
+                            rg_idx,
+                            mb_idx,
+                            mb_row_count,
+                            &t.ancestor_headers,
+                            &|b| on_demand_reader.read_block(b),
+                        )?;
+                        anc_by_pair.insert((pos, t.phys_col), anc);
+                    }
+
                     if !missing.is_empty() {
-                        let missing_blks: Vec<BlockEntry> =
-                            missing.iter().map(|&(_, _, _, blk)| blk).collect();
-                        let on_demand_reader =
-                            self.load_blocks_on_demand(&missing_blks, read_block)?;
                         if threads > 1 && missing.len() >= 2 {
                             let block_reader = on_demand_reader.clone();
+                            let decode_items: Vec<(usize, usize, usize, bool, BlockEntry)> =
+                                missing
+                                    .iter()
+                                    .map(|&(pos, t, mb_row_count, blk)| {
+                                        let expected_len = anc_by_pair
+                                            .get(&(pos, t.phys_col))
+                                            .map_or(mb_row_count, |a| a.expected_item_count);
+                                        (pos, t.phys_col, expected_len, t.is_varlen_child, blk)
+                                    })
+                                    .collect();
                             let decoded_missing = parallel_map_in_order_static(
-                                missing,
+                                decode_items,
                                 threads,
-                                move |(pos, cidx, mb_row_count, blk)| {
+                                move |(pos, cidx, expected_len, is_varlen, blk)| {
                                     let raw = block_reader.read_block(&blk)?;
+                                    let inner = if is_varlen {
+                                        parse_varlen_payload_refs_body(&raw, expected_len)?.1
+                                    } else {
+                                        &raw
+                                    };
                                     let refs = decode_payload_refs_flat(
-                                        &raw,
-                                        mb_row_count,
+                                        inner,
+                                        expected_len,
                                         MAX_BATCH_DECODED_BYTES,
                                     )?;
                                     Ok((pos, cidx, refs))
@@ -637,16 +905,19 @@ impl CetraReader {
                                     .insert(cidx, DecodedPhase1::FlatPayloadRefs(Arc::new(refs)));
                             }
                         } else {
-                            for (pos, cidx, mb_row_count, _) in missing {
+                            for (pos, t, mb_row_count, _) in missing {
                                 if cancel.is_some_and(|c| c.is_cancelled()) {
                                     return Err(FormatError::Cancelled);
                                 }
                                 let mb_idx = active[pos].0;
+                                let expected_len = anc_by_pair
+                                    .get(&(pos, t.phys_col))
+                                    .map_or(mb_row_count, |a| a.expected_item_count);
                                 self.ensure_p1_col(
-                                    cidx,
+                                    t.phys_col,
                                     rg_idx,
                                     mb_idx,
-                                    mb_row_count,
+                                    expected_len,
                                     &on_demand_reader,
                                     &mut active[pos].2,
                                 )?;
@@ -654,21 +925,33 @@ impl CetraReader {
                         }
                     }
 
-                    let mut entries: Vec<usize> = Vec::with_capacity(batch_pairs.len());
-                    let mut mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> =
-                        Vec::with_capacity(batch_pairs.len());
-                    for (pos, cidx) in batch_pairs {
-                        if remaining[pos].all_zeros() {
-                            continue;
+                    let mut expanded_masks: Vec<Option<Bitmap>> =
+                        Vec::with_capacity(active_pairs.len());
+                    let mut entries: Vec<(usize, usize)> = Vec::with_capacity(active_pairs.len());
+                    for &(pos, t) in &active_pairs {
+                        if let Some(anc) = anc_by_pair.get(&(pos, t.phys_col)) {
+                            let imask = anc.expand_top_mask(&remaining[pos], true)?;
+                            if imask.all_zeros() {
+                                continue;
+                            }
+                            expanded_masks.push(Some(imask));
+                        } else {
+                            expanded_masks.push(None);
                         }
+                        entries.push((pos, t.phys_col));
+                    }
+
+                    let mut mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> =
+                        Vec::with_capacity(entries.len());
+                    for (&(pos, cidx), item_mask_opt) in entries.iter().zip(expanded_masks.iter()) {
                         let (_, _, decoded_p1) = &active[pos];
                         let DecodedPhase1::FlatPayloadRefs(refs) = &decoded_p1[&cidx] else {
                             return Err(FormatError::Corrupt {
                                 reason: "unexpected Phase 1 variant for ExternalPayload substring query",
                             });
                         };
-                        entries.push(pos);
-                        mb_inputs.push((Arc::clone(refs), &remaining[pos]));
+                        let mask_ref = item_mask_opt.as_ref().unwrap_or(&remaining[pos]);
+                        mb_inputs.push((Arc::clone(refs), mask_ref));
                     }
                     if !mb_inputs.is_empty() {
                         let batch_bms = self.eval_payload_refs_substring_batch(
@@ -680,8 +963,16 @@ impl CetraReader {
                             any_projected.then_some(retained),
                             cancel,
                         )?;
-                        for (pos, bm) in entries.into_iter().zip(batch_bms) {
-                            let hits = bm.and(&remaining[pos])?;
+                        for ((pos, cidx), bm) in entries.into_iter().zip(batch_bms) {
+                            let top_bm = if let Some(anc) = anc_by_pair.get(&(pos, cidx)) {
+                                let mb_row_count = self.meta.rg_blocks(0, rg_idx)[active[pos].0]
+                                    .row_count
+                                    as usize;
+                                Some(anc.fold_item_hits_to_top(&bm, mb_row_count)?)
+                            } else {
+                                None
+                            };
+                            let hits = top_bm.as_ref().unwrap_or(&bm).and(&remaining[pos])?;
                             if !hits.all_zeros() {
                                 clause_matched[pos] = clause_matched[pos].or(&hits)?;
                                 remaining[pos] = remaining[pos].and(&hits.not())?;
@@ -709,13 +1000,13 @@ impl CetraReader {
         rg_idx: usize,
         mb_idx: usize,
         plan: &RgIoPlan,
-        proj_indices: &[usize],
+        proj_payload_cols: &[usize],
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
         l0_local: Option<&ParsedL0Payload>,
         read_block: &BlockCacheReader,
@@ -744,8 +1035,8 @@ impl CetraReader {
 
         let mb_row_count = self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
         for (ci, clause) in subs.iter().enumerate() {
-            let clause_has_payload = clause.iter().any(|(cidx, _)| {
-                self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            let clause_has_payload = clause.iter().any(|t| {
+                self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
             });
             if !clause_has_payload {
                 continue;
@@ -758,8 +1049,9 @@ impl CetraReader {
             let mut remaining = mask.clone();
 
             // Narrow disjuncts first so `remaining` is minimized before touching `.ctpk` / L0.
-            for (di, (cidx, sq)) in clause.iter().enumerate() {
-                if self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload {
+            for (di, target) in clause.iter().enumerate() {
+                let cidx = target.phys_col;
+                if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload {
                     continue;
                 }
                 if remaining.all_zeros() {
@@ -774,8 +1066,7 @@ impl CetraReader {
                     rg_idx,
                     mb_idx,
                     mb_row_count,
-                    *cidx,
-                    sq,
+                    target,
                     dict_bm,
                     &remaining,
                     &|c| self.get_cached_dict(c),
@@ -800,9 +1091,10 @@ impl CetraReader {
                 }
 
                 let needs_fast_path_meta = !remaining.all_zeros()
-                    && group.col_indices.iter().any(|&cidx| {
+                    && group.targets.iter().any(|t| {
+                        let cidx = t.phys_col;
                         let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                        !decoded_p1.contains_key(&cidx) && blk.encoding != Encoding::ConstNull
+                        !decoded_p1.contains_key(&cidx) && !is_payload_blk_all_null(blk)
                     });
                 let fast_meta = if needs_fast_path_meta {
                     self.compute_inline_fast_path_meta(subs, ci, &group, l0_local)?
@@ -812,12 +1104,13 @@ impl CetraReader {
 
                 let mut inline_tasks: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
                     Vec::new();
-                let mut batch_cols: Vec<usize> = Vec::new();
-                let mut missing: Vec<(usize, BlockEntry)> = Vec::new();
+                let mut batch_targets: Vec<&ResolvedSubTarget> = Vec::new();
+                let mut missing: Vec<(&ResolvedSubTarget, BlockEntry)> = Vec::new();
 
-                for &cidx in &group.col_indices {
+                for &t in &group.targets {
+                    let cidx = t.phys_col;
                     let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                    if blk.encoding == Encoding::ConstNull {
+                    if is_payload_blk_all_null(blk) {
                         continue;
                     }
                     let col_inline_ok =
@@ -826,9 +1119,9 @@ impl CetraReader {
                         inline_tasks.push((0, cidx, mb_idx, mb_row_count, *blk, remaining.clone()));
                     } else {
                         if !decoded_p1.contains_key(&cidx) {
-                            missing.push((cidx, *blk));
+                            missing.push((t, *blk));
                         }
-                        batch_cols.push(cidx);
+                        batch_targets.push(t);
                     }
                 }
 
@@ -853,18 +1146,57 @@ impl CetraReader {
                     }
                 }
 
-                if !remaining.all_zeros() && !batch_cols.is_empty() {
+                if !remaining.all_zeros() && !batch_targets.is_empty() {
+                    let mut needed_blks: Vec<BlockEntry> =
+                        missing.iter().map(|&(_, blk)| blk).collect();
+                    for t in &batch_targets {
+                        for &h in &t.ancestor_headers {
+                            needed_blks.push(self.meta.rg_blocks(h, rg_idx)[mb_idx]);
+                        }
+                    }
+                    let on_demand_reader = self.load_blocks_on_demand(&needed_blks, read_block)?;
+
+                    let mut anc_by_col: HashMap<usize, AncestorChainMap> = HashMap::new();
+                    for t in &batch_targets {
+                        if t.ancestor_headers.is_empty() || anc_by_col.contains_key(&t.phys_col) {
+                            continue;
+                        }
+                        let anc = decode_ancestor_chain_map(
+                            &self.meta,
+                            rg_idx,
+                            mb_idx,
+                            mb_row_count,
+                            &t.ancestor_headers,
+                            &|b| on_demand_reader.read_block(b),
+                        )?;
+                        anc_by_col.insert(t.phys_col, anc);
+                    }
+
                     if !missing.is_empty() {
                         if read_threads > 1 && missing.len() >= 2 {
-                            let block_reader = read_block.clone();
+                            let block_reader = on_demand_reader.clone();
+                            let decode_items: Vec<(usize, usize, bool, BlockEntry)> = missing
+                                .iter()
+                                .map(|&(t, blk)| {
+                                    let expected_len = anc_by_col
+                                        .get(&t.phys_col)
+                                        .map_or(mb_row_count, |a| a.expected_item_count);
+                                    (t.phys_col, expected_len, t.is_varlen_child, blk)
+                                })
+                                .collect();
                             let decoded_missing = parallel_map_in_order_static(
-                                missing,
+                                decode_items,
                                 read_threads,
-                                move |(cidx, blk)| {
+                                move |(cidx, expected_len, is_varlen, blk)| {
                                     let raw = block_reader.read_block(&blk)?;
+                                    let inner = if is_varlen {
+                                        parse_varlen_payload_refs_body(&raw, expected_len)?.1
+                                    } else {
+                                        &raw
+                                    };
                                     let refs = decode_payload_refs_flat(
-                                        &raw,
-                                        mb_row_count,
+                                        inner,
+                                        expected_len,
                                         MAX_BATCH_DECODED_BYTES,
                                     )?;
                                     Ok((cidx, refs))
@@ -875,50 +1207,77 @@ impl CetraReader {
                                     .insert(cidx, DecodedPhase1::FlatPayloadRefs(Arc::new(refs)));
                             }
                         } else {
-                            for (cidx, _) in missing {
+                            for (t, _) in missing {
                                 if cancel.is_some_and(|c| c.is_cancelled()) {
                                     return Err(FormatError::Cancelled);
                                 }
+                                let expected_len = anc_by_col
+                                    .get(&t.phys_col)
+                                    .map_or(mb_row_count, |a| a.expected_item_count);
                                 self.ensure_p1_col(
-                                    cidx,
+                                    t.phys_col,
                                     rg_idx,
                                     mb_idx,
-                                    mb_row_count,
-                                    read_block,
+                                    expected_len,
+                                    &on_demand_reader,
                                     &mut decoded_p1,
                                 )?;
                             }
                         }
                     }
 
+                    let mut expanded_masks: Vec<Option<Bitmap>> =
+                        Vec::with_capacity(batch_targets.len());
+                    let mut active_cols: Vec<usize> = Vec::with_capacity(batch_targets.len());
+                    for &t in &batch_targets {
+                        if let Some(anc) = anc_by_col.get(&t.phys_col) {
+                            let imask = anc.expand_top_mask(&remaining, true)?;
+                            if imask.all_zeros() {
+                                continue;
+                            }
+                            expanded_masks.push(Some(imask));
+                        } else {
+                            expanded_masks.push(None);
+                        }
+                        active_cols.push(t.phys_col);
+                    }
+
                     let mut mb_inputs: Vec<(Arc<FlatPayloadRefs>, &Bitmap)> =
-                        Vec::with_capacity(batch_cols.len());
-                    for &cidx in &batch_cols {
+                        Vec::with_capacity(active_cols.len());
+                    for (&cidx, item_mask_opt) in active_cols.iter().zip(expanded_masks.iter()) {
                         let DecodedPhase1::FlatPayloadRefs(refs) = &decoded_p1[&cidx] else {
                             return Err(FormatError::Corrupt {
                                 reason: "unexpected Phase 1 variant for substring query",
                             });
                         };
-                        mb_inputs.push((Arc::clone(refs), &remaining));
+                        let mask_ref = item_mask_opt.as_ref().unwrap_or(&remaining);
+                        mb_inputs.push((Arc::clone(refs), mask_ref));
                     }
-                    let any_projected = group
-                        .col_indices
-                        .iter()
-                        .any(|cidx| proj_indices.contains(cidx));
-                    let batch_bms = self.eval_payload_refs_substring_batch(
-                        &mb_inputs,
-                        group.needle,
-                        group.case_insensitive,
-                        l0_local,
-                        read_threads,
-                        any_projected.then_some(retained),
-                        cancel,
-                    )?;
-                    for bm in batch_bms {
-                        let hits = bm.and(&remaining)?;
-                        if !hits.all_zeros() {
-                            clause_matched = clause_matched.or(&hits)?;
-                            remaining = remaining.and(&hits.not())?;
+                    if !mb_inputs.is_empty() {
+                        let any_projected = group
+                            .targets
+                            .iter()
+                            .any(|t| proj_payload_cols.contains(&t.phys_col));
+                        let batch_bms = self.eval_payload_refs_substring_batch(
+                            &mb_inputs,
+                            group.needle,
+                            group.case_insensitive,
+                            l0_local,
+                            read_threads,
+                            any_projected.then_some(retained),
+                            cancel,
+                        )?;
+                        for (cidx, bm) in active_cols.into_iter().zip(batch_bms) {
+                            let top_bm = if let Some(anc) = anc_by_col.get(&cidx) {
+                                Some(anc.fold_item_hits_to_top(&bm, mb_row_count)?)
+                            } else {
+                                None
+                            };
+                            let hits = top_bm.as_ref().unwrap_or(&bm).and(&remaining)?;
+                            if !hits.all_zeros() {
+                                clause_matched = clause_matched.or(&hits)?;
+                                remaining = remaining.and(&hits.not())?;
+                            }
                         }
                     }
                 }
@@ -944,7 +1303,7 @@ impl CetraReader {
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
         read_block: &BlockCacheReader,
         preload_always_matched_col: Option<usize>,
@@ -990,7 +1349,7 @@ impl CetraReader {
 
     fn compute_inline_fast_path_meta(
         &self,
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         ci: usize,
         group: &PayloadOrGroup<'_>,
         l0_local: Option<&ParsedL0Payload>,
@@ -1024,16 +1383,19 @@ impl CetraReader {
             }
         }
 
-        let mut col_inline_ok = HashMap::with_capacity(group.col_indices.len());
+        let mut col_inline_ok = HashMap::with_capacity(group.targets.len());
         if all_short_circuit {
-            for &cidx in &group.col_indices {
+            for &t in &group.targets {
+                let cidx = t.phys_col;
                 let mut needed_by_other = false;
                 'other: for (oci, oclause) in subs.iter().enumerate() {
-                    for (oc, osq) in oclause {
+                    for ot in oclause {
+                        let oc = ot.phys_col;
+                        let osq = &ot.query;
                         if (oci != ci
                             || (osq.needle.as_slice(), osq.case_insensitive)
                                 != (group.needle, group.case_insensitive))
-                            && *oc == cidx
+                            && oc == cidx
                         {
                             for pack in &resolved_packs {
                                 if !pack_short_circuits_all(
@@ -1162,7 +1524,7 @@ impl CetraReader {
         for (pos, (mb_idx, _, decoded_p1)) in active.iter().enumerate() {
             if !remaining[pos].all_zeros()
                 && !decoded_p1.contains_key(&cidx)
-                && rg_blocks[*mb_idx].encoding != Encoding::ConstNull
+                && !is_payload_blk_all_null(&rg_blocks[*mb_idx])
             {
                 let blk = &rg_blocks[*mb_idx];
                 let s = blk.first_row.saturating_sub(rg_first_row);
@@ -1270,58 +1632,108 @@ impl CetraReader {
                 out
             };
 
+        let (ancestor_headers, is_varlen_child) = self
+            .meta
+            .ancestor_headers_for_pidx(cidx)
+            .unwrap_or_default();
+
         type Cr01DecodedBlock = (usize, Vec<(usize, PayloadRefRow)>);
         let decode_cand_blocks =
             |cand_masks: Vec<(usize, Bitmap)>| -> Result<Vec<Cr01DecodedBlock>, FormatError> {
-                let needed_blks: Vec<BlockEntry> = cand_masks
-                    .iter()
-                    .map(|&(pos, _)| rg_blocks[active[pos].0])
-                    .collect();
+                let mut needed_blks: Vec<BlockEntry> =
+                    Vec::with_capacity(cand_masks.len().saturating_mul(1 + ancestor_headers.len()));
+                for &(pos, _) in &cand_masks {
+                    let mb_idx = active[pos].0;
+                    needed_blks.push(rg_blocks[mb_idx]);
+                    for &h in &ancestor_headers {
+                        needed_blks.push(self.meta.rg_blocks(h, rg_idx)[mb_idx]);
+                    }
+                }
                 let base_reader = inline_on_demand.as_ref().unwrap_or(read_block);
                 let on_demand = self.load_blocks_on_demand(&needed_blks, base_reader)?;
-                let tasks: Vec<(usize, usize, BlockEntry, Bitmap)> = cand_masks
-                    .into_iter()
-                    .map(|(pos, cand_mask)| {
-                        let mb_idx = active[pos].0;
-                        let blk = rg_blocks[mb_idx];
-                        let mb_row_count = rg_blocks0[mb_idx].row_count as usize;
-                        (pos, mb_row_count, blk, cand_mask)
-                    })
-                    .collect();
+                struct CandDecodeTask {
+                    pos: usize,
+                    expected_len: usize,
+                    is_varlen: bool,
+                    top_offsets: Option<Vec<u32>>,
+                    blk: BlockEntry,
+                    cand_mask: Bitmap,
+                }
+                let mut tasks = Vec::with_capacity(cand_masks.len());
+                for (pos, cand_mask) in cand_masks {
+                    let mb_idx = active[pos].0;
+                    let blk = rg_blocks[mb_idx];
+                    let mb_row_count = rg_blocks0[mb_idx].row_count as usize;
+                    if ancestor_headers.is_empty() {
+                        tasks.push(CandDecodeTask {
+                            pos,
+                            expected_len: mb_row_count,
+                            is_varlen: false,
+                            top_offsets: None,
+                            blk,
+                            cand_mask,
+                        });
+                    } else {
+                        let anc = decode_ancestor_chain_map(
+                            &self.meta,
+                            rg_idx,
+                            mb_idx,
+                            mb_row_count,
+                            &ancestor_headers,
+                            &|b| on_demand.read_block(b),
+                        )?;
+                        let item_mask = anc.expand_top_mask(&cand_mask, true)?;
+                        if item_mask.all_zeros() {
+                            continue;
+                        }
+                        tasks.push(CandDecodeTask {
+                            pos,
+                            expected_len: anc.expected_item_count,
+                            is_varlen: is_varlen_child,
+                            top_offsets: anc.top_offsets,
+                            blk,
+                            cand_mask: item_mask,
+                        });
+                    }
+                }
+                let decode_task = |task: CandDecodeTask,
+                                   block_reader: &BlockCacheReader|
+                 -> Result<Cr01DecodedBlock, FormatError> {
+                    let raw = block_reader.read_block(&task.blk)?;
+                    let inner = if task.is_varlen {
+                        parse_varlen_payload_refs_body(&raw, task.expected_len)?.1
+                    } else {
+                        &raw
+                    };
+                    let mut selected = decode_payload_refs_selected(
+                        inner,
+                        task.expected_len,
+                        &task.cand_mask,
+                        MAX_BATCH_DECODED_BYTES,
+                    )?;
+                    if let Some(offs) = &task.top_offsets {
+                        for (item_idx, _) in &mut selected {
+                            *item_idx = top_row_for_item(offs, *item_idx);
+                        }
+                    }
+                    Ok((task.pos, selected))
+                };
                 if threads > 1 && tasks.len() >= 2 && !in_parallel_scope() {
                     let block_reader = on_demand;
                     let cancel_opt = cancel.map(Arc::clone);
-                    parallel_map_in_order_static(
-                        tasks,
-                        threads,
-                        move |(pos, mb_row_count, blk, cand_mask)| {
-                            if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
-                                return Err(FormatError::Cancelled);
-                            }
-                            let raw = block_reader.read_block(&blk)?;
-                            let selected = decode_payload_refs_selected(
-                                &raw,
-                                mb_row_count,
-                                &cand_mask,
-                                MAX_BATCH_DECODED_BYTES,
-                            )?;
-                            Ok((pos, selected))
-                        },
-                    )
+                    parallel_map_in_order_static(tasks, threads, move |task| {
+                        if cancel_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                            return Err(FormatError::Cancelled);
+                        }
+                        decode_task(task, &block_reader)
+                    })
                 } else {
                     let mut out = Vec::with_capacity(tasks.len());
-                    for (pos, mb_row_count, blk, cand_mask) in tasks {
+                    for task in tasks {
                         if cancel.is_some_and(|c| c.is_cancelled()) {
                             return Err(FormatError::Cancelled);
                         }
-                        let raw = on_demand.read_block(&blk)?;
-                        let selected = decode_payload_refs_selected(
-                            &raw,
-                            mb_row_count,
-                            &cand_mask,
-                            MAX_BATCH_DECODED_BYTES,
-                        )?;
-                        out.push((pos, selected));
+                        out.push(decode_task(task, &on_demand)?);
                     }
                     Ok(out)
                 }
@@ -1544,38 +1956,41 @@ impl CetraReader {
             return Ok((Vec::new(), read_block.clone()));
         }
         let tri_probes = extract_needle_trigram_probes(needle, case_insensitive);
-        let surviving: Vec<(usize, usize, BlockEntry, Bitmap)> = if !tri_probes.is_empty() {
-            let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
-            tasks
-                .into_iter()
-                .filter_map(|(pos, cidx, mb_idx, mb_row_count, blk, mask)| {
-                    if (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 {
-                        return None;
-                    }
-                    let pruned = caches
-                        .narrow_trigrams
-                        .get(&cidx)
-                        .and_then(|tri_vec| {
-                            let global_mb_idx = self.global_mb_idx(cidx, rg_idx, mb_idx);
-                            tri_vec.get(global_mb_idx).and_then(Option::as_ref)
-                        })
-                        .is_some_and(|bloom| !tri_probes.may_match(bloom));
-                    (!pruned).then_some((pos, mb_row_count, blk, mask))
-                })
-                .collect()
-        } else {
-            tasks
-                .into_iter()
-                .filter_map(|(pos, _, _, mb_row_count, blk, mask)| {
-                    ((blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0).then_some((
-                        pos,
-                        mb_row_count,
-                        blk,
-                        mask,
-                    ))
-                })
-                .collect()
-        };
+        let surviving: Vec<(usize, usize, usize, usize, BlockEntry, Bitmap)> =
+            if !tri_probes.is_empty() {
+                let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
+                tasks
+                    .into_iter()
+                    .filter_map(|(pos, cidx, mb_idx, mb_row_count, blk, mask)| {
+                        if (blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0 {
+                            return None;
+                        }
+                        let pruned = caches
+                            .narrow_trigrams
+                            .get(&cidx)
+                            .and_then(|tri_vec| {
+                                let global_mb_idx = self.global_mb_idx(cidx, rg_idx, mb_idx);
+                                tri_vec.get(global_mb_idx).and_then(Option::as_ref)
+                            })
+                            .is_some_and(|bloom| !tri_probes.may_match(bloom));
+                        (!pruned).then_some((pos, cidx, mb_idx, mb_row_count, blk, mask))
+                    })
+                    .collect()
+            } else {
+                tasks
+                    .into_iter()
+                    .filter_map(|(pos, cidx, mb_idx, mb_row_count, blk, mask)| {
+                        ((blk.block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) == 0).then_some((
+                            pos,
+                            cidx,
+                            mb_idx,
+                            mb_row_count,
+                            blk,
+                            mask,
+                        ))
+                    })
+                    .collect()
+            };
 
         if surviving.is_empty() {
             return Ok((Vec::new(), read_block.clone()));
@@ -1583,18 +1998,28 @@ impl CetraReader {
 
         struct SurvivingInlineBlock {
             pos: usize,
+            mb_idx: usize,
             mb_row_count: usize,
             blk: BlockEntry,
             mask: Bitmap,
             split_prefix_end: Option<u64>,
             cached_full: bool,
+            ancestor_headers: Vec<usize>,
+            is_varlen_child: bool,
         }
 
         let mut plan_items = Vec::with_capacity(surviving.len());
         let mut full_blks = Vec::new();
         let mut partial_ranges: Vec<std::ops::Range<u64>> = Vec::new();
 
-        for (pos, mb_row_count, blk, mask) in surviving {
+        for (pos, cidx, mb_idx, mb_row_count, blk, mask) in surviving {
+            let (ancestor_headers, is_varlen_child) = self
+                .meta
+                .ancestor_headers_for_pidx(cidx)
+                .unwrap_or_default();
+            for &h in &ancestor_headers {
+                full_blks.push(self.meta.rg_blocks(h, rg_idx)[mb_idx]);
+            }
             let split_prefix = blk.payload_split_inline_prefix_len()?;
             if let Some(prefix_len) = split_prefix {
                 let prefix_end = blk.offset.checked_add(u64::from(prefix_len)).ok_or(
@@ -1631,21 +2056,27 @@ impl CetraReader {
                 }
                 plan_items.push(SurvivingInlineBlock {
                     pos,
+                    mb_idx,
                     mb_row_count,
                     blk,
                     mask,
                     split_prefix_end: Some(prefix_end),
                     cached_full: is_cached,
+                    ancestor_headers,
+                    is_varlen_child,
                 });
             } else {
                 full_blks.push(blk);
                 plan_items.push(SurvivingInlineBlock {
                     pos,
+                    mb_idx,
                     mb_row_count,
                     blk,
                     mask,
                     split_prefix_end: None,
                     cached_full: false,
+                    ancestor_headers,
+                    is_varlen_child,
                 });
             }
         }
@@ -1676,14 +2107,46 @@ impl CetraReader {
             }
         }
 
-        let eval_item = |item: SurvivingInlineBlock,
-                         block_reader: &BlockCacheReader,
-                         partial_map: &HashMap<(u64, u64), Bytes>,
-                         counts: &[usize],
-                         edges: &[bool],
-                         matcher: &mut NeedleMatcher|
-         -> Result<(usize, Bitmap), FormatError> {
+        fn eval_inline_fast_path_item(
+            meta: &CetraFileMeta,
+            rg_idx: usize,
+            item: &SurvivingInlineBlock,
+            block_reader: &BlockCacheReader,
+            partial_map: &HashMap<(u64, u64), Bytes>,
+            counts: &[usize],
+            edges: &[bool],
+            matcher: &mut NeedleMatcher,
+        ) -> Result<(usize, Bitmap), FormatError> {
+            let anc_opt = if item.ancestor_headers.is_empty() {
+                None
+            } else {
+                Some(decode_ancestor_chain_map(
+                    meta,
+                    rg_idx,
+                    item.mb_idx,
+                    item.mb_row_count,
+                    &item.ancestor_headers,
+                    &|b| block_reader.read_block(b),
+                )?)
+            };
+            let (item_count, item_mask): (usize, Cow<'_, Bitmap>) = if let Some(anc) = &anc_opt {
+                (
+                    anc.expected_item_count,
+                    Cow::Owned(anc.expand_top_mask(&item.mask, true)?),
+                )
+            } else {
+                (item.mb_row_count, Cow::Borrowed(&item.mask))
+            };
+            if item_mask.all_zeros() {
+                return Ok((item.pos, Bitmap::new_zeroed(item.mb_row_count)));
+            }
+
             let bm = if let Some(prefix_end) = item.split_prefix_end {
+                if item.is_varlen_child {
+                    return Err(FormatError::Corrupt {
+                        reason: "SplitInline is forbidden on varlen PayloadRefs",
+                    });
+                }
                 if item.cached_full {
                     let raw = block_reader.read_block(&item.blk)?;
                     let expected_body_prefix_len = (prefix_end - item.blk.offset)
@@ -1694,8 +2157,8 @@ impl CetraReader {
                         })?;
                     scan_split_inline_body_substring(
                         &raw,
-                        item.mb_row_count,
-                        &item.mask,
+                        item_count,
+                        &item_mask,
                         counts,
                         edges,
                         Some(expected_body_prefix_len),
@@ -1710,8 +2173,8 @@ impl CetraReader {
                     scan_split_inline_prefix_substring(
                         framed_prefix,
                         &item.blk,
-                        item.mb_row_count,
-                        &item.mask,
+                        item_count,
+                        &item_mask,
                         counts,
                         edges,
                         |bytes| matcher.matches(bytes),
@@ -1719,19 +2182,30 @@ impl CetraReader {
                 }
             } else {
                 let raw = block_reader.read_block(&item.blk)?;
+                let inner = if item.is_varlen_child {
+                    parse_varlen_payload_refs_body(&raw, item_count)?.1
+                } else {
+                    &raw
+                };
                 scan_payload_refs_inline_substring(
-                    &raw,
-                    item.mb_row_count,
-                    &item.mask,
+                    inner,
+                    item_count,
+                    &item_mask,
                     counts,
                     edges,
                     |bytes| matcher.matches(bytes),
                 )?
             };
-            Ok((item.pos, bm))
-        };
+            let top_bm = if let Some(anc) = &anc_opt {
+                anc.fold_item_hits_to_top(&bm, item.mb_row_count)?
+            } else {
+                bm
+            };
+            Ok((item.pos, top_bm))
+        }
 
         if threads > 1 && plan_items.len() >= 2 {
+            let meta_arc = Arc::clone(&self.meta);
             let needle_arc: Arc<[u8]> = Arc::from(needle);
             let counts_arc = Arc::new(pack_chunk_counts.to_vec());
             let edges_arc = Arc::new(pack_has_edges.to_vec());
@@ -1743,8 +2217,10 @@ impl CetraReader {
                     return Err(FormatError::Cancelled);
                 }
                 let mut matcher = NeedleMatcher::new(&needle_arc, case_insensitive);
-                eval_item(
-                    item,
+                eval_inline_fast_path_item(
+                    &meta_arc,
+                    rg_idx,
+                    &item,
                     &block_reader,
                     &partial_arc,
                     &counts_arc,
@@ -1760,8 +2236,10 @@ impl CetraReader {
                 if cancel.is_some_and(|c| c.is_cancelled()) {
                     return Err(FormatError::Cancelled);
                 }
-                out.push(eval_item(
-                    item,
+                out.push(eval_inline_fast_path_item(
+                    &self.meta,
+                    rg_idx,
+                    &item,
                     &on_demand,
                     &partial_map,
                     pack_chunk_counts,
@@ -1774,10 +2252,15 @@ impl CetraReader {
     }
 }
 
+#[inline]
+fn is_payload_blk_all_null(blk: &BlockEntry) -> bool {
+    blk.encoding == Encoding::ConstNull || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+}
+
 struct PayloadOrGroup<'a> {
     needle: &'a [u8],
     case_insensitive: bool,
-    col_indices: Vec<usize>,
+    targets: Vec<&'a ResolvedSubTarget>,
 }
 
 #[derive(Default)]
@@ -1789,25 +2272,27 @@ struct InlineFastPathMeta {
 
 fn group_payload_or_disjuncts<'a>(
     meta: &CetraFileMeta,
-    clause: &'a [(usize, SubstringQuery)],
+    clause: &'a [ResolvedSubTarget],
 ) -> Vec<PayloadOrGroup<'a>> {
     let mut groups: Vec<PayloadOrGroup<'a>> = Vec::new();
-    for (cidx, sq) in clause {
-        if meta.col_dir[*cidx].locality_group != LocalityGroup::ExternalPayload {
+    for target in clause {
+        let cidx = target.phys_col;
+        let sq = &target.query;
+        if meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
             continue;
         }
         if let Some(g) = groups
             .iter_mut()
             .find(|g| g.needle == sq.needle.as_slice() && g.case_insensitive == sq.case_insensitive)
         {
-            if !g.col_indices.contains(cidx) {
-                g.col_indices.push(*cidx);
+            if !g.targets.iter().any(|t| t.phys_col == cidx) {
+                g.targets.push(target);
             }
         } else {
             groups.push(PayloadOrGroup {
                 needle: sq.needle.as_slice(),
                 case_insensitive: sq.case_insensitive,
-                col_indices: vec![*cidx],
+                targets: vec![target],
             });
         }
     }
@@ -1825,7 +2310,7 @@ fn eval_phase1_mb_narrow_static(
     lookups: &[(usize, IdLookup)],
     preds: &[(usize, Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
-    subs: &[Vec<(usize, SubstringQuery)>],
+    subs: &[Vec<ResolvedSubTarget>],
     dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
     p1_dicts: &HashMap<usize, Arc<FileDict>>,
     read_block: &BlockCacheReader,
@@ -1857,8 +2342,7 @@ fn eval_narrow_sub_disjunct(
     rg_idx: usize,
     mb_idx: usize,
     mb_row_count: usize,
-    cidx: usize,
-    sq: &SubstringQuery,
+    target: &ResolvedSubTarget,
     dict_bm: Option<&Bitmap>,
     active_mask: &Bitmap,
     get_dict: &dyn Fn(usize) -> Option<Arc<FileDict>>,
@@ -1868,66 +2352,93 @@ fn eval_narrow_sub_disjunct(
     if active_mask.all_zeros() {
         return Ok(Bitmap::new_zeroed(mb_row_count));
     }
-    if !decoded_p1.contains_key(&cidx) {
-        let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-        if blk.encoding == Encoding::ConstNull {
-            return Ok(Bitmap::new_zeroed(mb_row_count));
-        }
-        if matches!(
+    let cidx = target.phys_col;
+    let sq = &target.query;
+    let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
+    if !decoded_p1.contains_key(&cidx) && blk.encoding == Encoding::ConstNull {
+        return Ok(Bitmap::new_zeroed(mb_row_count));
+    }
+
+    let anc_opt = if target.ancestor_headers.is_empty() {
+        None
+    } else {
+        Some(decode_ancestor_chain_map(
+            meta,
+            rg_idx,
+            mb_idx,
+            mb_row_count,
+            &target.ancestor_headers,
+            &|b| read_block.read_block(b),
+        )?)
+    };
+    let (item_count, item_mask): (usize, Cow<'_, Bitmap>) = if let Some(anc) = &anc_opt {
+        (
+            anc.expected_item_count,
+            Cow::Owned(anc.expand_top_mask(active_mask, true)?),
+        )
+    } else {
+        (mb_row_count, Cow::Borrowed(active_mask))
+    };
+    if item_mask.all_zeros() {
+        return Ok(Bitmap::new_zeroed(mb_row_count));
+    }
+
+    if !target.is_varlen_child
+        && !decoded_p1.contains_key(&cidx)
+        && matches!(
             blk.encoding,
             Encoding::Const | Encoding::Rle | Encoding::Plain | Encoding::Fsst | Encoding::Dict
-        ) {
-            let dict = if blk.encoding == Encoding::Dict {
-                get_dict(cidx)
+        )
+    {
+        let dict = if blk.encoding == Encoding::Dict {
+            get_dict(cidx)
+        } else {
+            None
+        };
+        if blk.encoding != Encoding::Dict
+            || (dict.is_some() && (dict_bm.is_some() || sq.needle.is_empty()))
+        {
+            let raw = if blk.encoding == Encoding::Const || blk.stored_len == 0 {
+                Cow::Borrowed(&[][..])
             } else {
-                None
+                read_block.read_block(blk)?
             };
-            if blk.encoding != Encoding::Dict
-                || (dict.is_some() && (dict_bm.is_some() || sq.needle.is_empty()))
-            {
-                let raw = if blk.encoding == Encoding::Const || blk.stored_len == 0 {
-                    Cow::Borrowed(&[][..])
-                } else {
-                    read_block.read_block(blk)?
-                };
-                let bm = eval_utf8_block_substring_raw(
-                    &raw,
-                    blk,
-                    mb_row_count,
-                    active_mask,
-                    &sq.needle,
-                    sq.case_insensitive,
-                    dict_bm,
-                    dict.as_deref(),
-                )?;
-                return bm.and(active_mask);
-            }
+            let bm = eval_utf8_block_substring_raw(
+                &raw,
+                blk,
+                item_count,
+                &item_mask,
+                &sq.needle,
+                sq.case_insensitive,
+                dict_bm,
+                dict.as_deref(),
+            )?;
+            return bm.and(&item_mask);
         }
     }
     ensure_p1_col_with_meta(
-        meta,
-        cidx,
-        rg_idx,
-        mb_idx,
-        mb_row_count,
-        get_dict,
-        read_block,
-        decoded_p1,
+        meta, cidx, rg_idx, mb_idx, item_count, get_dict, read_block, decoded_p1,
     )?;
     let item = &decoded_p1[&cidx];
-    let bm = match item {
+    let item_bm = match item {
         DecodedPhase1::Col(col) => {
             eval_utf8_substring(col, &sq.needle, sq.case_insensitive, dict_bm)?
         }
         DecodedPhase1::FlatPayloadRefs(_)
         | DecodedPhase1::SelectedPayloadRefs(_)
-        | DecodedPhase1::ShreddedSub(_) => {
+        | DecodedPhase1::ShreddedSub(_)
+        | DecodedPhase1::OuterNulls(_) => {
             return Err(FormatError::Corrupt {
                 reason: "unexpected Phase 1 variant for substring query",
             });
         }
     };
-    bm.and(active_mask)
+    let masked_item_bm = item_bm.and(&item_mask)?;
+    if let Some(anc) = &anc_opt {
+        anc.fold_item_hits_to_top(&masked_item_bm, mb_row_count)
+    } else {
+        Ok(masked_item_bm)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1941,7 +2452,7 @@ fn eval_phase1_mb_narrow_impl(
     lookups: &[(usize, &IdLookup)],
     preds: &[(usize, &Predicate)],
     filter_exprs: &[ResolvedFilterExpr],
-    subs: &[Vec<(usize, SubstringQuery)>],
+    subs: &[Vec<ResolvedSubTarget>],
     dict_sub_bitmaps: &[Vec<Option<Bitmap>>],
     get_dict: &dyn Fn(usize) -> Option<Arc<FileDict>>,
     read_block: &BlockCacheReader,
@@ -2124,6 +2635,9 @@ fn eval_phase1_mb_narrow_impl(
                     DecodedPhase1::FlatPayloadRefs(refs) => {
                         eval_payload_refs_pred(refs, &pred.pred)?
                     }
+                    DecodedPhase1::OuterNulls(opt_nulls) => {
+                        eval_outer_nulls_pred(opt_nulls.as_ref(), mb_row_count, &pred.pred)
+                    }
                     _ => {
                         return Err(FormatError::Corrupt {
                             reason: "expected scalar/nested Column or FlatPayloadRefs in Phase 1",
@@ -2172,7 +2686,7 @@ fn eval_phase1_mb_narrow_impl(
     for (ci, clause) in subs.iter().enumerate() {
         let clause_has_payload = clause
             .iter()
-            .any(|(cidx, _)| meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload);
+            .any(|t| meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload);
         if clause_has_payload {
             continue;
         }
@@ -2181,7 +2695,7 @@ fn eval_phase1_mb_narrow_impl(
         }
         let mut clause_matched = Bitmap::new_zeroed(mb_row_count);
         let mut remaining = mask.clone();
-        for (di, (cidx, sq)) in clause.iter().enumerate() {
+        for (di, target) in clause.iter().enumerate() {
             if remaining.all_zeros() {
                 break;
             }
@@ -2194,8 +2708,7 @@ fn eval_phase1_mb_narrow_impl(
                 rg_idx,
                 mb_idx,
                 mb_row_count,
-                *cidx,
-                sq,
+                target,
                 dict_bm,
                 &remaining,
                 get_dict,
@@ -2364,6 +2877,9 @@ fn eval_filter_expr_3vl(
                     ),
                     DecodedPhase1::FlatPayloadRefs(refs) => {
                         eval_payload_refs_pred_3vl(refs, &pred.pred)
+                    }
+                    DecodedPhase1::OuterNulls(opt_nulls) => {
+                        eval_outer_nulls_pred_3vl(opt_nulls.as_ref(), mb_row_count, &pred.pred)
                     }
                     _ => Err(FormatError::Corrupt {
                         reason: "expected scalar/nested Column or FlatPayloadRefs in Phase 1",
@@ -2558,6 +3074,53 @@ fn eval_map_key_pred_3vl(
     Ok((is_true, is_valid))
 }
 
+fn eval_outer_nulls_pred(opt_nulls: Option<&Bitmap>, row_count: usize, pred: &ZonePred) -> Bitmap {
+    match pred {
+        ZonePred::IsNull => match opt_nulls {
+            Some(bm) => bm.not(),
+            None => Bitmap::new_zeroed(row_count),
+        },
+        ZonePred::IsNotNull => match opt_nulls {
+            Some(bm) => bm.clone(),
+            None => Bitmap::new_ones(row_count),
+        },
+        _ => Bitmap::new_zeroed(row_count),
+    }
+}
+
+fn eval_outer_nulls_pred_3vl(
+    opt_nulls: Option<&Bitmap>,
+    row_count: usize,
+    pred: &ZonePred,
+) -> Result<(Bitmap, Bitmap), FormatError> {
+    match pred {
+        ZonePred::IsNull => {
+            let is_true = match opt_nulls {
+                Some(bm) => bm.not(),
+                None => Bitmap::new_zeroed(row_count),
+            };
+            Ok((is_true, Bitmap::new_ones(row_count)))
+        }
+        ZonePred::IsNotNull => {
+            let is_true = match opt_nulls {
+                Some(bm) => bm.clone(),
+                None => Bitmap::new_ones(row_count),
+            };
+            Ok((is_true, Bitmap::new_ones(row_count)))
+        }
+        ZonePred::In(vs) if vs.is_empty() => {
+            Ok((Bitmap::new_zeroed(row_count), Bitmap::new_ones(row_count)))
+        }
+        _ => {
+            let is_valid = match opt_nulls {
+                Some(bm) => bm.clone(),
+                None => Bitmap::new_ones(row_count),
+            };
+            Ok((Bitmap::new_zeroed(row_count), is_valid))
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn ensure_p1_col_with_meta(
     meta: &CetraFileMeta,
@@ -2572,10 +3135,15 @@ fn ensure_p1_col_with_meta(
     if decoded_p1.contains_key(&pidx) {
         return Ok(());
     }
-    let fields = meta.schema_meta.schema.fields();
     let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
     let cd = &meta.col_dir[pidx];
-    let item = if (cd.col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) != 0 {
+    let is_shredded_map_subcol = (cd.col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) != 0
+        && meta
+            .schema_meta
+            .shredded_maps
+            .iter()
+            .any(|sm| sm.keys.iter().any(|k| k.sub_col_idx as usize == pidx));
+    let item = if is_shredded_map_subcol {
         let raw = read_block.read_block(blk)?;
         let sub = decode_shredded_subcol(&raw, mb_row_count)?;
         DecodedPhase1::ShreddedSub(sub)
@@ -2584,7 +3152,12 @@ fn ensure_p1_col_with_meta(
             DecodedPhase1::FlatPayloadRefs(Arc::new(FlatPayloadRefs::all_null(mb_row_count)))
         } else {
             let raw = read_block.read_block(blk)?;
-            let refs = decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
+            let inner = if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+                parse_varlen_payload_refs_body(&raw, mb_row_count)?.1
+            } else {
+                &raw
+            };
+            let refs = decode_payload_refs_flat(inner, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
             DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
         }
     } else if meta
@@ -2600,6 +3173,33 @@ fn ensure_p1_col_with_meta(
         };
         let flat = decode_shredded_residual_block(&raw, blk)?;
         DecodedPhase1::Col(DecodedColumn::Flat(flat))
+    } else if let Some(dir) = meta
+        .schema_meta
+        .shredded_structs
+        .iter()
+        .find(|s| s.logical_col_idx as usize == pidx)
+    {
+        let raw = if blk.stored_len > 0 {
+            read_block.read_block(blk)?
+        } else {
+            Cow::Borrowed(&[][..])
+        };
+        let nulls = decode_shredded_outer_nulls(&raw, blk, mb_row_count, dir.list_depth)?;
+        DecodedPhase1::OuterNulls(nulls)
+    } else if (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0 {
+        let raw = if blk.stored_len > 0 {
+            read_block.read_block(blk)?
+        } else {
+            Cow::Borrowed(&[][..])
+        };
+        let dict = if blk.encoding == Encoding::Dict {
+            get_dict(pidx)
+        } else {
+            None
+        };
+        let dt = &meta.phys_col_types[pidx];
+        let col = decode_varlen_child_block(&raw, blk, dt, mb_row_count, dict.as_deref())?;
+        DecodedPhase1::Col(col)
     } else {
         let raw = if blk.stored_len > 0 {
             read_block.read_block(blk)?
@@ -2611,7 +3211,7 @@ fn ensure_p1_col_with_meta(
         } else {
             None
         };
-        let dt = &fields[cd.logical_col_id as usize].data_type;
+        let dt = &meta.phys_col_types[pidx];
         let col = decode_mini_block(&raw, blk, dt, dict.as_deref())?;
         DecodedPhase1::Col(col)
     };
@@ -2658,6 +3258,7 @@ pub(super) fn is_always_false_pred(pred: &ZonePred) -> bool {
         ZonePred::Between(a, b) => match (a, b) {
             (ZoneValue::I64(x), ZoneValue::I64(y))
             | (ZoneValue::TimestampNs(x), ZoneValue::TimestampNs(y)) => x > y,
+            (ZoneValue::U64(x), ZoneValue::U64(y)) => x > y,
             (ZoneValue::Date(x), ZoneValue::Date(y)) => x > y,
             (ZoneValue::Decimal128(x), ZoneValue::Decimal128(y)) => x > y,
             (ZoneValue::Bytes(x), ZoneValue::Bytes(y)) => x > y,
@@ -2675,11 +3276,21 @@ pub(super) fn is_supported_id_lookup_type(dt: &PhysicalType) -> bool {
         dt,
         PhysicalType::Utf8
             | PhysicalType::Binary
-            | PhysicalType::FixedBytes8
-            | PhysicalType::FixedBytes16
+            | PhysicalType::FixedSizeBinary(_)
+            | PhysicalType::Int8
+            | PhysicalType::Int16
+            | PhysicalType::Int32
             | PhysicalType::Int64
-            | PhysicalType::TimestampNs { .. }
+            | PhysicalType::UInt8
+            | PhysicalType::UInt16
+            | PhysicalType::UInt32
+            | PhysicalType::UInt64
             | PhysicalType::Date32
+            | PhysicalType::Date64
+            | PhysicalType::Time32(_)
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
             | PhysicalType::Decimal128 { .. }
     )
 }
@@ -2687,16 +3298,37 @@ pub(super) fn is_supported_id_lookup_type(dt: &PhysicalType) -> bool {
 pub(super) fn id_lookup_zone_pred(dt: &PhysicalType, values: &[Vec<u8>]) -> Option<ZonePred> {
     let to_zval = |b: &[u8]| -> Option<ZoneValue> {
         match dt {
-            PhysicalType::Utf8
-            | PhysicalType::Binary
-            | PhysicalType::FixedBytes8
-            | PhysicalType::FixedBytes16 => Some(ZoneValue::Bytes(b.to_vec())),
-            PhysicalType::Int64 if b.len() == 8 => {
+            PhysicalType::Utf8 | PhysicalType::Binary | PhysicalType::FixedSizeBinary(_) => {
+                Some(ZoneValue::Bytes(b.to_vec()))
+            }
+            PhysicalType::Int8 if b.len() == 1 => Some(ZoneValue::I64(i64::from(b[0] as i8))),
+            PhysicalType::Int16 if b.len() == 2 => Some(ZoneValue::I64(i64::from(
+                i16::from_le_bytes(b.try_into().ok()?),
+            ))),
+            PhysicalType::Int32 | PhysicalType::Time32(_) if b.len() == 4 => Some(ZoneValue::I64(
+                i64::from(i32::from_le_bytes(b.try_into().ok()?)),
+            )),
+            PhysicalType::Int64
+            | PhysicalType::Date64
+            | PhysicalType::Time64(_)
+            | PhysicalType::Duration(_)
+                if b.len() == 8 =>
+            {
                 Some(ZoneValue::I64(i64::from_le_bytes(b.try_into().ok()?)))
             }
-            PhysicalType::TimestampNs { .. } if b.len() == 8 => Some(ZoneValue::TimestampNs(
+            PhysicalType::Timestamp { .. } if b.len() == 8 => Some(ZoneValue::TimestampNs(
                 i64::from_le_bytes(b.try_into().ok()?),
             )),
+            PhysicalType::UInt8 if b.len() == 1 => Some(ZoneValue::U64(u64::from(b[0]))),
+            PhysicalType::UInt16 if b.len() == 2 => Some(ZoneValue::U64(u64::from(
+                u16::from_le_bytes(b.try_into().ok()?),
+            ))),
+            PhysicalType::UInt32 if b.len() == 4 => Some(ZoneValue::U64(u64::from(
+                u32::from_le_bytes(b.try_into().ok()?),
+            ))),
+            PhysicalType::UInt64 if b.len() == 8 => {
+                Some(ZoneValue::U64(u64::from_le_bytes(b.try_into().ok()?)))
+            }
             PhysicalType::Date32 if b.len() == 4 => {
                 Some(ZoneValue::Date(i32::from_le_bytes(b.try_into().ok()?)))
             }
@@ -2901,40 +3533,48 @@ fn eval_flat_pred(
 
     let mut bm = match flat.data() {
         DecodedFlat::Null(_) => Bitmap::new_zeroed(n),
-        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => match pred {
-            ZonePred::Eq(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Eq, *x)
-            }
-            ZonePred::Ne(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Ne, *x)
-            }
-            ZonePred::Lt(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Lt, *x)
-            }
-            ZonePred::Le(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Le, *x)
-            }
-            ZonePred::Gt(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Gt, *x)
-            }
-            ZonePred::Ge(ZoneValue::I64(x) | ZoneValue::TimestampNs(x)) => {
-                filter_i64(vals, FilterOp::Ge, *x)
-            }
-            ZonePred::Between(
-                ZoneValue::I64(lo) | ZoneValue::TimestampNs(lo),
-                ZoneValue::I64(hi) | ZoneValue::TimestampNs(hi),
-            ) => filter_i64_between(vals, *lo, *hi),
-            ZonePred::In(vs) => {
-                let mut acc = Bitmap::new_zeroed(n);
-                for v in vs {
-                    if let ZoneValue::I64(x) | ZoneValue::TimestampNs(x) = v {
-                        acc = acc.or(&filter_i64(vals, FilterOp::Eq, *x))?;
-                    }
+        DecodedFlat::Int8(vals) => {
+            eval_ord_mapped_slice(vals, pred, |&v| i64::from(v), extract_i64_only)?
+        }
+        DecodedFlat::Int16(vals) => {
+            eval_ord_mapped_slice(vals, pred, |&v| i64::from(v), extract_i64_only)?
+        }
+        DecodedFlat::Int32(vals) | DecodedFlat::Time32 { values: vals, .. } => {
+            eval_ord_mapped_slice(vals, pred, |&v| i64::from(v), extract_i64_only)?
+        }
+        DecodedFlat::Int64(vals)
+        | DecodedFlat::Date64(vals)
+        | DecodedFlat::Time64 { values: vals, .. }
+        | DecodedFlat::Duration { values: vals, .. } => eval_i64_slice(vals, pred, false)?,
+        DecodedFlat::Timestamp { values: vals, .. } => eval_i64_slice(vals, pred, true)?,
+        DecodedFlat::UInt8(vals) => {
+            eval_ord_mapped_slice(vals, pred, |&v| u64::from(v), extract_u64_only)?
+        }
+        DecodedFlat::UInt16(vals) => {
+            eval_ord_mapped_slice(vals, pred, |&v| u64::from(v), extract_u64_only)?
+        }
+        DecodedFlat::UInt32(vals) => {
+            eval_ord_mapped_slice(vals, pred, |&v| u64::from(v), extract_u64_only)?
+        }
+        DecodedFlat::UInt64(vals) => eval_ord_slice(vals, pred, extract_u64_only),
+        DecodedFlat::Float16(vals) => {
+            let mut out = Bitmap::new_zeroed(n);
+            for (r, &bits) in vals.iter().enumerate() {
+                if eval_f64_val(f64::from(f16_to_f32(bits)), pred) {
+                    let _ = out.set(r, true);
                 }
-                acc
             }
-            _ => Bitmap::new_zeroed(n),
-        },
+            out
+        }
+        DecodedFlat::Float32(vals) => {
+            let mut out = Bitmap::new_zeroed(n);
+            for (r, &v) in vals.iter().enumerate() {
+                if eval_f64_val(f64::from(v), pred) {
+                    let _ = out.set(r, true);
+                }
+            }
+            out
+        }
         DecodedFlat::Float64(vals) => {
             let eval_one = |op: FilterOp, rhs: f64| -> Bitmap {
                 if !has_nan && !rhs.is_nan() {
@@ -3008,19 +3648,125 @@ fn eval_flat_pred(
             eval_bytes_rows(n, |r| utf8_bytes_at(offs, bytes, r), pred)
         }
         DecodedFlat::Binary(b) => eval_bytes_rows(n, |r| b.get(r), pred),
-        DecodedFlat::FixedBytes8(v) => eval_bytes_rows(n, |r| v.get(r), pred),
-        DecodedFlat::FixedBytes16(v) => eval_bytes_rows(n, |r| v.get(r), pred),
-        DecodedFlat::Interval(_)
+        DecodedFlat::FixedSizeBinary(v) => eval_bytes_rows(n, |r| v.get(r), pred),
+        DecodedFlat::Decimal256 { .. }
+        | DecodedFlat::Interval(_)
         | DecodedFlat::List { .. }
+        | DecodedFlat::FixedSizeList { .. }
+        | DecodedFlat::Map { .. }
         | DecodedFlat::MapUtf8(_)
-        | DecodedFlat::Events(_)
-        | DecodedFlat::Links(_) => Bitmap::new_zeroed(n),
+        | DecodedFlat::Struct { .. } => Bitmap::new_zeroed(n),
     };
 
     if let Some(nbm) = nulls {
         bm = bm.and(nbm)?;
     }
     Ok(bm)
+}
+
+#[inline]
+fn extract_i64_only(zv: &ZoneValue) -> Option<i64> {
+    match zv {
+        ZoneValue::I64(x) => Some(*x),
+        _ => None,
+    }
+}
+
+#[inline]
+fn extract_ts_or_i64(zv: &ZoneValue) -> Option<i64> {
+    match zv {
+        ZoneValue::I64(x) | ZoneValue::TimestampNs(x) => Some(*x),
+        _ => None,
+    }
+}
+
+#[inline]
+fn extract_u64_only(zv: &ZoneValue) -> Option<u64> {
+    match zv {
+        ZoneValue::U64(x) => Some(*x),
+        _ => None,
+    }
+}
+
+fn eval_i64_slice(vals: &[i64], pred: &ZonePred, allow_ts: bool) -> Result<Bitmap, FormatError> {
+    let n = vals.len();
+    let ext = |zv: &ZoneValue| -> Option<i64> {
+        if allow_ts {
+            extract_ts_or_i64(zv)
+        } else {
+            extract_i64_only(zv)
+        }
+    };
+    let bm = match pred {
+        ZonePred::Eq(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Eq, x),
+        ),
+        ZonePred::Ne(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Ne, x),
+        ),
+        ZonePred::Lt(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Lt, x),
+        ),
+        ZonePred::Le(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Le, x),
+        ),
+        ZonePred::Gt(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Gt, x),
+        ),
+        ZonePred::Ge(zv) => ext(zv).map_or_else(
+            || Bitmap::new_zeroed(n),
+            |x| filter_i64(vals, FilterOp::Ge, x),
+        ),
+        ZonePred::Between(zlo, zhi) => match (ext(zlo), ext(zhi)) {
+            (Some(lo), Some(hi)) => filter_i64_between(vals, lo, hi),
+            _ => Bitmap::new_zeroed(n),
+        },
+        ZonePred::In(vs) => {
+            let mut acc = Bitmap::new_zeroed(n);
+            for v in vs {
+                if let Some(x) = ext(v) {
+                    acc = acc.or(&filter_i64(vals, FilterOp::Eq, x))?;
+                }
+            }
+            acc
+        }
+        ZonePred::IsNull | ZonePred::IsNotNull | ZonePred::Prefix(_) => Bitmap::new_zeroed(n),
+    };
+    Ok(bm)
+}
+
+fn eval_ord_mapped_slice<S, T: Ord + Copy + std::hash::Hash + Eq>(
+    vals: &[S],
+    pred: &ZonePred,
+    widen: impl Fn(&S) -> T,
+    extract: impl Fn(&ZoneValue) -> Option<T>,
+) -> Result<Bitmap, FormatError> {
+    let mut out = Bitmap::new_zeroed(vals.len());
+    if let ZonePred::In(vs) = pred
+        && vs.len() > 8
+    {
+        let set: HashSet<T> = vs.iter().filter_map(&extract).collect();
+        if set.is_empty() {
+            return Ok(out);
+        }
+        for (r, v) in vals.iter().enumerate() {
+            if set.contains(&widen(v)) {
+                let _ = out.set(r, true);
+            }
+        }
+        return Ok(out);
+    }
+    for (r, v) in vals.iter().enumerate() {
+        if eval_ord_val(widen(v), pred, &extract) {
+            let _ = out.set(r, true);
+        }
+    }
+    Ok(out)
 }
 
 fn eval_ord_slice<T: Ord + Copy + std::hash::Hash + Eq>(
@@ -3127,6 +3873,25 @@ fn eval_bytes_rows<'a>(
     out
 }
 
+fn eval_f64_val(v: f64, pred: &ZonePred) -> bool {
+    match pred {
+        ZonePred::Eq(ZoneValue::F64(x)) => f64_total_cmp(v, *x) == std::cmp::Ordering::Equal,
+        ZonePred::Ne(ZoneValue::F64(x)) => f64_total_cmp(v, *x) != std::cmp::Ordering::Equal,
+        ZonePred::Lt(ZoneValue::F64(x)) => f64_total_cmp(v, *x) == std::cmp::Ordering::Less,
+        ZonePred::Le(ZoneValue::F64(x)) => f64_total_cmp(v, *x) != std::cmp::Ordering::Greater,
+        ZonePred::Gt(ZoneValue::F64(x)) => f64_total_cmp(v, *x) == std::cmp::Ordering::Greater,
+        ZonePred::Ge(ZoneValue::F64(x)) => f64_total_cmp(v, *x) != std::cmp::Ordering::Less,
+        ZonePred::Between(ZoneValue::F64(lo), ZoneValue::F64(hi)) => {
+            f64_total_cmp(v, *lo) != std::cmp::Ordering::Less
+                && f64_total_cmp(v, *hi) != std::cmp::Ordering::Greater
+        }
+        ZonePred::In(vs) => vs.iter().any(
+            |z| matches!(z, ZoneValue::F64(x) if f64_total_cmp(v, *x) == std::cmp::Ordering::Equal),
+        ),
+        _ => false,
+    }
+}
+
 fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
     if val.is_null() {
         return matches!(pred, ZonePred::IsNull);
@@ -3142,12 +3907,20 @@ fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
             ZoneValue::Bool(x) => Some(*x),
             _ => None,
         }),
-        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
-            eval_ord_val(*v, pred, |zv| match zv {
-                ZoneValue::I64(x) | ZoneValue::TimestampNs(x) => Some(*x),
-                _ => None,
-            })
+        ScalarValue::Int8(v) => eval_ord_val(i64::from(*v), pred, extract_i64_only),
+        ScalarValue::Int16(v) => eval_ord_val(i64::from(*v), pred, extract_i64_only),
+        ScalarValue::Int32(v) | ScalarValue::Time32 { value: v, .. } => {
+            eval_ord_val(i64::from(*v), pred, extract_i64_only)
         }
+        ScalarValue::Int64(v)
+        | ScalarValue::Date64(v)
+        | ScalarValue::Time64 { value: v, .. }
+        | ScalarValue::Duration { value: v, .. } => eval_ord_val(*v, pred, extract_i64_only),
+        ScalarValue::Timestamp { value: v, .. } => eval_ord_val(*v, pred, extract_ts_or_i64),
+        ScalarValue::UInt8(v) => eval_ord_val(u64::from(*v), pred, extract_u64_only),
+        ScalarValue::UInt16(v) => eval_ord_val(u64::from(*v), pred, extract_u64_only),
+        ScalarValue::UInt32(v) => eval_ord_val(u64::from(*v), pred, extract_u64_only),
+        ScalarValue::UInt64(v) => eval_ord_val(*v, pred, extract_u64_only),
         ScalarValue::Date32(v) => eval_ord_val(*v, pred, |zv| match zv {
             ZoneValue::Date(x) => Some(*x),
             _ => None,
@@ -3156,31 +3929,18 @@ fn eval_scalar_pred(val: &ScalarValue, pred: &ZonePred) -> bool {
             ZoneValue::Decimal128(x) => Some(*x),
             _ => None,
         }),
-        ScalarValue::Float64(v) => match pred {
-            ZonePred::Eq(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) == std::cmp::Ordering::Equal,
-            ZonePred::Ne(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) != std::cmp::Ordering::Equal,
-            ZonePred::Lt(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) == std::cmp::Ordering::Less,
-            ZonePred::Le(ZoneValue::F64(x)) => {
-                f64_total_cmp(*v, *x) != std::cmp::Ordering::Greater
-            }
-            ZonePred::Gt(ZoneValue::F64(x)) => {
-                f64_total_cmp(*v, *x) == std::cmp::Ordering::Greater
-            }
-            ZonePred::Ge(ZoneValue::F64(x)) => f64_total_cmp(*v, *x) != std::cmp::Ordering::Less,
-            ZonePred::Between(ZoneValue::F64(lo), ZoneValue::F64(hi)) => {
-                f64_total_cmp(*v, *lo) != std::cmp::Ordering::Less
-                    && f64_total_cmp(*v, *hi) != std::cmp::Ordering::Greater
-            }
-            ZonePred::In(vs) => vs.iter().any(|z| {
-                matches!(z, ZoneValue::F64(x) if f64_total_cmp(*v, *x) == std::cmp::Ordering::Equal)
-            }),
-            _ => false,
-        },
+        ScalarValue::Float16(bits) => eval_f64_val(f64::from(f16_to_f32(*bits)), pred),
+        ScalarValue::Float32(v) => eval_f64_val(f64::from(*v), pred),
+        ScalarValue::Float64(v) => eval_f64_val(*v, pred),
         ScalarValue::Utf8(s) => eval_bytes_val(s.as_bytes(), pred),
-        ScalarValue::Binary(b) => eval_bytes_val(b, pred),
-        ScalarValue::FixedBytes8(b) => eval_bytes_val(b, pred),
-        ScalarValue::FixedBytes16(b) => eval_bytes_val(b, pred),
-        _ => false,
+        ScalarValue::Binary(b) | ScalarValue::FixedSizeBinary(b) => eval_bytes_val(b, pred),
+        ScalarValue::Null(_)
+        | ScalarValue::Decimal256 { .. }
+        | ScalarValue::Interval(_)
+        | ScalarValue::List { .. }
+        | ScalarValue::FixedSizeList { .. }
+        | ScalarValue::Map { .. }
+        | ScalarValue::Struct { .. } => false,
     }
 }
 
@@ -3390,7 +4150,7 @@ pub(super) fn eval_utf8_block_substring_raw(
     match blk.encoding {
         Encoding::ConstNull => Ok(Bitmap::new_zeroed(mb_row_count)),
         Encoding::Const => {
-            if blk.null_count != 0 {
+            if blk.null_count != 0 || (blk.block_flags & BLOCK_FLAG_HAS_NULLS) != 0 {
                 return Err(FormatError::Corrupt {
                     reason: "Const block cannot have non-zero null_count",
                 });

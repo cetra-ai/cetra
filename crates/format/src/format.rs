@@ -6,7 +6,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::FormatError;
-use crate::types::{FormatField, FormatSchema, PhysicalType};
+use crate::types::{
+    FormatField, FormatSchema, MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES,
+    PhysicalType, TimeUnit,
+};
 
 /// Magic bytes at offset 0 of a `.cetra` data file.
 pub const FILE_MAGIC: [u8; 4] = *b"CTR1";
@@ -88,18 +91,36 @@ pub const FLAG_HAS_SHREDDED_MAPS: u16 = 0x0008;
 pub const FLAG_HAS_TRIGRAM_INDEX: u16 = 0x0010;
 /// Hot Tail body is raw-block LZ4 compressed.
 pub const FLAG_HOT_TAIL_LZ4: u16 = 0x0020;
+/// File embeds a self-contained `.ctpk` chunk pack at `FileSchemaMeta::embedded_pack`.
+pub const FLAG_EMBEDDED_PACK: u16 = 0x0040;
+/// File carries explicit relative external pack paths parallel to `pack_ids`.
+pub const FLAG_HAS_PACK_PATHS: u16 = 0x0080;
+/// File carries opaque Arrow IPC Schema FlatBuffer metadata in `FileSchemaMeta::arrow_schema_ipc`.
+pub const FLAG_HAS_ARROW_SCHEMA: u16 = 0x0100;
+/// File contains shredded `Struct` / `List<...<Struct>>` physical child columns.
+pub const FLAG_HAS_SHREDDED_STRUCTS: u16 = 0x0200;
 /// Mask of all recognized `.cetra` file flags in v1.
 pub const KNOWN_FILE_FLAGS: u16 = FLAG_ENCRYPTED
     | FLAG_L1_COMPACT
     | FLAG_HAS_PACK_REFS
     | FLAG_HAS_SHREDDED_MAPS
     | FLAG_HAS_TRIGRAM_INDEX
-    | FLAG_HOT_TAIL_LZ4;
+    | FLAG_HOT_TAIL_LZ4
+    | FLAG_EMBEDDED_PACK
+    | FLAG_HAS_PACK_PATHS
+    | FLAG_HAS_ARROW_SCHEMA
+    | FLAG_HAS_SHREDDED_STRUCTS;
 /// Static `.cetra` file flags known before streaming starts (mirrored in [`FileHeader::flags`]).
 pub const STATIC_FILE_FLAGS: u16 = FLAG_ENCRYPTED | FLAG_L1_COMPACT;
 /// Dynamic `.cetra` file flags finalized at EOF (present only in [`Postscript::flags`]).
-pub const DYNAMIC_FILE_FLAGS: u16 =
-    FLAG_HAS_PACK_REFS | FLAG_HAS_SHREDDED_MAPS | FLAG_HAS_TRIGRAM_INDEX | FLAG_HOT_TAIL_LZ4;
+pub const DYNAMIC_FILE_FLAGS: u16 = FLAG_HAS_PACK_REFS
+    | FLAG_HAS_SHREDDED_MAPS
+    | FLAG_HAS_TRIGRAM_INDEX
+    | FLAG_HOT_TAIL_LZ4
+    | FLAG_EMBEDDED_PACK
+    | FLAG_HAS_PACK_PATHS
+    | FLAG_HAS_ARROW_SCHEMA
+    | FLAG_HAS_SHREDDED_STRUCTS;
 
 // --- Pack flags ---
 
@@ -150,6 +171,8 @@ pub const COL_FLAG_DICT_IN_HOT_TAIL: u8 = 0x10;
 pub const COL_FLAG_BLOOM_IN_HOT_TAIL: u8 = 0x20;
 /// Column has a narrow trigram index.
 pub const COL_FLAG_HAS_TRIGRAM_INDEX: u8 = 0x40;
+/// Physical column is a variable-length child of a shredded `List<...<Struct>>` (`BlockEntry::null_count == 0`).
+pub const COL_FLAG_IS_VARLEN_CHILD: u8 = 0x80;
 /// Mask of all recognized column directory flags in v1.
 pub const KNOWN_COL_FLAGS: u8 = COL_FLAG_HAS_FILE_DICT
     | COL_FLAG_DICT_SORTED
@@ -157,7 +180,8 @@ pub const KNOWN_COL_FLAGS: u8 = COL_FLAG_HAS_FILE_DICT
     | COL_FLAG_IS_SHREDDED_SUBCOL
     | COL_FLAG_DICT_IN_HOT_TAIL
     | COL_FLAG_BLOOM_IN_HOT_TAIL
-    | COL_FLAG_HAS_TRIGRAM_INDEX;
+    | COL_FLAG_HAS_TRIGRAM_INDEX
+    | COL_FLAG_IS_VARLEN_CHILD;
 
 // --- Mini-block flags ---
 
@@ -169,7 +193,7 @@ pub const BLOCK_FLAG_ALL_NULL: u8 = 0x02;
 pub const BLOCK_FLAG_MIN_MAX_VALID: u8 = 0x04;
 /// `F64` mini-block contains at least one `NaN`.
 pub const BLOCK_FLAG_HAS_NAN: u8 = 0x08;
-/// Constant empty `List`/`MapUtf8`/`Events`/`Links` collection.
+/// Constant empty `List`/`MapUtf8` collection.
 pub const BLOCK_FLAG_CONST_EMPTY_COLLECTION: u8 = 0x10;
 /// `Encoding::Fsst` mini-block uses adaptive `LZ4`/`Zstd`/`None` sub-chunks
 /// (`outer codec = Codec::None`, `raw_len == stored_len`).
@@ -189,6 +213,8 @@ pub const KNOWN_BLOCK_FLAGS: u8 = BLOCK_FLAG_HAS_NULLS
     | BLOCK_FLAG_FSST_SUBCHUNKED
     | BLOCK_FLAG_PLAIN_SUBCHUNKED
     | BLOCK_FLAG_NO_INLINE_PAYLOADS;
+/// Mask of all recognized `BlockEntry::ext_flags` bits in v1.
+pub const KNOWN_BLOCK_EXT_FLAGS: u8 = 0;
 
 // --- Hard Untrusted-Input Bounds (spec-v0.md §7) ---
 
@@ -196,8 +222,10 @@ pub const KNOWN_BLOCK_FLAGS: u8 = BLOCK_FLAG_HAS_NULLS
 pub const MAX_ROWS_PER_FILE: u64 = u32::MAX as u64;
 /// Maximum Hot Tail size (16 MiB). Writers target <= 1 MiB.
 pub const MAX_HOT_TAIL_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum logical or physical columns per file.
-pub const MAX_COLUMNS: usize = 1_024;
+/// Maximum logical columns per file.
+pub const MAX_LOGICAL_COLUMNS: usize = 1_024;
+/// Maximum physical columns per file (including shredded sub-columns).
+pub const MAX_PHYSICAL_COLUMNS: usize = 8_192;
 /// Maximum `PhysicalType::List` nesting depth.
 pub use crate::types::MAX_NESTING_DEPTH;
 /// Maximum Row Groups per file.
@@ -274,6 +302,10 @@ pub const fn max_edge_table_stored_bytes(chunk_count: usize) -> usize {
 
 /// Maximum pack references in a single `.cetra` file.
 pub const MAX_PACK_REFS: usize = 65_535;
+/// Maximum opaque Arrow IPC Schema metadata size (4 MiB).
+pub const MAX_ARROW_SCHEMA_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum UTF-8 byte length of a single relative pack path in `FileSchemaMeta`.
+pub const MAX_PACK_PATH_BYTES: usize = 4_096;
 /// Maximum total byte size of a `.ctpk` `PB02` posting index section (`128 MiB`).
 pub const MAX_POSTING_INDEX_BYTES: usize = 128 * 1024 * 1024;
 /// Maximum uncompressed body length of a single `PB02` posting bucket (`16 MiB`).
@@ -317,7 +349,7 @@ impl Codec {
     }
 }
 
-/// Column mini-block encoding identifier (`0..=14`).
+/// Column mini-block encoding identifier (`0..=16`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Encoding {
@@ -343,14 +375,18 @@ pub enum Encoding {
     Plain = 9,
     /// Length-prefixed homogeneous list with recursively encoded child block.
     ListEncoded = 10,
-    /// Shredded `MapUtf8` residual block.
+    /// Shredded `Map<Utf8, Utf8, nullable>` residual block.
     ShreddedMap = 11,
-    /// Structured `Events` column encoding.
-    EventsStruct = 12,
-    /// Structured `Links` column encoding.
-    LinksStruct = 13,
     /// Tail-sharing payload references (`L0Fast` local or `L1Compact` `.ctpk`).
-    PayloadRefs = 14,
+    PayloadRefs = 12,
+    /// Fixed-length homogeneous list with recursively encoded child block.
+    FixedSizeListEncoded = 13,
+    /// General typed `Map` with length-prefixed entries and recursive key/value child blocks.
+    MapEncoded = 14,
+    /// Shredded `Struct` parent validity (or inline `Struct` inside `Map`/`FixedSizeList`).
+    StructEncoded = 15,
+    /// Shredded `List<...<Struct>>` multi-layer lengths and validity header.
+    ShreddedListHeader = 16,
 }
 
 impl Encoding {
@@ -369,9 +405,11 @@ impl Encoding {
             9 => Ok(Self::Plain),
             10 => Ok(Self::ListEncoded),
             11 => Ok(Self::ShreddedMap),
-            12 => Ok(Self::EventsStruct),
-            13 => Ok(Self::LinksStruct),
-            14 => Ok(Self::PayloadRefs),
+            12 => Ok(Self::PayloadRefs),
+            13 => Ok(Self::FixedSizeListEncoded),
+            14 => Ok(Self::MapEncoded),
+            15 => Ok(Self::StructEncoded),
+            16 => Ok(Self::ShreddedListHeader),
             _ => Err(FormatError::Corrupt {
                 reason: "unknown column encoding",
             }),
@@ -723,9 +761,14 @@ impl Postscript {
         }
         let num_logical_cols = read_u32_le(buf, 24);
         let num_phys_cols = read_u32_le(buf, 28);
-        if (num_logical_cols as usize) > MAX_COLUMNS || (num_phys_cols as usize) > MAX_COLUMNS {
+        if (num_logical_cols as usize) > MAX_LOGICAL_COLUMNS {
             return Err(FormatError::BoundsExceeded {
-                reason: "column count exceeds MAX_COLUMNS",
+                reason: "num_logical_cols exceeds MAX_LOGICAL_COLUMNS",
+            });
+        }
+        if (num_phys_cols as usize) > MAX_PHYSICAL_COLUMNS {
+            return Err(FormatError::BoundsExceeded {
+                reason: "num_phys_cols exceeds MAX_PHYSICAL_COLUMNS",
             });
         }
         if num_logical_cols > num_phys_cols {
@@ -1317,11 +1360,8 @@ impl ColumnDirEntry {
             });
         }
         let col_flags = buf[5];
-        if col_flags & !KNOWN_COL_FLAGS != 0 {
-            return Err(FormatError::Corrupt {
-                reason: "unknown column directory flags",
-            });
-        }
+        // All 8 bits of `col_flags` are currently allocated in `KNOWN_COL_FLAGS` (0xFF).
+        let _ = KNOWN_COL_FLAGS;
         let reserved = read_u16_le(buf, 6);
         if reserved != 0 {
             return Err(FormatError::Corrupt {
@@ -1459,8 +1499,10 @@ pub struct BlockEntry {
     pub min_inline_len: u8,
     /// Active prefix length of `max_inline` (`0..=16`).
     pub max_inline_len: u8,
-    /// Reserved (`[0; 3]`).
-    pub reserved: [u8; 3],
+    /// Extended block flags (`KNOWN_BLOCK_EXT_FLAGS`).
+    pub ext_flags: u8,
+    /// Reserved (`[0; 2]`).
+    pub reserved: [u8; 2],
     /// Inline lower bound / constant payload (`0..min_inline_len`).
     pub min_inline: [u8; 16],
     /// Inline upper bound (`0..max_inline_len`).
@@ -1481,6 +1523,7 @@ impl fmt::Debug for BlockEntry {
             .field("block_flags", &self.block_flags)
             .field("min_inline_len", &self.min_inline_len)
             .field("max_inline_len", &self.max_inline_len)
+            .field("ext_flags", &self.ext_flags)
             .finish()
     }
 }
@@ -1500,7 +1543,8 @@ impl BlockEntry {
         buf[26] = self.block_flags;
         buf[27] = self.min_inline_len;
         buf[28] = self.max_inline_len;
-        buf[29..32].copy_from_slice(&self.reserved);
+        buf[29] = self.ext_flags;
+        buf[30..32].copy_from_slice(&self.reserved);
         buf[32..48].copy_from_slice(&self.min_inline);
         buf[48..64].copy_from_slice(&self.max_inline);
         buf
@@ -1561,9 +1605,15 @@ impl BlockEntry {
                 reason: "inline zone-map length exceeds 16 bytes",
             });
         }
-        let mut reserved = [0u8; 3];
-        reserved.copy_from_slice(&buf[29..32]);
-        if reserved != [0; 3] {
+        let ext_flags = buf[29];
+        if (ext_flags & !KNOWN_BLOCK_EXT_FLAGS) != 0 {
+            return Err(FormatError::Corrupt {
+                reason: "unknown ext_flags in block directory entry",
+            });
+        }
+        let mut reserved = [0u8; 2];
+        reserved.copy_from_slice(&buf[30..32]);
+        if reserved != [0; 2] {
             return Err(FormatError::Corrupt {
                 reason: "non-zero reserved bytes in block directory entry",
             });
@@ -1585,6 +1635,7 @@ impl BlockEntry {
             block_flags,
             min_inline_len,
             max_inline_len,
+            ext_flags,
             reserved,
             min_inline,
             max_inline,
@@ -1859,6 +1910,30 @@ pub struct ShreddedMapDir {
     pub keys: Vec<ShreddedMapKeyEntry>,
 }
 
+/// Recursive child descriptor inside a [`ShreddedStructDir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShreddedStructField {
+    /// Index into the owning `PhysicalType::Struct(fields)` slice.
+    pub field_idx: u16,
+    /// Physical column ID holding this child's data (leaf values, or nested Struct/List<Struct> header).
+    pub phys_col_id: u16,
+    /// Number of `List` wrappers peeled on this field before its inner `Struct` (`0` for leaf or direct `Struct`).
+    pub list_depth: u8,
+    /// Recursive shredded children when this field is itself `Struct` or `List<...<Struct>>`.
+    pub children: Vec<ShreddedStructField>,
+}
+
+/// Shredded struct metadata for one logical `Struct` or `List<...<Struct>>` column.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShreddedStructDir {
+    /// Owning logical column index (`0..num_logical_cols`).
+    pub logical_col_idx: u16,
+    /// Number of `List` wrappers peeled on this logical column (`0` for top-level `Struct`, `>= 1` for `List<...<Struct>>`).
+    pub list_depth: u8,
+    /// Immediate shredded child fields (length == inner `Struct`'s field count; `0` for 0-field `Struct`).
+    pub children: Vec<ShreddedStructField>,
+}
+
 /// Complete decoded Schema & Table Metadata section (`schema_off..schema_off + schema_len`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct FileSchemaMeta {
@@ -1872,6 +1947,14 @@ pub struct FileSchemaMeta {
     pub locality_groups: Vec<LocalityGroup>,
     /// Shredded map metadata for promoted `MapUtf8` columns.
     pub shredded_maps: Vec<ShreddedMapDir>,
+    /// Present iff `FLAG_EMBEDDED_PACK` is set: `(embedded_pack_offset, embedded_pack_len)`.
+    pub embedded_pack: Option<(u64, u64)>,
+    /// Present iff `FLAG_HAS_PACK_PATHS` is set: relative paths parallel to `pack_ids`.
+    pub pack_paths: Vec<String>,
+    /// Present iff `FLAG_HAS_ARROW_SCHEMA` is set: opaque Arrow IPC Schema FlatBuffer bytes.
+    pub arrow_schema_ipc: Option<Vec<u8>>,
+    /// Shredded struct directories (encoded strictly when `FLAG_HAS_SHREDDED_STRUCTS` is set).
+    pub shredded_structs: Vec<ShreddedStructDir>,
 }
 
 impl fmt::Debug for FileSchemaMeta {
@@ -1882,16 +1965,68 @@ impl fmt::Debug for FileSchemaMeta {
             .field("fields_len", &self.schema.fields().len())
             .field("locality_groups_len", &self.locality_groups.len())
             .field("shredded_maps_len", &self.shredded_maps.len())
+            .field("has_embedded_pack", &self.embedded_pack.is_some())
+            .field("pack_paths_len", &self.pack_paths.len())
+            .field(
+                "arrow_schema_ipc_len",
+                &self.arrow_schema_ipc.as_ref().map(Vec::len),
+            )
+            .field("shredded_structs_len", &self.shredded_structs.len())
             .finish()
     }
+}
+
+/// Validates a relative pack path: non-empty, `<= MAX_PACK_PATH_BYTES`, no NUL (`\0`), no `\`,
+/// no leading `/`, no Windows drive prefix (`X:` where `X` is ASCII alphabetic), and no empty,
+/// `.`, or `..` `/` segment (also catching trailing `/` and `//`).
+pub fn validate_relative_pack_path(path: &str) -> Result<(), FormatError> {
+    if path.is_empty() {
+        return Err(FormatError::Corrupt {
+            reason: "relative pack path cannot be empty",
+        });
+    }
+    if path.len() > MAX_PACK_PATH_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "relative pack path exceeds MAX_PACK_PATH_BYTES",
+        });
+    }
+    if path.contains('\0') {
+        return Err(FormatError::Corrupt {
+            reason: "relative pack path cannot contain NUL byte",
+        });
+    }
+    if path.contains('\\') {
+        return Err(FormatError::Corrupt {
+            reason: "relative pack path cannot contain backslash",
+        });
+    }
+    if path.starts_with('/') {
+        return Err(FormatError::Corrupt {
+            reason: "relative pack path cannot start with slash",
+        });
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(FormatError::Corrupt {
+            reason: "relative pack path cannot contain drive prefix",
+        });
+    }
+    for seg in path.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(FormatError::Corrupt {
+                reason: "relative pack path contains invalid segment",
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Encodes [`FileSchemaMeta`] into the Hot Tail Schema section wire format.
 pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
     let fields = meta.schema.fields();
-    if fields.len() > MAX_COLUMNS {
+    if fields.len() > MAX_LOGICAL_COLUMNS {
         return Err(FormatError::BoundsExceeded {
-            reason: "schema column count exceeds MAX_COLUMNS",
+            reason: "schema column count exceeds MAX_LOGICAL_COLUMNS",
         });
     }
     if meta.locality_groups.len() != fields.len() {
@@ -1922,10 +2057,42 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
             reason: "pack_ids exceeds MAX_PACK_REFS",
         });
     }
-    if meta.shredded_maps.len() > MAX_COLUMNS {
+    if meta.shredded_maps.len() > MAX_LOGICAL_COLUMNS {
         return Err(FormatError::BoundsExceeded {
-            reason: "shredded_maps exceeds MAX_COLUMNS",
+            reason: "shredded_maps exceeds MAX_LOGICAL_COLUMNS",
         });
+    }
+    if meta.embedded_pack.is_some() && !meta.pack_paths.is_empty() {
+        return Err(FormatError::SchemaMismatch {
+            reason: "embedded_pack and pack_paths are mutually exclusive",
+        });
+    }
+    if meta.embedded_pack.is_some() && meta.pack_ids.len() != 1 {
+        return Err(FormatError::SchemaMismatch {
+            reason: "embedded_pack requires exactly one pack_id",
+        });
+    }
+    if !meta.pack_paths.is_empty() {
+        if meta.pack_paths.len() != meta.pack_ids.len() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "pack_paths length must match pack_ids length",
+            });
+        }
+        for path in &meta.pack_paths {
+            validate_relative_pack_path(path)?;
+        }
+    }
+    if let Some(ref ipc) = meta.arrow_schema_ipc {
+        if ipc.is_empty() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "arrow_schema_ipc cannot be empty",
+            });
+        }
+        if ipc.len() > MAX_ARROW_SCHEMA_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "arrow_schema_ipc exceeds MAX_ARROW_SCHEMA_BYTES",
+            });
+        }
     }
 
     let mut out = Vec::with_capacity(256);
@@ -1938,8 +2105,11 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
         out.extend_from_slice(pack_id);
     }
     out.extend_from_slice(&(fields.len() as u16).to_le_bytes());
+    let mut type_nodes = MAX_PHYSICAL_COLUMNS;
     for (field, &lg) in fields.iter().zip(meta.locality_groups.iter()) {
-        field.data_type.validate(MAX_NESTING_DEPTH)?;
+        field
+            .data_type
+            .validate_with_budget(MAX_NESTING_DEPTH, &mut type_nodes)?;
         let name_bytes = field.name.as_bytes();
         let name_len =
             u16::try_from(name_bytes.len()).map_err(|_| FormatError::BoundsExceeded {
@@ -1966,9 +2136,9 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
                 reason: "duplicate shredded map logical_col_idx",
             });
         }
-        if field.data_type != PhysicalType::MapUtf8 {
+        if !field.data_type.is_map_utf8() {
             return Err(FormatError::SchemaMismatch {
-                reason: "shredded map logical column is not MapUtf8",
+                reason: "shredded map logical column is not Map<Utf8, Utf8, nullable>",
             });
         }
         if sm.keys.len() > MAX_SHREDDED_KEYS {
@@ -2001,11 +2171,111 @@ pub fn encode_schema(meta: &FileSchemaMeta) -> Result<Vec<u8>, FormatError> {
         }
     }
 
+    if let Some((off, len)) = meta.embedded_pack {
+        out.extend_from_slice(&off.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+    }
+    if !meta.pack_paths.is_empty() {
+        for path in &meta.pack_paths {
+            let pb = path.as_bytes();
+            out.extend_from_slice(&(pb.len() as u16).to_le_bytes());
+            out.extend_from_slice(pb);
+        }
+    }
+    if let Some(ref ipc) = meta.arrow_schema_ipc {
+        out.extend_from_slice(&(ipc.len() as u32).to_le_bytes());
+        out.extend_from_slice(ipc);
+    }
+    if !meta.shredded_structs.is_empty() {
+        if meta.shredded_structs.len() > MAX_LOGICAL_COLUMNS {
+            return Err(FormatError::BoundsExceeded {
+                reason: "shredded_structs exceeds MAX_LOGICAL_COLUMNS",
+            });
+        }
+        out.extend_from_slice(&(meta.shredded_structs.len() as u16).to_le_bytes());
+        let mut seen_struct_cols = HashSet::with_capacity(meta.shredded_structs.len());
+        let mut node_budget = MAX_PHYSICAL_COLUMNS;
+        for ss in &meta.shredded_structs {
+            if (ss.logical_col_idx as usize) >= fields.len() {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "shredded struct logical_col_idx out of bounds",
+                });
+            }
+            if !seen_struct_cols.insert(ss.logical_col_idx) {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "duplicate shredded struct logical_col_idx",
+                });
+            }
+            let remaining_depth = MAX_NESTING_DEPTH
+                .checked_sub(ss.list_depth as usize + 1)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "shredded struct nesting exceeds MAX_NESTING_DEPTH",
+                })?;
+            let child_count =
+                u16::try_from(ss.children.len()).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "shredded struct child count exceeds u16::MAX",
+                })?;
+            out.extend_from_slice(&ss.logical_col_idx.to_le_bytes());
+            out.push(ss.list_depth);
+            out.extend_from_slice(&child_count.to_le_bytes());
+            for child in &ss.children {
+                encode_struct_field(child, &mut out, remaining_depth, &mut node_budget)?;
+            }
+        }
+    }
+
     Ok(out)
 }
 
-/// Decodes [`FileSchemaMeta`] from a Hot Tail Schema section slice.
-pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
+fn encode_struct_field(
+    field: &ShreddedStructField,
+    out: &mut Vec<u8>,
+    remaining_depth: usize,
+    node_budget: &mut usize,
+) -> Result<(), FormatError> {
+    if *node_budget == 0 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "shredded struct field count exceeds MAX_PHYSICAL_COLUMNS",
+        });
+    }
+    *node_budget -= 1;
+    if (field.list_depth as usize) > MAX_NESTING_DEPTH {
+        return Err(FormatError::BoundsExceeded {
+            reason: "shredded struct field list_depth exceeds MAX_NESTING_DEPTH",
+        });
+    }
+    let child_count =
+        u16::try_from(field.children.len()).map_err(|_| FormatError::BoundsExceeded {
+            reason: "shredded struct child count exceeds u16::MAX",
+        })?;
+    out.extend_from_slice(&field.field_idx.to_le_bytes());
+    out.extend_from_slice(&field.phys_col_id.to_le_bytes());
+    out.push(field.list_depth);
+    out.extend_from_slice(&child_count.to_le_bytes());
+    if !field.children.is_empty() {
+        let next_depth = remaining_depth
+            .checked_sub(field.list_depth as usize + 1)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "shredded struct nesting exceeds MAX_NESTING_DEPTH",
+            })?;
+        for child in &field.children {
+            encode_struct_field(child, out, next_depth, node_budget)?;
+        }
+    }
+    Ok(())
+}
+
+/// Decodes [`FileSchemaMeta`] from a Hot Tail Schema section slice using `file_flags`
+/// (`Postscript::flags`) to parse optional trailing sections.
+pub fn decode_schema_with_flags(
+    bytes: &[u8],
+    file_flags: u16,
+) -> Result<FileSchemaMeta, FormatError> {
+    if (file_flags & FLAG_EMBEDDED_PACK) != 0 && (file_flags & FLAG_HAS_PACK_PATHS) != 0 {
+        return Err(FormatError::Corrupt {
+            reason: "FLAG_EMBEDDED_PACK and FLAG_HAS_PACK_PATHS are mutually exclusive",
+        });
+    }
     let mut cur = Cursor::new(bytes);
 
     let sort_col_count = cur.read_u8()? as usize;
@@ -2035,9 +2305,9 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
     }
 
     let field_count = cur.read_u16()? as usize;
-    if field_count > MAX_COLUMNS {
+    if field_count > MAX_LOGICAL_COLUMNS {
         return Err(FormatError::BoundsExceeded {
-            reason: "logical_field_count exceeds MAX_COLUMNS",
+            reason: "logical_field_count exceeds MAX_LOGICAL_COLUMNS",
         });
     }
     // Each field occupies at least 6 bytes (name_len:2 + name>=1 + tag:1 + nullable:1 + lg:1).
@@ -2050,6 +2320,7 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
 
     let mut fields = Vec::with_capacity(field_count);
     let mut locality_groups = Vec::with_capacity(field_count);
+    let mut remaining_nodes = MAX_PHYSICAL_COLUMNS;
     for _ in 0..field_count {
         let name_len = cur.read_u16()? as usize;
         let name_slice = cur.read_exact(name_len)?;
@@ -2058,8 +2329,8 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
                 reason: "invalid utf-8 field name in schema",
             })?
             .to_owned();
-        let data_type = decode_data_type(&mut cur, MAX_NESTING_DEPTH)?;
-        data_type.validate(MAX_NESTING_DEPTH)?;
+        let data_type = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut remaining_nodes)?;
+        validate_wire_data_type(&data_type, MAX_NESTING_DEPTH)?;
         let nullable = match cur.read_u8()? {
             0 => false,
             1 => true,
@@ -2091,9 +2362,9 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
     let schema = FormatSchema::try_new_arc(fields)?;
 
     let shredded_map_count = cur.read_u16()? as usize;
-    if shredded_map_count > MAX_COLUMNS {
+    if shredded_map_count > MAX_LOGICAL_COLUMNS {
         return Err(FormatError::BoundsExceeded {
-            reason: "shredded_map_count exceeds MAX_COLUMNS",
+            reason: "shredded_map_count exceeds MAX_LOGICAL_COLUMNS",
         });
     }
     // Each shredded map header occupies at least 4 bytes (logical_col_idx:2 + key_count:2).
@@ -2125,9 +2396,9 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
                 reason: "duplicate shredded map logical_col_idx in schema",
             });
         }
-        if field.data_type != PhysicalType::MapUtf8 {
+        if !field.data_type.is_map_utf8() {
             return Err(FormatError::SchemaMismatch {
-                reason: "shredded map logical column is not MapUtf8",
+                reason: "shredded map logical column is not Map<Utf8, Utf8, nullable>",
             });
         }
         // Each key entry is at least 8 bytes (key_len:2 + sub_col_idx:2 + residual_count:4).
@@ -2172,6 +2443,146 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
         });
     }
 
+    let embedded_pack = if (file_flags & FLAG_EMBEDDED_PACK) != 0 {
+        if pack_ids.len() != 1 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_EMBEDDED_PACK requires exactly one pack_id",
+            });
+        }
+        cur.require_bytes(16, "truncated embedded_pack descriptor")?;
+        let off = cur.read_u64()?;
+        let len = cur.read_u64()?;
+        Some((off, len))
+    } else {
+        None
+    };
+
+    let pack_paths = if (file_flags & FLAG_HAS_PACK_PATHS) != 0 {
+        if pack_ids.is_empty() {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_PACK_PATHS requires non-empty pack_ids",
+            });
+        }
+        let min_paths_bytes = pack_ids
+            .len()
+            .checked_mul(3)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "pack_paths table size overflow",
+            })?;
+        cur.require_bytes(min_paths_bytes, "truncated pack_paths")?;
+        let mut paths = Vec::with_capacity(pack_ids.len());
+        for _ in 0..pack_ids.len() {
+            let plen = cur.read_u16()? as usize;
+            if plen == 0 {
+                return Err(FormatError::Corrupt {
+                    reason: "empty pack path in schema",
+                });
+            }
+            if plen > MAX_PACK_PATH_BYTES {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "pack path exceeds MAX_PACK_PATH_BYTES",
+                });
+            }
+            let pslice = cur.read_exact(plen)?;
+            let pstr = std::str::from_utf8(pslice).map_err(|_| FormatError::Corrupt {
+                reason: "invalid utf-8 pack path in schema",
+            })?;
+            validate_relative_pack_path(pstr)?;
+            paths.push(pstr.to_owned());
+        }
+        paths
+    } else {
+        Vec::new()
+    };
+
+    let arrow_schema_ipc = if (file_flags & FLAG_HAS_ARROW_SCHEMA) != 0 {
+        let ipc_len = cur.read_u32()? as usize;
+        if ipc_len == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_ARROW_SCHEMA set with empty ipc bytes",
+            });
+        }
+        if ipc_len > MAX_ARROW_SCHEMA_BYTES {
+            return Err(FormatError::BoundsExceeded {
+                reason: "arrow_schema_ipc exceeds MAX_ARROW_SCHEMA_BYTES",
+            });
+        }
+        Some(cur.read_exact(ipc_len)?.to_vec())
+    } else {
+        None
+    };
+
+    let shredded_structs = if (file_flags & FLAG_HAS_SHREDDED_STRUCTS) != 0 {
+        let dir_count = cur.read_u16()? as usize;
+        if dir_count == 0 {
+            return Err(FormatError::Corrupt {
+                reason: "FLAG_HAS_SHREDDED_STRUCTS set with zero directories",
+            });
+        }
+        if dir_count > MAX_LOGICAL_COLUMNS {
+            return Err(FormatError::BoundsExceeded {
+                reason: "shredded_struct_count exceeds MAX_LOGICAL_COLUMNS",
+            });
+        }
+        let min_dir_bytes = dir_count
+            .checked_mul(5)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "shredded structs table size overflow",
+            })?;
+        cur.require_bytes(min_dir_bytes, "truncated shredded structs")?;
+        let mut dirs = Vec::with_capacity(dir_count);
+        let mut seen_cols = HashSet::with_capacity(dir_count);
+        let mut node_budget = MAX_PHYSICAL_COLUMNS;
+        for _ in 0..dir_count {
+            let logical_col_idx = cur.read_u16()?;
+            if (logical_col_idx as usize) >= schema.fields().len() {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "shredded struct logical_col_idx out of bounds",
+                });
+            }
+            if !seen_cols.insert(logical_col_idx) {
+                return Err(FormatError::Corrupt {
+                    reason: "duplicate shredded struct logical_col_idx in schema",
+                });
+            }
+            let list_depth = cur.read_u8()?;
+            let remaining_depth = MAX_NESTING_DEPTH
+                .checked_sub(list_depth as usize + 1)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "shredded struct nesting exceeds MAX_NESTING_DEPTH",
+                })?;
+            let child_count = cur.read_u16()? as usize;
+            if child_count > node_budget {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "shredded struct child count exceeds node budget",
+                });
+            }
+            let min_child_bytes =
+                child_count
+                    .checked_mul(7)
+                    .ok_or(FormatError::BoundsExceeded {
+                        reason: "shredded struct child table size overflow",
+                    })?;
+            cur.require_bytes(min_child_bytes, "truncated shredded struct children")?;
+            let mut children = Vec::with_capacity(child_count);
+            for _ in 0..child_count {
+                children.push(decode_struct_field(
+                    &mut cur,
+                    remaining_depth,
+                    &mut node_budget,
+                )?);
+            }
+            dirs.push(ShreddedStructDir {
+                logical_col_idx,
+                list_depth,
+                children,
+            });
+        }
+        dirs
+    } else {
+        Vec::new()
+    };
+
     if !cur.is_eof() {
         return Err(FormatError::Corrupt {
             reason: "trailing bytes after schema section",
@@ -2184,7 +2595,69 @@ pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
         schema,
         locality_groups,
         shredded_maps,
+        embedded_pack,
+        pack_paths,
+        arrow_schema_ipc,
+        shredded_structs,
     })
+}
+
+fn decode_struct_field(
+    cur: &mut Cursor<'_>,
+    remaining_depth: usize,
+    node_budget: &mut usize,
+) -> Result<ShreddedStructField, FormatError> {
+    if *node_budget == 0 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "shredded struct field count exceeds MAX_PHYSICAL_COLUMNS",
+        });
+    }
+    *node_budget -= 1;
+    let field_idx = cur.read_u16()?;
+    let phys_col_id = cur.read_u16()?;
+    let list_depth = cur.read_u8()?;
+    if (list_depth as usize) > MAX_NESTING_DEPTH {
+        return Err(FormatError::BoundsExceeded {
+            reason: "shredded struct field list_depth exceeds MAX_NESTING_DEPTH",
+        });
+    }
+    let child_count = cur.read_u16()? as usize;
+    let children = if child_count > 0 {
+        let next_depth = remaining_depth.checked_sub(list_depth as usize + 1).ok_or(
+            FormatError::BoundsExceeded {
+                reason: "shredded struct nesting exceeds MAX_NESTING_DEPTH",
+            },
+        )?;
+        if child_count > *node_budget {
+            return Err(FormatError::BoundsExceeded {
+                reason: "shredded struct child count exceeds node budget",
+            });
+        }
+        let min_child_bytes = child_count
+            .checked_mul(7)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "shredded struct child table size overflow",
+            })?;
+        cur.require_bytes(min_child_bytes, "truncated shredded struct children")?;
+        let mut out = Vec::with_capacity(child_count);
+        for _ in 0..child_count {
+            out.push(decode_struct_field(cur, next_depth, node_budget)?);
+        }
+        out
+    } else {
+        Vec::new()
+    };
+    Ok(ShreddedStructField {
+        field_idx,
+        phys_col_id,
+        list_depth,
+        children,
+    })
+}
+
+/// Decodes [`FileSchemaMeta`] from a Hot Tail Schema section slice assuming zero file flags.
+pub fn decode_schema(bytes: &[u8]) -> Result<FileSchemaMeta, FormatError> {
+    decode_schema_with_flags(bytes, 0)
 }
 
 fn encode_data_type(
@@ -2195,84 +2668,354 @@ fn encode_data_type(
     match dt {
         PhysicalType::Null => out.push(0),
         PhysicalType::Bool => out.push(1),
-        PhysicalType::Int64 => out.push(2),
-        PhysicalType::Float64 => out.push(3),
+        PhysicalType::Int8 => out.push(2),
+        PhysicalType::Int16 => out.push(3),
+        PhysicalType::Int32 => out.push(4),
+        PhysicalType::Int64 => out.push(5),
+        PhysicalType::UInt8 => out.push(6),
+        PhysicalType::UInt16 => out.push(7),
+        PhysicalType::UInt32 => out.push(8),
+        PhysicalType::UInt64 => out.push(9),
+        PhysicalType::Float16 => out.push(10),
+        PhysicalType::Float32 => out.push(11),
+        PhysicalType::Float64 => out.push(12),
         PhysicalType::Decimal128 { precision, scale } => {
-            out.push(4);
+            out.push(13);
             out.push(*precision);
             out.push(*scale as u8);
         }
-        PhysicalType::TimestampNs { utc } => {
-            out.push(5);
-            out.push(u8::from(*utc));
+        PhysicalType::Decimal256 { precision, scale } => {
+            out.push(14);
+            out.push(*precision);
+            out.push(*scale as u8);
         }
-        PhysicalType::Date32 => out.push(6),
-        PhysicalType::Interval => out.push(7),
-        PhysicalType::Utf8 => out.push(8),
-        PhysicalType::Binary => out.push(9),
-        PhysicalType::FixedBytes8 => out.push(10),
-        PhysicalType::FixedBytes16 => out.push(11),
+        PhysicalType::Date32 => out.push(15),
+        PhysicalType::Date64 => out.push(16),
+        PhysicalType::Time32(unit) => {
+            out.push(17);
+            out.push(*unit as u8);
+        }
+        PhysicalType::Time64(unit) => {
+            out.push(18);
+            out.push(*unit as u8);
+        }
+        PhysicalType::Timestamp { unit, tz } => {
+            out.push(19);
+            out.push(*unit as u8);
+            match tz {
+                None => out.extend_from_slice(&0u16.to_le_bytes()),
+                Some(s) => {
+                    if s.is_empty() || s.len() > MAX_TZ_BYTES {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "timestamp timezone must be 1..=256 UTF-8 bytes",
+                        });
+                    }
+                    out.extend_from_slice(&(s.len() as u16).to_le_bytes());
+                    out.extend_from_slice(s.as_bytes());
+                }
+            }
+        }
+        PhysicalType::Duration(unit) => {
+            out.push(20);
+            out.push(*unit as u8);
+        }
+        PhysicalType::Interval => out.push(21),
+        PhysicalType::Utf8 => out.push(22),
+        PhysicalType::Binary => out.push(23),
+        PhysicalType::FixedSizeBinary(width) => {
+            if *width == 0 || *width > MAX_FIXED_BINARY_WIDTH {
+                return Err(FormatError::InvalidBatch {
+                    reason: "FixedSizeBinary width out of range (1..=65536)",
+                });
+            }
+            out.push(24);
+            out.extend_from_slice(&width.to_le_bytes());
+        }
         PhysicalType::List(inner) => {
             if remaining_depth == 0 {
                 return Err(FormatError::BoundsExceeded {
                     reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            out.push(12);
+            out.push(25);
             encode_data_type(inner, out, remaining_depth - 1)?;
         }
-        PhysicalType::MapUtf8 => out.push(13),
-        PhysicalType::Events => out.push(14),
-        PhysicalType::Links => out.push(15),
+        PhysicalType::Map {
+            key_type,
+            value_type,
+            value_nullable,
+        } => {
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::Map nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            out.push(26);
+            encode_data_type(key_type, out, remaining_depth - 1)?;
+            encode_data_type(value_type, out, remaining_depth - 1)?;
+            out.push(u8::from(*value_nullable));
+        }
+        PhysicalType::FixedSizeList { item_type, len } => {
+            if *len == 0 || *len > MAX_FIXED_LIST_LEN {
+                return Err(FormatError::InvalidBatch {
+                    reason: "FixedSizeList length out of range (1..=65536)",
+                });
+            }
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::FixedSizeList nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            out.push(27);
+            out.extend_from_slice(&len.to_le_bytes());
+            encode_data_type(item_type, out, remaining_depth - 1)?;
+        }
+        PhysicalType::Struct(fields) => {
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::Struct nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            let field_count =
+                u16::try_from(fields.len()).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "struct field count exceeds u16::MAX",
+                })?;
+            out.push(28);
+            out.extend_from_slice(&field_count.to_le_bytes());
+            let mut seen = HashSet::with_capacity(fields.len());
+            for f in fields {
+                if f.name.is_empty() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "struct field name cannot be empty",
+                    });
+                }
+                if !seen.insert(f.name.as_str()) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "duplicate struct field name",
+                    });
+                }
+                let nb = f.name.as_bytes();
+                let nlen = u16::try_from(nb.len()).map_err(|_| FormatError::BoundsExceeded {
+                    reason: "struct field name exceeds u16::MAX bytes",
+                })?;
+                out.extend_from_slice(&nlen.to_le_bytes());
+                out.extend_from_slice(nb);
+                encode_data_type(&f.data_type, out, remaining_depth - 1)?;
+                out.push(u8::from(f.nullable));
+            }
+        }
     }
     Ok(())
+}
+
+fn validate_wire_data_type(dt: &PhysicalType, remaining_depth: usize) -> Result<(), FormatError> {
+    dt.validate(remaining_depth).map_err(|err| match err {
+        FormatError::InvalidBatch { reason } => FormatError::Corrupt { reason },
+        other => other,
+    })
 }
 
 fn decode_data_type(
     cur: &mut Cursor<'_>,
     remaining_depth: usize,
+    remaining_nodes: &mut usize,
 ) -> Result<PhysicalType, FormatError> {
+    if *remaining_nodes == 0 {
+        return Err(FormatError::BoundsExceeded {
+            reason: "schema type node count exceeds MAX_PHYSICAL_COLUMNS",
+        });
+    }
+    *remaining_nodes -= 1;
     let tag = cur.read_u8()?;
     match tag {
         0 => Ok(PhysicalType::Null),
         1 => Ok(PhysicalType::Bool),
-        2 => Ok(PhysicalType::Int64),
-        3 => Ok(PhysicalType::Float64),
-        4 => {
+        2 => Ok(PhysicalType::Int8),
+        3 => Ok(PhysicalType::Int16),
+        4 => Ok(PhysicalType::Int32),
+        5 => Ok(PhysicalType::Int64),
+        6 => Ok(PhysicalType::UInt8),
+        7 => Ok(PhysicalType::UInt16),
+        8 => Ok(PhysicalType::UInt32),
+        9 => Ok(PhysicalType::UInt64),
+        10 => Ok(PhysicalType::Float16),
+        11 => Ok(PhysicalType::Float32),
+        12 => Ok(PhysicalType::Float64),
+        13 => {
             let precision = cur.read_u8()?;
             let scale = cur.read_u8()? as i8;
-            Ok(PhysicalType::Decimal128 { precision, scale })
+            let dt = PhysicalType::Decimal128 { precision, scale };
+            validate_wire_data_type(&dt, remaining_depth)?;
+            Ok(dt)
         }
-        5 => {
-            let utc = match cur.read_u8()? {
-                0 => false,
-                1 => true,
-                _ => {
-                    return Err(FormatError::Corrupt {
-                        reason: "invalid TimestampNs utc flag",
+        14 => {
+            let precision = cur.read_u8()?;
+            let scale = cur.read_u8()? as i8;
+            let dt = PhysicalType::Decimal256 { precision, scale };
+            validate_wire_data_type(&dt, remaining_depth)?;
+            Ok(dt)
+        }
+        15 => Ok(PhysicalType::Date32),
+        16 => Ok(PhysicalType::Date64),
+        17 => {
+            let unit = TimeUnit::from_u8(cur.read_u8()?).ok_or(FormatError::Corrupt {
+                reason: "invalid Time32 unit",
+            })?;
+            let dt = PhysicalType::Time32(unit);
+            validate_wire_data_type(&dt, remaining_depth)?;
+            Ok(dt)
+        }
+        18 => {
+            let unit = TimeUnit::from_u8(cur.read_u8()?).ok_or(FormatError::Corrupt {
+                reason: "invalid Time64 unit",
+            })?;
+            let dt = PhysicalType::Time64(unit);
+            validate_wire_data_type(&dt, remaining_depth)?;
+            Ok(dt)
+        }
+        19 => {
+            let unit = TimeUnit::from_u8(cur.read_u8()?).ok_or(FormatError::Corrupt {
+                reason: "invalid Timestamp unit",
+            })?;
+            let tz_len = cur.read_u16()? as usize;
+            let tz = if tz_len == 0 {
+                None
+            } else {
+                if tz_len > MAX_TZ_BYTES {
+                    return Err(FormatError::BoundsExceeded {
+                        reason: "timestamp timezone exceeds MAX_TZ_BYTES",
                     });
                 }
+                let tz_bytes = cur.read_exact(tz_len)?;
+                let s = std::str::from_utf8(tz_bytes)
+                    .map_err(|_| FormatError::Corrupt {
+                        reason: "invalid utf-8 in timestamp timezone",
+                    })?
+                    .to_owned();
+                Some(s)
             };
-            Ok(PhysicalType::TimestampNs { utc })
+            Ok(PhysicalType::Timestamp { unit, tz })
         }
-        6 => Ok(PhysicalType::Date32),
-        7 => Ok(PhysicalType::Interval),
-        8 => Ok(PhysicalType::Utf8),
-        9 => Ok(PhysicalType::Binary),
-        10 => Ok(PhysicalType::FixedBytes8),
-        11 => Ok(PhysicalType::FixedBytes16),
-        12 => {
+        20 => {
+            let unit = TimeUnit::from_u8(cur.read_u8()?).ok_or(FormatError::Corrupt {
+                reason: "invalid Duration unit",
+            })?;
+            Ok(PhysicalType::Duration(unit))
+        }
+        21 => Ok(PhysicalType::Interval),
+        22 => Ok(PhysicalType::Utf8),
+        23 => Ok(PhysicalType::Binary),
+        24 => {
+            let width = cur.read_u32()?;
+            if width == 0 || width > MAX_FIXED_BINARY_WIDTH {
+                return Err(FormatError::Corrupt {
+                    reason: "FixedSizeBinary width out of range (1..=65536)",
+                });
+            }
+            Ok(PhysicalType::FixedSizeBinary(width))
+        }
+        25 => {
             if remaining_depth == 0 {
                 return Err(FormatError::BoundsExceeded {
                     reason: "PhysicalType::List nesting exceeds MAX_NESTING_DEPTH",
                 });
             }
-            let inner = decode_data_type(cur, remaining_depth - 1)?;
+            let inner = decode_data_type(cur, remaining_depth - 1, remaining_nodes)?;
             Ok(PhysicalType::List(Box::new(inner)))
         }
-        13 => Ok(PhysicalType::MapUtf8),
-        14 => Ok(PhysicalType::Events),
-        15 => Ok(PhysicalType::Links),
+        26 => {
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::Map nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            let key_type = decode_data_type(cur, remaining_depth - 1, remaining_nodes)?;
+            let value_type = decode_data_type(cur, remaining_depth - 1, remaining_nodes)?;
+            let value_nullable = match cur.read_u8()? {
+                0 => false,
+                1 => true,
+                _ => {
+                    return Err(FormatError::Corrupt {
+                        reason: "invalid value_nullable byte in PhysicalType::Map",
+                    });
+                }
+            };
+            Ok(PhysicalType::Map {
+                key_type: Box::new(key_type),
+                value_type: Box::new(value_type),
+                value_nullable,
+            })
+        }
+        27 => {
+            let len = cur.read_u32()?;
+            if len == 0 || len > MAX_FIXED_LIST_LEN {
+                return Err(FormatError::Corrupt {
+                    reason: "FixedSizeList length out of range (1..=65536)",
+                });
+            }
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::FixedSizeList nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            let item_type = decode_data_type(cur, remaining_depth - 1, remaining_nodes)?;
+            Ok(PhysicalType::FixedSizeList {
+                item_type: Box::new(item_type),
+                len,
+            })
+        }
+        28 => {
+            if remaining_depth == 0 {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "PhysicalType::Struct nesting exceeds MAX_NESTING_DEPTH",
+                });
+            }
+            let field_count = cur.read_u16()? as usize;
+            if field_count > *remaining_nodes {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "struct field count exceeds remaining schema node budget",
+                });
+            }
+            let min_bytes = field_count
+                .checked_mul(5)
+                .ok_or(FormatError::BoundsExceeded {
+                    reason: "struct field table size overflow",
+                })?;
+            cur.require_bytes(min_bytes, "truncated struct fields")?;
+            let mut fields = Vec::with_capacity(field_count);
+            let mut seen_names = HashSet::with_capacity(field_count);
+            for _ in 0..field_count {
+                let name_len = cur.read_u16()? as usize;
+                if name_len == 0 {
+                    return Err(FormatError::Corrupt {
+                        reason: "struct field name cannot be empty",
+                    });
+                }
+                let name_slice = cur.read_exact(name_len)?;
+                let name = std::str::from_utf8(name_slice)
+                    .map_err(|_| FormatError::Corrupt {
+                        reason: "invalid utf-8 struct field name",
+                    })?
+                    .to_owned();
+                if !seen_names.insert(name.clone()) {
+                    return Err(FormatError::Corrupt {
+                        reason: "duplicate struct field name in schema",
+                    });
+                }
+                let data_type = decode_data_type(cur, remaining_depth - 1, remaining_nodes)?;
+                let nullable = match cur.read_u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(FormatError::Corrupt {
+                            reason: "invalid nullable byte in struct field",
+                        });
+                    }
+                };
+                fields.push(FormatField::new(name, data_type, nullable));
+            }
+            Ok(PhysicalType::Struct(fields))
+        }
         _ => Err(FormatError::Corrupt {
             reason: "unknown PhysicalType tag in schema",
         }),
@@ -3705,6 +4448,13 @@ impl<'a> Cursor<'a> {
         let s = self.read_exact(4)?;
         Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
     }
+
+    fn read_u64(&mut self) -> Result<u64, FormatError> {
+        let s = self.read_exact(8)?;
+        Ok(u64::from_le_bytes([
+            s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+        ]))
+    }
 }
 
 #[inline]
@@ -3867,7 +4617,8 @@ mod tests {
             block_flags: BLOCK_FLAG_HAS_NULLS | BLOCK_FLAG_MIN_MAX_VALID,
             min_inline_len: 8,
             max_inline_len: 8,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: [1; 16],
             max_inline: [9; 16],
         };
@@ -3929,22 +4680,38 @@ mod tests {
                 },
                 true,
             ),
-            FormatField::new("c_ts_utc", PhysicalType::TimestampNs { utc: true }, false),
-            FormatField::new("c_ts_naive", PhysicalType::TimestampNs { utc: false }, true),
+            FormatField::new("c_ts_utc", PhysicalType::timestamp_utc(), false),
+            FormatField::new("c_ts_naive", PhysicalType::timestamp_naive_ns(), true),
             FormatField::new("c_date", PhysicalType::Date32, false),
             FormatField::new("c_interval", PhysicalType::Interval, true),
             FormatField::new("c_utf8", PhysicalType::Utf8, true),
             FormatField::new("c_bin", PhysicalType::Binary, true),
-            FormatField::new("c_f8", PhysicalType::FixedBytes8, false),
-            FormatField::new("c_f16", PhysicalType::FixedBytes16, false),
+            FormatField::new("c_f8", PhysicalType::fixed_bytes8(), false),
+            FormatField::new("c_f16", PhysicalType::fixed_bytes16(), false),
             FormatField::new(
                 "c_list",
                 PhysicalType::List(Box::new(PhysicalType::List(Box::new(PhysicalType::Utf8)))),
                 true,
             ),
-            FormatField::new("c_map", PhysicalType::MapUtf8, true),
-            FormatField::new("c_events", PhysicalType::Events, true),
-            FormatField::new("c_links", PhysicalType::Links, true),
+            FormatField::new("c_map", PhysicalType::map_utf8(), true),
+            FormatField::new(
+                "c_events",
+                PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                    FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                    FormatField::new("name", PhysicalType::Utf8, false),
+                    FormatField::new("attributes", PhysicalType::Utf8, true),
+                ]))),
+                true,
+            ),
+            FormatField::new(
+                "c_links",
+                PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                    FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                    FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+                    FormatField::new("attributes", PhysicalType::Utf8, true),
+                ]))),
+                true,
+            ),
         ];
         let schema = FormatSchema::try_new_arc(fields).unwrap();
         let locality_groups = vec![
@@ -3986,6 +4753,10 @@ mod tests {
                     },
                 ],
             }],
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
         };
 
         let encoded = encode_schema(&meta).unwrap();
@@ -3999,8 +4770,8 @@ mod tests {
         deep_bytes.extend_from_slice(&1u16.to_le_bytes()); // 1 field
         deep_bytes.extend_from_slice(&1u16.to_le_bytes()); // name_len = 1
         deep_bytes.push(b'x');
-        deep_bytes.extend(std::iter::repeat_n(12u8, MAX_NESTING_DEPTH + 1)); // List tags
-        deep_bytes.push(8); // Utf8
+        deep_bytes.extend(std::iter::repeat_n(25u8, MAX_NESTING_DEPTH + 1)); // List tags
+        deep_bytes.push(22); // Utf8
         deep_bytes.push(1); // nullable
         deep_bytes.push(0); // Core
         deep_bytes.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps
@@ -4241,7 +5012,8 @@ mod tests {
             block_flags: 0,
             min_inline_len: 0,
             max_inline_len: 0,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
         }
@@ -4680,7 +5452,7 @@ mod tests {
         let schema = Arc::new(
             FormatSchema::try_new(vec![
                 FormatField::new("id", PhysicalType::Int64, false),
-                FormatField::new("attrs", PhysicalType::MapUtf8, true),
+                FormatField::new("attrs", PhysicalType::map_utf8(), true),
             ])
             .unwrap(),
         );
@@ -4690,6 +5462,10 @@ mod tests {
             schema,
             locality_groups: vec![LocalityGroup::Core, LocalityGroup::WideRow],
             shredded_maps: vec![dir],
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
         };
         let meta_dbg = format!("{meta:?}");
         assert!(meta_dbg.contains("fields_len"));
@@ -4752,7 +5528,8 @@ mod tests {
             block_flags: 0,
             min_inline_len: 0,
             max_inline_len: 0,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
@@ -4789,12 +5566,12 @@ mod tests {
             Err(FormatError::Corrupt { .. })
         ));
 
-        // 2. ColumnDirEntry / BlockEntry / LazyIndexEntry / FrameEntry unknown flags & reserved.
+        // 2. ColumnDirEntry / BlockEntry / LazyIndexEntry / FrameEntry flags & reserved.
         let mut bad_col = ColumnDirEntry {
             phys_col_id: 0,
             logical_col_id: 0,
             locality_group: LocalityGroup::Core,
-            col_flags: 0x80,
+            col_flags: COL_FLAG_IS_VARLEN_CHILD,
             reserved: 0,
             num_blocks: 0,
             first_block_idx: 0,
@@ -4806,10 +5583,7 @@ mod tests {
             null_count_total: 0,
             trigram_offset: 0,
         };
-        assert!(matches!(
-            ColumnDirEntry::decode(&bad_col.encode()),
-            Err(FormatError::Corrupt { .. })
-        ));
+        assert_eq!(ColumnDirEntry::decode(&bad_col.encode()).unwrap(), bad_col);
         bad_col.col_flags = 0;
         bad_col.reserved = 1;
         assert!(matches!(
@@ -4824,7 +5598,7 @@ mod tests {
             Err(FormatError::Corrupt { .. })
         ));
         bad_blk.block_flags = 0;
-        bad_blk.reserved = [0, 1, 0];
+        bad_blk.reserved = [1, 0];
         assert!(matches!(
             BlockEntry::decode(&bad_blk.encode()),
             Err(FormatError::Corrupt { .. })
@@ -4984,8 +5758,8 @@ mod tests {
         // 4. Schema uniqueness checks in both encode_schema and decode_schema.
         let schema = FormatSchema::try_new_arc(vec![
             FormatField::new("ts", PhysicalType::Int64, false),
-            FormatField::new("m1", PhysicalType::MapUtf8, true),
-            FormatField::new("m2", PhysicalType::MapUtf8, true),
+            FormatField::new("m1", PhysicalType::map_utf8(), true),
+            FormatField::new("m2", PhysicalType::map_utf8(), true),
         ])
         .unwrap();
         let valid_meta = FileSchemaMeta {
@@ -5022,6 +5796,10 @@ mod tests {
                     }],
                 },
             ],
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
         };
         let encoded_valid = encode_schema(&valid_meta).unwrap();
         assert_eq!(decode_schema(&encoded_valid).unwrap(), valid_meta);
@@ -5108,7 +5886,7 @@ mod tests {
         raw_dup_sort.extend_from_slice(&1u16.to_le_bytes()); // 1 field
         raw_dup_sort.extend_from_slice(&2u16.to_le_bytes());
         raw_dup_sort.extend_from_slice(b"ts");
-        raw_dup_sort.push(2); // I64
+        raw_dup_sort.push(5); // I64
         raw_dup_sort.push(0); // nullable = false
         raw_dup_sort.push(0); // Core
         raw_dup_sort.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps
@@ -5752,5 +6530,256 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn schema_meta_optional_sections_roundtrip_and_zero_byte_overhead_when_absent() {
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("ts", PhysicalType::Int64, false),
+            FormatField::new("body", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+
+        let base = FileSchemaMeta {
+            sort_cols: vec![0],
+            pack_ids: vec![[0x11; 16]],
+            schema: Arc::clone(&schema),
+            locality_groups: vec![LocalityGroup::Core, LocalityGroup::ExternalPayload],
+            shredded_maps: Vec::new(),
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+        };
+        let base_bytes = encode_schema(&base).unwrap();
+        assert_eq!(decode_schema(&base_bytes).unwrap(), base);
+
+        // 1. Embedded pack + Arrow IPC schema roundtrip.
+        let emb_meta = FileSchemaMeta {
+            embedded_pack: Some((4096, 12345)),
+            arrow_schema_ipc: Some(vec![0xAA, 0xBB, 0xCC, 0xDD]),
+            ..base.clone()
+        };
+        let emb_bytes = encode_schema(&emb_meta).unwrap();
+        assert_eq!(emb_bytes.len(), base_bytes.len() + 16 + 4 + 4);
+        assert_eq!(
+            decode_schema_with_flags(&emb_bytes, FLAG_EMBEDDED_PACK | FLAG_HAS_ARROW_SCHEMA)
+                .unwrap(),
+            emb_meta
+        );
+        // Debug never leaks raw arrow bytes or path strings.
+        let dbg = format!("{emb_meta:?}");
+        assert!(dbg.contains("has_embedded_pack: true"));
+        assert!(dbg.contains("arrow_schema_ipc_len: Some(4)"));
+
+        // 2. Relative pack_paths + Arrow IPC schema roundtrip.
+        let paths_meta = FileSchemaMeta {
+            pack_ids: vec![[0x11; 16], [0x22; 16]],
+            pack_paths: vec![
+                "packs/part-0.ctpk".to_owned(),
+                "packs/nested/part-1.ctpk".to_owned(),
+            ],
+            arrow_schema_ipc: Some(vec![1, 2, 3]),
+            ..base.clone()
+        };
+        let paths_bytes = encode_schema(&paths_meta).unwrap();
+        assert_eq!(
+            decode_schema_with_flags(&paths_bytes, FLAG_HAS_PACK_PATHS | FLAG_HAS_ARROW_SCHEMA)
+                .unwrap(),
+            paths_meta
+        );
+        let paths_dbg = format!("{paths_meta:?}");
+        assert!(paths_dbg.contains("pack_paths_len: 2"));
+        assert!(!paths_dbg.contains("part-0.ctpk"));
+
+        // 3. validate_relative_pack_path rejects invalid paths.
+        for bad in [
+            "",
+            "/abs.ctpk",
+            "../escape.ctpk",
+            "a/../b.ctpk",
+            "./dot.ctpk",
+            "a\\b.ctpk",
+            "C:foo.ctpk",
+            "a\0b.ctpk",
+            "a//b.ctpk",
+            "trailing/",
+        ] {
+            assert!(
+                matches!(
+                    validate_relative_pack_path(bad),
+                    Err(FormatError::Corrupt { .. })
+                ),
+                "expected Corrupt for path {bad:?}"
+            );
+        }
+        let too_long = "a".repeat(MAX_PACK_PATH_BYTES + 1);
+        assert!(matches!(
+            validate_relative_pack_path(&too_long),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 4. Rejects FLAG_EMBEDDED_PACK | FLAG_HAS_PACK_PATHS on both encode and decode.
+        assert!(matches!(
+            encode_schema(&FileSchemaMeta {
+                embedded_pack: Some((64, 512)),
+                pack_paths: vec!["p.ctpk".to_owned()],
+                ..base.clone()
+            }),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+        assert!(matches!(
+            decode_schema_with_flags(&base_bytes, FLAG_EMBEDDED_PACK | FLAG_HAS_PACK_PATHS),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        // 5. Rejects empty arrow_schema_ipc on encode and len == 0 when flag set on decode.
+        assert!(matches!(
+            encode_schema(&FileSchemaMeta {
+                arrow_schema_ipc: Some(Vec::new()),
+                ..base
+            }),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+        let mut bad_ipc_bytes = base_bytes;
+        bad_ipc_bytes.extend_from_slice(&0u32.to_le_bytes());
+        assert!(matches!(
+            decode_schema_with_flags(&bad_ipc_bytes, FLAG_HAS_ARROW_SCHEMA),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    #[test]
+    fn block_entry_rejects_unknown_ext_flags_and_nonzero_reserved() {
+        let base = BlockEntry {
+            first_row: 0,
+            row_count: 10,
+            null_count: 1,
+            offset: 128,
+            stored_len: 64,
+            raw_len: 128,
+            encoding: Encoding::Plain,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        assert_eq!(BlockEntry::decode(&base.encode()).unwrap(), base);
+
+        let dbg = format!("{base:?}");
+        assert!(dbg.contains("ext_flags"));
+
+        let bad_ext = BlockEntry {
+            ext_flags: 1,
+            ..base
+        };
+        assert!(matches!(
+            BlockEntry::decode(&bad_ext.encode()),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        for bad_res in [[1, 0], [0, 1]] {
+            let bad = BlockEntry {
+                reserved: bad_res,
+                ..base
+            };
+            assert!(matches!(
+                BlockEntry::decode(&bad.encode()),
+                Err(FormatError::Corrupt { .. })
+            ));
+        }
+
+        // Canonical Arrow scalar types roundtrip in encode_schema / decode_schema.
+        let scalar_fields = vec![
+            FormatField::new("i8", PhysicalType::Int8, false),
+            FormatField::new("i16", PhysicalType::Int16, false),
+            FormatField::new("i32", PhysicalType::Int32, false),
+            FormatField::new("i64", PhysicalType::Int64, false),
+            FormatField::new("u8", PhysicalType::UInt8, false),
+            FormatField::new("u16", PhysicalType::UInt16, false),
+            FormatField::new("u32", PhysicalType::UInt32, false),
+            FormatField::new("u64", PhysicalType::UInt64, false),
+            FormatField::new("f16", PhysicalType::Float16, true),
+            FormatField::new("f32", PhysicalType::Float32, true),
+            FormatField::new(
+                "d256",
+                PhysicalType::Decimal256 {
+                    precision: 76,
+                    scale: 12,
+                },
+                true,
+            ),
+            FormatField::new("d64", PhysicalType::Date64, false),
+            FormatField::new("t32", PhysicalType::Time32(TimeUnit::Millisecond), true),
+            FormatField::new("t64", PhysicalType::Time64(TimeUnit::Nanosecond), true),
+            FormatField::new(
+                "ts",
+                PhysicalType::Timestamp {
+                    unit: TimeUnit::Microsecond,
+                    tz: Some("Europe/Paris".into()),
+                },
+                false,
+            ),
+            FormatField::new("dur", PhysicalType::Duration(TimeUnit::Second), true),
+            FormatField::new("fsb32", PhysicalType::FixedSizeBinary(32), true),
+            FormatField::new(
+                "fsl",
+                PhysicalType::FixedSizeList {
+                    item_type: Box::new(PhysicalType::Float32),
+                    len: 1536,
+                },
+                true,
+            ),
+            FormatField::new(
+                "map_i64_f64",
+                PhysicalType::Map {
+                    key_type: Box::new(PhysicalType::Int64),
+                    value_type: Box::new(PhysicalType::Float64),
+                    value_nullable: false,
+                },
+                true,
+            ),
+        ];
+        let lgs = vec![LocalityGroup::Core; scalar_fields.len()];
+        let meta = FileSchemaMeta {
+            sort_cols: vec![],
+            pack_ids: vec![],
+            schema: FormatSchema::try_new_arc(scalar_fields).unwrap(),
+            locality_groups: lgs,
+            shredded_maps: vec![],
+            embedded_pack: None,
+            pack_paths: Vec::new(),
+            arrow_schema_ipc: None,
+            shredded_structs: Vec::new(),
+        };
+        assert_eq!(decode_schema(&encode_schema(&meta).unwrap()).unwrap(), meta);
+    }
+
+    #[test]
+    fn decode_data_type_maps_invalid_decimal_and_time_to_corrupt() {
+        let mut budget = MAX_PHYSICAL_COLUMNS;
+        // Decimal128 (tag 13) with invalid precision = 0.
+        let mut cur = Cursor::new(&[13u8, 0, 0]);
+        let err = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut budget).unwrap_err();
+        assert!(err.is_corrupt(), "expected corrupt error, got {err:?}");
+
+        // Decimal256 (tag 14) with invalid precision = 77.
+        let mut cur = Cursor::new(&[14u8, 77, 0]);
+        let err = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut budget).unwrap_err();
+        assert!(err.is_corrupt(), "expected corrupt error, got {err:?}");
+
+        // Time32 (tag 17) with invalid unit = Microsecond (2).
+        let mut cur = Cursor::new(&[17u8, TimeUnit::Microsecond as u8]);
+        let err = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut budget).unwrap_err();
+        assert!(err.is_corrupt(), "expected corrupt error, got {err:?}");
+
+        // Time64 (tag 18) with invalid unit = Second (0).
+        let mut cur = Cursor::new(&[18u8, TimeUnit::Second as u8]);
+        let err = decode_data_type(&mut cur, MAX_NESTING_DEPTH, &mut budget).unwrap_err();
+        assert!(err.is_corrupt(), "expected corrupt error, got {err:?}");
     }
 }

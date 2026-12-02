@@ -1,24 +1,28 @@
 //! Row Group and mini-block column encoding, shredded maps, blooms, and RG0 initialization.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::Arc;
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
 use crate::codec::dict::{DICT_PASSTHROUGH_MAX_BYTES, DictBuilder, DictValueKind, FileDict};
-use crate::codec::nested::{encode_shredded_subcol_with_codec, select_shredded_keys, shred_map};
+use crate::codec::nested::{
+    encode_shredded_list_header, encode_shredded_struct_header, encode_shredded_subcol_with_codec,
+    select_shredded_keys, shred_map,
+};
 use crate::codec::{
     EncodedMiniBlock, WriteProfile, encode_dict_codes_precomputed, encode_mini_block_with_locality,
+    encode_varlen_child_block,
 };
 use crate::column::{DecodedColumn, DecodedFlat, DecodedFlatColumn};
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_NO_INLINE_PAYLOADS, BlockEntry, Codec,
     Encoding, FramedWriteInfo, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOOM_BYTES,
-    MAX_COLUMNS, MAX_FRAME_RAW_BYTES, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
-    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, write_framed_block,
-    write_framed_block_adaptive,
+    MAX_FRAME_RAW_BYTES, MAX_PHYSICAL_COLUMNS, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES,
+    MAX_ROWS_PER_FILE, RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry, ShreddedStructDir,
+    ShreddedStructField, write_framed_block, write_framed_block_adaptive,
 };
 use crate::parallel::{enter_executor_scope, parallel_map_in_order_static};
 use crate::payload::chunker::{
@@ -35,8 +39,8 @@ use crate::types::{FormatField, PhysicalType};
 
 use super::l0_payload::{L0_LOCAL_PACK_IDX, LocalL0PayloadBuilder};
 use super::{
-    CetraWriter, LayoutHints, PackBuilderTarget, PendingPayloadMb, PhysColWriteState,
-    PrechunkedRefs, Rg0DictResult, default_l1_codec,
+    CetraWriter, LayoutHints, PendingPayloadMb, PhysColWriteState, PrechunkedRefs, Rg0DictResult,
+    default_l1_codec,
 };
 
 /// Minimum compressed mini-block bytes required to emit a narrow-column trigram filter.
@@ -319,20 +323,44 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         } else {
             let mut deferred_wide_residuals: Vec<(usize, Vec<EncodedMiniBlock>, Vec<u16>)> =
                 Vec::new();
+            let mut deferred_nested_payloads: Vec<DeferredNestedPayloadMb> = Vec::new();
             for step in core_column_plan(&self.options.layout, fields, &self.logical_locality) {
                 match step {
                     CoreWriteStep::Col(cidx) => {
-                        self.encode_rg_scalar_or_nested_col(
-                            cidx,
-                            &rg_cols[cidx],
-                            base_row_off,
-                            rg_rows,
-                            first_row_u32,
-                            mb_size,
-                            core_offset,
-                            zstd_level,
-                            &mut core_buf,
-                        )?;
+                        if let Some(&dir_idx) = self.logical_to_shredded_struct.get(&cidx) {
+                            let dir = self.shredded_structs[dir_idx].clone();
+                            let encoded = self.encode_shredded_struct_for_rg(
+                                &dir,
+                                &rg_cols[cidx],
+                                base_row_off,
+                                rg_rows,
+                                first_row_u32,
+                                mb_size,
+                                zstd_level,
+                                false,
+                            )?;
+                            commit_shredded_struct_result(
+                                &mut self.phys_col_meta,
+                                &mut self.phys_blocks,
+                                &mut self.narrow_trigrams,
+                                &mut deferred_nested_payloads,
+                                encoded,
+                                core_offset,
+                                &mut core_buf,
+                            )?;
+                        } else {
+                            self.encode_rg_scalar_or_nested_col(
+                                cidx,
+                                &rg_cols[cidx],
+                                base_row_off,
+                                rg_rows,
+                                first_row_u32,
+                                mb_size,
+                                core_offset,
+                                zstd_level,
+                                &mut core_buf,
+                            )?;
+                        }
                     }
                     CoreWriteStep::HotShredded => {
                         self.encode_shredded_maps_group(
@@ -405,6 +433,29 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         if self.logical_to_shredded.contains_key(&cidx) {
                             continue;
                         }
+                        if let Some(&dir_idx) = self.logical_to_shredded_struct.get(&cidx) {
+                            let dir = self.shredded_structs[dir_idx].clone();
+                            let encoded = self.encode_shredded_struct_for_rg(
+                                &dir,
+                                rg_col,
+                                base_row_off,
+                                rg_rows,
+                                first_row_u32,
+                                mb_size,
+                                zstd_level,
+                                true,
+                            )?;
+                            commit_shredded_struct_result(
+                                &mut self.phys_col_meta,
+                                &mut self.phys_blocks,
+                                &mut self.narrow_trigrams,
+                                &mut deferred_nested_payloads,
+                                encoded,
+                                wide_offset,
+                                &mut wide_buf,
+                            )?;
+                            continue;
+                        }
                         self.encode_rg_scalar_or_nested_col(
                             cidx,
                             rg_col,
@@ -434,6 +485,18 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         )?;
                     }
                 }
+            }
+
+            if !deferred_nested_payloads.is_empty() {
+                self.encode_deferred_nested_payloads(
+                    deferred_nested_payloads,
+                    wide_offset,
+                    preferred_codec,
+                    zstd_level,
+                    prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
+                    &mut wide_buf,
+                    &mut l0_local_builder,
+                )?;
             }
             (core_len, wide_offset)
         };
@@ -530,6 +593,17 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 is_hot: bool,
                 col: Arc<DecodedColumn>,
             },
+            ShreddedStruct {
+                cidx: usize,
+                dir: ShreddedStructDir,
+                col: Arc<DecodedColumn>,
+                dt: PhysicalType,
+                is_wide_row: bool,
+                leaf_dicts: HashMap<usize, Arc<FileDict>>,
+                leaf_precomputed_rg0: HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
+                payload_leaves: HashSet<usize>,
+                narrow_trigram_cols: HashSet<usize>,
+            },
             ScalarOrNested {
                 cidx: usize,
                 col: Arc<DecodedColumn>,
@@ -543,10 +617,11 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 
         enum RgEncodeResult {
             ShreddedMap(usize, EncodedShreddedMap),
+            ShreddedStruct(usize, EncodedShreddedStruct),
             ScalarOrNested(usize, EncodedScalarCol),
         }
 
-        // Schedule heaviest tasks (shredded maps + WideRow cols) before small Core cols.
+        // Schedule heaviest tasks (shredded maps + shredded structs + WideRow cols) before small Core cols.
         let mut tasks = Vec::with_capacity(num_shredded + num_logical);
         for s_idx in 0..num_shredded {
             let sm = self.shredded_maps[s_idx].clone();
@@ -569,28 +644,76 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             if self.logical_locality[cidx] == LocalityGroup::WideRow
                 && !self.logical_to_shredded.contains_key(&cidx)
             {
-                tasks.push(RgEncodeTask::ScalarOrNested {
-                    cidx,
-                    col: Arc::clone(col),
-                    dt: self.schema.fields()[cidx].data_type.clone(),
-                    is_wide_row: true,
-                    dict: self.phys_col_meta[cidx].dict.clone(),
-                    track_trigram: self.narrow_trigram_col_set.contains(&cidx),
-                    precomputed_rg0: rg0_codes_map.remove(&cidx),
-                });
+                if let Some(&dir_idx) = self.logical_to_shredded_struct.get(&cidx) {
+                    let dir = self.shredded_structs[dir_idx].clone();
+                    let mut leaf_dicts = HashMap::new();
+                    let mut leaf_precomputed_rg0 = HashMap::new();
+                    collect_struct_tree_dicts_and_codes(
+                        &dir.children,
+                        &self.phys_col_meta,
+                        &mut rg0_codes_map,
+                        &mut leaf_dicts,
+                        &mut leaf_precomputed_rg0,
+                    );
+                    tasks.push(RgEncodeTask::ShreddedStruct {
+                        cidx,
+                        dir,
+                        col: Arc::clone(col),
+                        dt: self.schema.fields()[cidx].data_type.clone(),
+                        is_wide_row: true,
+                        leaf_dicts,
+                        leaf_precomputed_rg0,
+                        payload_leaves: self.shredded_payload_leaves.clone(),
+                        narrow_trigram_cols: self.narrow_trigram_col_set.clone(),
+                    });
+                } else {
+                    tasks.push(RgEncodeTask::ScalarOrNested {
+                        cidx,
+                        col: Arc::clone(col),
+                        dt: self.schema.fields()[cidx].data_type.clone(),
+                        is_wide_row: true,
+                        dict: self.phys_col_meta[cidx].dict.clone(),
+                        track_trigram: self.narrow_trigram_col_set.contains(&cidx),
+                        precomputed_rg0: rg0_codes_map.remove(&cidx),
+                    });
+                }
             }
         }
         for (cidx, col) in rg_cols.iter().enumerate().take(num_logical) {
             if self.logical_locality[cidx] == LocalityGroup::Core {
-                tasks.push(RgEncodeTask::ScalarOrNested {
-                    cidx,
-                    col: Arc::clone(col),
-                    dt: self.schema.fields()[cidx].data_type.clone(),
-                    is_wide_row: false,
-                    dict: self.phys_col_meta[cidx].dict.clone(),
-                    track_trigram: self.narrow_trigram_col_set.contains(&cidx),
-                    precomputed_rg0: rg0_codes_map.remove(&cidx),
-                });
+                if let Some(&dir_idx) = self.logical_to_shredded_struct.get(&cidx) {
+                    let dir = self.shredded_structs[dir_idx].clone();
+                    let mut leaf_dicts = HashMap::new();
+                    let mut leaf_precomputed_rg0 = HashMap::new();
+                    collect_struct_tree_dicts_and_codes(
+                        &dir.children,
+                        &self.phys_col_meta,
+                        &mut rg0_codes_map,
+                        &mut leaf_dicts,
+                        &mut leaf_precomputed_rg0,
+                    );
+                    tasks.push(RgEncodeTask::ShreddedStruct {
+                        cidx,
+                        dir,
+                        col: Arc::clone(col),
+                        dt: self.schema.fields()[cidx].data_type.clone(),
+                        is_wide_row: false,
+                        leaf_dicts,
+                        leaf_precomputed_rg0,
+                        payload_leaves: self.shredded_payload_leaves.clone(),
+                        narrow_trigram_cols: self.narrow_trigram_col_set.clone(),
+                    });
+                } else {
+                    tasks.push(RgEncodeTask::ScalarOrNested {
+                        cidx,
+                        col: Arc::clone(col),
+                        dt: self.schema.fields()[cidx].data_type.clone(),
+                        is_wide_row: false,
+                        dict: self.phys_col_meta[cidx].dict.clone(),
+                        track_trigram: self.narrow_trigram_col_set.contains(&cidx),
+                        precomputed_rg0: rg0_codes_map.remove(&cidx),
+                    });
+                }
             }
         }
 
@@ -618,6 +741,35 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         zstd_level,
                     )?;
                     Ok(RgEncodeResult::ShreddedMap(s_idx, res))
+                }
+                RgEncodeTask::ShreddedStruct {
+                    cidx,
+                    dir,
+                    col,
+                    dt,
+                    is_wide_row,
+                    leaf_dicts,
+                    leaf_precomputed_rg0,
+                    payload_leaves,
+                    narrow_trigram_cols,
+                } => {
+                    let res = encode_shredded_struct_to_local(
+                        &dir,
+                        &col,
+                        &dt,
+                        profile,
+                        is_wide_row,
+                        &leaf_dicts,
+                        &leaf_precomputed_rg0,
+                        &payload_leaves,
+                        &narrow_trigram_cols,
+                        base_row_off,
+                        rg_rows,
+                        first_row_u32,
+                        mb_size,
+                        zstd_level,
+                    )?;
+                    Ok(RgEncodeResult::ShreddedStruct(cidx, res))
                 }
                 RgEncodeTask::ScalarOrNested {
                     cidx,
@@ -666,6 +818,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
 
         let mut col_results: Vec<Option<EncodedScalarCol>> =
             (0..num_logical).map(|_| None).collect();
+        let mut struct_results: Vec<Option<EncodedShreddedStruct>> =
+            (0..num_logical).map(|_| None).collect();
         let mut shred_results: Vec<Option<EncodedShreddedMap>> =
             (0..num_shredded).map(|_| None).collect();
         for item in encoded {
@@ -673,47 +827,43 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 RgEncodeResult::ScalarOrNested(cidx, res) => {
                     col_results[cidx] = Some(res);
                 }
+                RgEncodeResult::ShreddedStruct(cidx, res) => {
+                    struct_results[cidx] = Some(res);
+                }
                 RgEncodeResult::ShreddedMap(s_idx, res) => {
                     shred_results[s_idx] = Some(res);
                 }
             }
         }
 
-        let commit_core_col = |cidx: usize,
-                               col_results: &mut [Option<EncodedScalarCol>],
-                               phys_col_meta: &mut [PhysColWriteState],
-                               phys_blocks: &mut [Vec<BlockEntry>],
-                               narrow_trigrams: &mut HashMap<usize, Vec<Option<Vec<u8>>>>,
-                               core_buf: &mut Vec<u8>|
-         -> Result<(), FormatError> {
-            if let Some(res) = col_results[cidx].take() {
-                commit_scalar_col_result(
-                    phys_col_meta,
-                    phys_blocks,
-                    narrow_trigrams,
-                    cidx,
-                    res,
-                    core_offset,
-                    core_buf,
-                )?;
-            }
-            Ok(())
-        };
-
         let schema = Arc::clone(&self.schema);
         let fields = schema.fields();
 
+        let mut deferred_nested_payloads: Vec<DeferredNestedPayloadMb> = Vec::new();
         for step in core_column_plan(&self.options.layout, fields, &self.logical_locality) {
             match step {
                 CoreWriteStep::Col(cidx) => {
-                    commit_core_col(
-                        cidx,
-                        &mut col_results,
-                        &mut self.phys_col_meta,
-                        &mut self.phys_blocks,
-                        &mut self.narrow_trigrams,
-                        core_buf,
-                    )?;
+                    if let Some(sres) = struct_results[cidx].take() {
+                        commit_shredded_struct_result(
+                            &mut self.phys_col_meta,
+                            &mut self.phys_blocks,
+                            &mut self.narrow_trigrams,
+                            &mut deferred_nested_payloads,
+                            sres,
+                            core_offset,
+                            core_buf,
+                        )?;
+                    } else if let Some(res) = col_results[cidx].take() {
+                        commit_scalar_col_result(
+                            &mut self.phys_col_meta,
+                            &mut self.phys_blocks,
+                            &mut self.narrow_trigrams,
+                            cidx,
+                            res,
+                            core_offset,
+                            core_buf,
+                        )?;
+                    }
                 }
                 CoreWriteStep::HotShredded => {
                     for (sm, slot) in self.shredded_maps.iter_mut().zip(shred_results.iter_mut()) {
@@ -796,7 +946,17 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             match self.logical_locality[cidx] {
                 LocalityGroup::Core => {}
                 LocalityGroup::WideRow => {
-                    if let Some(res) = col_results[cidx].take() {
+                    if let Some(sres) = struct_results[cidx].take() {
+                        commit_shredded_struct_result(
+                            &mut self.phys_col_meta,
+                            &mut self.phys_blocks,
+                            &mut self.narrow_trigrams,
+                            &mut deferred_nested_payloads,
+                            sres,
+                            wide_offset,
+                            wide_buf,
+                        )?;
+                    } else if let Some(res) = col_results[cidx].take() {
                         commit_scalar_col_result(
                             &mut self.phys_col_meta,
                             &mut self.phys_blocks,
@@ -825,6 +985,18 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     )?;
                 }
             }
+        }
+
+        if !deferred_nested_payloads.is_empty() {
+            self.encode_deferred_nested_payloads(
+                deferred_nested_payloads,
+                wide_offset,
+                preferred_codec,
+                zstd_level,
+                prechunked.as_mut().map(|(m, l0)| (*m, l0.as_deref_mut())),
+                wide_buf,
+                l0_local_builder,
+            )?;
         }
 
         Ok((core_len, wide_offset))
@@ -923,7 +1095,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags: 0,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
@@ -959,7 +1132,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         // 1. Shredded maps in L1Compact.
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type != PhysicalType::MapUtf8 {
+                if !field.data_type.is_map_utf8() {
                     continue;
                 }
                 let promoted = extract_rg0_shredded_keys(&rg_cols[cidx], base_row_off, rg_rows)?;
@@ -998,6 +1171,59 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 self.phys_col_meta[cidx].dict = Some(Arc::new(dict));
                 if dict_len >= 2 {
                     self.rg0_dict_codes.insert(cidx, (codes, nulls));
+                }
+            }
+        }
+
+        // 3. Seed file-level dictionaries from RG0 on shredded struct leaf columns.
+        if !self.shredded_structs.is_empty() {
+            let mut leaf_cols: HashMap<usize, DecodedColumn> = HashMap::new();
+            for dir in &self.shredded_structs {
+                let cidx = dir.logical_col_idx as usize;
+                let col_slice_owned;
+                let col_ref = if base_row_off == 0 && rg_rows == rg_cols[cidx].len() {
+                    &rg_cols[cidx]
+                } else {
+                    col_slice_owned = rg_cols[cidx].slice(base_row_off, rg_rows)?;
+                    &col_slice_owned
+                };
+                collect_shredded_leaf_cols(col_ref, dir.list_depth, &dir.children, &mut leaf_cols)?;
+            }
+            for leaf in &self.shredded_struct_leaves {
+                let temp_field = FormatField::new(&leaf.dotted_path, leaf.data_type.clone(), true);
+                if !is_rg0_dict_candidate(
+                    &temp_field,
+                    leaf.locality_group,
+                    self.options.profile,
+                    &self.options.layout,
+                ) {
+                    continue;
+                }
+                let Some(leaf_col) = leaf_cols.get(&leaf.phys_col_id) else {
+                    continue;
+                };
+                if leaf_col.is_empty() {
+                    continue;
+                }
+                let is_known_low_card = self
+                    .options
+                    .layout
+                    .dict_hint_cols
+                    .iter()
+                    .any(|n| n == &leaf.dotted_path);
+                if let Some((dict, codes, nulls)) = eval_rg0_dict_candidate(
+                    leaf_col,
+                    is_known_low_card,
+                    leaf.locality_group,
+                    self.options.profile,
+                    0,
+                    leaf_col.len(),
+                )? {
+                    let dict_len = dict.len();
+                    self.phys_col_meta[leaf.phys_col_id].dict = Some(Arc::new(dict));
+                    if !leaf.is_varlen_child && dict_len >= 2 {
+                        self.rg0_dict_codes.insert(leaf.phys_col_id, (codes, nulls));
+                    }
                 }
             }
         }
@@ -1081,7 +1307,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let mut tasks = Vec::new();
         if self.options.profile == WriteProfile::L1Compact {
             for (cidx, field) in fields.iter().enumerate() {
-                if field.data_type == PhysicalType::MapUtf8 {
+                if field.data_type.is_map_utf8() {
                     tasks.push(Rg0InitTask::ShreddedMap(cidx, Arc::clone(&rg_cols[cidx])));
                 }
             }
@@ -1149,6 +1375,78 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             }
         }
 
+        // 3. Seed file-level dictionaries from RG0 on shredded struct leaf columns.
+        if !self.shredded_structs.is_empty() {
+            let mut leaf_cols: HashMap<usize, DecodedColumn> = HashMap::new();
+            for dir in &self.shredded_structs {
+                let cidx = dir.logical_col_idx as usize;
+                let col_slice_owned;
+                let col_ref = if base_row_off == 0 && rg_rows == rg_cols[cidx].len() {
+                    &rg_cols[cidx]
+                } else {
+                    col_slice_owned = rg_cols[cidx].slice(base_row_off, rg_rows)?;
+                    &col_slice_owned
+                };
+                collect_shredded_leaf_cols(col_ref, dir.list_depth, &dir.children, &mut leaf_cols)?;
+            }
+            let mut leaf_tasks = Vec::new();
+            for leaf in &self.shredded_struct_leaves {
+                let temp_field = FormatField::new(&leaf.dotted_path, leaf.data_type.clone(), true);
+                if !is_rg0_dict_candidate(
+                    &temp_field,
+                    leaf.locality_group,
+                    self.options.profile,
+                    &self.options.layout,
+                ) {
+                    continue;
+                }
+                let Some(leaf_col) = leaf_cols.remove(&leaf.phys_col_id) else {
+                    continue;
+                };
+                if leaf_col.is_empty() {
+                    continue;
+                }
+                let is_known_low_card = self
+                    .options
+                    .layout
+                    .dict_hint_cols
+                    .iter()
+                    .any(|n| n == &leaf.dotted_path);
+                leaf_tasks.push((
+                    leaf.phys_col_id,
+                    leaf.is_varlen_child,
+                    leaf_col,
+                    is_known_low_card,
+                    leaf.locality_group,
+                ));
+            }
+            let leaf_results = parallel_map_in_order_static(
+                leaf_tasks,
+                self.options.write_threads,
+                move |(pidx, is_varlen, col, is_known_low_card, locality)| {
+                    let len = col.len();
+                    let res = eval_rg0_dict_candidate(
+                        &col,
+                        is_known_low_card,
+                        locality,
+                        profile,
+                        0,
+                        len,
+                    )?;
+                    Ok((pidx, is_varlen, res))
+                },
+            )?;
+            for (pidx, is_varlen, res) in leaf_results {
+                if let Some((dict, codes, nulls)) = res {
+                    let dict_len = dict.len();
+                    self.phys_col_meta[pidx].dict = Some(Arc::new(dict));
+                    if !is_varlen && dict_len >= 2 {
+                        self.rg0_dict_codes.insert(pidx, (codes, nulls));
+                    }
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -1160,18 +1458,20 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let mut key_entries = Vec::with_capacity(promoted.len());
         for key in promoted {
             let sub_idx = self.phys_col_meta.len();
-            if sub_idx >= MAX_COLUMNS {
+            if sub_idx >= MAX_PHYSICAL_COLUMNS {
                 return Err(FormatError::BoundsExceeded {
-                    reason: "physical column count with shredded maps exceeds MAX_COLUMNS",
+                    reason: "physical column count with shredded maps exceeds MAX_PHYSICAL_COLUMNS",
                 });
             }
             let sub_u16 = sub_idx as u16;
+            self.phys_col_types.push(PhysicalType::Utf8);
             self.phys_col_meta.push(PhysColWriteState {
                 phys_col_id: sub_u16,
                 logical_col_id: cidx as u16,
                 locality_group: LocalityGroup::Core,
                 is_shredded_subcol: true,
                 is_payload_refs: false,
+                is_varlen_child: false,
                 dict: None,
                 used_dict_encoding: false,
                 has_non_dict_data_block: false,
@@ -1192,6 +1492,46 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         });
         self.logical_to_shredded.insert(cidx, sm_idx);
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_shredded_struct_for_rg(
+        &mut self,
+        dir: &ShreddedStructDir,
+        col: &DecodedColumn,
+        base_row_off: usize,
+        rg_rows: usize,
+        first_row_u32: u32,
+        mb_size: usize,
+        zstd_level: i32,
+        is_wide_row: bool,
+    ) -> Result<EncodedShreddedStruct, FormatError> {
+        let mut leaf_dicts = HashMap::new();
+        let mut leaf_precomputed_rg0 = HashMap::new();
+        collect_struct_tree_dicts_and_codes(
+            &dir.children,
+            &self.phys_col_meta,
+            &mut self.rg0_dict_codes,
+            &mut leaf_dicts,
+            &mut leaf_precomputed_rg0,
+        );
+        let dt = &self.schema.fields()[dir.logical_col_idx as usize].data_type;
+        encode_shredded_struct_to_local(
+            dir,
+            col,
+            dt,
+            self.options.profile,
+            is_wide_row,
+            &leaf_dicts,
+            &leaf_precomputed_rg0,
+            &self.shredded_payload_leaves,
+            &self.narrow_trigram_col_set,
+            base_row_off,
+            rg_rows,
+            first_row_u32,
+            mb_size,
+            zstd_level,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1280,7 +1620,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         encode_payload_refs_l0_direct(&partial, &mut v)?;
                         EncodedPayloadRefs::Raw(v)
                     } else {
-                        encode_payload_refs_adaptive(&partial, self.options.profile)?
+                        encode_payload_refs_adaptive(&partial, self.options.profile, true)?
                     };
                     let f = if payload_ref_rows_all_external_or_null(&partial) {
                         BLOCK_FLAG_NO_INLINE_PAYLOADS
@@ -1327,7 +1667,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
@@ -1360,7 +1701,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline,
                         max_inline: [0; 16],
                     });
@@ -1399,7 +1741,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
@@ -1429,7 +1772,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                 let mb_len = (rg_rows - row_off).min(mb_size);
                 let mb_first_row = first_row_u32 + row_off as u32;
                 raw_body.clear();
-                let null_count = encode_payload_refs_l0_from_bytes(
+                let null_count_u32 = encode_payload_refs_l0_from_bytes(
                     offsets,
                     all_bytes,
                     col_nulls,
@@ -1449,10 +1792,11 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     },
                     &mut raw_body,
                 )?;
+                let null_count = u16::try_from(null_count_u32).unwrap_or(u16::MAX);
                 self.phys_col_meta[cidx].null_count_total = self.phys_col_meta[cidx]
                     .null_count_total
-                    .saturating_add(u32::from(null_count));
-                if usize::from(null_count) == mb_len {
+                    .saturating_add(null_count_u32);
+                if null_count_u32 as usize == mb_len {
                     self.phys_blocks[cidx].push(BlockEntry {
                         first_row: mb_first_row,
                         row_count: mb_len as u16,
@@ -1465,7 +1809,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
@@ -1499,7 +1844,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                         block_flags,
                         min_inline_len: 0,
                         max_inline_len: 0,
-                        reserved: [0; 3],
+                        ext_flags: 0,
+                        reserved: [0; 2],
                         min_inline: [0; 16],
                         max_inline: [0; 16],
                     });
@@ -1544,9 +1890,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                                             },
                                         )?;
                                         let bytes = l0_src.read_chunk(cid)?;
-                                        if self.schema.fields()[cidx].data_type
-                                            == PhysicalType::Binary
-                                        {
+                                        if self.phys_col_types[cidx] == PhysicalType::Binary {
                                             let new_cids = l0_local.add_blob(bytes)?;
                                             for new_cid in new_cids {
                                                 out_refs.push((L0_LOCAL_PACK_IDX, new_cid));
@@ -1600,7 +1944,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
                     min_inline_len: 0,
                     max_inline_len: 0,
-                    reserved: [0; 3],
+                    ext_flags: 0,
+                    reserved: [0; 2],
                     min_inline: [0; 16],
                     max_inline: [0; 16],
                 });
@@ -1613,7 +1958,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     encode_payload_refs_l0_direct(&ref_rows, &mut raw_body)?;
                     EncodedPayloadRefs::Raw(raw_body)
                 } else {
-                    encode_payload_refs_adaptive(&ref_rows, self.options.profile)?
+                    encode_payload_refs_adaptive(&ref_rows, self.options.profile, true)?
                 };
                 let blk_off = base_offset + wide_buf.len() as u64;
                 let info = write_encoded_payload_refs_block(
@@ -1644,7 +1989,8 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     block_flags,
                     min_inline_len: 0,
                     max_inline_len: 0,
-                    reserved: [0; 3],
+                    ext_flags: 0,
+                    reserved: [0; 2],
                     min_inline,
                     max_inline: [0; 16],
                 });
@@ -1670,10 +2016,32 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         mb_len: usize,
         l0_local: &mut LocalL0PayloadBuilder,
     ) -> Result<Vec<PayloadRefRow>, FormatError> {
+        self.build_payload_ref_rows_masked(cidx, flat, row_off, mb_len, None, true, l0_local)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn build_payload_ref_rows_masked(
+        &mut self,
+        cidx: usize,
+        flat: &DecodedFlatColumn,
+        row_off: usize,
+        mb_len: usize,
+        active_mask: Option<&Bitmap>,
+        nullable: bool,
+        l0_local: &mut LocalL0PayloadBuilder,
+    ) -> Result<Vec<PayloadRefRow>, FormatError> {
         let nulls = flat.nulls();
         if let DecodedFlat::Binary(b) = flat.data() {
             let mut out = Vec::with_capacity(mb_len);
             for r in row_off..row_off + mb_len {
+                if active_mask.is_some_and(|am| !am.get(r - row_off)) {
+                    out.push(if nullable {
+                        PayloadRefRow::Null
+                    } else {
+                        PayloadRefRow::Inline(Vec::new())
+                    });
+                    continue;
+                }
                 if nulls.is_some_and(|bm| !bm.get(r)) {
                     out.push(PayloadRefRow::Null);
                     continue;
@@ -1689,7 +2057,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
                     continue;
                 }
                 if self.options.profile == WriteProfile::L1Compact
-                    && let Some(pb) = self.pack_builder.as_mut().map(PackBuilderTarget::as_mut)
+                    && let Some(pb) = self.pack_builder.as_mut()
                 {
                     self.uses_external_pack = true;
                     let cids = pb.append_blob(bytes)?;
@@ -1721,6 +2089,14 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
         let mut exact_cache: [Option<PayloadExactCacheEntry>; 64] = std::array::from_fn(|_| None);
 
         for r in row_off..row_off + mb_len {
+            if active_mask.is_some_and(|am| !am.get(r - row_off)) {
+                out.push(if nullable {
+                    PayloadRefRow::Null
+                } else {
+                    PayloadRefRow::Inline(Vec::new())
+                });
+                continue;
+            }
             if nulls.is_some_and(|bm| !bm.get(r)) {
                 out.push(PayloadRefRow::Null);
                 continue;
@@ -1737,7 +2113,7 @@ impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
             }
 
             if self.options.profile == WriteProfile::L1Compact
-                && let Some(pb) = self.pack_builder.as_mut().map(PackBuilderTarget::as_mut)
+                && let Some(pb) = self.pack_builder.as_mut()
             {
                 self.uses_external_pack = true;
                 let bypassed = self
@@ -2095,6 +2471,32 @@ struct EncodedShreddedMap {
     residual_blocks: Vec<BlockEntry>,
 }
 
+pub(super) struct DeferredNestedPayloadMb {
+    pub(super) pidx: usize,
+    pub(super) is_varlen_child: bool,
+    pub(super) nullable: bool,
+    pub(super) mb_first_row: u32,
+    pub(super) mb_len: usize,
+    pub(super) col: DecodedColumn,
+    pub(super) active_mask: Option<Bitmap>,
+    pub(super) item_owners: Option<Vec<u32>>,
+}
+
+struct EncodedShreddedStructCol {
+    phys_col_id: usize,
+    blocks: Vec<BlockEntry>,
+    used_dict_encoding: bool,
+    has_non_dict_data_block: bool,
+    null_count_total: u32,
+    narrow_trigrams: Option<Vec<Option<Vec<u8>>>>,
+}
+
+struct EncodedShreddedStruct {
+    local_buf: Vec<u8>,
+    cols: Vec<EncodedShreddedStructCol>,
+    deferred_payload_mbs: Vec<DeferredNestedPayloadMb>,
+}
+
 fn append_col_blocks(
     dst_buf: &mut Vec<u8>,
     group_base_offset: u64,
@@ -2111,7 +2513,9 @@ fn append_col_blocks(
             })?;
     dst_buf.extend_from_slice(local_buf);
     for mut blk in blocks {
-        if !matches!(blk.encoding, Encoding::ConstNull | Encoding::Const) {
+        let is_inline_zero = matches!(blk.encoding, Encoding::ConstNull | Encoding::Const)
+            || (blk.encoding == Encoding::StructEncoded && blk.stored_len == 0 && blk.raw_len == 0);
+        if !is_inline_zero {
             blk.offset = blk
                 .offset
                 .checked_add(abs_base)
@@ -2422,7 +2826,8 @@ fn encode_scalar_or_nested_col_into(
                     block_flags: BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS,
                     min_inline_len: 0,
                     max_inline_len: 0,
-                    reserved: [0; 3],
+                    ext_flags: 0,
+                    reserved: [0; 2],
                     min_inline: [0u8; 16],
                     max_inline: [0u8; 16],
                 });
@@ -2459,7 +2864,8 @@ fn encode_scalar_or_nested_col_into(
                     block_flags: template.block_flags,
                     min_inline_len: template.min_inline_len,
                     max_inline_len: template.max_inline_len,
-                    reserved: [0; 3],
+                    ext_flags: 0,
+                    reserved: [0; 2],
                     min_inline: template.min_inline,
                     max_inline: template.max_inline,
                 });
@@ -2497,63 +2903,8 @@ fn encode_scalar_or_nested_col_into(
         }
         null_count_total = null_count_total.saturating_add(u32::from(enc.null_count));
 
-        let (lz4_pct_cap, min_savings_pct) = if profile == WriteProfile::L1Compact {
-            match enc.encoding {
-                Encoding::ForBitpack
-                | Encoding::DeltaBitpack
-                | Encoding::BitpackBool
-                | Encoding::Dict => (112, 12),
-                Encoding::ShreddedMap => (
-                    if enc.raw_body.len() >= 8 * 1024 {
-                        108
-                    } else {
-                        0
-                    },
-                    0,
-                ),
-                Encoding::ListEncoded | Encoding::EventsStruct | Encoding::LinksStruct => (108, 0),
-                Encoding::Plain
-                    if matches!(dt, PhysicalType::MapUtf8) && enc.raw_body.len() >= 8 * 1024 =>
-                {
-                    (108, 0)
-                }
-                Encoding::Plain
-                    if matches!(
-                        dt,
-                        PhysicalType::Bool
-                            | PhysicalType::Int64
-                            | PhysicalType::Float64
-                            | PhysicalType::TimestampNs { .. }
-                            | PhysicalType::Date32
-                            | PhysicalType::Decimal128 { .. }
-                            | PhysicalType::Interval
-                            | PhysicalType::FixedBytes8
-                            | PhysicalType::FixedBytes16
-                    ) =>
-                {
-                    (0, 12)
-                }
-                _ => (0, 0),
-            }
-        } else if matches!(enc.encoding, Encoding::ForBitpack | Encoding::BitpackBool)
-            || (enc.encoding == Encoding::Plain
-                && matches!(
-                    dt,
-                    PhysicalType::Bool
-                        | PhysicalType::Int64
-                        | PhysicalType::Float64
-                        | PhysicalType::TimestampNs { .. }
-                        | PhysicalType::Date32
-                        | PhysicalType::Decimal128 { .. }
-                        | PhysicalType::Interval
-                        | PhysicalType::FixedBytes8
-                        | PhysicalType::FixedBytes16
-                ))
-        {
-            (0, 12)
-        } else {
-            (0, 0)
-        };
+        let (lz4_pct_cap, min_savings_pct) =
+            adaptive_compression_params(profile, enc.encoding, dt, enc.raw_body.len());
         let entry = enc.write_framed_entry_adaptive(
             mb_first_row,
             mb_len as u16,
@@ -2585,6 +2936,1341 @@ fn encode_scalar_or_nested_col_into(
         has_non_dict_data_block,
         null_count_total,
     ))
+}
+
+fn adaptive_compression_params(
+    profile: WriteProfile,
+    encoding: Encoding,
+    dt: &PhysicalType,
+    raw_body_len: usize,
+) -> (u16, u8) {
+    if profile == WriteProfile::L1Compact {
+        match encoding {
+            Encoding::ForBitpack
+            | Encoding::DeltaBitpack
+            | Encoding::BitpackBool
+            | Encoding::Dict => (112, 12),
+            Encoding::ShreddedMap => (if raw_body_len >= 8 * 1024 { 108 } else { 0 }, 0),
+            Encoding::ListEncoded
+            | Encoding::FixedSizeListEncoded
+            | Encoding::MapEncoded
+            | Encoding::StructEncoded
+            | Encoding::ShreddedListHeader => (108, 0),
+            Encoding::Plain if dt.is_map_utf8() && raw_body_len >= 8 * 1024 => (108, 0),
+            Encoding::Plain if is_fixed_width_plain_type(dt) => (0, 12),
+            _ => (0, 0),
+        }
+    } else if matches!(encoding, Encoding::ForBitpack | Encoding::BitpackBool)
+        || (encoding == Encoding::Plain && is_fixed_width_plain_type(dt))
+    {
+        (0, 12)
+    } else {
+        (0, 0)
+    }
+}
+
+fn collect_struct_tree_dicts_and_codes(
+    children: &[ShreddedStructField],
+    phys_col_meta: &[PhysColWriteState],
+    rg0_codes_map: &mut HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
+    out_dicts: &mut HashMap<usize, Arc<FileDict>>,
+    out_rg0_codes: &mut HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
+) {
+    for sf in children {
+        let pidx = sf.phys_col_id as usize;
+        if let Some(d) = &phys_col_meta[pidx].dict {
+            out_dicts.insert(pidx, Arc::clone(d));
+        }
+        if let Some(rg0) = rg0_codes_map.remove(&pidx) {
+            out_rg0_codes.insert(pidx, rg0);
+        }
+        if !sf.children.is_empty() {
+            collect_struct_tree_dicts_and_codes(
+                &sf.children,
+                phys_col_meta,
+                rg0_codes_map,
+                out_dicts,
+                out_rg0_codes,
+            );
+        }
+    }
+}
+
+fn collect_struct_tree_pidxs(children: &[ShreddedStructField], out: &mut Vec<usize>) {
+    for sf in children {
+        out.push(sf.phys_col_id as usize);
+        if !sf.children.is_empty() {
+            collect_struct_tree_pidxs(&sf.children, out);
+        }
+    }
+}
+
+fn peel_list_type(mut dt: &PhysicalType, list_depth: u8) -> Result<&PhysicalType, FormatError> {
+    for _ in 0..list_depth {
+        match dt {
+            PhysicalType::List(inner) => dt = inner.as_ref(),
+            _ => {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "shredded struct list_depth does not match List type",
+                });
+            }
+        }
+    }
+    Ok(dt)
+}
+
+fn mask_col_with_parent_nulls(
+    col: &DecodedColumn,
+    parent_nulls: Option<&Bitmap>,
+) -> Result<DecodedColumn, FormatError> {
+    let Some(bm) = parent_nulls else {
+        return Ok(col.clone());
+    };
+    if bm.len() != col.len() {
+        return Err(FormatError::InvalidBatch {
+            reason: "parent_nulls length mismatch",
+        });
+    }
+    if bm.all_ones() {
+        return Ok(col.clone());
+    }
+    if bm.count_ones() == 0 {
+        return Ok(DecodedColumn::Const {
+            value: ScalarValue::Null(col.data_type()),
+            len: col.len(),
+        });
+    }
+    if let DecodedColumn::Const { value, .. } = col
+        && value.is_null()
+    {
+        return Ok(col.clone());
+    }
+    let flat = as_flat_cow(col)?;
+    let new_nulls = match flat.nulls() {
+        None => Some(bm.clone()),
+        Some(orig) => {
+            let mut combined = orig.clone();
+            for r in 0..flat.len() {
+                if !bm.get(r) {
+                    let _ = combined.set(r, false);
+                }
+            }
+            Some(combined)
+        }
+    };
+    Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+        flat.data().clone(),
+        new_nulls,
+    )?))
+}
+
+struct PeeledListLayers {
+    outer_nulls: Option<Bitmap>,
+    layer_counts: Vec<Vec<u32>>,
+    layer_nulls: Vec<Option<Bitmap>>,
+    elem_col: DecodedColumn,
+}
+
+fn peel_list_layers_for_shredding(
+    col: &DecodedColumn,
+    list_depth: u8,
+) -> Result<PeeledListLayers, FormatError> {
+    let depth = list_depth as usize;
+    if depth == 0 {
+        return Err(FormatError::InvalidBatch {
+            reason: "peel_list_layers_for_shredding requires list_depth >= 1",
+        });
+    }
+    let outer_dt = col.data_type();
+    let elem_dt = peel_list_type(&outer_dt, list_depth)?.clone();
+    let mut layer_counts = Vec::with_capacity(depth);
+    let mut layer_nulls = Vec::with_capacity(depth.saturating_sub(1));
+    let mut outer_nulls: Option<Bitmap> = None;
+
+    let mut cur_col = col.clone();
+    for d in 0..depth {
+        let cur_len = cur_col.len();
+        if cur_len == 0 {
+            for rem_d in d..depth {
+                layer_counts.push(Vec::new());
+                if rem_d > 0 {
+                    layer_nulls.push(None);
+                }
+            }
+            cur_col = DecodedColumn::Flat(DecodedFlatColumn::empty(&elem_dt));
+            break;
+        }
+        if let DecodedColumn::Const { value, len } = &cur_col {
+            if value.is_null() {
+                let n = Some(Bitmap::new_zeroed(*len));
+                if d == 0 {
+                    outer_nulls = n;
+                } else {
+                    layer_nulls.push(n);
+                }
+                layer_counts.push(vec![0u32; *len]);
+                let next_dt = peel_list_type(&value.data_type(), 1)?.clone();
+                cur_col = DecodedColumn::Flat(DecodedFlatColumn::empty(&next_dt));
+                continue;
+            }
+            if let ScalarValue::List { values: items, .. } = value
+                && items.is_empty()
+            {
+                if d > 0 {
+                    layer_nulls.push(None);
+                }
+                layer_counts.push(vec![0u32; *len]);
+                let next_dt = peel_list_type(&value.data_type(), 1)?.clone();
+                cur_col = DecodedColumn::Flat(DecodedFlatColumn::empty(&next_dt));
+                continue;
+            }
+        }
+        let flat = as_flat_cow(&cur_col)?;
+        let DecodedFlat::List {
+            offsets, values, ..
+        } = flat.data()
+        else {
+            return Err(FormatError::SchemaMismatch {
+                reason: "expected List data while peeling shredded struct layers",
+            });
+        };
+        let this_nulls = flat.nulls().cloned();
+        if d == 0 {
+            outer_nulls = this_nulls.clone();
+        } else {
+            layer_nulls.push(this_nulls.clone());
+        }
+
+        let mut counts_d = Vec::with_capacity(cur_len);
+        let mut contiguous_start: Option<usize> = None;
+        let mut is_single_contiguous = true;
+        let mut expected_next = 0usize;
+        let mut has_any_items = false;
+        for r in 0..cur_len {
+            if this_nulls.as_ref().is_some_and(|bm| !bm.get(r)) {
+                counts_d.push(0);
+                continue;
+            }
+            let s = offsets[r] as usize;
+            let e = offsets[r + 1] as usize;
+            let cnt = e - s;
+            counts_d.push(cnt as u32);
+            if cnt > 0 {
+                if !has_any_items {
+                    contiguous_start = Some(s);
+                    expected_next = e;
+                    has_any_items = true;
+                } else if s == expected_next {
+                    expected_next = e;
+                } else {
+                    is_single_contiguous = false;
+                }
+            }
+        }
+        layer_counts.push(counts_d);
+        if !has_any_items {
+            cur_col = DecodedColumn::Flat(DecodedFlatColumn::empty(&values.data_type()));
+        } else if is_single_contiguous {
+            let s = contiguous_start.unwrap_or(0);
+            cur_col = if s == 0 && expected_next == values.len() {
+                (**values).clone()
+            } else {
+                values.slice(s, expected_next - s)?
+            };
+        } else {
+            let mut keep_indices = Vec::new();
+            for r in 0..cur_len {
+                if this_nulls.as_ref().is_some_and(|bm| !bm.get(r)) {
+                    continue;
+                }
+                let s = offsets[r];
+                let e = offsets[r + 1];
+                for idx in s..e {
+                    keep_indices.push(idx);
+                }
+            }
+            cur_col = values.take(&keep_indices, None)?;
+        }
+    }
+
+    if cur_col.data_type() != elem_dt {
+        return Err(FormatError::SchemaMismatch {
+            reason: "peeled shredded element data_type mismatch",
+        });
+    }
+    Ok(PeeledListLayers {
+        outer_nulls,
+        layer_counts,
+        layer_nulls,
+        elem_col: cur_col,
+    })
+}
+
+fn decompose_struct_col(
+    col: &DecodedColumn,
+    struct_fields: &[FormatField],
+) -> Result<(Option<Bitmap>, Vec<DecodedColumn>), FormatError> {
+    let len = col.len();
+    if len == 0 {
+        let cols = struct_fields
+            .iter()
+            .map(|f| DecodedColumn::Flat(DecodedFlatColumn::empty(&f.data_type)))
+            .collect();
+        return Ok((None, cols));
+    }
+    if let DecodedColumn::Const { value, .. } = col {
+        if value.is_null() {
+            let cols = struct_fields
+                .iter()
+                .map(|f| DecodedColumn::Const {
+                    value: ScalarValue::Null(f.data_type.clone()),
+                    len,
+                })
+                .collect();
+            return Ok((Some(Bitmap::new_zeroed(len)), cols));
+        }
+        if let ScalarValue::Struct { values, .. } = value {
+            if values.len() != struct_fields.len() {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "const Struct scalar field count mismatch",
+                });
+            }
+            let cols = values
+                .iter()
+                .map(|v| DecodedColumn::Const {
+                    value: v.clone(),
+                    len,
+                })
+                .collect();
+            return Ok((None, cols));
+        }
+        return Err(FormatError::SchemaMismatch {
+            reason: "expected Struct scalar in Const struct column",
+        });
+    }
+    let flat = as_flat_cow(col)?;
+    let DecodedFlat::Struct {
+        fields, columns, ..
+    } = flat.data()
+    else {
+        return Err(FormatError::SchemaMismatch {
+            reason: "expected Struct column",
+        });
+    };
+    if fields.len() != struct_fields.len() || columns.len() != struct_fields.len() {
+        return Err(FormatError::SchemaMismatch {
+            reason: "Struct field count mismatch",
+        });
+    }
+    Ok((flat.nulls().cloned(), columns.clone()))
+}
+
+fn collect_shredded_leaf_cols(
+    col: &DecodedColumn,
+    list_depth: u8,
+    children: &[ShreddedStructField],
+    out: &mut HashMap<usize, DecodedColumn>,
+) -> Result<(), FormatError> {
+    let struct_col_owned;
+    let struct_col = if list_depth > 0 {
+        let peeled = peel_list_layers_for_shredding(col, list_depth)?;
+        if peeled.elem_col.is_empty() {
+            return Ok(());
+        }
+        struct_col_owned = peeled.elem_col;
+        &struct_col_owned
+    } else {
+        if col.is_empty() {
+            return Ok(());
+        }
+        col
+    };
+    let PhysicalType::Struct(struct_fields) = struct_col.data_type() else {
+        return Err(FormatError::SchemaMismatch {
+            reason: "collect_shredded_leaf_cols expected Struct inner type",
+        });
+    };
+    let (struct_nulls, child_cols) = decompose_struct_col(struct_col, &struct_fields)?;
+    for sf in children {
+        let fidx = sf.field_idx as usize;
+        let child_dt = &struct_fields[fidx].data_type;
+        let masked = mask_col_with_parent_nulls(&child_cols[fidx], struct_nulls.as_ref())?;
+        let is_struct_container = sf.list_depth > 0 || matches!(child_dt, PhysicalType::Struct(_));
+        if is_struct_container {
+            collect_shredded_leaf_cols(&masked, sf.list_depth, &sf.children, out)?;
+        } else {
+            out.insert(sf.phys_col_id as usize, masked);
+        }
+    }
+    Ok(())
+}
+
+fn subtree_has_payload(children: &[ShreddedStructField], payload_leaves: &HashSet<usize>) -> bool {
+    children.iter().any(|sf| {
+        payload_leaves.contains(&(sf.phys_col_id as usize))
+            || subtree_has_payload(&sf.children, payload_leaves)
+    })
+}
+
+fn subtree_needs_special(
+    children: &[ShreddedStructField],
+    payload_leaves: &HashSet<usize>,
+    narrow_trigram_cols: &HashSet<usize>,
+) -> bool {
+    children.iter().any(|sf| {
+        let pidx = sf.phys_col_id as usize;
+        payload_leaves.contains(&pidx)
+            || narrow_trigram_cols.contains(&pidx)
+            || subtree_needs_special(&sf.children, payload_leaves, narrow_trigram_cols)
+    })
+}
+
+fn intersect_active_bitmaps(
+    parent: Option<&Bitmap>,
+    child_nulls: Option<&Bitmap>,
+) -> Result<Option<Bitmap>, FormatError> {
+    match (parent, child_nulls) {
+        (None, None) => Ok(None),
+        (Some(p), None) => Ok(Some(p.clone())),
+        (None, Some(c)) => Ok(Some(c.clone())),
+        (Some(p), Some(c)) => {
+            if p.len() != c.len() {
+                return Err(FormatError::InvalidBatch {
+                    reason: "ancestor active bitmap length mismatch",
+                });
+            }
+            let mut out = p.clone();
+            for r in 0..p.len() {
+                if !c.get(r) {
+                    let _ = out.set(r, false);
+                }
+            }
+            Ok(Some(out))
+        }
+    }
+}
+
+pub(super) fn count_shredded_leaf_items(
+    col: &DecodedColumn,
+    list_depth: u8,
+    children: &[ShreddedStructField],
+    out: &mut HashMap<usize, usize>,
+) -> Result<(), FormatError> {
+    let struct_col_owned;
+    let struct_col = if list_depth > 0 {
+        let peeled = peel_list_layers_for_shredding(col, list_depth)?;
+        struct_col_owned = peeled.elem_col;
+        &struct_col_owned
+    } else {
+        col
+    };
+    let PhysicalType::Struct(struct_fields) = struct_col.data_type() else {
+        return Err(FormatError::SchemaMismatch {
+            reason: "count_shredded_leaf_items expected Struct inner type",
+        });
+    };
+    let (_, child_cols) = decompose_struct_col(struct_col, &struct_fields)?;
+    for sf in children {
+        let fidx = sf.field_idx as usize;
+        let child_dt = &struct_fields[fidx].data_type;
+        let is_struct_container = sf.list_depth > 0 || matches!(child_dt, PhysicalType::Struct(_));
+        if is_struct_container {
+            count_shredded_leaf_items(&child_cols[fidx], sf.list_depth, &sf.children, out)?;
+        } else {
+            *out.entry(sf.phys_col_id as usize).or_insert(0) += child_cols[fidx].len();
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_shredded_struct_to_local(
+    dir: &ShreddedStructDir,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
+    profile: WriteProfile,
+    is_wide_row: bool,
+    leaf_dicts: &HashMap<usize, Arc<FileDict>>,
+    leaf_precomputed_rg0: &HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
+    payload_leaves: &HashSet<usize>,
+    narrow_trigram_cols: &HashSet<usize>,
+    base_row_off: usize,
+    rg_rows: usize,
+    first_row_u32: u32,
+    mb_size: usize,
+    zstd_level: i32,
+) -> Result<EncodedShreddedStruct, FormatError> {
+    let mut pidxs = Vec::new();
+    pidxs.push(dir.logical_col_idx as usize);
+    collect_struct_tree_pidxs(&dir.children, &mut pidxs);
+    let mut pidx_to_slot = HashMap::with_capacity(pidxs.len());
+    let mut cols = Vec::with_capacity(pidxs.len());
+    for (slot, pidx) in pidxs.into_iter().enumerate() {
+        pidx_to_slot.insert(pidx, slot);
+        let track_narrow = narrow_trigram_cols.contains(&pidx) && !payload_leaves.contains(&pidx);
+        cols.push(EncodedShreddedStructCol {
+            phys_col_id: pidx,
+            blocks: Vec::new(),
+            used_dict_encoding: false,
+            has_non_dict_data_block: false,
+            null_count_total: 0,
+            narrow_trigrams: track_narrow.then_some(Vec::new()),
+        });
+    }
+
+    let need_owners =
+        profile == WriteProfile::L1Compact && subtree_has_payload(&dir.children, payload_leaves);
+    let mut local_buf = Vec::new();
+    let mut deferred_payload_mbs = Vec::new();
+    let mut row_off = 0usize;
+    while row_off < rg_rows {
+        let mb_len = (rg_rows - row_off).min(mb_size);
+        let mb_first_row = first_row_u32 + row_off as u32;
+        let mb_row_count_u16 = mb_len as u16;
+        let abs_off = base_row_off + row_off;
+        let sliced_owned;
+        let sliced = if abs_off == 0 && mb_len == col.len() {
+            col
+        } else {
+            sliced_owned = col.slice(abs_off, mb_len)?;
+            &sliced_owned
+        };
+        let root_owners: Option<Vec<u32>> = if need_owners {
+            Some((0..mb_len as u32).map(|r| mb_first_row + r).collect())
+        } else {
+            None
+        };
+        encode_shredded_struct_node(
+            dir.logical_col_idx as usize,
+            sliced,
+            dt,
+            dir.list_depth,
+            &dir.children,
+            false,
+            true,
+            profile,
+            is_wide_row,
+            zstd_level,
+            mb_first_row,
+            mb_row_count_u16,
+            leaf_dicts,
+            leaf_precomputed_rg0,
+            payload_leaves,
+            narrow_trigram_cols,
+            None,
+            root_owners.as_deref(),
+            row_off,
+            mb_len,
+            &mut local_buf,
+            &pidx_to_slot,
+            &mut cols,
+            &mut deferred_payload_mbs,
+        )?;
+        row_off += mb_len;
+    }
+
+    Ok(EncodedShreddedStruct {
+        local_buf,
+        cols,
+        deferred_payload_mbs,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_shredded_struct_node(
+    pidx: usize,
+    col: &DecodedColumn,
+    dt: &PhysicalType,
+    list_depth: u8,
+    children: &[ShreddedStructField],
+    is_varlen_child: bool,
+    node_nullable: bool,
+    profile: WriteProfile,
+    is_wide_row: bool,
+    zstd_level: i32,
+    mb_first_row: u32,
+    mb_row_count_u16: u16,
+    leaf_dicts: &HashMap<usize, Arc<FileDict>>,
+    leaf_precomputed_rg0: &HashMap<usize, (Vec<u32>, Option<Bitmap>)>,
+    payload_leaves: &HashSet<usize>,
+    narrow_trigram_cols: &HashSet<usize>,
+    parent_active: Option<&Bitmap>,
+    parent_owners: Option<&[u32]>,
+    mb_offset_in_rg: usize,
+    mb_len: usize,
+    local_buf: &mut Vec<u8>,
+    pidx_to_slot: &HashMap<usize, usize>,
+    col_states: &mut [EncodedShreddedStructCol],
+    deferred_payload_mbs: &mut Vec<DeferredNestedPayloadMb>,
+) -> Result<(), FormatError> {
+    if list_depth >= 1 {
+        let PhysicalType::Struct(struct_fields) = peel_list_type(dt, list_depth)? else {
+            return Err(FormatError::SchemaMismatch {
+                reason: "shredded struct list inner type must be Struct",
+            });
+        };
+        let peeled = peel_list_layers_for_shredding(col, list_depth)?;
+        let (elem_nulls, child_cols) = decompose_struct_col(&peeled.elem_col, struct_fields)?;
+        let mut next_nulls = peeled.layer_nulls;
+        next_nulls.push(elem_nulls.clone());
+        let layers: Vec<(&[u32], Option<&Bitmap>)> = peeled
+            .layer_counts
+            .iter()
+            .zip(next_nulls.iter())
+            .map(|(c, n)| (c.as_slice(), n.as_ref()))
+            .collect();
+        let (enc, null_total_u32) = encode_shredded_list_header(
+            col.len(),
+            peeled.outer_nulls.as_ref(),
+            &layers,
+            profile,
+            is_varlen_child,
+        )?;
+        let (lz4_pct_cap, min_savings_pct) =
+            adaptive_compression_params(profile, enc.encoding, dt, enc.raw_body.len());
+        let entry = enc.write_framed_entry_adaptive(
+            mb_first_row,
+            mb_row_count_u16,
+            0,
+            zstd_level,
+            lz4_pct_cap,
+            min_savings_pct,
+            local_buf,
+        )?;
+        let slot = pidx_to_slot[&pidx];
+        col_states[slot].null_count_total = col_states[slot]
+            .null_count_total
+            .saturating_add(null_total_u32);
+        if !matches!(
+            entry.encoding,
+            Encoding::ConstNull | Encoding::Const | Encoding::Dict
+        ) {
+            col_states[slot].has_non_dict_data_block = true;
+        }
+        col_states[slot].blocks.push(entry);
+
+        let need_special = subtree_needs_special(children, payload_leaves, narrow_trigram_cols);
+        let (child_active, child_owners) = if need_special {
+            let mut cur_active: Option<Bitmap> = parent_active.cloned();
+            let mut cur_owners: Option<Vec<u32>> = parent_owners.map(|s| s.to_vec());
+            for counts_d in &peeled.layer_counts {
+                let total_items: usize = counts_d.iter().map(|&c| c as usize).sum();
+                if let Some(bm) = cur_active.take() {
+                    let mut next_bm = Bitmap::new_ones(total_items);
+                    let mut has_zero = false;
+                    let mut pos = 0usize;
+                    for (r, &cnt) in counts_d.iter().enumerate() {
+                        let c = cnt as usize;
+                        if !bm.get(r) {
+                            for k in 0..c {
+                                let _ = next_bm.set(pos + k, false);
+                                has_zero = true;
+                            }
+                        }
+                        pos += c;
+                    }
+                    if has_zero {
+                        cur_active = Some(next_bm);
+                    }
+                }
+                if let Some(owners) = cur_owners.take() {
+                    let mut next_owners = Vec::with_capacity(total_items);
+                    for (r, &cnt) in counts_d.iter().enumerate() {
+                        next_owners.resize(next_owners.len() + cnt as usize, owners[r]);
+                    }
+                    cur_owners = Some(next_owners);
+                }
+            }
+            let next_active = intersect_active_bitmaps(cur_active.as_ref(), elem_nulls.as_ref())?;
+            (next_active, cur_owners)
+        } else {
+            (None, None)
+        };
+
+        for sf in children {
+            let fidx = sf.field_idx as usize;
+            encode_shredded_struct_node(
+                sf.phys_col_id as usize,
+                &child_cols[fidx],
+                &struct_fields[fidx].data_type,
+                sf.list_depth,
+                &sf.children,
+                true,
+                struct_fields[fidx].nullable,
+                profile,
+                is_wide_row,
+                zstd_level,
+                mb_first_row,
+                mb_row_count_u16,
+                leaf_dicts,
+                leaf_precomputed_rg0,
+                payload_leaves,
+                narrow_trigram_cols,
+                child_active.as_ref(),
+                child_owners.as_deref(),
+                mb_offset_in_rg,
+                mb_len,
+                local_buf,
+                pidx_to_slot,
+                col_states,
+                deferred_payload_mbs,
+            )?;
+        }
+        return Ok(());
+    }
+
+    if let PhysicalType::Struct(struct_fields) = dt {
+        let (struct_nulls, child_cols) = decompose_struct_col(col, struct_fields)?;
+        let (enc, null_total_u32) = encode_shredded_struct_header(
+            struct_nulls.as_ref(),
+            col.len(),
+            profile,
+            is_varlen_child,
+        )?;
+        let (lz4_pct_cap, min_savings_pct) =
+            adaptive_compression_params(profile, enc.encoding, dt, enc.raw_body.len());
+        let entry = enc.write_framed_entry_adaptive(
+            mb_first_row,
+            mb_row_count_u16,
+            0,
+            zstd_level,
+            lz4_pct_cap,
+            min_savings_pct,
+            local_buf,
+        )?;
+        let slot = pidx_to_slot[&pidx];
+        col_states[slot].null_count_total = col_states[slot]
+            .null_count_total
+            .saturating_add(null_total_u32);
+        if !matches!(
+            entry.encoding,
+            Encoding::ConstNull | Encoding::Const | Encoding::Dict
+        ) {
+            col_states[slot].has_non_dict_data_block = true;
+        }
+        col_states[slot].blocks.push(entry);
+
+        let child_active = if subtree_needs_special(children, payload_leaves, narrow_trigram_cols) {
+            intersect_active_bitmaps(parent_active, struct_nulls.as_ref())?
+        } else {
+            None
+        };
+
+        for sf in children {
+            let fidx = sf.field_idx as usize;
+            encode_shredded_struct_node(
+                sf.phys_col_id as usize,
+                &child_cols[fidx],
+                &struct_fields[fidx].data_type,
+                sf.list_depth,
+                &sf.children,
+                is_varlen_child,
+                struct_fields[fidx].nullable,
+                profile,
+                is_wide_row,
+                zstd_level,
+                mb_first_row,
+                mb_row_count_u16,
+                leaf_dicts,
+                leaf_precomputed_rg0,
+                payload_leaves,
+                narrow_trigram_cols,
+                child_active.as_ref(),
+                parent_owners,
+                mb_offset_in_rg,
+                mb_len,
+                local_buf,
+                pidx_to_slot,
+                col_states,
+                deferred_payload_mbs,
+            )?;
+        }
+        return Ok(());
+    }
+
+    // Leaf node.
+    if payload_leaves.contains(&pidx) {
+        deferred_payload_mbs.push(DeferredNestedPayloadMb {
+            pidx,
+            is_varlen_child,
+            nullable: node_nullable,
+            mb_first_row,
+            mb_len,
+            col: col.clone(),
+            active_mask: parent_active.cloned(),
+            item_owners: parent_owners.map(|s| s.to_vec()),
+        });
+        return Ok(());
+    }
+
+    let dict = leaf_dicts.get(&pidx).map(|d| d.as_ref());
+    let (enc, null_total_u32) = if is_varlen_child {
+        encode_varlen_child_block(col, dt, profile, dict, is_wide_row)?
+    } else if let Some((rg0_codes, rg0_nulls)) = leaf_precomputed_rg0.get(&pidx) {
+        let mb_nulls_owned;
+        let mb_nulls = match rg0_nulls {
+            None => None,
+            Some(bm) => {
+                let mut sub_bm = Bitmap::new_ones(mb_len);
+                let mut has_null = false;
+                for i in 0..mb_len {
+                    if !bm.get(mb_offset_in_rg + i) {
+                        let _ = sub_bm.set(i, false);
+                        has_null = true;
+                    }
+                }
+                if has_null {
+                    mb_nulls_owned = sub_bm;
+                    Some(&mb_nulls_owned)
+                } else {
+                    None
+                }
+            }
+        };
+        let enc = encode_dict_codes_precomputed(
+            &rg0_codes[mb_offset_in_rg..mb_offset_in_rg + mb_len],
+            mb_nulls,
+            profile,
+            0,
+        )?;
+        let n = u32::from(enc.null_count);
+        (enc, n)
+    } else {
+        let enc = encode_mini_block_with_locality(col, dt, profile, dict, is_wide_row)?;
+        let n = u32::from(enc.null_count);
+        (enc, n)
+    };
+
+    let slot = pidx_to_slot[&pidx];
+    if enc.encoding == Encoding::Dict {
+        col_states[slot].used_dict_encoding = true;
+    } else if !matches!(enc.encoding, Encoding::ConstNull | Encoding::Const) {
+        col_states[slot].has_non_dict_data_block = true;
+    }
+    col_states[slot].null_count_total = col_states[slot]
+        .null_count_total
+        .saturating_add(null_total_u32);
+
+    let (lz4_pct_cap, min_savings_pct) =
+        adaptive_compression_params(profile, enc.encoding, dt, enc.raw_body.len());
+    let entry = enc.write_framed_entry_adaptive(
+        mb_first_row,
+        mb_row_count_u16,
+        0,
+        zstd_level,
+        lz4_pct_cap,
+        min_savings_pct,
+        local_buf,
+    )?;
+    let stored_len = entry.stored_len as usize;
+    let is_trigram_eligible = !matches!(
+        entry.encoding,
+        Encoding::Dict | Encoding::Const | Encoding::ConstNull
+    );
+    col_states[slot].blocks.push(entry);
+    if let Some(tris) = col_states[slot].narrow_trigrams.as_mut() {
+        let filter = if is_trigram_eligible {
+            let masked = mask_col_with_parent_nulls(col, parent_active)?;
+            build_narrow_trigram_for_mb(&masked, stored_len)
+        } else {
+            None
+        };
+        tris.push(filter);
+    }
+    Ok(())
+}
+
+fn commit_shredded_struct_result(
+    phys_col_meta: &mut [PhysColWriteState],
+    phys_blocks: &mut [Vec<BlockEntry>],
+    narrow_trigrams: &mut HashMap<usize, Vec<Option<Vec<u8>>>>,
+    deferred_nested_payloads: &mut Vec<DeferredNestedPayloadMb>,
+    encoded: EncodedShreddedStruct,
+    group_base_offset: u64,
+    dst_buf: &mut Vec<u8>,
+) -> Result<(), FormatError> {
+    let col_rel_off = dst_buf.len() as u64;
+    let abs_base =
+        group_base_offset
+            .checked_add(col_rel_off)
+            .ok_or(FormatError::BoundsExceeded {
+                reason: "shredded struct block offset overflow",
+            })?;
+    dst_buf.extend_from_slice(&encoded.local_buf);
+    for col_res in encoded.cols {
+        let pidx = col_res.phys_col_id;
+        if col_res.used_dict_encoding {
+            phys_col_meta[pidx].used_dict_encoding = true;
+        }
+        if col_res.has_non_dict_data_block {
+            phys_col_meta[pidx].has_non_dict_data_block = true;
+        }
+        phys_col_meta[pidx].null_count_total = phys_col_meta[pidx]
+            .null_count_total
+            .saturating_add(col_res.null_count_total);
+        if let Some(tris) = col_res.narrow_trigrams
+            && !tris.is_empty()
+            && let Some(dst) = narrow_trigrams.get_mut(&pidx)
+        {
+            dst.extend(tris);
+        }
+        for mut blk in col_res.blocks {
+            let is_inline_zero = matches!(blk.encoding, Encoding::ConstNull | Encoding::Const)
+                || (blk.encoding == Encoding::StructEncoded
+                    && blk.stored_len == 0
+                    && blk.raw_len == 0);
+            if !is_inline_zero {
+                blk.offset =
+                    blk.offset
+                        .checked_add(abs_base)
+                        .ok_or(FormatError::BoundsExceeded {
+                            reason: "block offset overflow",
+                        })?;
+            }
+            phys_blocks[pidx].push(blk);
+        }
+    }
+    deferred_nested_payloads.extend(encoded.deferred_payload_mbs);
+    Ok(())
+}
+
+impl<'a, W: Write, PW: Write> CetraWriter<'a, W, PW> {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_deferred_nested_payloads(
+        &mut self,
+        deferred_mbs: Vec<DeferredNestedPayloadMb>,
+        wide_offset: u64,
+        preferred_codec: Codec,
+        zstd_level: i32,
+        mut prechunked: Option<PrechunkedRefs<'_>>,
+        wide_buf: &mut Vec<u8>,
+        l0_local: &mut LocalL0PayloadBuilder,
+    ) -> Result<(), FormatError> {
+        let mut by_pidx: std::collections::BTreeMap<usize, Vec<DeferredNestedPayloadMb>> =
+            std::collections::BTreeMap::new();
+        for mb in deferred_mbs {
+            by_pidx.entry(mb.pidx).or_default().push(mb);
+        }
+
+        for (pidx, mut mbs) in by_pidx {
+            mbs.sort_by_key(|m| m.mb_first_row);
+            let mut prechunked_cursor = 0usize;
+            let is_binary = self.phys_col_types[pidx] == PhysicalType::Binary;
+
+            for mb in mbs {
+                let item_count = mb.col.len();
+                let item_count_u32 =
+                    u32::try_from(item_count).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "varlen nested payload item_count exceeds u32::MAX",
+                    })?;
+                let mb_row_count_u16 = mb.mb_len as u16;
+
+                // Fast streaming path for unmasked L0Fast / packless writes (without prechunked).
+                if prechunked.is_none()
+                    && (self.options.profile == WriteProfile::L0Fast || self.pack_builder.is_none())
+                    && mb.active_mask.is_none()
+                {
+                    if let DecodedColumn::Const { value, .. } = &mb.col
+                        && value.is_null()
+                    {
+                        self.phys_col_meta[pidx].null_count_total = self.phys_col_meta[pidx]
+                            .null_count_total
+                            .saturating_add(item_count_u32);
+                        let blk_null_count = if mb.is_varlen_child {
+                            0
+                        } else {
+                            u16::try_from(mb.mb_len).unwrap_or(u16::MAX)
+                        };
+                        let block_flags = if item_count > 0 {
+                            BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS
+                        } else {
+                            BLOCK_FLAG_ALL_NULL
+                        };
+                        self.phys_blocks[pidx].push(BlockEntry {
+                            first_row: mb.mb_first_row,
+                            row_count: mb_row_count_u16,
+                            null_count: blk_null_count,
+                            offset: 0,
+                            stored_len: 0,
+                            raw_len: 0,
+                            encoding: Encoding::ConstNull,
+                            codec: Codec::None,
+                            block_flags,
+                            min_inline_len: 0,
+                            max_inline_len: 0,
+                            ext_flags: 0,
+                            reserved: [0; 2],
+                            min_inline: [0; 16],
+                            max_inline: [0; 16],
+                        });
+                        if let Some(tris) = self.narrow_trigrams.get_mut(&pidx) {
+                            tris.push(None);
+                        }
+                        continue;
+                    }
+
+                    let fc = as_flat_cow(&mb.col)?;
+                    let (offsets, all_bytes): (&[u32], &[u8]) = match fc.data() {
+                        DecodedFlat::Utf8(u) => (u.offsets(), u.bytes().as_bytes()),
+                        DecodedFlat::Utf8Raw(u) => (u.offsets(), u.bytes()),
+                        DecodedFlat::Binary(b) => (b.offsets(), b.bytes()),
+                        _ => {
+                            return Err(FormatError::SchemaMismatch {
+                                reason: "ExternalPayload column must be PhysicalType::Utf8 or PhysicalType::Binary",
+                            });
+                        }
+                    };
+                    let mut raw_body = if mb.is_varlen_child {
+                        vec![0u8; 8]
+                    } else {
+                        Vec::new()
+                    };
+                    let null_count_u32 = encode_payload_refs_l0_from_bytes(
+                        offsets,
+                        all_bytes,
+                        fc.nulls(),
+                        0,
+                        item_count,
+                        INLINE_PAYLOAD_THRESHOLD,
+                        L0_LOCAL_PACK_IDX,
+                        |bytes, cids| {
+                            if is_binary {
+                                l0_local.add_blob_into(bytes, cids)
+                            } else {
+                                for slice in bytes.chunks(MAX_FRAME_RAW_BYTES) {
+                                    cids.push(l0_local.add_chunk(slice)?);
+                                }
+                                Ok(())
+                            }
+                        },
+                        &mut raw_body,
+                    )?;
+                    self.phys_col_meta[pidx].null_count_total = self.phys_col_meta[pidx]
+                        .null_count_total
+                        .saturating_add(null_count_u32);
+                    if item_count == 0 || null_count_u32 as usize == item_count {
+                        let blk_null_count = if mb.is_varlen_child {
+                            0
+                        } else {
+                            u16::try_from(null_count_u32).unwrap_or(u16::MAX)
+                        };
+                        let block_flags = if null_count_u32 > 0 {
+                            BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS
+                        } else {
+                            BLOCK_FLAG_ALL_NULL
+                        };
+                        self.phys_blocks[pidx].push(BlockEntry {
+                            first_row: mb.mb_first_row,
+                            row_count: mb_row_count_u16,
+                            null_count: blk_null_count,
+                            offset: 0,
+                            stored_len: 0,
+                            raw_len: 0,
+                            encoding: Encoding::ConstNull,
+                            codec: Codec::None,
+                            block_flags,
+                            min_inline_len: 0,
+                            max_inline_len: 0,
+                            ext_flags: 0,
+                            reserved: [0; 2],
+                            min_inline: [0; 16],
+                            max_inline: [0; 16],
+                        });
+                        if let Some(tris) = self.narrow_trigrams.get_mut(&pidx) {
+                            tris.push(None);
+                        }
+                    } else {
+                        if mb.is_varlen_child {
+                            raw_body[0..4].copy_from_slice(&item_count_u32.to_le_bytes());
+                            raw_body[4..8].copy_from_slice(&null_count_u32.to_le_bytes());
+                        }
+                        let block_codec = payload_refs_block_codec(preferred_codec);
+                        let blk_off = wide_offset + wide_buf.len() as u64;
+                        let info = write_framed_block(
+                            Encoding::PayloadRefs,
+                            &raw_body,
+                            block_codec,
+                            zstd_level,
+                            wide_buf,
+                        )?;
+                        let blk_null_count = if mb.is_varlen_child {
+                            0
+                        } else {
+                            u16::try_from(null_count_u32).unwrap_or(u16::MAX)
+                        };
+                        let block_flags = if null_count_u32 > 0 {
+                            BLOCK_FLAG_HAS_NULLS
+                        } else {
+                            0
+                        };
+                        self.phys_blocks[pidx].push(BlockEntry {
+                            first_row: mb.mb_first_row,
+                            row_count: mb_row_count_u16,
+                            null_count: blk_null_count,
+                            offset: blk_off,
+                            stored_len: info.stored_len,
+                            raw_len: info.raw_len,
+                            encoding: Encoding::PayloadRefs,
+                            codec: info.codec,
+                            block_flags,
+                            min_inline_len: 0,
+                            max_inline_len: 0,
+                            ext_flags: 0,
+                            reserved: [0; 2],
+                            min_inline: [0; 16],
+                            max_inline: [0; 16],
+                        });
+                        self.phys_col_meta[pidx].has_non_dict_data_block = true;
+                        if let Some(tris) = self.narrow_trigrams.get_mut(&pidx) {
+                            tris.push(None);
+                        }
+                    }
+                    continue;
+                }
+
+                let ref_rows = if let Some((ref_map, ref mut local_source)) = prechunked {
+                    if let Some(rows) = ref_map.get(&pidx) {
+                        let end = prechunked_cursor.checked_add(item_count).ok_or(
+                            FormatError::BoundsExceeded {
+                                reason: "prechunked nested ref slice overflow",
+                            },
+                        )?;
+                        if end > rows.len() {
+                            return Err(FormatError::Corrupt {
+                                reason: "prechunked nested payload ref rows shorter than expected",
+                            });
+                        }
+                        let slice = &rows[prechunked_cursor..end];
+                        prechunked_cursor = end;
+                        let mut remapped = Vec::with_capacity(slice.len());
+                        for row in slice {
+                            match row {
+                                PayloadRefRow::Null => remapped.push(PayloadRefRow::Null),
+                                PayloadRefRow::Inline(b) => {
+                                    remapped.push(PayloadRefRow::Inline(b.clone()));
+                                }
+                                PayloadRefRow::Chunks(refs) => {
+                                    let mut out_refs = Vec::with_capacity(refs.len());
+                                    for &(pack_idx, cid) in refs {
+                                        if pack_idx == L0_LOCAL_PACK_IDX {
+                                            let l0_src = local_source.as_deref_mut().ok_or(
+                                                FormatError::Corrupt {
+                                                    reason: "missing L0 local chunk during rewrite",
+                                                },
+                                            )?;
+                                            let bytes = l0_src.read_chunk(cid)?;
+                                            if is_binary {
+                                                let new_cids = l0_local.add_blob(bytes)?;
+                                                for new_cid in new_cids {
+                                                    out_refs.push((L0_LOCAL_PACK_IDX, new_cid));
+                                                }
+                                            } else {
+                                                let new_cid = l0_local.add_chunk(bytes)?;
+                                                out_refs.push((L0_LOCAL_PACK_IDX, new_cid));
+                                            }
+                                        } else {
+                                            self.uses_external_pack = true;
+                                            out_refs.push((pack_idx, cid));
+                                        }
+                                    }
+                                    remapped.push(PayloadRefRow::Chunks(out_refs));
+                                }
+                            }
+                        }
+                        remapped
+                    } else {
+                        vec![PayloadRefRow::Null; item_count]
+                    }
+                } else if mb
+                    .active_mask
+                    .as_ref()
+                    .is_some_and(|am| am.count_ones() == 0)
+                    && mb.nullable
+                {
+                    vec![PayloadRefRow::Null; item_count]
+                } else {
+                    let fc = as_flat_cow(&mb.col)?;
+                    self.build_payload_ref_rows_masked(
+                        pidx,
+                        &fc,
+                        0,
+                        item_count,
+                        mb.active_mask.as_ref(),
+                        mb.nullable,
+                        l0_local,
+                    )?
+                };
+
+                if self.options.profile == WriteProfile::L1Compact {
+                    if let Some(owners) = &mb.item_owners {
+                        let mut cur_row: Option<u32> = None;
+                        let mut seen_for_row: HashSet<(u16, u32)> = HashSet::new();
+                        let mut dst: Option<&mut Vec<(u16, u32, u32)>> = None;
+                        for (item_idx, row) in ref_rows.iter().enumerate() {
+                            if let PayloadRefRow::Chunks(refs) = row {
+                                let owner = owners[item_idx];
+                                if cur_row != Some(owner) {
+                                    cur_row = Some(owner);
+                                    seen_for_row.clear();
+                                }
+                                for &(pack_idx, cid) in refs {
+                                    if pack_idx != L0_LOCAL_PACK_IDX
+                                        && seen_for_row.insert((pack_idx, cid))
+                                    {
+                                        if dst.is_none() {
+                                            dst = Some(self.cr01_entries.entry(pidx).or_default());
+                                        }
+                                        if let Some(vec) = dst.as_deref_mut() {
+                                            vec.push((pack_idx, cid, owner));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        record_cr01_rows(&mut self.cr01_entries, pidx, mb.mb_first_row, &ref_rows);
+                    }
+                }
+
+                let null_count_usize = ref_rows
+                    .iter()
+                    .filter(|r| matches!(r, PayloadRefRow::Null))
+                    .count();
+                let null_count_u32 =
+                    u32::try_from(null_count_usize).map_err(|_| FormatError::BoundsExceeded {
+                        reason: "nested payload null_count exceeds u32::MAX",
+                    })?;
+                self.phys_col_meta[pidx].null_count_total = self.phys_col_meta[pidx]
+                    .null_count_total
+                    .saturating_add(null_count_u32);
+
+                if item_count == 0 || null_count_usize == item_count {
+                    let blk_null_count = if mb.is_varlen_child {
+                        0
+                    } else {
+                        u16::try_from(null_count_u32).unwrap_or(u16::MAX)
+                    };
+                    let block_flags = if null_count_usize > 0 {
+                        BLOCK_FLAG_ALL_NULL | BLOCK_FLAG_HAS_NULLS
+                    } else {
+                        BLOCK_FLAG_ALL_NULL
+                    };
+                    self.phys_blocks[pidx].push(BlockEntry {
+                        first_row: mb.mb_first_row,
+                        row_count: mb_row_count_u16,
+                        null_count: blk_null_count,
+                        offset: 0,
+                        stored_len: 0,
+                        raw_len: 0,
+                        encoding: Encoding::ConstNull,
+                        codec: Codec::None,
+                        block_flags,
+                        min_inline_len: 0,
+                        max_inline_len: 0,
+                        ext_flags: 0,
+                        reserved: [0; 2],
+                        min_inline: [0; 16],
+                        max_inline: [0; 16],
+                    });
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&pidx) {
+                        tris.push(None);
+                    }
+                } else {
+                    let mut encoded = if self.options.profile == WriteProfile::L0Fast {
+                        let mut raw_body = Vec::new();
+                        encode_payload_refs_l0_direct(&ref_rows, &mut raw_body)?;
+                        EncodedPayloadRefs::Raw(raw_body)
+                    } else {
+                        encode_payload_refs_adaptive(
+                            &ref_rows,
+                            self.options.profile,
+                            !mb.is_varlen_child,
+                        )?
+                    };
+                    let unprefixed_trigram_len = encoded_payload_refs_trigram_len(&encoded);
+                    if mb.is_varlen_child {
+                        let mut hdr = Vec::with_capacity(8 + unprefixed_trigram_len);
+                        hdr.extend_from_slice(&item_count_u32.to_le_bytes());
+                        hdr.extend_from_slice(&null_count_u32.to_le_bytes());
+                        match &mut encoded {
+                            EncodedPayloadRefs::Raw(b) | EncodedPayloadRefs::Subchunked(b) => {
+                                hdr.append(b);
+                                *b = hdr;
+                            }
+                            EncodedPayloadRefs::SplitInline { .. } => {
+                                return Err(FormatError::Corrupt {
+                                    reason: "varlen PayloadRefs cannot use SplitInline",
+                                });
+                            }
+                        }
+                    }
+                    let blk_off = wide_offset + wide_buf.len() as u64;
+                    let info = write_encoded_payload_refs_block(
+                        &encoded,
+                        preferred_codec,
+                        zstd_level,
+                        wide_buf,
+                    )?;
+                    let blk_null_count = if mb.is_varlen_child {
+                        0
+                    } else {
+                        u16::try_from(null_count_u32).unwrap_or(u16::MAX)
+                    };
+                    let block_flags = if null_count_usize > 0 {
+                        BLOCK_FLAG_HAS_NULLS
+                    } else {
+                        0
+                    } | if payload_ref_rows_all_external_or_null(&ref_rows) {
+                        BLOCK_FLAG_NO_INLINE_PAYLOADS
+                    } else {
+                        0
+                    };
+                    let min_inline = if mb.is_varlen_child {
+                        [0u8; 16]
+                    } else {
+                        split_inline_min_inline(&encoded)
+                    };
+                    self.phys_blocks[pidx].push(BlockEntry {
+                        first_row: mb.mb_first_row,
+                        row_count: mb_row_count_u16,
+                        null_count: blk_null_count,
+                        offset: blk_off,
+                        stored_len: info.stored_len,
+                        raw_len: info.raw_len,
+                        encoding: Encoding::PayloadRefs,
+                        codec: info.codec,
+                        block_flags,
+                        min_inline_len: 0,
+                        max_inline_len: 0,
+                        ext_flags: 0,
+                        reserved: [0; 2],
+                        min_inline,
+                        max_inline: [0; 16],
+                    });
+                    self.phys_col_meta[pidx].has_non_dict_data_block = true;
+                    if let Some(tris) = self.narrow_trigrams.get_mut(&pidx) {
+                        let filter = if self.options.profile != WriteProfile::L0Fast
+                            && (self.pack_builder.is_some() || prechunked.is_some())
+                        {
+                            build_payload_inline_trigram_for_mb(&ref_rows, unprefixed_trigram_len)
+                        } else {
+                            None
+                        };
+                        tris.push(filter);
+                    }
+                }
+            }
+            if let Some((ref_map, _)) = prechunked
+                && let Some(rows) = ref_map.get(&pidx)
+                && prechunked_cursor != rows.len()
+            {
+                return Err(FormatError::Corrupt {
+                    reason: "prechunked nested payload ref row count mismatch",
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2665,7 +4351,8 @@ fn encode_shredded_map_to_local(
                 block_flags: 0,
                 min_inline_len: 0,
                 max_inline_len: 0,
-                reserved: [0; 3],
+                ext_flags: 0,
+                reserved: [0; 2],
                 min_inline: [0; 16],
                 max_inline: [0; 16],
             });
@@ -2763,19 +4450,84 @@ fn collect_column_bloom_hashes(col: &DecodedColumn, out: &mut Vec<u64>) -> Resul
     Ok(())
 }
 
+#[inline]
+fn is_fixed_width_plain_type(dt: &PhysicalType) -> bool {
+    matches!(
+        dt,
+        PhysicalType::Bool
+            | PhysicalType::Int8
+            | PhysicalType::Int16
+            | PhysicalType::Int32
+            | PhysicalType::Int64
+            | PhysicalType::UInt8
+            | PhysicalType::UInt16
+            | PhysicalType::UInt32
+            | PhysicalType::UInt64
+            | PhysicalType::Float16
+            | PhysicalType::Float32
+            | PhysicalType::Float64
+            | PhysicalType::Decimal128 { .. }
+            | PhysicalType::Decimal256 { .. }
+            | PhysicalType::Date32
+            | PhysicalType::Date64
+            | PhysicalType::Time32(_)
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
+            | PhysicalType::Interval
+            | PhysicalType::FixedSizeBinary(_)
+    )
+}
+
 fn scalar_bloom_hash(val: &ScalarValue) -> Option<u64> {
     match val {
         ScalarValue::Null(_) => None,
-        ScalarValue::FixedBytes16(b) => Some(cetra_bloom_hash(b)),
-        ScalarValue::FixedBytes8(b) => Some(cetra_bloom_hash(b)),
+        ScalarValue::FixedSizeBinary(b) => Some(cetra_bloom_hash(b)),
         ScalarValue::Utf8(s) => Some(cetra_bloom_hash(s.as_bytes())),
         ScalarValue::Binary(b) => Some(cetra_bloom_hash(b)),
-        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int8(v) => Some(cetra_bloom_hash(&[*v as u8])),
+        ScalarValue::Int16(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::Int32(v) | ScalarValue::Date32(v) | ScalarValue::Time32 { value: v, .. } => {
             Some(cetra_bloom_hash(&v.to_le_bytes()))
         }
-        ScalarValue::Date32(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::Int64(v)
+        | ScalarValue::Date64(v)
+        | ScalarValue::Time64 { value: v, .. }
+        | ScalarValue::Timestamp { value: v, .. }
+        | ScalarValue::Duration { value: v, .. } => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::UInt8(v) => Some(cetra_bloom_hash(&[*v])),
+        ScalarValue::UInt16(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::UInt32(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
+        ScalarValue::UInt64(v) => Some(cetra_bloom_hash(&v.to_le_bytes())),
         ScalarValue::Decimal128 { value: v, .. } => Some(cetra_bloom_hash(&v.to_le_bytes())),
         _ => None,
+    }
+}
+
+fn insert_bloom_le_slice<const N: usize>(
+    start: usize,
+    end: usize,
+    nulls: Option<&Bitmap>,
+    sbbf: &mut Sbbf,
+    bytes_at: impl Fn(usize) -> [u8; N],
+) -> bool {
+    match nulls {
+        None => {
+            for i in start..end {
+                sbbf.insert_hash(cetra_bloom_hash(&bytes_at(i)));
+            }
+            true
+        }
+        Some(bm) => {
+            let mut had = false;
+            for i in start..end {
+                if bm.get(i) {
+                    sbbf.insert_hash(cetra_bloom_hash(&bytes_at(i)));
+                    had = true;
+                }
+            }
+            had
+        }
     }
 }
 
@@ -2790,41 +4542,23 @@ fn insert_flat_bloom_range(
     }
     let nulls = flat.nulls();
     match flat.data() {
-        DecodedFlat::FixedBytes16(v) => {
-            let items = v.bytes().as_chunks::<16>().0;
+        DecodedFlat::FixedSizeBinary(v) => {
+            let w = v.width() as usize;
+            let bytes = v.bytes();
             match nulls {
                 None => {
-                    for item in &items[start..end] {
-                        sbbf.insert_hash(cetra_bloom_hash(item));
+                    for r in start..end {
+                        let off = r * w;
+                        sbbf.insert_hash(cetra_bloom_hash(&bytes[off..off + w]));
                     }
                     true
                 }
                 Some(bm) => {
                     let mut had = false;
-                    for (i, item) in items[start..end].iter().enumerate() {
-                        if bm.get(start + i) {
-                            sbbf.insert_hash(cetra_bloom_hash(item));
-                            had = true;
-                        }
-                    }
-                    had
-                }
-            }
-        }
-        DecodedFlat::FixedBytes8(v) => {
-            let items = v.bytes().as_chunks::<8>().0;
-            match nulls {
-                None => {
-                    for item in &items[start..end] {
-                        sbbf.insert_hash(cetra_bloom_hash(item));
-                    }
-                    true
-                }
-                Some(bm) => {
-                    let mut had = false;
-                    for (i, item) in items[start..end].iter().enumerate() {
-                        if bm.get(start + i) {
-                            sbbf.insert_hash(cetra_bloom_hash(item));
+                    for r in start..end {
+                        if bm.get(r) {
+                            let off = r * w;
+                            sbbf.insert_hash(cetra_bloom_hash(&bytes[off..off + w]));
                             had = true;
                         }
                     }
@@ -2885,60 +4619,33 @@ fn insert_flat_bloom_range(
                 }
             }
         }
-        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => match nulls {
-            None => {
-                for &x in &v[start..end] {
-                    sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                }
-                true
-            }
-            Some(bm) => {
-                let mut had = false;
-                for (i, &x) in v[start..end].iter().enumerate() {
-                    if bm.get(start + i) {
-                        sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                        had = true;
-                    }
-                }
-                had
-            }
-        },
-        DecodedFlat::Date32(v) => match nulls {
-            None => {
-                for &x in &v[start..end] {
-                    sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                }
-                true
-            }
-            Some(bm) => {
-                let mut had = false;
-                for (i, &x) in v[start..end].iter().enumerate() {
-                    if bm.get(start + i) {
-                        sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                        had = true;
-                    }
-                }
-                had
-            }
-        },
-        DecodedFlat::Decimal128 { values, .. } => match nulls {
-            None => {
-                for &x in &values[start..end] {
-                    sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                }
-                true
-            }
-            Some(bm) => {
-                let mut had = false;
-                for (i, &x) in values[start..end].iter().enumerate() {
-                    if bm.get(start + i) {
-                        sbbf.insert_hash(cetra_bloom_hash(&x.to_le_bytes()));
-                        had = true;
-                    }
-                }
-                had
-            }
-        },
+        DecodedFlat::Int8(v) => insert_bloom_le_slice(start, end, nulls, sbbf, |i| [v[i] as u8]),
+        DecodedFlat::UInt8(v) => insert_bloom_le_slice(start, end, nulls, sbbf, |i| [v[i]]),
+        DecodedFlat::Int16(v) => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::UInt16(v) => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::Int32(v) | DecodedFlat::Date32(v) | DecodedFlat::Time32 { values: v, .. } => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::UInt32(v) => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::Int64(v)
+        | DecodedFlat::Date64(v)
+        | DecodedFlat::Time64 { values: v, .. }
+        | DecodedFlat::Timestamp { values: v, .. }
+        | DecodedFlat::Duration { values: v, .. } => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::UInt64(v) => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| v[i].to_le_bytes())
+        }
+        DecodedFlat::Decimal128 { values, .. } => {
+            insert_bloom_le_slice(start, end, nulls, sbbf, |i| values[i].to_le_bytes())
+        }
         _ => false,
     }
 }
@@ -2948,18 +4655,27 @@ fn flat_row_bloom_hash(flat: &DecodedFlatColumn, row: usize) -> Option<u64> {
         return None;
     }
     match flat.data() {
-        DecodedFlat::FixedBytes16(v) => v.get(row).map(cetra_bloom_hash),
-        DecodedFlat::FixedBytes8(v) => v.get(row).map(cetra_bloom_hash),
+        DecodedFlat::FixedSizeBinary(v) => v.get(row).map(cetra_bloom_hash),
         DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => flat
             .data()
             .as_utf8_raw_parts()
             .and_then(|(offs, bytes)| crate::codec::utf8_bytes_at(offs, bytes, row))
             .map(cetra_bloom_hash),
         DecodedFlat::Binary(b) => b.get(row).map(cetra_bloom_hash),
-        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int8(v) => Some(cetra_bloom_hash(&[v[row] as u8])),
+        DecodedFlat::UInt8(v) => Some(cetra_bloom_hash(&[v[row]])),
+        DecodedFlat::Int16(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::UInt16(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::Int32(v) | DecodedFlat::Date32(v) | DecodedFlat::Time32 { values: v, .. } => {
             Some(cetra_bloom_hash(&v[row].to_le_bytes()))
         }
-        DecodedFlat::Date32(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::UInt32(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::Int64(v)
+        | DecodedFlat::Date64(v)
+        | DecodedFlat::Time64 { values: v, .. }
+        | DecodedFlat::Timestamp { values: v, .. }
+        | DecodedFlat::Duration { values: v, .. } => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
+        DecodedFlat::UInt64(v) => Some(cetra_bloom_hash(&v[row].to_le_bytes())),
         DecodedFlat::Decimal128 { values, .. } => {
             Some(cetra_bloom_hash(&values[row].to_le_bytes()))
         }

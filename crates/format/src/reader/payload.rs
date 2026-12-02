@@ -39,21 +39,25 @@ use crate::payload::search::{
 };
 use crate::payload::{
     FLAT_REF_CHUNKS, FLAT_REF_INLINE, FLAT_REF_NULL, FlatPayloadRefs, PayloadRefRow,
-    decode_payload_refs_flat, decode_payload_refs_selected,
+    decode_payload_refs_flat, decode_payload_refs_selected, parse_varlen_payload_refs_body,
 };
 use crate::simd::trigram::{MAX_TRIGRAM_BLOOM_BYTES, MIN_TRIGRAM_BLOOM_BYTES};
 use crate::writer::{L0_LOCAL_PACK_IDX, L0_PAYLOAD_DIR_MAGIC};
 
+use super::eval::{AncestorChainMap, decode_ancestor_chain_map};
 use super::materialize::{
-    DecodedSubCol, build_shredded_map_col_with_meta, decode_uncached_p2_non_payload_col_with_meta,
+    DecodedSubCol, DictSource, build_shredded_map_col_with_meta,
+    decode_shredded_struct_col_with_meta, decode_uncached_p2_non_payload_col_with_meta,
     mask_from_indices, materialize_cached_p1_col_with_meta,
 };
-use super::meta::CetraFileMeta;
+use super::meta::{CetraFileMeta, ProjectedStructNode};
 use super::plan::{
     ActiveMiniBlock, BlockCacheReader, DecodedPhase1, RgIoPlan, TouchedMbRows,
     fetch_coalesced_blocks,
 };
 use super::{CetraReader, MapReadMode, ReaderCaches, effective_read_threads};
+
+pub(super) type CollectedChunkRefs = (BTreeMap<u16, BTreeSet<u32>>, BTreeSet<u32>);
 
 /// Computes `(unweighted_raw_bytes, lpt_work_len)` for a `.ctpk` `PackFrame` task.
 #[inline]
@@ -344,6 +348,57 @@ impl ResolvedChunks {
     }
 }
 
+#[inline]
+fn item_range_for_top_row(anc: Option<&AncestorChainMap>, r: usize) -> std::ops::Range<usize> {
+    match anc.and_then(|a| a.top_offsets.as_deref()) {
+        Some(offs) => offs[r] as usize..offs[r + 1] as usize,
+        None => r..r + 1,
+    }
+}
+
+fn load_payload_col_ancestors(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    active_mbs: &[ActiveMiniBlock],
+    proj_payload_cols: &[usize],
+    read_block: &BlockCacheReader,
+) -> Result<Vec<Vec<Option<Arc<AncestorChainMap>>>>, FormatError> {
+    let col_ancs: Vec<Vec<usize>> = proj_payload_cols
+        .iter()
+        .map(|&pidx| meta.ancestor_headers_for_pidx(pidx).unwrap_or_default().0)
+        .collect();
+    if col_ancs.iter().all(Vec::is_empty) {
+        return Ok(Vec::new());
+    }
+    let mut per_mb = Vec::with_capacity(active_mbs.len());
+    let read_fn = |blk: &BlockEntry| read_block.read_block(blk);
+    for (mb_idx, _, _) in active_mbs {
+        let mb_row_count = meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
+        let mut by_chain: HashMap<Vec<usize>, Arc<AncestorChainMap>> = HashMap::new();
+        let mut row = Vec::with_capacity(proj_payload_cols.len());
+        for headers in &col_ancs {
+            if headers.is_empty() {
+                row.push(None);
+            } else if let Some(cached) = by_chain.get(headers) {
+                row.push(Some(Arc::clone(cached)));
+            } else {
+                let anc = Arc::new(decode_ancestor_chain_map(
+                    meta,
+                    rg_idx,
+                    *mb_idx,
+                    mb_row_count,
+                    headers,
+                    &read_fn,
+                )?);
+                by_chain.insert(headers.clone(), Arc::clone(&anc));
+                row.push(Some(anc));
+            }
+        }
+        per_mb.push(row);
+    }
+    Ok(per_mb)
+}
+
 impl CetraReader {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn resolve_and_materialize_phase2_mbs(
@@ -354,18 +409,15 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         l0_local: Option<&Arc<ParsedL0Payload>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
-        let mut proj_payload_cols: Vec<usize> = proj_indices
-            .iter()
-            .copied()
-            .filter(|&cidx| {
-                self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
-            })
-            .collect();
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(proj_indices, projected_structs);
         if proj_payload_cols.is_empty() {
             return self.materialize_phase2_mbs(
                 rg_idx,
@@ -374,13 +426,12 @@ impl CetraReader {
                 proj_indices,
                 proj_schema,
                 map_proj_by_col,
+                projected_structs,
                 &ResolvedChunks::empty(),
                 read_block,
                 read_threads,
             );
         }
-        proj_payload_cols.sort_unstable();
-        proj_payload_cols.dedup();
 
         let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
         let l0_ref = l0_local.map(Arc::as_ref);
@@ -396,7 +447,13 @@ impl CetraReader {
 
         // Plan payload waves in a single hash-free pass when all active rows fit within 128 MiB,
         // falling back to row-by-row multi-wave splitting on > 128 MiB tables or bitset cap hits.
-        match self.plan_payload_waves(&active_mbs, &proj_payload_cols, l0_ref)? {
+        match self.plan_payload_waves(
+            rg_idx,
+            &active_mbs,
+            &proj_payload_cols,
+            l0_ref,
+            read_block,
+        )? {
             PayloadWavePlan::SingleWave {
                 by_pack,
                 col_decoded,
@@ -422,6 +479,7 @@ impl CetraReader {
                         &col_decoded,
                         proj_schema,
                         map_proj_by_col,
+                        projected_structs,
                         l0_local.map(Arc::clone),
                         pre_resolved,
                         read_block,
@@ -442,6 +500,7 @@ impl CetraReader {
                     proj_indices,
                     proj_schema,
                     map_proj_by_col,
+                    projected_structs,
                     &resolved,
                     read_block,
                     read_threads,
@@ -479,7 +538,7 @@ impl CetraReader {
                     let resolved = self.resolve_rg_payload_chunks(
                         rg_idx,
                         &mut wave_mbs,
-                        proj_indices,
+                        &proj_payload_cols,
                         l0_ref.map(L0PayloadSource::Full),
                         pre_resolved,
                         read_block,
@@ -492,6 +551,7 @@ impl CetraReader {
                         proj_indices,
                         proj_schema,
                         map_proj_by_col,
+                        projected_structs,
                         &resolved,
                         read_block,
                         read_threads,
@@ -512,29 +572,84 @@ impl CetraReader {
         read_block: &BlockCacheReader,
         read_threads: usize,
     ) -> Result<(), FormatError> {
-        // (active_pos, mb_idx, cidx, is_sparse, raw_len)
-        let mut tasks: Vec<(usize, usize, usize, bool, usize)> = Vec::new();
+        let anc_maps = load_payload_col_ancestors(
+            &self.meta,
+            rg_idx,
+            active_mbs,
+            proj_payload_cols,
+            read_block,
+        )?;
+        let col_is_varlen: Vec<bool> = proj_payload_cols
+            .iter()
+            .map(|&pidx| {
+                self.meta
+                    .ancestor_headers_for_pidx(pidx)
+                    .unwrap_or_default()
+                    .1
+            })
+            .collect();
+
+        // (active_pos, mb_idx, cidx, is_varlen_child, expected_len, item_mask_opt, raw_len)
+        struct DecodeTask {
+            active_pos: usize,
+            mb_idx: usize,
+            cidx: usize,
+            is_varlen_child: bool,
+            expected_len: usize,
+            is_sparse: bool,
+            item_mask: Option<Arc<Bitmap>>,
+            raw_len: usize,
+        }
+
+        let mut tasks: Vec<DecodeTask> = Vec::new();
         let mut work_bytes = 0usize;
         for (active_pos, (mb_idx, mask, decoded_p1)) in active_mbs.iter_mut().enumerate() {
             let mb_row_count = self.meta.rg_blocks(0, rg_idx)[*mb_idx].row_count as usize;
-            let is_sparse = !mask.all_ones() && mask.count_ones().saturating_mul(8) < mb_row_count;
-            for &cidx in proj_payload_cols {
+            let mut top_mask_arc: Option<Arc<Bitmap>> = None;
+            for (col_pos, &cidx) in proj_payload_cols.iter().enumerate() {
                 if let std::collections::hash_map::Entry::Vacant(e) = decoded_p1.entry(cidx) {
+                    let is_varlen_child = col_is_varlen[col_pos];
+                    let anc_opt = anc_maps
+                        .get(active_pos)
+                        .and_then(|row| row[col_pos].as_ref());
+                    let (expected_len, eff_mask): (usize, Arc<Bitmap>) = match anc_opt {
+                        Some(anc) => (
+                            anc.expected_item_count,
+                            Arc::new(anc.expand_top_mask(mask, true)?),
+                        ),
+                        None => {
+                            let m_arc = top_mask_arc.get_or_insert_with(|| Arc::new(mask.clone()));
+                            (mb_row_count, Arc::clone(m_arc))
+                        }
+                    };
+                    let is_sparse = !eff_mask.all_ones()
+                        && eff_mask.count_ones().saturating_mul(8) < expected_len;
                     let blk = &self.meta.rg_blocks(cidx, rg_idx)[*mb_idx];
                     if blk.encoding == Encoding::ConstNull {
                         if is_sparse {
-                            let selected =
-                                mask.iter_ones().map(|r| (r, PayloadRefRow::Null)).collect();
+                            let selected = eff_mask
+                                .iter_ones()
+                                .map(|r| (r, PayloadRefRow::Null))
+                                .collect();
                             e.insert(DecodedPhase1::SelectedPayloadRefs(selected));
                         } else {
                             e.insert(DecodedPhase1::FlatPayloadRefs(Arc::new(
-                                FlatPayloadRefs::all_null(mb_row_count),
+                                FlatPayloadRefs::all_null(expected_len),
                             )));
                         }
                     } else {
                         let raw_len = blk.raw_len as usize;
                         work_bytes = work_bytes.saturating_add(raw_len);
-                        tasks.push((active_pos, *mb_idx, cidx, is_sparse, raw_len));
+                        tasks.push(DecodeTask {
+                            active_pos,
+                            mb_idx: *mb_idx,
+                            cidx,
+                            is_varlen_child,
+                            expected_len,
+                            is_sparse,
+                            item_mask: if is_sparse { Some(eff_mask) } else { None },
+                            raw_len,
+                        });
                     }
                 }
             }
@@ -546,70 +661,60 @@ impl CetraReader {
         let workers = effective_read_threads(work_bytes, read_threads);
         if tasks.len() >= 2 && workers > 1 && !in_parallel_scope() {
             // LPT scheduling: decode the largest `PayloadRefs` blocks first.
-            tasks.sort_unstable_by_key(|a| std::cmp::Reverse(a.4));
-            let mut sparse_masks: Vec<Option<Arc<Bitmap>>> = vec![None; active_mbs.len()];
-            let static_tasks: Vec<(usize, usize, usize, Option<Arc<Bitmap>>)> = tasks
-                .into_iter()
-                .map(|(active_pos, mb_idx, cidx, is_sparse, _)| {
-                    let mask_opt = if is_sparse {
-                        let slot = &mut sparse_masks[active_pos];
-                        let arc =
-                            slot.get_or_insert_with(|| Arc::new(active_mbs[active_pos].1.clone()));
-                        Some(Arc::clone(arc))
-                    } else {
-                        None
-                    };
-                    (active_pos, mb_idx, cidx, mask_opt)
-                })
-                .collect();
+            tasks.sort_unstable_by_key(|a| std::cmp::Reverse(a.raw_len));
             let meta = Arc::clone(&self.meta);
             let block_reader = read_block.clone();
-            let decoded = parallel_map_in_order_static(
-                static_tasks,
-                workers,
-                move |(active_pos, mb_idx, cidx, mask_opt)| {
-                    let mb_row_count = meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
-                    let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                    let raw = block_reader.read_block(blk)?;
-                    let item = if let Some(mask) = mask_opt.as_deref() {
-                        let selected = decode_payload_refs_selected(
-                            &raw,
-                            mb_row_count,
-                            mask,
-                            MAX_BATCH_DECODED_BYTES,
-                        )?;
-                        DecodedPhase1::SelectedPayloadRefs(selected)
-                    } else {
-                        let refs =
-                            decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
-                        DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
-                    };
-                    Ok((active_pos, cidx, item))
-                },
-            )?;
-            for (active_pos, cidx, item) in decoded {
-                active_mbs[active_pos].2.insert(cidx, item);
-            }
-        } else {
-            for (active_pos, mb_idx, cidx, is_sparse, _) in tasks {
-                let mb_row_count = self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
-                let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                let raw = read_block.read_block(blk)?;
-                let item = if is_sparse {
-                    let mask = &active_mbs[active_pos].1;
+            let decoded = parallel_map_in_order_static(tasks, workers, move |t| {
+                let blk = &meta.rg_blocks(t.cidx, rg_idx)[t.mb_idx];
+                let raw = block_reader.read_block(blk)?;
+                let body = if t.is_varlen_child {
+                    parse_varlen_payload_refs_body(&raw, t.expected_len)?.1
+                } else {
+                    &raw
+                };
+                let item = if let Some(mask) = t.item_mask.as_deref() {
                     let selected = decode_payload_refs_selected(
-                        &raw,
-                        mb_row_count,
+                        body,
+                        t.expected_len,
                         mask,
                         MAX_BATCH_DECODED_BYTES,
                     )?;
                     DecodedPhase1::SelectedPayloadRefs(selected)
                 } else {
                     let refs =
-                        decode_payload_refs_flat(&raw, mb_row_count, MAX_BATCH_DECODED_BYTES)?;
+                        decode_payload_refs_flat(body, t.expected_len, MAX_BATCH_DECODED_BYTES)?;
                     DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
                 };
+                Ok((t.active_pos, t.cidx, item))
+            })?;
+            for (active_pos, cidx, item) in decoded {
                 active_mbs[active_pos].2.insert(cidx, item);
+            }
+        } else {
+            for t in tasks {
+                let blk = &self.meta.rg_blocks(t.cidx, rg_idx)[t.mb_idx];
+                let raw = read_block.read_block(blk)?;
+                let body = if t.is_varlen_child {
+                    parse_varlen_payload_refs_body(&raw, t.expected_len)?.1
+                } else {
+                    &raw
+                };
+                let item = if t.is_sparse
+                    && let Some(mask) = t.item_mask.as_deref()
+                {
+                    let selected = decode_payload_refs_selected(
+                        body,
+                        t.expected_len,
+                        mask,
+                        MAX_BATCH_DECODED_BYTES,
+                    )?;
+                    DecodedPhase1::SelectedPayloadRefs(selected)
+                } else {
+                    let refs =
+                        decode_payload_refs_flat(body, t.expected_len, MAX_BATCH_DECODED_BYTES)?;
+                    DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
+                };
+                active_mbs[t.active_pos].2.insert(t.cidx, item);
             }
         }
         Ok(())
@@ -617,25 +722,32 @@ impl CetraReader {
 
     pub(super) fn plan_payload_waves(
         &self,
+        rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
         l0_local: Option<&ParsedL0Payload>,
+        read_block: &BlockCacheReader,
     ) -> Result<PayloadWavePlan, FormatError> {
         self.plan_payload_waves_with_caps(
+            rg_idx,
             active_mbs,
             proj_payload_cols,
             l0_local,
+            read_block,
             MAX_FAST_PATH_PACKS,
             MAX_BITSET_IDS,
             MAX_TOTAL_BITSET_BYTES,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_payload_waves_with_caps(
         &self,
+        rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
         l0_local: Option<&ParsedL0Payload>,
+        read_block: &BlockCacheReader,
         max_fast_path_packs: usize,
         max_bitset_ids: usize,
         max_total_bitset_bytes: usize,
@@ -643,12 +755,21 @@ impl CetraReader {
         let num_packs = self.meta.schema_meta.pack_ids.len();
         if num_packs > max_fast_path_packs {
             return Ok(PayloadWavePlan::MultiWave(self.split_payload_waves_multi(
+                rg_idx,
                 active_mbs,
                 proj_payload_cols,
                 l0_local.map(L0PayloadSource::Full),
+                read_block,
             )?));
         }
 
+        let anc_maps = load_payload_col_ancestors(
+            &self.meta,
+            rg_idx,
+            active_mbs,
+            proj_payload_cols,
+            read_block,
+        )?;
         let num_pcols = proj_payload_cols.len();
         let mut pack_cache: Vec<Option<Arc<ChunkPackReader>>> = vec![None; num_packs];
         let mut ext_slots: Vec<Option<PackBitsetSlot>> = (0..num_packs).map(|_| None).collect();
@@ -661,178 +782,28 @@ impl CetraReader {
         let mut has_active_rows = false;
         let mut fallback_multi = false;
 
-        'outer: for (_, mask, decoded_p1) in active_mbs {
+        'outer: for (active_pos, (_, mask, decoded_p1)) in active_mbs.iter().enumerate() {
             sel_cursors.fill(0);
             for r in mask.iter_ones() {
                 has_active_rows = true;
                 for (col_pos, &cidx) in proj_payload_cols.iter().enumerate() {
-                    let mut col_row_len = 0usize;
-                    match decoded_p1.get(&cidx) {
-                        Some(DecodedPhase1::FlatPayloadRefs(refs)) => match refs.row_kind(r) {
-                            FLAT_REF_NULL => continue,
-                            FLAT_REF_INLINE => {
-                                let inline_len = refs.inline_bytes(r).len();
-                                if inline_len > MAX_ROW_PAYLOAD_BYTES {
-                                    return Err(FormatError::BoundsExceeded {
-                                        reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                    });
-                                }
-                                match col_decoded[col_pos].checked_add(inline_len) {
-                                    Some(next) if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES => {
-                                        col_decoded[col_pos] = next;
-                                    }
-                                    _ => {
-                                        fallback_multi = true;
-                                        break 'outer;
-                                    }
-                                }
-                                continue;
-                            }
-                            FLAT_REF_CHUNKS => {
-                                let (ps, cs) = refs.chunk_refs(r);
-                                for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                                    let (clen, fid, flen, slot) = if pidx == L0_LOCAL_PACK_IDX {
-                                        let l0 = l0_local.ok_or(FormatError::Corrupt {
-                                            reason: "missing L0 local payload region",
-                                        })?;
-                                        let loc = l0.chunks.get(cid as usize).ok_or(
-                                            FormatError::Corrupt {
-                                                reason: "L0 chunk_id out of bounds",
-                                            },
-                                        )?;
-                                        let &(_, _, f_raw) = l0
-                                            .frames
-                                            .get(loc.frame_id as usize)
-                                            .ok_or(FormatError::Corrupt {
-                                            reason: "L0 frame_id out of bounds",
-                                        })?;
-                                        col_row_len = col_row_len
-                                            .checked_add(loc.raw_len as usize)
-                                            .ok_or(FormatError::BoundsExceeded {
-                                                reason: "row payload byte size overflow",
-                                            })?;
-                                        if col_row_len > MAX_ROW_PAYLOAD_BYTES {
-                                            return Err(FormatError::BoundsExceeded {
-                                                reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                            });
-                                        }
-                                        let slot = match l0_slot.as_mut() {
-                                            Some(s) => s,
-                                            None => {
-                                                let Some(new_slot) = PackBitsetSlot::try_new(
-                                                    l0.chunks.len(),
-                                                    l0.frames.len(),
-                                                    &mut total_bitset_bytes,
-                                                    max_bitset_ids,
-                                                    max_total_bitset_bytes,
-                                                ) else {
-                                                    fallback_multi = true;
-                                                    break 'outer;
-                                                };
-                                                l0_slot.insert(new_slot)
-                                            }
-                                        };
-                                        (loc.raw_len as usize, loc.frame_id, f_raw as usize, slot)
-                                    } else {
-                                        let p_usize = pidx as usize;
-                                        if p_usize >= num_packs {
-                                            return Err(FormatError::Corrupt {
-                                                reason: "payload ref pack_idx out of bounds",
-                                            });
-                                        }
-                                        let pack = match pack_cache[p_usize].as_ref() {
-                                            Some(p) => p,
-                                            None => {
-                                                let pack_id =
-                                                    self.meta.schema_meta.pack_ids[p_usize];
-                                                let resolved = self.resolve_pack(pack_id)?;
-                                                pack_cache[p_usize].insert(resolved)
-                                            }
-                                        };
-                                        let toc = pack.toc();
-                                        let loc = toc.chunks.get(cid as usize).ok_or(
-                                            FormatError::Corrupt {
-                                                reason: "chunk_id out of bounds",
-                                            },
-                                        )?;
-                                        let f_entry = toc.frames.get(loc.frame_id as usize).ok_or(
-                                            FormatError::Corrupt {
-                                                reason: "frame_id out of bounds",
-                                            },
-                                        )?;
-                                        col_row_len = col_row_len
-                                            .checked_add(loc.raw_len as usize)
-                                            .ok_or(FormatError::BoundsExceeded {
-                                                reason: "row payload byte size overflow",
-                                            })?;
-                                        if col_row_len > MAX_ROW_PAYLOAD_BYTES {
-                                            return Err(FormatError::BoundsExceeded {
-                                                reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                            });
-                                        }
-                                        let slot = match ext_slots[p_usize].as_mut() {
-                                            Some(s) => s,
-                                            None => {
-                                                let Some(new_slot) = PackBitsetSlot::try_new(
-                                                    toc.chunks.len(),
-                                                    toc.frames.len(),
-                                                    &mut total_bitset_bytes,
-                                                    max_bitset_ids,
-                                                    max_total_bitset_bytes,
-                                                ) else {
-                                                    fallback_multi = true;
-                                                    break 'outer;
-                                                };
-                                                ext_slots[p_usize].insert(new_slot)
-                                            }
-                                        };
-                                        (
-                                            loc.raw_len as usize,
-                                            loc.frame_id,
-                                            f_entry.raw_len as usize,
-                                            slot,
-                                        )
-                                    };
-                                    if slot.mark_chunk(cid)? {
-                                        match total_chunk_bytes.checked_add(clen) {
-                                            Some(next)
-                                                if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES =>
-                                            {
-                                                total_chunk_bytes = next;
-                                            }
-                                            _ => {
-                                                fallback_multi = true;
-                                                break 'outer;
-                                            }
-                                        }
-                                    }
-                                    if slot.mark_frame(fid)? {
-                                        match total_frame_bytes.checked_add(flen) {
-                                            Some(next)
-                                                if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES =>
-                                            {
-                                                total_frame_bytes = next;
-                                            }
-                                            _ => {
-                                                fallback_multi = true;
-                                                break 'outer;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            _ => continue,
-                        },
-                        Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
-                            let cur = &mut sel_cursors[col_pos];
-                            while *cur < selected.len() && selected[*cur].0 < r {
-                                *cur += 1;
-                            }
-                            if *cur < selected.len() && selected[*cur].0 == r {
-                                match &selected[*cur].1 {
-                                    PayloadRefRow::Null => continue,
-                                    PayloadRefRow::Inline(b) => {
-                                        let inline_len = b.len();
+                    let anc_opt = anc_maps
+                        .get(active_pos)
+                        .and_then(|row| row[col_pos].as_deref());
+                    let item_range = item_range_for_top_row(anc_opt, r);
+                    for item_idx in item_range {
+                        if let Some(anc) = anc_opt
+                            && anc.item_active.as_ref().is_some_and(|a| !a.get(item_idx))
+                        {
+                            continue;
+                        }
+                        let mut col_row_len = 0usize;
+                        match decoded_p1.get(&cidx) {
+                            Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
+                                match refs.row_kind(item_idx) {
+                                    FLAT_REF_NULL => continue,
+                                    FLAT_REF_INLINE => {
+                                        let inline_len = refs.inline_bytes(item_idx).len();
                                         if inline_len > MAX_ROW_PAYLOAD_BYTES {
                                             return Err(FormatError::BoundsExceeded {
                                                 reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
@@ -851,8 +822,9 @@ impl CetraReader {
                                         }
                                         continue;
                                     }
-                                    PayloadRefRow::Chunks(chunks) => {
-                                        for &(pidx, cid) in chunks {
+                                    FLAT_REF_CHUNKS => {
+                                        let (ps, cs) = refs.chunk_refs(item_idx);
+                                        for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
                                             let (clen, fid, flen, slot) = if pidx
                                                 == L0_LOCAL_PACK_IDX
                                             {
@@ -998,21 +970,202 @@ impl CetraReader {
                                             }
                                         }
                                     }
+                                    _ => continue,
                                 }
-                            } else {
-                                continue;
                             }
+                            Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
+                                let cur = &mut sel_cursors[col_pos];
+                                while *cur < selected.len() && selected[*cur].0 < item_idx {
+                                    *cur += 1;
+                                }
+                                if *cur < selected.len() && selected[*cur].0 == item_idx {
+                                    match &selected[*cur].1 {
+                                        PayloadRefRow::Null => continue,
+                                        PayloadRefRow::Inline(b) => {
+                                            let inline_len = b.len();
+                                            if inline_len > MAX_ROW_PAYLOAD_BYTES {
+                                                return Err(FormatError::BoundsExceeded {
+                                                    reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                                                });
+                                            }
+                                            match col_decoded[col_pos].checked_add(inline_len) {
+                                                Some(next)
+                                                    if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES =>
+                                                {
+                                                    col_decoded[col_pos] = next;
+                                                }
+                                                _ => {
+                                                    fallback_multi = true;
+                                                    break 'outer;
+                                                }
+                                            }
+                                            continue;
+                                        }
+                                        PayloadRefRow::Chunks(chunks) => {
+                                            for &(pidx, cid) in chunks {
+                                                let (clen, fid, flen, slot) = if pidx
+                                                    == L0_LOCAL_PACK_IDX
+                                                {
+                                                    let l0 =
+                                                            l0_local.ok_or(FormatError::Corrupt {
+                                                                reason: "missing L0 local payload region",
+                                                            })?;
+                                                    let loc = l0.chunks.get(cid as usize).ok_or(
+                                                        FormatError::Corrupt {
+                                                            reason: "L0 chunk_id out of bounds",
+                                                        },
+                                                    )?;
+                                                    let &(_, _, f_raw) = l0
+                                                        .frames
+                                                        .get(loc.frame_id as usize)
+                                                        .ok_or(FormatError::Corrupt {
+                                                            reason: "L0 frame_id out of bounds",
+                                                        })?;
+                                                    col_row_len = col_row_len
+                                                            .checked_add(loc.raw_len as usize)
+                                                            .ok_or(FormatError::BoundsExceeded {
+                                                                reason: "row payload byte size overflow",
+                                                            })?;
+                                                    if col_row_len > MAX_ROW_PAYLOAD_BYTES {
+                                                        return Err(FormatError::BoundsExceeded {
+                                                            reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                                                        });
+                                                    }
+                                                    let slot = match l0_slot.as_mut() {
+                                                        Some(s) => s,
+                                                        None => {
+                                                            let Some(new_slot) =
+                                                                PackBitsetSlot::try_new(
+                                                                    l0.chunks.len(),
+                                                                    l0.frames.len(),
+                                                                    &mut total_bitset_bytes,
+                                                                    max_bitset_ids,
+                                                                    max_total_bitset_bytes,
+                                                                )
+                                                            else {
+                                                                fallback_multi = true;
+                                                                break 'outer;
+                                                            };
+                                                            l0_slot.insert(new_slot)
+                                                        }
+                                                    };
+                                                    (
+                                                        loc.raw_len as usize,
+                                                        loc.frame_id,
+                                                        f_raw as usize,
+                                                        slot,
+                                                    )
+                                                } else {
+                                                    let p_usize = pidx as usize;
+                                                    if p_usize >= num_packs {
+                                                        return Err(FormatError::Corrupt {
+                                                            reason: "payload ref pack_idx out of bounds",
+                                                        });
+                                                    }
+                                                    let pack = match pack_cache[p_usize].as_ref() {
+                                                        Some(p) => p,
+                                                        None => {
+                                                            let pack_id =
+                                                                self.meta.schema_meta.pack_ids
+                                                                    [p_usize];
+                                                            let resolved =
+                                                                self.resolve_pack(pack_id)?;
+                                                            pack_cache[p_usize].insert(resolved)
+                                                        }
+                                                    };
+                                                    let toc = pack.toc();
+                                                    let loc = toc.chunks.get(cid as usize).ok_or(
+                                                        FormatError::Corrupt {
+                                                            reason: "chunk_id out of bounds",
+                                                        },
+                                                    )?;
+                                                    let f_entry = toc
+                                                        .frames
+                                                        .get(loc.frame_id as usize)
+                                                        .ok_or(FormatError::Corrupt {
+                                                            reason: "frame_id out of bounds",
+                                                        })?;
+                                                    col_row_len = col_row_len
+                                                            .checked_add(loc.raw_len as usize)
+                                                            .ok_or(FormatError::BoundsExceeded {
+                                                                reason: "row payload byte size overflow",
+                                                            })?;
+                                                    if col_row_len > MAX_ROW_PAYLOAD_BYTES {
+                                                        return Err(FormatError::BoundsExceeded {
+                                                            reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                                                        });
+                                                    }
+                                                    let slot = match ext_slots[p_usize].as_mut() {
+                                                        Some(s) => s,
+                                                        None => {
+                                                            let Some(new_slot) =
+                                                                PackBitsetSlot::try_new(
+                                                                    toc.chunks.len(),
+                                                                    toc.frames.len(),
+                                                                    &mut total_bitset_bytes,
+                                                                    max_bitset_ids,
+                                                                    max_total_bitset_bytes,
+                                                                )
+                                                            else {
+                                                                fallback_multi = true;
+                                                                break 'outer;
+                                                            };
+                                                            ext_slots[p_usize].insert(new_slot)
+                                                        }
+                                                    };
+                                                    (
+                                                        loc.raw_len as usize,
+                                                        loc.frame_id,
+                                                        f_entry.raw_len as usize,
+                                                        slot,
+                                                    )
+                                                };
+                                                if slot.mark_chunk(cid)? {
+                                                    match total_chunk_bytes.checked_add(clen) {
+                                                        Some(next)
+                                                            if next
+                                                                <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES =>
+                                                        {
+                                                            total_chunk_bytes = next;
+                                                        }
+                                                        _ => {
+                                                            fallback_multi = true;
+                                                            break 'outer;
+                                                        }
+                                                    }
+                                                }
+                                                if slot.mark_frame(fid)? {
+                                                    match total_frame_bytes.checked_add(flen) {
+                                                        Some(next)
+                                                            if next
+                                                                <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES =>
+                                                        {
+                                                            total_frame_bytes = next;
+                                                        }
+                                                        _ => {
+                                                            fallback_multi = true;
+                                                            break 'outer;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    continue;
+                                }
+                            }
+                            _ => continue,
                         }
-                        _ => continue,
-                    }
 
-                    match col_decoded[col_pos].checked_add(col_row_len) {
-                        Some(next) if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES => {
-                            col_decoded[col_pos] = next;
-                        }
-                        _ => {
-                            fallback_multi = true;
-                            break 'outer;
+                        match col_decoded[col_pos].checked_add(col_row_len) {
+                            Some(next) if next <= PHASE2_PAYLOAD_WAVE_TARGET_BYTES => {
+                                col_decoded[col_pos] = next;
+                            }
+                            _ => {
+                                fallback_multi = true;
+                                break 'outer;
+                            }
                         }
                     }
                 }
@@ -1021,9 +1174,11 @@ impl CetraReader {
 
         if fallback_multi {
             return Ok(PayloadWavePlan::MultiWave(self.split_payload_waves_multi(
+                rg_idx,
                 active_mbs,
                 proj_payload_cols,
                 l0_local.map(L0PayloadSource::Full),
+                read_block,
             )?));
         }
         if !has_active_rows {
@@ -1055,10 +1210,19 @@ impl CetraReader {
     #[allow(clippy::type_complexity)]
     pub(super) fn split_payload_waves_multi(
         &self,
+        rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
         l0_local: Option<L0PayloadSource<'_>>,
+        read_block: &BlockCacheReader,
     ) -> Result<Vec<Vec<(usize, Bitmap)>>, FormatError> {
+        let anc_maps = load_payload_col_ancestors(
+            &self.meta,
+            rg_idx,
+            active_mbs,
+            proj_payload_cols,
+            read_block,
+        )?;
         let mut pack_cache: HashMap<u16, Arc<ChunkPackReader>> = HashMap::new();
         let mut resolve_chunk_and_frame = |pidx: u16,
                                            cid: u32|
@@ -1135,86 +1299,38 @@ impl CetraReader {
                 let mut row_unique_frame_bytes = 0usize;
 
                 for (col_pos, &cidx) in proj_payload_cols.iter().enumerate() {
-                    let mut col_row_len = 0usize;
-                    match decoded_p1.get(&cidx) {
-                        Some(DecodedPhase1::FlatPayloadRefs(refs)) => match refs.row_kind(r) {
-                            FLAT_REF_INLINE => {
-                                col_row_len = refs.inline_bytes(r).len();
-                                if col_row_len > MAX_ROW_PAYLOAD_BYTES {
-                                    return Err(FormatError::BoundsExceeded {
-                                        reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                    });
-                                }
-                            }
-                            FLAT_REF_CHUNKS => {
-                                let (ps, cs) = refs.chunk_refs(r);
-                                for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                                    let (clen, fid, flen) = resolve_chunk_and_frame(pidx, cid)?;
-                                    col_row_len = col_row_len.checked_add(clen).ok_or(
-                                        FormatError::BoundsExceeded {
-                                            reason: "row payload byte size overflow",
-                                        },
-                                    )?;
-                                    if col_row_len > MAX_ROW_PAYLOAD_BYTES {
-                                        return Err(FormatError::BoundsExceeded {
-                                            reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
-                                        });
-                                    }
-                                    if row_unique_chunks.insert((pidx, cid)) {
-                                        row_unique_chunk_bytes = row_unique_chunk_bytes
-                                            .checked_add(clen)
-                                            .ok_or(FormatError::BoundsExceeded {
-                                                reason: "row chunk decoded bytes overflow",
-                                            })?;
-                                        if row_unique_chunk_bytes > MAX_BATCH_DECODED_BYTES {
-                                            return Err(FormatError::BoundsExceeded {
-                                                reason: "single row chunk bytes exceed MAX_BATCH_DECODED_BYTES",
-                                            });
-                                        }
-                                    }
-                                    if row_unique_frames.insert((pidx, fid)) {
-                                        row_unique_frame_bytes = row_unique_frame_bytes
-                                            .checked_add(flen)
-                                            .ok_or(FormatError::BoundsExceeded {
-                                                reason: "row frame decoded bytes overflow",
-                                            })?;
-                                        if row_unique_frame_bytes > MAX_BATCH_DECODED_BYTES {
-                                            return Err(FormatError::BoundsExceeded {
-                                                reason: "single row frame bytes exceed MAX_BATCH_DECODED_BYTES",
-                                            });
-                                        }
-                                    }
-                                    row_chunks.push((pidx, cid, clen, fid, flen));
-                                }
-                            }
-                            _ => {}
-                        },
-                        Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
-                            let cur = &mut sel_cursors[col_pos];
-                            while *cur < selected.len() && selected[*cur].0 < r {
-                                *cur += 1;
-                            }
-                            if *cur < selected.len() && selected[*cur].0 == r {
-                                match &selected[*cur].1 {
-                                    PayloadRefRow::Null => {}
-                                    PayloadRefRow::Inline(b) => {
-                                        col_row_len = b.len();
-                                        if col_row_len > MAX_ROW_PAYLOAD_BYTES {
+                    let anc_opt = anc_maps.get(pos).and_then(|row| row[col_pos].as_deref());
+                    let item_range = item_range_for_top_row(anc_opt, r);
+                    let mut top_row_bytes = 0usize;
+                    for item_idx in item_range {
+                        if let Some(anc) = anc_opt
+                            && anc.item_active.as_ref().is_some_and(|a| !a.get(item_idx))
+                        {
+                            continue;
+                        }
+                        let mut item_len = 0usize;
+                        match decoded_p1.get(&cidx) {
+                            Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
+                                match refs.row_kind(item_idx) {
+                                    FLAT_REF_INLINE => {
+                                        item_len = refs.inline_bytes(item_idx).len();
+                                        if item_len > MAX_ROW_PAYLOAD_BYTES {
                                             return Err(FormatError::BoundsExceeded {
                                                 reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
                                             });
                                         }
                                     }
-                                    PayloadRefRow::Chunks(chunks) => {
-                                        for &(pidx, cid) in chunks {
+                                    FLAT_REF_CHUNKS => {
+                                        let (ps, cs) = refs.chunk_refs(item_idx);
+                                        for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
                                             let (clen, fid, flen) =
                                                 resolve_chunk_and_frame(pidx, cid)?;
-                                            col_row_len = col_row_len.checked_add(clen).ok_or(
+                                            item_len = item_len.checked_add(clen).ok_or(
                                                 FormatError::BoundsExceeded {
                                                     reason: "row payload byte size overflow",
                                                 },
                                             )?;
-                                            if col_row_len > MAX_ROW_PAYLOAD_BYTES {
+                                            if item_len > MAX_ROW_PAYLOAD_BYTES {
                                                 return Err(FormatError::BoundsExceeded {
                                                     reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
                                                 });
@@ -1248,12 +1364,78 @@ impl CetraReader {
                                             row_chunks.push((pidx, cid, clen, fid, flen));
                                         }
                                     }
+                                    _ => {}
                                 }
                             }
+                            Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
+                                let cur = &mut sel_cursors[col_pos];
+                                while *cur < selected.len() && selected[*cur].0 < item_idx {
+                                    *cur += 1;
+                                }
+                                if *cur < selected.len() && selected[*cur].0 == item_idx {
+                                    match &selected[*cur].1 {
+                                        PayloadRefRow::Null => {}
+                                        PayloadRefRow::Inline(b) => {
+                                            item_len = b.len();
+                                            if item_len > MAX_ROW_PAYLOAD_BYTES {
+                                                return Err(FormatError::BoundsExceeded {
+                                                    reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                                                });
+                                            }
+                                        }
+                                        PayloadRefRow::Chunks(chunks) => {
+                                            for &(pidx, cid) in chunks {
+                                                let (clen, fid, flen) =
+                                                    resolve_chunk_and_frame(pidx, cid)?;
+                                                item_len = item_len.checked_add(clen).ok_or(
+                                                    FormatError::BoundsExceeded {
+                                                        reason: "row payload byte size overflow",
+                                                    },
+                                                )?;
+                                                if item_len > MAX_ROW_PAYLOAD_BYTES {
+                                                    return Err(FormatError::BoundsExceeded {
+                                                        reason: "reconstructed row payload exceeds MAX_ROW_PAYLOAD_BYTES",
+                                                    });
+                                                }
+                                                if row_unique_chunks.insert((pidx, cid)) {
+                                                    row_unique_chunk_bytes = row_unique_chunk_bytes
+                                                        .checked_add(clen)
+                                                        .ok_or(FormatError::BoundsExceeded {
+                                                            reason: "row chunk decoded bytes overflow",
+                                                        })?;
+                                                    if row_unique_chunk_bytes
+                                                        > MAX_BATCH_DECODED_BYTES
+                                                    {
+                                                        return Err(FormatError::BoundsExceeded {
+                                                            reason: "single row chunk bytes exceed MAX_BATCH_DECODED_BYTES",
+                                                        });
+                                                    }
+                                                }
+                                                if row_unique_frames.insert((pidx, fid)) {
+                                                    row_unique_frame_bytes = row_unique_frame_bytes
+                                                        .checked_add(flen)
+                                                        .ok_or(FormatError::BoundsExceeded {
+                                                            reason: "row frame decoded bytes overflow",
+                                                        })?;
+                                                    if row_unique_frame_bytes
+                                                        > MAX_BATCH_DECODED_BYTES
+                                                    {
+                                                        return Err(FormatError::BoundsExceeded {
+                                                            reason: "single row frame bytes exceed MAX_BATCH_DECODED_BYTES",
+                                                        });
+                                                    }
+                                                }
+                                                row_chunks.push((pidx, cid, clen, fid, flen));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                        top_row_bytes = top_row_bytes.saturating_add(item_len);
                     }
-                    row_col_bytes[col_pos] = col_row_len;
+                    row_col_bytes[col_pos] = top_row_bytes;
                 }
 
                 // Compute incremental bytes if added to `cur_wave`.
@@ -1335,6 +1517,7 @@ impl CetraReader {
         col_decoded: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         l0_local: Option<Arc<ParsedL0Payload>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
@@ -1366,7 +1549,6 @@ impl CetraReader {
             },
             IndepCol {
                 cidx: usize,
-                dict: Option<Arc<FileDict>>,
             },
         }
 
@@ -1391,7 +1573,9 @@ impl CetraReader {
             mask: Arc<Bitmap>,
             plan: Arc<RgIoPlan>,
             map_proj: Arc<HashMap<usize, MapReadMode>>,
+            projected_structs: Arc<HashMap<usize, ProjectedStructNode>>,
             empty_subs: HashMap<usize, DecodedSubCol>,
+            pre_dicts: Arc<HashMap<usize, Arc<FileDict>>>,
             rg_idx: usize,
             mb_idx: usize,
             mb_row_count: usize,
@@ -1409,6 +1593,12 @@ impl CetraReader {
                 pre_residual: Option<DecodedFlatColumn>,
                 est_bytes: usize,
             },
+            ShreddedStruct {
+                cidx: usize,
+                node: ProjectedStructNode,
+                payload_p1: HashMap<usize, DecodedPhase1>,
+                est_bytes: usize,
+            },
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -1420,7 +1610,9 @@ impl CetraReader {
             mask: &Bitmap,
             plan: &RgIoPlan,
             map_proj_by_col: &HashMap<usize, MapReadMode>,
+            projected_structs: &HashMap<usize, ProjectedStructNode>,
             decoded_subs: &HashMap<usize, DecodedSubCol>,
+            pre_dicts: &HashMap<usize, Arc<FileDict>>,
             resolved_chunks: &ResolvedChunks,
             block_reader: &BlockCacheReader,
             task: StageBTask,
@@ -1448,6 +1640,26 @@ impl CetraReader {
                             });
                         }
                     };
+                    Ok((cidx, col))
+                }
+                StageBTask::ShreddedStruct {
+                    cidx,
+                    node,
+                    payload_p1,
+                    ..
+                } => {
+                    let col = decode_shredded_struct_col_with_meta(
+                        meta,
+                        rg_idx,
+                        mb_idx,
+                        mb_row_count,
+                        &node,
+                        Some(mask),
+                        DictSource::Pre(pre_dicts),
+                        block_reader,
+                        Some(resolved_chunks),
+                        Some(&payload_p1),
+                    )?;
                     Ok((cidx, col))
                 }
                 StageBTask::ShreddedMap {
@@ -1482,7 +1694,7 @@ impl CetraReader {
                             return Ok((
                                 cidx,
                                 DecodedColumn::try_new_const(
-                                    ScalarValue::Null(PhysicalType::MapUtf8),
+                                    ScalarValue::Null(PhysicalType::map_utf8()),
                                     mb_row_count,
                                 )?,
                             ));
@@ -1524,9 +1736,12 @@ impl CetraReader {
                             mask,
                             plan,
                             map_proj_by_col,
+                            projected_structs,
                             decoded_subs,
-                            None,
+                            DictSource::Pre(pre_dicts),
                             block_reader,
+                            Some(resolved_chunks),
+                            None,
                         )?
                     };
                     Ok((cidx, col))
@@ -1629,7 +1844,7 @@ impl CetraReader {
         let mut decoded_subs: HashMap<usize, DecodedSubCol> = HashMap::new();
         let mut uncached_subs: Vec<(usize, bool)> = Vec::new();
         for &cidx in proj_indices {
-            if fields[cidx].data_type == PhysicalType::MapUtf8
+            if fields[cidx].data_type.is_map_utf8()
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -1724,16 +1939,37 @@ impl CetraReader {
         }
 
         // 3. Pre-populate cached FileDicts on main thread and enqueue deduplicated independent
-        //    non-payload columns plus non-skipped shredded MapUtf8 residuals (whose merge runs in Stage B).
+        //    non-payload columns (including shredded structs with NO ExternalPayload leaves) plus
+        //    non-skipped shredded MapUtf8 residuals (whose merge runs in Stage B).
         let mut seen_indep: HashSet<usize> = HashSet::new();
         let mut seen_shredded_res: HashSet<usize> = HashSet::new();
         for &cidx in proj_indices {
             let cd = &self.meta.col_dir[cidx];
-            if cd.locality_group == LocalityGroup::ExternalPayload || decoded_p1.contains_key(&cidx)
-            {
+            if cd.locality_group == LocalityGroup::ExternalPayload {
                 continue;
             }
-            let is_shredded_map = fields[cidx].data_type == PhysicalType::MapUtf8
+            if let Some(node) = projected_structs.get(&cidx) {
+                if node.has_payload_leaf(&self.meta) {
+                    continue;
+                }
+                if !seen_indep.insert(cidx) {
+                    continue;
+                }
+                let work_len = node.sum_raw_len(&self.meta, rg_idx, mb_idx);
+                stage1_work_bytes = stage1_work_bytes.saturating_add(work_len);
+                stage1_tasks.push(Stage1TaskItem {
+                    work_len,
+                    task: Stage1Task::IndepCol { cidx },
+                });
+                continue;
+            }
+            if matches!(
+                decoded_p1.get(&cidx),
+                Some(d) if !matches!(d, DecodedPhase1::OuterNulls(_))
+            ) {
+                continue;
+            }
+            let is_shredded_map = fields[cidx].data_type.is_map_utf8()
                 && self
                     .meta
                     .schema_meta
@@ -1763,17 +1999,11 @@ impl CetraReader {
             if !seen_indep.insert(cidx) {
                 continue;
             }
-            let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-            let dict = if blk.encoding == Encoding::Dict {
-                self.get_cached_dict(cidx)
-            } else {
-                None
-            };
-            let work_len = blk.raw_len as usize;
+            let work_len = self.meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize;
             stage1_work_bytes = stage1_work_bytes.saturating_add(work_len);
             stage1_tasks.push(Stage1TaskItem {
                 work_len,
-                task: Stage1Task::IndepCol { cidx, dict },
+                task: Stage1Task::IndepCol { cidx },
             });
         }
 
@@ -1792,6 +2022,7 @@ impl CetraReader {
         } else {
             1
         };
+        let pre_dicts = self.preload_proj_dicts(plan.all_phys_cols());
         let stage1_ctx = Stage1Ctx {
             meta: Arc::clone(&self.meta),
             prepared_packs,
@@ -1800,7 +2031,9 @@ impl CetraReader {
             mask: Arc::clone(&mask),
             plan: Arc::clone(plan),
             map_proj: Arc::clone(map_proj_by_col),
+            projected_structs: Arc::clone(projected_structs),
             empty_subs: HashMap::new(),
+            pre_dicts: Arc::clone(&pre_dicts),
             rg_idx,
             mb_idx,
             mb_row_count,
@@ -1866,7 +2099,7 @@ impl CetraReader {
                             };
                             Ok(Stage1Out::ShreddedResidual(cidx, res))
                         }
-                        Stage1Task::IndepCol { cidx, dict } => {
+                        Stage1Task::IndepCol { cidx } => {
                             let col = decode_uncached_p2_non_payload_col_with_meta(
                                 &ctx.meta,
                                 ctx.rg_idx,
@@ -1876,9 +2109,12 @@ impl CetraReader {
                                 &ctx.mask,
                                 &ctx.plan,
                                 &ctx.map_proj,
+                                &ctx.projected_structs,
                                 &ctx.empty_subs,
-                                dict.as_deref(),
+                                DictSource::Pre(&ctx.pre_dicts),
                                 &ctx.block_reader,
+                                None,
+                                None,
                             )?;
                             Ok(Stage1Out::IndepCol(cidx, col))
                         }
@@ -1908,9 +2144,8 @@ impl CetraReader {
         let resolved_chunks = ResolvedChunks::from_pack_entries(chunk_groups);
         let decoded_subs = Arc::new(decoded_subs);
 
-        // 5. Smart Parallel Stage B: reconstruct `ExternalPayload` cols and shredded `MapUtf8` cols.
-        //    Move deduplicated `DecodedPhase1` payloads into tasks so Stage B dispatches cleanly
-        //    onto the persistent `'static` WorkerPool.
+        // 5. Smart Parallel Stage B: reconstruct `ExternalPayload` cols, payload-bearing shredded
+        //    struct cols, and shredded `MapUtf8` cols.
         let mut seen_stage_b: HashSet<usize> = HashSet::new();
         let mut small_stage_b: Vec<StageBTask> = Vec::new();
         for &cidx in proj_indices {
@@ -1932,7 +2167,33 @@ impl CetraReader {
                     refs,
                     est_bytes,
                 });
-            } else if fields[cidx].data_type == PhysicalType::MapUtf8
+            } else if let Some(node) = projected_structs.get(&cidx)
+                && node.has_payload_leaf(&self.meta)
+            {
+                if !seen_stage_b.insert(cidx) {
+                    continue;
+                }
+                let mut leaf_pidxs = Vec::new();
+                node.collect_payload_cols(&self.meta, &mut leaf_pidxs);
+                let mut payload_p1 = HashMap::with_capacity(leaf_pidxs.len());
+                let mut est_bytes = node.sum_raw_len(&self.meta, rg_idx, mb_idx);
+                for pidx in leaf_pidxs {
+                    if let Some(entry) = decoded_p1.remove(&pidx) {
+                        payload_p1.insert(pidx, entry);
+                    }
+                    if let Ok(pos) = proj_payload_cols.binary_search(&pidx)
+                        && let Some(&b) = col_decoded.get(pos)
+                    {
+                        est_bytes = est_bytes.saturating_add(b);
+                    }
+                }
+                small_stage_b.push(StageBTask::ShreddedStruct {
+                    cidx,
+                    node: node.clone(),
+                    payload_p1,
+                    est_bytes,
+                });
+            } else if fields[cidx].data_type.is_map_utf8()
                 && self
                     .meta
                     .schema_meta
@@ -1968,7 +2229,8 @@ impl CetraReader {
             .iter()
             .map(|t| match t {
                 StageBTask::PayloadCol { est_bytes, .. }
-                | StageBTask::ShreddedMap { est_bytes, .. } => *est_bytes,
+                | StageBTask::ShreddedMap { est_bytes, .. }
+                | StageBTask::ShreddedStruct { est_bytes, .. } => *est_bytes,
             })
             .fold(0usize, usize::saturating_add);
 
@@ -1976,11 +2238,13 @@ impl CetraReader {
             small_stage_b.sort_unstable_by(|a, b| {
                 let ea = match a {
                     StageBTask::PayloadCol { est_bytes, .. }
-                    | StageBTask::ShreddedMap { est_bytes, .. } => *est_bytes,
+                    | StageBTask::ShreddedMap { est_bytes, .. }
+                    | StageBTask::ShreddedStruct { est_bytes, .. } => *est_bytes,
                 };
                 let eb = match b {
                     StageBTask::PayloadCol { est_bytes, .. }
-                    | StageBTask::ShreddedMap { est_bytes, .. } => *est_bytes,
+                    | StageBTask::ShreddedMap { est_bytes, .. }
+                    | StageBTask::ShreddedStruct { est_bytes, .. } => *est_bytes,
                 };
                 eb.cmp(&ea)
             });
@@ -1989,7 +2253,9 @@ impl CetraReader {
             let mask_b = Arc::clone(&mask);
             let plan_b = Arc::clone(plan);
             let map_proj_b = Arc::clone(map_proj_by_col);
+            let proj_structs_b = Arc::clone(projected_structs);
             let decoded_subs_b = Arc::clone(&decoded_subs);
+            let pre_dicts_b = Arc::clone(&pre_dicts);
             let resolved_b = resolved_chunks;
             let block_reader_b = read_block.clone();
             let decoded_b =
@@ -2002,7 +2268,9 @@ impl CetraReader {
                         &mask_b,
                         &plan_b,
                         &map_proj_b,
+                        &proj_structs_b,
                         &decoded_subs_b,
+                        &pre_dicts_b,
                         &resolved_b,
                         &block_reader_b,
                         task,
@@ -2021,7 +2289,9 @@ impl CetraReader {
                     &mask,
                     plan,
                     map_proj_by_col,
+                    projected_structs,
                     &decoded_subs,
+                    &pre_dicts,
                     &resolved_chunks,
                     read_block,
                     task,
@@ -2086,7 +2356,10 @@ impl CetraReader {
             }
 
             let dt = &fields[cidx].data_type;
-            if let Some(cached) = decoded_p1.remove(&cidx) {
+            if let Some(cached) = decoded_p1
+                .remove(&cidx)
+                .filter(|d| !matches!(d, DecodedPhase1::OuterNulls(_)))
+            {
                 let col = materialize_cached_p1_col_with_meta(
                     &self.meta,
                     mb_row_count,
@@ -2106,12 +2379,6 @@ impl CetraReader {
                 continue;
             }
 
-            let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-            let dict = if blk.encoding == Encoding::Dict {
-                self.get_cached_dict(cidx)
-            } else {
-                None
-            };
             let col = decode_uncached_p2_non_payload_col_with_meta(
                 &self.meta,
                 rg_idx,
@@ -2121,9 +2388,12 @@ impl CetraReader {
                 &mask,
                 plan,
                 map_proj_by_col,
+                projected_structs,
                 &decoded_subs,
-                dict.as_deref(),
+                DictSource::Reader(self),
                 read_block,
+                None,
+                None,
             )?;
             if !is_last {
                 stage2_cached_cols.insert(cidx, col.clone());
@@ -2154,6 +2424,7 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         merged_ext_by_pack: BTreeMap<u16, BTreeSet<u32>>,
         read_block: &BlockCacheReader,
         threads: usize,
@@ -2186,10 +2457,9 @@ impl CetraReader {
             },
             NonPayloadCol {
                 mb_pos: usize,
+                mb_idx: usize,
+                mb_row_count: usize,
                 cidx: usize,
-                blk: BlockEntry,
-                dt: PhysicalType,
-                dict: Option<Arc<FileDict>>,
                 local_indices: Arc<Vec<usize>>,
             },
         }
@@ -2207,6 +2477,10 @@ impl CetraReader {
         }
 
         struct TakeStage1Ctx {
+            meta: Arc<CetraFileMeta>,
+            rg_idx: usize,
+            pre_dicts: Arc<HashMap<usize, Arc<FileDict>>>,
+            projected_structs: Arc<HashMap<usize, ProjectedStructNode>>,
             prepared_packs: Vec<PreparedExternalPack>,
             block_reader: BlockCacheReader,
         }
@@ -2231,6 +2505,8 @@ impl CetraReader {
             proj_indices: &[usize],
             proj_schema: &Arc<FormatSchema>,
             empty_map_proj: &HashMap<usize, MapReadMode>,
+            projected_structs: &HashMap<usize, ProjectedStructNode>,
+            pre_dicts: &HashMap<usize, Arc<FileDict>>,
             resolved_chunks: &ResolvedChunks,
             block_reader: &BlockCacheReader,
             mut job: FusedTakeMbJob,
@@ -2357,7 +2633,28 @@ impl CetraReader {
                             }
                         }
                     }
-                } else if *dt == PhysicalType::MapUtf8
+                } else if let Some(node) = projected_structs.get(&cidx) {
+                    if job.local_indices.is_empty() {
+                        DecodedColumn::Flat(DecodedFlatColumn::empty(&node.data_type))
+                    } else {
+                        let u32_idx = job.u32_indices.as_deref().ok_or(FormatError::Corrupt {
+                            reason: "missing take_rows u32 indices for shredded struct",
+                        })?;
+                        let full_col = decode_shredded_struct_col_with_meta(
+                            meta,
+                            rg_idx,
+                            job.mb_idx,
+                            job.mb_row_count,
+                            node,
+                            job.mask_opt.as_deref(),
+                            DictSource::Pre(pre_dicts),
+                            block_reader,
+                            Some(resolved_chunks),
+                            Some(&job.payload_p1),
+                        )?;
+                        full_col.take(u32_idx, None)?
+                    }
+                } else if dt.is_map_utf8()
                     && let Some(sm) = meta
                         .schema_meta
                         .shredded_maps
@@ -2475,18 +2772,27 @@ impl CetraReader {
 
         // Step 2: Pre-populate dicts, `local_indices`, `u32_indices`, and masks on main thread.
         let fields = self.meta.schema_meta.schema.fields();
-        let pre_dicts = self.preload_proj_dicts(proj_indices);
+        let pre_dicts = self.preload_proj_dicts(plan.all_phys_cols());
 
         let mut shredded_map_cols: HashSet<usize> = HashSet::new();
         let mut shredded_map_cols_order: Vec<usize> = Vec::new();
         let mut needed_sub_pidxs: Vec<usize> = Vec::new();
+        let mut payload_struct_cols: HashSet<usize> = HashSet::new();
         let mut non_payload_cols: Vec<usize> = Vec::new();
         let mut seen_non_payload: HashSet<usize> = HashSet::new();
         for &cidx in proj_indices {
             if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload {
                 continue;
             }
-            if fields[cidx].data_type == PhysicalType::MapUtf8
+            if let Some(node) = projected_structs.get(&cidx) {
+                if node.has_payload_leaf(&self.meta) {
+                    payload_struct_cols.insert(cidx);
+                } else if seen_non_payload.insert(cidx) {
+                    non_payload_cols.push(cidx);
+                }
+                continue;
+            }
+            if fields[cidx].data_type.is_map_utf8()
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -2508,6 +2814,8 @@ impl CetraReader {
             }
         }
         let needs_shredded_map = !shredded_map_cols.is_empty();
+        let needs_payload_struct = !payload_struct_cols.is_empty();
+        let needs_mask_and_u32 = needs_shredded_map || needs_payload_struct;
 
         let num_mbs = mb_rows.len();
         let mut mb_jobs: Vec<FusedTakeMbJob> = Vec::with_capacity(num_mbs);
@@ -2516,7 +2824,7 @@ impl CetraReader {
         {
             let mb_row_count = self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
             let local_indices_arc = Arc::new(local_indices);
-            let u32_indices = if needs_shredded_map {
+            let u32_indices = if needs_mask_and_u32 {
                 let mut out = Vec::with_capacity(local_indices_arc.len());
                 for &r in local_indices_arc.iter() {
                     out.push(u32::try_from(r).map_err(|_| FormatError::BoundsExceeded {
@@ -2527,13 +2835,13 @@ impl CetraReader {
             } else {
                 None
             };
-            let mask_opt = if needs_shredded_map {
+            let mask_opt = if needs_mask_and_u32 {
                 Some(Arc::new(mask))
             } else {
                 None
             };
 
-            if let Some(ref mask_arc) = mask_opt {
+            if needs_shredded_map && let Some(ref mask_arc) = mask_opt {
                 for &sub_pidx in &needed_sub_pidxs {
                     let blk = self.meta.rg_blocks(sub_pidx, rg_idx)[mb_idx];
                     let work_len = blk.raw_len as usize;
@@ -2569,22 +2877,19 @@ impl CetraReader {
             }
 
             for &cidx in &non_payload_cols {
-                let blk = self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                let dict = if blk.encoding == Encoding::Dict {
-                    pre_dicts.get(&cidx).map(Arc::clone)
+                let work_len = if let Some(node) = projected_structs.get(&cidx) {
+                    node.sum_raw_len(&self.meta, rg_idx, mb_idx)
                 } else {
-                    None
+                    self.meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize
                 };
-                let work_len = blk.raw_len as usize;
                 stage1_work_bytes = stage1_work_bytes.saturating_add(work_len);
                 stage1_tasks.push(TakeStage1Item {
                     work_len,
                     task: TakeStage1Task::NonPayloadCol {
                         mb_pos,
+                        mb_idx,
+                        mb_row_count,
                         cidx,
-                        blk,
-                        dt: fields[cidx].data_type.clone(),
-                        dict,
                         local_indices: Arc::clone(&local_indices_arc),
                     },
                 });
@@ -2616,6 +2921,10 @@ impl CetraReader {
             1
         };
         let stage1_ctx = TakeStage1Ctx {
+            meta: Arc::clone(&self.meta),
+            rg_idx,
+            pre_dicts: Arc::clone(&pre_dicts),
+            projected_structs: Arc::clone(projected_structs),
             prepared_packs,
             block_reader: read_block.clone(),
         };
@@ -2670,27 +2979,55 @@ impl CetraReader {
                         }
                         TakeStage1Task::NonPayloadCol {
                             mb_pos,
+                            mb_idx,
+                            mb_row_count,
                             cidx,
-                            blk,
-                            dt,
-                            dict,
                             local_indices,
                         } => {
-                            let col = if local_indices.is_empty() {
-                                DecodedColumn::Flat(DecodedFlatColumn::empty(&dt))
+                            let dt = &ctx.meta.schema_meta.schema.fields()[cidx].data_type;
+                            let col = if let Some(node) = ctx.projected_structs.get(&cidx) {
+                                if local_indices.is_empty() {
+                                    DecodedColumn::Flat(DecodedFlatColumn::empty(&node.data_type))
+                                } else {
+                                    let u32_idx = local_indices
+                                        .iter()
+                                        .map(|&r| {
+                                            u32::try_from(r).map_err(|_| {
+                                                FormatError::BoundsExceeded {
+                                                    reason: "take row index exceeds u32::MAX",
+                                                }
+                                            })
+                                        })
+                                        .collect::<Result<Vec<u32>, _>>()?;
+                                    let full_col = decode_shredded_struct_col_with_meta(
+                                        &ctx.meta,
+                                        ctx.rg_idx,
+                                        mb_idx,
+                                        mb_row_count,
+                                        node,
+                                        None,
+                                        DictSource::Pre(&ctx.pre_dicts),
+                                        &ctx.block_reader,
+                                        Some(&ResolvedChunks::empty()),
+                                        None,
+                                    )?;
+                                    full_col.take(&u32_idx, None)?
+                                }
+                            } else if local_indices.is_empty() {
+                                DecodedColumn::Flat(DecodedFlatColumn::empty(dt))
                             } else {
+                                let blk = &ctx.meta.rg_blocks(cidx, ctx.rg_idx)[mb_idx];
+                                let dict = if blk.encoding == Encoding::Dict {
+                                    ctx.pre_dicts.get(&cidx).map(Arc::as_ref)
+                                } else {
+                                    None
+                                };
                                 let raw = if blk.stored_len > 0 {
-                                    ctx.block_reader.read_block(&blk)?
+                                    ctx.block_reader.read_block(blk)?
                                 } else {
                                     Cow::Borrowed(&[][..])
                                 };
-                                decode_mini_block_take(
-                                    &raw,
-                                    &blk,
-                                    &dt,
-                                    dict.as_deref(),
-                                    &local_indices,
-                                )?
+                                decode_mini_block_take(&raw, blk, dt, dict, &local_indices)?
                             };
                             Ok(TakeStage1Out::NonPayloadCol(mb_pos, cidx, col))
                         }
@@ -2716,7 +3053,8 @@ impl CetraReader {
         }
         let resolved_chunks = ResolvedChunks::from_pack_entries(chunk_groups);
 
-        // Step 4: Per-MB batch assembly (`ExternalPayload` + `ShreddedMap` gather + non-payload).
+        // Step 4: Per-MB batch assembly (`ExternalPayload` + payload-bearing `ShreddedStruct` +
+        // `ShreddedMap` gather + non-payload).
         let mut step4_bytes = resolved_chunks.total_bytes();
         if needs_shredded_map {
             for job in &mb_jobs {
@@ -2727,8 +3065,18 @@ impl CetraReader {
                 }
             }
         }
+        if needs_payload_struct {
+            for job in &mb_jobs {
+                for &cidx in &payload_struct_cols {
+                    if let Some(node) = projected_structs.get(&cidx) {
+                        step4_bytes = step4_bytes
+                            .saturating_add(node.sum_raw_len(&self.meta, rg_idx, job.mb_idx));
+                    }
+                }
+            }
+        }
 
-        let step4_min_bytes = if needs_shredded_map {
+        let step4_min_bytes = if needs_shredded_map || needs_payload_struct {
             64 * 1024
         } else {
             256 * 1024
@@ -2740,6 +3088,8 @@ impl CetraReader {
             let proj_indices_arc = Arc::new(proj_indices.to_vec());
             let proj_schema_arc = Arc::clone(proj_schema);
             let empty_map_proj_arc = Arc::clone(empty_map_proj);
+            let proj_structs_arc = Arc::clone(projected_structs);
+            let pre_dicts_arc = pre_dicts;
             let resolved_arc = resolved_chunks;
             let block_reader_arc = read_block.clone();
             parallel_map_in_order_static(mb_jobs, step4_workers, move |job| {
@@ -2750,6 +3100,8 @@ impl CetraReader {
                     &proj_indices_arc,
                     &proj_schema_arc,
                     &empty_map_proj_arc,
+                    &proj_structs_arc,
+                    &pre_dicts_arc,
                     &resolved_arc,
                     &block_reader_arc,
                     job,
@@ -2765,6 +3117,8 @@ impl CetraReader {
                     proj_indices,
                     proj_schema,
                     empty_map_proj,
+                    projected_structs,
+                    &pre_dicts,
                     &resolved_chunks,
                     read_block,
                     job,
@@ -2864,68 +3218,34 @@ impl CetraReader {
         &self,
         rg_idx: usize,
         active_mbs: &mut [(usize, Bitmap, HashMap<usize, DecodedPhase1>)],
-        proj_indices: &[usize],
+        proj_payload_cols: &[usize],
         l0_local: Option<L0PayloadSource<'_>>,
         pre_resolved: &HashMap<([u8; 16], u32), Bytes>,
         read_block: &BlockCacheReader,
         read_threads: usize,
     ) -> Result<ResolvedChunks, FormatError> {
-        let mut proj_payload_cols: Vec<usize> = proj_indices
-            .iter()
-            .copied()
-            .filter(|&cidx| {
-                self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
-            })
-            .collect();
         if proj_payload_cols.is_empty() {
             return Ok(ResolvedChunks::empty());
         }
-        proj_payload_cols.sort_unstable();
-        proj_payload_cols.dedup();
 
         self.ensure_rg_payload_refs_decoded(
             rg_idx,
             active_mbs,
-            &proj_payload_cols,
+            proj_payload_cols,
             read_block,
             read_threads,
         )?;
 
-        let mut by_pack: BTreeMap<u16, BTreeSet<u32>> = BTreeMap::new();
-        for (_, mask, decoded_p1) in active_mbs.iter() {
-            for &cidx in &proj_payload_cols {
-                match decoded_p1.get(&cidx) {
-                    Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
-                        for r in mask.iter_ones() {
-                            if refs.row_kind(r) == FLAT_REF_CHUNKS {
-                                let (ps, cs) = refs.chunk_refs(r);
-                                for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                                    by_pack.entry(pidx).or_default().insert(cid);
-                                }
-                            }
-                        }
-                    }
-                    Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
-                        for (r, row) in selected {
-                            if !mask.get(*r) {
-                                continue;
-                            }
-                            if let PayloadRefRow::Chunks(chunks) = row {
-                                for &(pidx, cid) in chunks {
-                                    by_pack.entry(pidx).or_default().insert(cid);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
+        let (ext_by_pack, l0_cids) =
+            self.collect_chunk_refs_for_mbs(rg_idx, active_mbs, proj_payload_cols, read_block)?;
 
-        let by_pack_vec: Vec<(u16, Vec<u32>)> = by_pack
+        let mut by_pack_vec: Vec<(u16, Vec<u32>)> = ext_by_pack
             .into_iter()
             .map(|(pidx, cids_set)| (pidx, cids_set.into_iter().collect()))
             .collect();
+        if !l0_cids.is_empty() {
+            by_pack_vec.push((L0_LOCAL_PACK_IDX, l0_cids.into_iter().collect()));
+        }
         self.resolve_rg_payload_chunks_from_by_pack(
             by_pack_vec,
             l0_local,
@@ -2937,49 +3257,73 @@ impl CetraReader {
     /// Collects all unique `(pack_idx, chunk_id)` references for `active_mbs` across
     /// `proj_payload_cols`, separated into external `.ctpk` chunks and local L0 chunks.
     pub(super) fn collect_chunk_refs_for_mbs(
+        &self,
+        rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
-    ) -> (BTreeMap<u16, BTreeSet<u32>>, BTreeSet<u32>) {
+        read_block: &BlockCacheReader,
+    ) -> Result<CollectedChunkRefs, FormatError> {
+        let anc_maps = load_payload_col_ancestors(
+            &self.meta,
+            rg_idx,
+            active_mbs,
+            proj_payload_cols,
+            read_block,
+        )?;
         let mut ext_by_pack: BTreeMap<u16, BTreeSet<u32>> = BTreeMap::new();
         let mut l0_cids: BTreeSet<u32> = BTreeSet::new();
-        for (_, mask, decoded_p1) in active_mbs {
-            for &cidx in proj_payload_cols {
-                match decoded_p1.get(&cidx) {
-                    Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
-                        for r in mask.iter_ones() {
-                            if refs.row_kind(r) == FLAT_REF_CHUNKS {
-                                let (ps, cs) = refs.chunk_refs(r);
-                                for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                                    if pidx == L0_LOCAL_PACK_IDX {
-                                        l0_cids.insert(cid);
-                                    } else {
-                                        ext_by_pack.entry(pidx).or_default().insert(cid);
+        let mut sel_cursors = vec![0usize; proj_payload_cols.len()];
+        for (active_pos, (_, mask, decoded_p1)) in active_mbs.iter().enumerate() {
+            sel_cursors.fill(0);
+            for r in mask.iter_ones() {
+                for (col_pos, &cidx) in proj_payload_cols.iter().enumerate() {
+                    let anc_opt = anc_maps
+                        .get(active_pos)
+                        .and_then(|row| row[col_pos].as_deref());
+                    for item_idx in item_range_for_top_row(anc_opt, r) {
+                        if let Some(anc) = anc_opt
+                            && anc.item_active.as_ref().is_some_and(|a| !a.get(item_idx))
+                        {
+                            continue;
+                        }
+                        match decoded_p1.get(&cidx) {
+                            Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
+                                if refs.row_kind(item_idx) == FLAT_REF_CHUNKS {
+                                    let (ps, cs) = refs.chunk_refs(item_idx);
+                                    for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
+                                        if pidx == L0_LOCAL_PACK_IDX {
+                                            l0_cids.insert(cid);
+                                        } else {
+                                            ext_by_pack.entry(pidx).or_default().insert(cid);
+                                        }
                                     }
                                 }
                             }
-                        }
-                    }
-                    Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
-                        for (r, row) in selected {
-                            if !mask.get(*r) {
-                                continue;
-                            }
-                            if let PayloadRefRow::Chunks(chunks) = row {
-                                for &(pidx, cid) in chunks {
-                                    if pidx == L0_LOCAL_PACK_IDX {
-                                        l0_cids.insert(cid);
-                                    } else {
-                                        ext_by_pack.entry(pidx).or_default().insert(cid);
+                            Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
+                                let cur = &mut sel_cursors[col_pos];
+                                while *cur < selected.len() && selected[*cur].0 < item_idx {
+                                    *cur += 1;
+                                }
+                                if *cur < selected.len()
+                                    && selected[*cur].0 == item_idx
+                                    && let PayloadRefRow::Chunks(chunks) = &selected[*cur].1
+                                {
+                                    for &(pidx, cid) in chunks {
+                                        if pidx == L0_LOCAL_PACK_IDX {
+                                            l0_cids.insert(cid);
+                                        } else {
+                                            ext_by_pack.entry(pidx).or_default().insert(cid);
+                                        }
                                     }
                                 }
                             }
+                            _ => {}
                         }
                     }
-                    _ => {}
                 }
             }
         }
-        (ext_by_pack, l0_cids)
+        Ok((ext_by_pack, l0_cids))
     }
 
     /// Computes cumulative unique `(chunk_bytes, frame_bytes)` for `ext_by_pack`, validating
@@ -3023,10 +3367,19 @@ impl CetraReader {
     /// in <= 128 MiB but whose logical reconstructed column exceeds `PHASE2_PAYLOAD_WAVE_TARGET_BYTES`.
     pub(super) fn max_mb_col_decoded_bytes(
         &self,
+        rg_idx: usize,
         active_mbs: &[ActiveMiniBlock],
         proj_payload_cols: &[usize],
         l0_local: Option<L0PayloadSource<'_>>,
+        read_block: &BlockCacheReader,
     ) -> Result<usize, FormatError> {
+        let anc_maps = load_payload_col_ancestors(
+            &self.meta,
+            rg_idx,
+            active_mbs,
+            proj_payload_cols,
+            read_block,
+        )?;
         let mut pack_cache: HashMap<u16, Arc<ChunkPackReader>> = HashMap::new();
         let mut chunk_raw_len = |pidx: u16, cid: u32| -> Result<usize, FormatError> {
             if pidx == L0_LOCAL_PACK_IDX {
@@ -3063,48 +3416,59 @@ impl CetraReader {
         };
 
         let mut max_col_bytes = 0usize;
-        for (_, mask, decoded_p1) in active_mbs {
-            for &cidx in proj_payload_cols {
+        for (active_pos, (_, mask, decoded_p1)) in active_mbs.iter().enumerate() {
+            for (col_pos, &cidx) in proj_payload_cols.iter().enumerate() {
+                let anc_opt = anc_maps
+                    .get(active_pos)
+                    .and_then(|row| row[col_pos].as_deref());
                 let mut col_bytes = 0usize;
-                match decoded_p1.get(&cidx) {
-                    Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
-                        for r in mask.iter_ones() {
-                            match refs.row_kind(r) {
-                                FLAT_REF_INLINE => {
-                                    col_bytes =
-                                        col_bytes.saturating_add(refs.inline_bytes(r).len());
+                let mut sel_cur = 0usize;
+                for r in mask.iter_ones() {
+                    for item_idx in item_range_for_top_row(anc_opt, r) {
+                        if let Some(anc) = anc_opt
+                            && anc.item_active.as_ref().is_some_and(|a| !a.get(item_idx))
+                        {
+                            continue;
+                        }
+                        match decoded_p1.get(&cidx) {
+                            Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
+                                match refs.row_kind(item_idx) {
+                                    FLAT_REF_INLINE => {
+                                        col_bytes = col_bytes
+                                            .saturating_add(refs.inline_bytes(item_idx).len());
+                                    }
+                                    FLAT_REF_CHUNKS => {
+                                        let (ps, cs) = refs.chunk_refs(item_idx);
+                                        for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
+                                            col_bytes =
+                                                col_bytes.saturating_add(chunk_raw_len(pidx, cid)?);
+                                        }
+                                    }
+                                    _ => {}
                                 }
-                                FLAT_REF_CHUNKS => {
-                                    let (ps, cs) = refs.chunk_refs(r);
-                                    for (&pidx, &cid) in ps.iter().zip(cs.iter()) {
-                                        col_bytes =
-                                            col_bytes.saturating_add(chunk_raw_len(pidx, cid)?);
+                            }
+                            Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
+                                while sel_cur < selected.len() && selected[sel_cur].0 < item_idx {
+                                    sel_cur += 1;
+                                }
+                                if sel_cur < selected.len() && selected[sel_cur].0 == item_idx {
+                                    match &selected[sel_cur].1 {
+                                        PayloadRefRow::Null => {}
+                                        PayloadRefRow::Inline(b) => {
+                                            col_bytes = col_bytes.saturating_add(b.len());
+                                        }
+                                        PayloadRefRow::Chunks(chunks) => {
+                                            for &(pidx, cid) in chunks {
+                                                col_bytes = col_bytes
+                                                    .saturating_add(chunk_raw_len(pidx, cid)?);
+                                            }
+                                        }
                                     }
                                 }
-                                _ => {}
                             }
+                            _ => {}
                         }
                     }
-                    Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
-                        for (r, row) in selected {
-                            if !mask.get(*r) {
-                                continue;
-                            }
-                            match row {
-                                PayloadRefRow::Null => {}
-                                PayloadRefRow::Inline(b) => {
-                                    col_bytes = col_bytes.saturating_add(b.len());
-                                }
-                                PayloadRefRow::Chunks(chunks) => {
-                                    for &(pidx, cid) in chunks {
-                                        col_bytes =
-                                            col_bytes.saturating_add(chunk_raw_len(pidx, cid)?);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
                 }
                 if col_bytes > max_col_bytes {
                     max_col_bytes = col_bytes;
@@ -3715,7 +4079,7 @@ pub(super) fn clone_decoded_p1_for_wave(
             DecodedPhase1::SelectedPayloadRefs(s) => {
                 out.insert(k, DecodedPhase1::SelectedPayloadRefs(s.clone()));
             }
-            DecodedPhase1::ShreddedSub(_) => {}
+            DecodedPhase1::ShreddedSub(_) | DecodedPhase1::OuterNulls(_) => {}
         }
     }
     out
@@ -3922,6 +4286,16 @@ pub(super) fn reconstruct_payload_column_from_flat(
     resolved_chunks: &ResolvedChunks,
     dt: &PhysicalType,
 ) -> Result<DecodedColumn, FormatError> {
+    reconstruct_payload_column_from_flat_with_opts(refs, active_mask, false, resolved_chunks, dt)
+}
+
+pub(super) fn reconstruct_payload_column_from_flat_with_opts(
+    refs: &FlatPayloadRefs,
+    active_mask: &Bitmap,
+    fill_masked_empty: bool,
+    resolved_chunks: &ResolvedChunks,
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let row_count = refs.len();
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
@@ -3931,6 +4305,10 @@ pub(super) fn reconstruct_payload_column_from_flat(
 
     for r in 0..row_count {
         if !active_mask.get(r) {
+            if fill_masked_empty {
+                let _ = nulls.set(r, true);
+                active_non_null_rows += 1;
+            }
             offsets.push(total_decoded as u32);
             continue;
         }
@@ -3980,6 +4358,24 @@ pub(super) fn reconstruct_payload_column_selected(
     resolved_chunks: &ResolvedChunks,
     dt: &PhysicalType,
 ) -> Result<DecodedColumn, FormatError> {
+    reconstruct_payload_column_selected_with_opts(
+        row_count,
+        selected,
+        active_mask,
+        false,
+        resolved_chunks,
+        dt,
+    )
+}
+
+pub(super) fn reconstruct_payload_column_selected_with_opts(
+    row_count: usize,
+    selected: &[(usize, PayloadRefRow)],
+    active_mask: &Bitmap,
+    fill_masked_empty: bool,
+    resolved_chunks: &ResolvedChunks,
+    dt: &PhysicalType,
+) -> Result<DecodedColumn, FormatError> {
     let mut offsets = Vec::with_capacity(row_count + 1);
     offsets.push(0u32);
     let mut nulls = Bitmap::new_zeroed(row_count);
@@ -3991,13 +4387,20 @@ pub(super) fn reconstruct_payload_column_selected(
         while sel_idx < selected.len() && selected[sel_idx].0 < r {
             sel_idx += 1;
         }
+        if !active_mask.get(r) {
+            if sel_idx < selected.len() && selected[sel_idx].0 == r {
+                sel_idx += 1;
+            }
+            if fill_masked_empty {
+                let _ = nulls.set(r, true);
+                active_non_null_rows += 1;
+            }
+            offsets.push(total_decoded as u32);
+            continue;
+        }
         if sel_idx < selected.len() && selected[sel_idx].0 == r {
             let row = &selected[sel_idx].1;
             sel_idx += 1;
-            if !active_mask.get(r) {
-                offsets.push(total_decoded as u32);
-                continue;
-            }
             measure_payload_row(
                 row,
                 r,

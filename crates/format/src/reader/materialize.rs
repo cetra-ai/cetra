@@ -8,29 +8,34 @@ use crate::FormatError;
 use crate::bitmap::Bitmap;
 use crate::codec::dict::FileDict;
 use crate::codec::nested::{
-    ShreddedSubCol, decode_shredded_residual_block_keys_only,
-    decode_shredded_residual_block_selected, decode_shredded_subcol_in_map_only,
-    decode_shredded_subcol_selected, decode_single_map_key, strip_map_values_to_keys_only,
-    unshred_map_keys_only_selected, unshred_map_selected,
+    ShreddedSubCol, decode_shredded_list_header, decode_shredded_residual_block_keys_only,
+    decode_shredded_residual_block_selected, decode_shredded_struct_header,
+    decode_shredded_subcol_in_map_only, decode_shredded_subcol_selected, decode_single_map_key,
+    strip_map_values_to_keys_only, unshred_map_keys_only_selected, unshred_map_selected,
 };
 use crate::codec::{
-    decode_mini_block_selected, decode_mini_block_selected_parallel_bytes, decode_mini_block_take,
+    decode_mini_block, decode_mini_block_selected, decode_mini_block_selected_parallel_bytes,
+    decode_mini_block_take, decode_varlen_child_block,
 };
-use crate::column::{DecodedBatch, DecodedColumn, DecodedFlatColumn, Selection};
+use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn, Selection};
 use crate::format::{
     BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FLAG_PLAIN_SUBCHUNKED, COL_FLAG_HAS_FILE_DICT, Encoding,
     LocalityGroup, MAX_BATCH_DECODED_BYTES,
 };
 use crate::parallel::{MAX_PARALLEL_THREADS, in_parallel_scope, parallel_map_in_order_static};
-use crate::payload::{decode_payload_refs_flat, decode_payload_refs_selected};
+use crate::payload::{
+    decode_payload_refs_flat, decode_payload_refs_selected, parse_varlen_payload_refs_body,
+};
 use crate::types::ScalarValue;
 use crate::types::{FormatSchema, PhysicalType};
 
 use super::eval::filter_residual_to_keys;
-use super::meta::CetraFileMeta;
+use super::meta::{CetraFileMeta, ProjectedStructNode};
 use super::payload::{
-    ResolvedChunks, reconstruct_payload_column_from_flat, reconstruct_payload_column_selected,
-    reconstruct_payload_column_take_from_flat, reconstruct_payload_column_take_selected,
+    ResolvedChunks, reconstruct_payload_column_from_flat,
+    reconstruct_payload_column_from_flat_with_opts, reconstruct_payload_column_selected,
+    reconstruct_payload_column_selected_with_opts, reconstruct_payload_column_take_from_flat,
+    reconstruct_payload_column_take_selected,
 };
 use super::plan::{BlockCacheReader, DecodedPhase1, RgIoPlan, TakeMiniBlock};
 use super::{CetraReader, MapReadMode, effective_read_threads};
@@ -41,14 +46,14 @@ pub(super) enum DecodedSubCol {
 }
 
 #[derive(Clone, Copy)]
-enum DictSource<'a> {
+pub(super) enum DictSource<'a> {
     Reader(&'a CetraReader),
     Pre(&'a HashMap<usize, Arc<FileDict>>),
 }
 
 impl DictSource<'_> {
     #[inline]
-    fn get(&self, cidx: usize) -> Option<Arc<FileDict>> {
+    pub(super) fn get(&self, cidx: usize) -> Option<Arc<FileDict>> {
         match self {
             Self::Reader(r) => r.get_cached_dict(cidx),
             Self::Pre(map) => map.get(&cidx).map(Arc::clone),
@@ -57,19 +62,19 @@ impl DictSource<'_> {
 }
 
 impl CetraReader {
-    pub(super) fn preload_proj_dicts(
+    pub(super) fn preload_proj_dicts<'a>(
         &self,
-        proj_indices: &[usize],
+        phys_indices: impl IntoIterator<Item = &'a usize>,
     ) -> Arc<HashMap<usize, Arc<FileDict>>> {
         let caches = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         let mut out = HashMap::new();
-        for &cidx in proj_indices {
-            if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload
-                && (self.meta.col_dir[cidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
-                && !out.contains_key(&cidx)
-                && let Some(dict) = caches.dicts.get(&cidx)
+        for &pidx in phys_indices {
+            if self.meta.col_dir[pidx].locality_group != LocalityGroup::ExternalPayload
+                && (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+                && !out.contains_key(&pidx)
+                && let Some(dict) = caches.dicts.get(&pidx)
             {
-                out.insert(cidx, Arc::clone(dict));
+                out.insert(pidx, Arc::clone(dict));
             }
         }
         Arc::new(out)
@@ -84,6 +89,7 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         resolved_chunks: &ResolvedChunks,
         read_block: &BlockCacheReader,
         read_threads: usize,
@@ -97,9 +103,14 @@ impl CetraReader {
             }
             for &cidx in proj_indices {
                 if !decoded_p1.contains_key(&cidx) && !plan.phase2_only_phys_cols.contains(&cidx) {
-                    work_bytes = work_bytes.saturating_add(
-                        self.meta.rg_blocks(cidx, rg_idx)[*mb_idx].raw_len as usize,
-                    );
+                    if let Some(node) = projected_structs.get(&cidx) {
+                        work_bytes = work_bytes
+                            .saturating_add(node.sum_raw_len(&self.meta, rg_idx, *mb_idx));
+                    } else {
+                        work_bytes = work_bytes.saturating_add(
+                            self.meta.rg_blocks(cidx, rg_idx)[*mb_idx].raw_len as usize,
+                        );
+                    }
                 }
             }
         }
@@ -115,8 +126,9 @@ impl CetraReader {
             let proj_indices_arc = Arc::new(proj_indices.to_vec());
             let proj_schema_arc = Arc::clone(proj_schema);
             let map_proj_arc = Arc::clone(map_proj_by_col);
+            let proj_structs_arc = Arc::clone(projected_structs);
             let resolved_arc = resolved_chunks.clone();
-            let pre_dicts = self.preload_proj_dicts(proj_indices);
+            let pre_dicts = self.preload_proj_dicts(plan.all_phys_cols());
             let block_reader = read_block.clone();
             return parallel_map_in_order_static(
                 active_mbs,
@@ -132,6 +144,7 @@ impl CetraReader {
                         &proj_indices_arc,
                         &proj_schema_arc,
                         &map_proj_arc,
+                        &proj_structs_arc,
                         &resolved_arc,
                         DictSource::Pre(&pre_dicts),
                         &block_reader,
@@ -153,6 +166,7 @@ impl CetraReader {
                 proj_indices,
                 proj_schema,
                 map_proj_by_col,
+                projected_structs,
                 resolved_chunks,
                 DictSource::Reader(self),
                 read_block,
@@ -172,6 +186,7 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         resolved_chunks: &ResolvedChunks,
         read_block: &BlockCacheReader,
         read_threads: usize,
@@ -200,8 +215,9 @@ impl CetraReader {
             let proj_indices_arc = Arc::new(proj_indices.to_vec());
             let proj_schema_arc = Arc::clone(proj_schema);
             let map_proj_arc = Arc::clone(empty_map_proj);
+            let proj_structs_arc = Arc::clone(projected_structs);
             let resolved_arc = resolved_chunks.clone();
-            let pre_dicts = self.preload_proj_dicts(proj_indices);
+            let pre_dicts = self.preload_proj_dicts(plan.all_phys_cols());
             let block_reader = read_block.clone();
             return parallel_map_in_order_static(
                 take_mbs,
@@ -218,6 +234,7 @@ impl CetraReader {
                         &proj_indices_arc,
                         &proj_schema_arc,
                         &map_proj_arc,
+                        &proj_structs_arc,
                         &resolved_arc,
                         DictSource::Pre(&pre_dicts),
                         &block_reader,
@@ -240,6 +257,7 @@ impl CetraReader {
                 proj_indices,
                 proj_schema,
                 empty_map_proj,
+                projected_structs,
                 resolved_chunks,
                 DictSource::Reader(self),
                 read_block,
@@ -262,6 +280,7 @@ fn materialize_phase2_mb_with_meta(
     proj_indices: &[usize],
     proj_schema: &Arc<FormatSchema>,
     map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+    projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
     resolved_chunks: &ResolvedChunks,
     dict_source: DictSource<'_>,
     read_block: &BlockCacheReader,
@@ -284,7 +303,7 @@ fn materialize_phase2_mb_with_meta(
     let mut decoded_subs: HashMap<usize, DecodedSubCol> = HashMap::new();
     let mut uncached_subs: Vec<(usize, bool)> = Vec::new();
     for &cidx in proj_indices {
-        if fields[cidx].data_type == PhysicalType::MapUtf8
+        if fields[cidx].data_type.is_map_utf8()
             && let Some(sm) = meta
                 .schema_meta
                 .shredded_maps
@@ -479,7 +498,11 @@ fn materialize_phase2_mb_with_meta(
                 out_cols.push(decode_payload_col(cidx, cached)?);
                 continue;
             }
-            if let Some(cached) = decoded_p1.remove(&cidx) {
+            if !projected_structs.contains_key(&cidx)
+                && let Some(cached) = decoded_p1
+                    .remove(&cidx)
+                    .filter(|d| !matches!(d, DecodedPhase1::OuterNulls(_)))
+            {
                 out_cols.push(materialize_cached_p1_col_with_meta(
                     meta,
                     mb_row_count,
@@ -494,12 +517,6 @@ fn materialize_phase2_mb_with_meta(
                 )?);
                 continue;
             }
-            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-            let dict = if blk.encoding == Encoding::Dict {
-                dict_source.get(cidx)
-            } else {
-                None
-            };
             out_cols.push(decode_uncached_p2_non_payload_col_with_meta(
                 meta,
                 rg_idx,
@@ -509,24 +526,27 @@ fn materialize_phase2_mb_with_meta(
                 mask,
                 plan,
                 map_proj_by_col,
+                projected_structs,
                 &decoded_subs,
-                dict.as_deref(),
+                dict_source,
                 read_block,
+                Some(resolved_chunks),
+                Some(&decoded_p1),
             )?);
         }
         out_cols
     } else {
         // Pre-populate cached FileDicts on main thread so parallel workers never touch `caches` Mutex.
         let mut pre_dicts: HashMap<usize, Arc<FileDict>> = HashMap::new();
-        for &cidx in proj_indices {
-            let cd = &meta.col_dir[cidx];
-            if cd.locality_group != LocalityGroup::ExternalPayload && !pre_dicts.contains_key(&cidx)
+        for &pidx in plan.all_phys_cols() {
+            let cd = &meta.col_dir[pidx];
+            if cd.locality_group != LocalityGroup::ExternalPayload && !pre_dicts.contains_key(&pidx)
             {
-                let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
                 if blk.encoding == Encoding::Dict
-                    && let Some(dict) = dict_source.get(cidx)
+                    && let Some(dict) = dict_source.get(pidx)
                 {
-                    pre_dicts.insert(cidx, dict);
+                    pre_dicts.insert(pidx, dict);
                 }
             }
         }
@@ -534,7 +554,7 @@ fn materialize_phase2_mb_with_meta(
         let can_parallel_subchunked =
             !in_parallel_scope() && (mask.all_ones() || mask.count_ones() >= 1024);
         let mut slots: Vec<Option<DecodedColumn>> = vec![None; proj_indices.len()];
-        let mut regular_tasks: Vec<(usize, usize, Option<Arc<FileDict>>)> = Vec::new();
+        let mut regular_tasks: Vec<(usize, usize)> = Vec::new();
         let mut large_subchunked_tasks: Vec<(usize, Vec<usize>)> = Vec::new();
         let mut large_subchunked_pos: HashMap<usize, usize> = HashMap::new();
         for (pos, &cidx) in proj_indices.iter().enumerate() {
@@ -543,7 +563,11 @@ fn materialize_phase2_mb_with_meta(
             if cd.locality_group == LocalityGroup::ExternalPayload {
                 let cached = decoded_p1.remove(&cidx);
                 slots[pos] = Some(decode_payload_col(cidx, cached)?);
-            } else if let Some(cached) = decoded_p1.remove(&cidx) {
+            } else if !projected_structs.contains_key(&cidx)
+                && let Some(cached) = decoded_p1
+                    .remove(&cidx)
+                    .filter(|d| !matches!(d, DecodedPhase1::OuterNulls(_)))
+            {
                 slots[pos] = Some(materialize_cached_p1_col_with_meta(
                     meta,
                     mb_row_count,
@@ -564,6 +588,7 @@ fn materialize_phase2_mb_with_meta(
                         && (blk.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0);
                 if can_parallel_subchunked
                     && is_subchunked_varlen
+                    && !projected_structs.contains_key(&cidx)
                     && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary)
                     && blk.raw_len >= 32 * 1024
                 {
@@ -575,14 +600,21 @@ fn materialize_phase2_mb_with_meta(
                         large_subchunked_tasks.push((cidx, vec![pos]));
                     }
                 } else {
-                    regular_tasks.push((pos, cidx, pre_dicts.get(&cidx).map(Arc::clone)));
+                    regular_tasks.push((pos, cidx));
                 }
             }
         }
 
+        let col_work_bytes = |cidx: usize| -> usize {
+            if let Some(node) = projected_structs.get(&cidx) {
+                node.sum_raw_len(meta, rg_idx, mb_idx)
+            } else {
+                meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize
+            }
+        };
         let task_work_bytes: usize = regular_tasks
             .iter()
-            .map(|&(_, cidx, _)| meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize)
+            .map(|&(_, cidx)| col_work_bytes(cidx))
             .fold(0usize, usize::saturating_add);
         let task_workers = if regular_tasks.len() >= 16 {
             threads
@@ -591,20 +623,22 @@ fn materialize_phase2_mb_with_meta(
         };
         if regular_tasks.len() >= 4 && task_workers > 1 {
             regular_tasks.sort_unstable_by(|a, b| {
-                let len_a = meta.rg_blocks(a.1, rg_idx)[mb_idx].raw_len;
-                let len_b = meta.rg_blocks(b.1, rg_idx)[mb_idx].raw_len;
+                let len_a = col_work_bytes(a.1);
+                let len_b = col_work_bytes(b.1);
                 len_b.cmp(&len_a).then_with(|| a.0.cmp(&b.0))
             });
             let meta_arc = Arc::clone(meta);
             let plan_arc = Arc::clone(plan);
             let map_proj_arc = Arc::clone(map_proj_by_col);
+            let proj_structs_arc = Arc::clone(projected_structs);
             let decoded_subs_arc = Arc::new(decoded_subs);
             let mask_arc = Arc::new(mask.clone());
             let block_reader = read_block.clone();
-            let decoded_cols = parallel_map_in_order_static(
-                regular_tasks,
-                task_workers,
-                move |(pos, cidx, dict)| {
+            let pre_dicts_arc = Arc::new(pre_dicts);
+            let resolved_arc = resolved_chunks.clone();
+            let decoded_p1_arc = Arc::new(decoded_p1);
+            let decoded_cols =
+                parallel_map_in_order_static(regular_tasks, task_workers, move |(pos, cidx)| {
                     let col = decode_uncached_p2_non_payload_col_with_meta(
                         &meta_arc,
                         rg_idx,
@@ -614,18 +648,21 @@ fn materialize_phase2_mb_with_meta(
                         &mask_arc,
                         &plan_arc,
                         &map_proj_arc,
+                        &proj_structs_arc,
                         &decoded_subs_arc,
-                        dict.as_deref(),
+                        DictSource::Pre(&pre_dicts_arc),
                         &block_reader,
+                        Some(&resolved_arc),
+                        Some(&decoded_p1_arc),
                     )?;
                     Ok((pos, col))
-                },
-            )?;
+                })?;
             for (pos, col) in decoded_cols {
                 slots[pos] = Some(col);
             }
         } else {
-            for (pos, cidx, dict) in regular_tasks {
+            let pre_src = DictSource::Pre(&pre_dicts);
+            for (pos, cidx) in regular_tasks {
                 slots[pos] = Some(decode_uncached_p2_non_payload_col_with_meta(
                     meta,
                     rg_idx,
@@ -635,9 +672,12 @@ fn materialize_phase2_mb_with_meta(
                     mask,
                     plan,
                     map_proj_by_col,
+                    projected_structs,
                     &decoded_subs,
-                    dict.as_deref(),
+                    pre_src,
                     read_block,
+                    Some(resolved_chunks),
+                    Some(&decoded_p1),
                 )?);
             }
         }
@@ -697,7 +737,7 @@ pub(super) fn materialize_cached_p1_col_with_meta(
             reason: "unexpected Phase 1 cache variant for Phase 2 column",
         });
     };
-    if *dt == PhysicalType::MapUtf8
+    if dt.is_map_utf8()
         && let Some(sm) = meta
             .schema_meta
             .shredded_maps
@@ -726,7 +766,7 @@ pub(super) fn materialize_cached_p1_col_with_meta(
             decoded_subs,
         );
     }
-    if *dt == PhysicalType::MapUtf8 {
+    if dt.is_map_utf8() {
         match map_proj_by_col.get(&cidx) {
             Some(MapReadMode::Keys(req_keys)) => {
                 let flat = col.materialize()?;
@@ -757,12 +797,29 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
     mask: &Bitmap,
     plan: &RgIoPlan,
     map_proj_by_col: &HashMap<usize, MapReadMode>,
+    projected_structs: &HashMap<usize, ProjectedStructNode>,
     decoded_subs: &HashMap<usize, DecodedSubCol>,
-    dict: Option<&FileDict>,
+    dict_source: DictSource<'_>,
     read_block: &BlockCacheReader,
+    resolved_chunks: Option<&ResolvedChunks>,
+    decoded_p1: Option<&HashMap<usize, DecodedPhase1>>,
 ) -> Result<DecodedColumn, FormatError> {
     let dt = &meta.schema_meta.schema.fields()[cidx].data_type;
-    if *dt == PhysicalType::MapUtf8
+    if let Some(node) = projected_structs.get(&cidx) {
+        return decode_shredded_struct_col_with_meta(
+            meta,
+            rg_idx,
+            mb_idx,
+            mb_row_count,
+            node,
+            Some(mask),
+            dict_source,
+            read_block,
+            resolved_chunks,
+            decoded_p1,
+        );
+    }
+    if dt.is_map_utf8()
         && let Some(sm) = meta
             .schema_meta
             .shredded_maps
@@ -773,7 +830,7 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
         let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
         if keys_only && blk.encoding == Encoding::ConstNull {
             return DecodedColumn::try_new_const(
-                ScalarValue::Null(PhysicalType::MapUtf8),
+                ScalarValue::Null(PhysicalType::map_utf8()),
                 mb_row_count,
             );
         }
@@ -805,12 +862,10 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
     }
 
     let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-    if *dt == PhysicalType::MapUtf8
-        && matches!(map_proj_by_col.get(&cidx), Some(MapReadMode::KeysOnly))
-    {
+    if dt.is_map_utf8() && matches!(map_proj_by_col.get(&cidx), Some(MapReadMode::KeysOnly)) {
         if blk.encoding == Encoding::ConstNull {
             return DecodedColumn::try_new_const(
-                ScalarValue::Null(PhysicalType::MapUtf8),
+                ScalarValue::Null(PhysicalType::map_utf8()),
                 mb_row_count,
             );
         }
@@ -828,8 +883,13 @@ pub(super) fn decode_uncached_p2_non_payload_col_with_meta(
     } else {
         Cow::Borrowed(&[][..])
     };
-    let col = decode_mini_block_selected(&raw, blk, dt, dict, mask)?;
-    if *dt == PhysicalType::MapUtf8
+    let dict = if blk.encoding == Encoding::Dict {
+        dict_source.get(cidx)
+    } else {
+        None
+    };
+    let col = decode_mini_block_selected(&raw, blk, dt, dict.as_deref(), mask)?;
+    if dt.is_map_utf8()
         && let Some(MapReadMode::Keys(req_keys)) = map_proj_by_col.get(&cidx)
     {
         let flat = col.materialize()?;
@@ -847,17 +907,55 @@ fn decode_non_payload_take_with_meta(
     mb_idx: usize,
     mb_row_count: usize,
     cidx: usize,
-    dict: Option<&FileDict>,
+    dict_source: DictSource<'_>,
     local_indices: &[usize],
     mask_ref: Option<&Bitmap>,
     u32_indices: Option<&[u32]>,
     plan: &RgIoPlan,
     empty_map_proj: &HashMap<usize, MapReadMode>,
+    projected_structs: &HashMap<usize, ProjectedStructNode>,
     decoded_subs: &HashMap<usize, DecodedSubCol>,
     read_block: &BlockCacheReader,
+    resolved_chunks: &ResolvedChunks,
+    payload_p1: &HashMap<usize, DecodedPhase1>,
 ) -> Result<DecodedColumn, FormatError> {
     let dt = &meta.schema_meta.schema.fields()[cidx].data_type;
-    if *dt == PhysicalType::MapUtf8
+    if let Some(node) = projected_structs.get(&cidx) {
+        if local_indices.is_empty() {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(
+                &node.data_type,
+            )));
+        }
+        let owned_u32;
+        let u32_idx = match u32_indices {
+            Some(u) => u,
+            None => {
+                owned_u32 = local_indices
+                    .iter()
+                    .map(|&r| {
+                        u32::try_from(r).map_err(|_| FormatError::BoundsExceeded {
+                            reason: "take row index exceeds u32::MAX",
+                        })
+                    })
+                    .collect::<Result<Vec<u32>, _>>()?;
+                &owned_u32
+            }
+        };
+        let full_col = decode_shredded_struct_col_with_meta(
+            meta,
+            rg_idx,
+            mb_idx,
+            mb_row_count,
+            node,
+            mask_ref,
+            dict_source,
+            read_block,
+            Some(resolved_chunks),
+            Some(payload_p1),
+        )?;
+        return full_col.take(u32_idx, None);
+    }
+    if dt.is_map_utf8()
         && let Some(sm) = meta
             .schema_meta
             .shredded_maps
@@ -868,7 +966,7 @@ fn decode_non_payload_take_with_meta(
         let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
         if keys_only && blk.encoding == Encoding::ConstNull {
             return DecodedColumn::try_new_const(
-                ScalarValue::Null(PhysicalType::MapUtf8),
+                ScalarValue::Null(PhysicalType::map_utf8()),
                 local_indices.len(),
             );
         }
@@ -906,12 +1004,10 @@ fn decode_non_payload_take_with_meta(
         return full_col.take(u32_idx, None);
     }
     let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-    if *dt == PhysicalType::MapUtf8
-        && matches!(empty_map_proj.get(&cidx), Some(MapReadMode::KeysOnly))
-    {
+    if dt.is_map_utf8() && matches!(empty_map_proj.get(&cidx), Some(MapReadMode::KeysOnly)) {
         if blk.encoding == Encoding::ConstNull {
             return DecodedColumn::try_new_const(
-                ScalarValue::Null(PhysicalType::MapUtf8),
+                ScalarValue::Null(PhysicalType::map_utf8()),
                 local_indices.len(),
             );
         }
@@ -951,8 +1047,13 @@ fn decode_non_payload_take_with_meta(
     } else {
         Cow::Borrowed(&[][..])
     };
-    let col = decode_mini_block_take(&raw, blk, dt, dict, local_indices)?;
-    if *dt == PhysicalType::MapUtf8
+    let dict = if blk.encoding == Encoding::Dict {
+        dict_source.get(cidx)
+    } else {
+        None
+    };
+    let col = decode_mini_block_take(&raw, blk, dt, dict.as_deref(), local_indices)?;
+    if dt.is_map_utf8()
         && let Some(MapReadMode::Keys(req_keys)) = empty_map_proj.get(&cidx)
     {
         let flat = col.materialize()?;
@@ -975,6 +1076,7 @@ fn materialize_take_mb_with_meta(
     proj_indices: &[usize],
     proj_schema: &Arc<FormatSchema>,
     empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
+    projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
     resolved_chunks: &ResolvedChunks,
     dict_source: DictSource<'_>,
     read_block: &BlockCacheReader,
@@ -994,11 +1096,16 @@ fn materialize_take_mb_with_meta(
     let threads = read_threads.clamp(1, MAX_PARALLEL_THREADS);
 
     let mut needs_shredded_map = false;
+    let mut needs_shredded_struct = false;
     let mut decoded_subs: HashMap<usize, DecodedSubCol> = HashMap::new();
     let mut uncached_subs: Vec<(usize, bool)> = Vec::new();
     for &cidx in proj_indices {
+        if projected_structs.contains_key(&cidx) {
+            needs_shredded_struct = true;
+            continue;
+        }
         if meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload
-            && fields[cidx].data_type == PhysicalType::MapUtf8
+            && fields[cidx].data_type.is_map_utf8()
             && let Some(sm) = meta
                 .schema_meta
                 .shredded_maps
@@ -1065,12 +1172,13 @@ fn materialize_take_mb_with_meta(
         }
     }
 
-    let mask_ref: Option<&Bitmap> = if needs_shredded_map {
+    let needs_mask_and_u32 = needs_shredded_map || needs_shredded_struct;
+    let mask_ref: Option<&Bitmap> = if needs_mask_and_u32 {
         Some(&*mask_opt.get_or_insert_with(|| mask_from_indices(mb_row_count, local_indices)))
     } else {
         mask_opt.as_ref()
     };
-    let u32_indices = if needs_shredded_map {
+    let u32_indices = if needs_mask_and_u32 {
         let mut out = Vec::with_capacity(local_indices.len());
         for &r in local_indices {
             out.push(u32::try_from(r).map_err(|_| FormatError::BoundsExceeded {
@@ -1082,7 +1190,8 @@ fn materialize_take_mb_with_meta(
         None
     };
 
-    if let Some(mask) = mask_ref
+    if needs_shredded_map
+        && let Some(mask) = mask_ref
         && !uncached_subs.is_empty()
     {
         let sub_work_bytes: usize = uncached_subs
@@ -1214,47 +1323,44 @@ fn materialize_take_mb_with_meta(
                 let cached = payload_p1.remove(&cidx);
                 out_cols.push(decode_payload_take_col(cidx, cached, mask_ref)?);
             } else {
-                let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                let dict = if blk.encoding == Encoding::Dict {
-                    dict_source.get(cidx)
-                } else {
-                    None
-                };
                 out_cols.push(decode_non_payload_take_with_meta(
                     meta,
                     rg_idx,
                     mb_idx,
                     mb_row_count,
                     cidx,
-                    dict.as_deref(),
+                    dict_source,
                     local_indices,
                     mask_ref,
                     u32_indices.as_deref(),
                     plan,
                     empty_map_proj,
+                    projected_structs,
                     &decoded_subs,
                     read_block,
+                    resolved_chunks,
+                    &payload_p1,
                 )?);
             }
         }
         out_cols
     } else {
         let mut pre_dicts: HashMap<usize, Arc<FileDict>> = HashMap::new();
-        for &cidx in proj_indices {
-            let cd = &meta.col_dir[cidx];
-            if cd.locality_group != LocalityGroup::ExternalPayload && !pre_dicts.contains_key(&cidx)
+        for &pidx in plan.all_phys_cols() {
+            let cd = &meta.col_dir[pidx];
+            if cd.locality_group != LocalityGroup::ExternalPayload && !pre_dicts.contains_key(&pidx)
             {
-                let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
+                let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
                 if blk.encoding == Encoding::Dict
-                    && let Some(dict) = dict_source.get(cidx)
+                    && let Some(dict) = dict_source.get(pidx)
                 {
-                    pre_dicts.insert(cidx, dict);
+                    pre_dicts.insert(pidx, dict);
                 }
             }
         }
 
         let mut slots: Vec<Option<DecodedColumn>> = vec![None; proj_indices.len()];
-        let mut parallel_tasks: Vec<(usize, usize, Option<Arc<FileDict>>)> = Vec::new();
+        let mut parallel_tasks: Vec<(usize, usize)> = Vec::new();
         for (pos, &cidx) in proj_indices.iter().enumerate() {
             let cd = &meta.col_dir[cidx];
             if cd.locality_group == LocalityGroup::ExternalPayload {
@@ -1265,6 +1371,7 @@ fn materialize_take_mb_with_meta(
                 let dt = &fields[cidx].data_type;
                 if !in_parallel_scope()
                     && local_indices.len() >= 2
+                    && !projected_structs.contains_key(&cidx)
                     && blk.encoding == Encoding::Plain
                     && (blk.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
                     && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary)
@@ -1280,14 +1387,21 @@ fn materialize_take_mb_with_meta(
                         threads,
                     )?);
                 } else {
-                    parallel_tasks.push((pos, cidx, pre_dicts.get(&cidx).map(Arc::clone)));
+                    parallel_tasks.push((pos, cidx));
                 }
             }
         }
 
+        let col_work_bytes = |cidx: usize| -> usize {
+            if let Some(node) = projected_structs.get(&cidx) {
+                node.sum_raw_len(meta, rg_idx, mb_idx)
+            } else {
+                meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize
+            }
+        };
         let task_work_bytes: usize = parallel_tasks
             .iter()
-            .map(|&(_, cidx, _)| meta.rg_blocks(cidx, rg_idx)[mb_idx].raw_len as usize)
+            .map(|&(_, cidx)| col_work_bytes(cidx))
             .fold(0usize, usize::saturating_add);
         let task_workers = if parallel_tasks.len() >= 16 {
             threads
@@ -1296,59 +1410,67 @@ fn materialize_take_mb_with_meta(
         };
         if parallel_tasks.len() >= 4 && task_workers > 1 {
             parallel_tasks.sort_unstable_by(|a, b| {
-                let len_a = meta.rg_blocks(a.1, rg_idx)[mb_idx].raw_len;
-                let len_b = meta.rg_blocks(b.1, rg_idx)[mb_idx].raw_len;
+                let len_a = col_work_bytes(a.1);
+                let len_b = col_work_bytes(b.1);
                 len_b.cmp(&len_a).then_with(|| a.0.cmp(&b.0))
             });
             let meta_arc = Arc::clone(meta);
             let plan_arc = Arc::clone(plan);
             let map_proj_arc = Arc::clone(empty_map_proj);
+            let proj_structs_arc = Arc::clone(projected_structs);
             let decoded_subs_arc = Arc::new(decoded_subs);
             let local_indices_arc = Arc::new(local_indices.to_vec());
             let mask_arc_opt = mask_ref.map(|m| Arc::new(m.clone()));
             let u32_arc_opt = u32_indices.map(Arc::new);
             let block_reader = read_block.clone();
-            let decoded_cols = parallel_map_in_order_static(
-                parallel_tasks,
-                task_workers,
-                move |(pos, cidx, dict)| {
+            let pre_dicts_arc = Arc::new(pre_dicts);
+            let resolved_arc = resolved_chunks.clone();
+            let payload_p1_arc = Arc::new(payload_p1);
+            let decoded_cols =
+                parallel_map_in_order_static(parallel_tasks, task_workers, move |(pos, cidx)| {
                     let col = decode_non_payload_take_with_meta(
                         &meta_arc,
                         rg_idx,
                         mb_idx,
                         mb_row_count,
                         cidx,
-                        dict.as_deref(),
+                        DictSource::Pre(&pre_dicts_arc),
                         &local_indices_arc,
                         mask_arc_opt.as_deref(),
                         u32_arc_opt.as_deref().map(Vec::as_slice),
                         &plan_arc,
                         &map_proj_arc,
+                        &proj_structs_arc,
                         &decoded_subs_arc,
                         &block_reader,
+                        &resolved_arc,
+                        &payload_p1_arc,
                     )?;
                     Ok((pos, col))
-                },
-            )?;
+                })?;
             for (pos, col) in decoded_cols {
                 slots[pos] = Some(col);
             }
         } else {
-            for (pos, cidx, dict) in parallel_tasks {
+            let pre_src = DictSource::Pre(&pre_dicts);
+            for (pos, cidx) in parallel_tasks {
                 slots[pos] = Some(decode_non_payload_take_with_meta(
                     meta,
                     rg_idx,
                     mb_idx,
                     mb_row_count,
                     cidx,
-                    dict.as_deref(),
+                    pre_src,
                     local_indices,
                     mask_ref,
                     u32_indices.as_deref(),
                     plan,
                     empty_map_proj,
+                    projected_structs,
                     &decoded_subs,
                     read_block,
+                    resolved_chunks,
+                    &payload_p1,
                 )?);
             }
         }
@@ -1369,6 +1491,407 @@ fn materialize_take_mb_with_meta(
         local_indices.len(),
         Selection::All,
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn decode_shredded_struct_col_with_meta(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    mb_idx: usize,
+    mb_row_count: usize,
+    node: &ProjectedStructNode,
+    mask: Option<&Bitmap>,
+    dict_source: DictSource<'_>,
+    read_block: &BlockCacheReader,
+    resolved_chunks: Option<&ResolvedChunks>,
+    decoded_p1: Option<&HashMap<usize, DecodedPhase1>>,
+) -> Result<DecodedColumn, FormatError> {
+    let nullable = meta
+        .schema_meta
+        .schema
+        .fields()
+        .get(node.phys_col_id)
+        .is_none_or(|f| f.nullable);
+    decode_shredded_struct_node_with_meta(
+        meta,
+        rg_idx,
+        mb_idx,
+        node,
+        nullable,
+        mb_row_count,
+        mask,
+        mask,
+        dict_source,
+        read_block,
+        resolved_chunks,
+        decoded_p1,
+    )
+}
+
+fn expand_list_mask_for_layer(
+    cur_mask: Option<&Bitmap>,
+    cur_nulls: Option<&Bitmap>,
+    offsets: &[u32],
+    cur_len: usize,
+    next_len: usize,
+) -> Result<Option<Bitmap>, FormatError> {
+    if cur_mask.is_none_or(Bitmap::all_ones) && cur_nulls.is_none_or(Bitmap::all_ones) {
+        return Ok(None);
+    }
+    if offsets.len() != cur_len + 1 {
+        return Err(FormatError::Corrupt {
+            reason: "shredded list header offset length mismatch",
+        });
+    }
+    let mut out = Bitmap::new_zeroed(next_len);
+    for r in 0..cur_len {
+        if !cur_mask.is_none_or(|m| m.get(r)) || !cur_nulls.is_none_or(|n| n.get(r)) {
+            continue;
+        }
+        let s = offsets[r] as usize;
+        let e = offsets[r + 1] as usize;
+        if e < s || e > next_len {
+            return Err(FormatError::Corrupt {
+                reason: "shredded list header offset out of bounds",
+            });
+        }
+        for i in s..e {
+            let _ = out.set(i, true);
+        }
+    }
+    Ok(Some(out))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_shredded_struct_node_with_meta(
+    meta: &CetraFileMeta,
+    rg_idx: usize,
+    mb_idx: usize,
+    node: &ProjectedStructNode,
+    nullable: bool,
+    expected_len: usize,
+    mask: Option<&Bitmap>,
+    payload_mask: Option<&Bitmap>,
+    dict_source: DictSource<'_>,
+    read_block: &BlockCacheReader,
+    resolved_chunks: Option<&ResolvedChunks>,
+    decoded_p1: Option<&HashMap<usize, DecodedPhase1>>,
+) -> Result<DecodedColumn, FormatError> {
+    let pidx = node.phys_col_id;
+    let dt = &node.data_type;
+    let has_payload = node.has_payload_leaf(meta);
+
+    if node.list_depth >= 1 {
+        let mut list_types = Vec::with_capacity(usize::from(node.list_depth));
+        let mut cur_t = dt;
+        for _ in 0..node.list_depth {
+            let PhysicalType::List(inner) = cur_t else {
+                return Err(FormatError::Corrupt {
+                    reason: "shredded struct list_depth does not match List type",
+                });
+            };
+            list_types.push(inner.as_ref());
+            cur_t = inner.as_ref();
+        }
+        let PhysicalType::Struct(struct_fields) = cur_t else {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct innermost type must be Struct",
+            });
+        };
+        if struct_fields.len() != node.children.len() {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct children length mismatch",
+            });
+        }
+        let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
+        let raw = if blk.stored_len > 0 {
+            read_block.read_block(blk)?
+        } else {
+            Cow::Borrowed(&[][..])
+        };
+        let mut hdr = decode_shredded_list_header(
+            &raw,
+            blk,
+            expected_len,
+            usize::from(node.list_depth),
+            node.is_varlen_child,
+        )?;
+        if expected_len == 0 {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+        }
+        if blk.encoding == Encoding::ConstNull {
+            return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), expected_len);
+        }
+        let elem_nulls = hdr.layers.last().and_then(|(_, n)| n.clone());
+        let child_payload_mask: Option<Bitmap> = if has_payload {
+            let mut cur: Option<Bitmap> = payload_mask.cloned();
+            let mut cur_len = expected_len;
+            for d in 0..hdr.layers.len() {
+                let next_len = if d + 1 < hdr.layers.len() {
+                    hdr.layers[d].0.last().copied().unwrap_or(0) as usize
+                } else {
+                    hdr.total_struct_items
+                };
+                let cur_nulls = if d == 0 {
+                    hdr.outer_nulls.as_ref()
+                } else {
+                    hdr.layers[d - 1].1.as_ref()
+                };
+                cur = expand_list_mask_for_layer(
+                    cur.as_ref(),
+                    cur_nulls,
+                    &hdr.layers[d].0,
+                    cur_len,
+                    next_len,
+                )?;
+                cur_len = next_len;
+            }
+            if let Some(en) = elem_nulls.as_ref()
+                && !en.all_ones()
+            {
+                cur = Some(match cur {
+                    Some(bm) => bm.and(en)?,
+                    None => en.clone(),
+                });
+            }
+            cur
+        } else {
+            None
+        };
+
+        let mut child_cols = Vec::with_capacity(node.children.len());
+        for (f, child) in struct_fields.iter().zip(node.children.iter()) {
+            let child_col = decode_shredded_struct_node_with_meta(
+                meta,
+                rg_idx,
+                mb_idx,
+                child,
+                f.nullable,
+                hdr.total_struct_items,
+                None,
+                child_payload_mask.as_ref(),
+                dict_source,
+                read_block,
+                resolved_chunks,
+                decoded_p1,
+            )?;
+            child_cols.push(child_col);
+        }
+        let inner_struct = DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: struct_fields.clone(),
+                columns: child_cols,
+                row_count: hdr.total_struct_items,
+            },
+            elem_nulls,
+        )?;
+        let mut cur_col = DecodedColumn::Flat(inner_struct);
+        for d in (0..hdr.layers.len()).rev() {
+            let layer_nulls = if d == 0 {
+                hdr.outer_nulls.clone()
+            } else {
+                hdr.layers[d - 1].1.clone()
+            };
+            let offsets = std::mem::take(&mut hdr.layers[d].0);
+            cur_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: list_types[d].clone(),
+                    offsets,
+                    values: Box::new(cur_col),
+                },
+                layer_nulls,
+            )?);
+        }
+        return Ok(cur_col);
+    }
+
+    if let PhysicalType::Struct(struct_fields) = dt {
+        if struct_fields.len() != node.children.len() {
+            return Err(FormatError::Corrupt {
+                reason: "shredded struct children length mismatch",
+            });
+        }
+        let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
+        let raw = if blk.stored_len > 0 {
+            read_block.read_block(blk)?
+        } else {
+            Cow::Borrowed(&[][..])
+        };
+        let mut struct_nulls =
+            decode_shredded_struct_header(&raw, blk, expected_len, node.is_varlen_child)?;
+        if expected_len == 0 {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+        }
+        if !node.is_varlen_child
+            && let Some(m) = mask
+            && !m.all_ones()
+        {
+            struct_nulls = Some(match struct_nulls {
+                Some(bm) => bm.and(m)?,
+                None => m.clone(),
+            });
+        }
+        if blk.encoding == Encoding::ConstNull
+            || struct_nulls.as_ref().is_some_and(Bitmap::all_zeros)
+        {
+            return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), expected_len);
+        }
+        let child_mask = if !node.is_varlen_child { mask } else { None };
+        let child_payload_owned: Option<Bitmap>;
+        let child_payload_mask: Option<&Bitmap> = if has_payload {
+            match (
+                payload_mask,
+                struct_nulls.as_ref().filter(|n| !n.all_ones()),
+            ) {
+                (Some(pm), Some(sn)) => {
+                    child_payload_owned = Some(pm.and(sn)?);
+                    child_payload_owned.as_ref()
+                }
+                (Some(pm), None) => Some(pm),
+                (None, Some(sn)) => Some(sn),
+                (None, None) => None,
+            }
+        } else {
+            None
+        };
+        let mut child_cols = Vec::with_capacity(node.children.len());
+        for (f, child) in struct_fields.iter().zip(node.children.iter()) {
+            let child_col = decode_shredded_struct_node_with_meta(
+                meta,
+                rg_idx,
+                mb_idx,
+                child,
+                f.nullable,
+                expected_len,
+                child_mask,
+                child_payload_mask,
+                dict_source,
+                read_block,
+                resolved_chunks,
+                decoded_p1,
+            )?;
+            child_cols.push(child_col);
+        }
+        return Ok(DecodedColumn::Flat(DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: struct_fields.clone(),
+                columns: child_cols,
+                row_count: expected_len,
+            },
+            struct_nulls,
+        )?));
+    }
+
+    // Leaf node.
+    let blk = &meta.rg_blocks(pidx, rg_idx)[mb_idx];
+    if meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload {
+        if expected_len == 0 {
+            return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
+        }
+        if blk.encoding == Encoding::ConstNull {
+            if !nullable && payload_mask.is_some_and(Bitmap::all_zeros) {
+                let placeholder = match dt {
+                    PhysicalType::Binary => ScalarValue::Binary(Vec::new()),
+                    _ => ScalarValue::Utf8(String::new()),
+                };
+                return DecodedColumn::try_new_const(placeholder, expected_len);
+            }
+            return DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), expected_len);
+        }
+        let Some(chunks) = resolved_chunks else {
+            let placeholder = match dt {
+                PhysicalType::Binary => ScalarValue::Binary(Vec::new()),
+                _ => ScalarValue::Utf8(String::new()),
+            };
+            return DecodedColumn::try_new_const(placeholder, expected_len);
+        };
+        let owned_active;
+        let active_mask: &Bitmap = match payload_mask {
+            Some(m) => m,
+            None => {
+                owned_active = Bitmap::new_ones(expected_len);
+                &owned_active
+            }
+        };
+        let fill_masked_empty = !nullable;
+        return match decoded_p1.and_then(|m| m.get(&pidx)) {
+            Some(DecodedPhase1::SelectedPayloadRefs(selected)) => {
+                reconstruct_payload_column_selected_with_opts(
+                    expected_len,
+                    selected,
+                    active_mask,
+                    fill_masked_empty,
+                    chunks,
+                    dt,
+                )
+            }
+            Some(DecodedPhase1::FlatPayloadRefs(refs)) => {
+                reconstruct_payload_column_from_flat_with_opts(
+                    refs,
+                    active_mask,
+                    fill_masked_empty,
+                    chunks,
+                    dt,
+                )
+            }
+            _ => {
+                let raw = read_block.read_block(blk)?;
+                let body = if node.is_varlen_child {
+                    parse_varlen_payload_refs_body(&raw, expected_len)?.1
+                } else {
+                    &raw
+                };
+                let is_sparse = !active_mask.all_ones()
+                    && active_mask.count_ones().saturating_mul(8) < expected_len;
+                if is_sparse {
+                    let selected = decode_payload_refs_selected(
+                        body,
+                        expected_len,
+                        active_mask,
+                        MAX_BATCH_DECODED_BYTES,
+                    )?;
+                    reconstruct_payload_column_selected_with_opts(
+                        expected_len,
+                        &selected,
+                        active_mask,
+                        fill_masked_empty,
+                        chunks,
+                        dt,
+                    )
+                } else {
+                    let refs =
+                        decode_payload_refs_flat(body, expected_len, MAX_BATCH_DECODED_BYTES)?;
+                    reconstruct_payload_column_from_flat_with_opts(
+                        &refs,
+                        active_mask,
+                        fill_masked_empty,
+                        chunks,
+                        dt,
+                    )
+                }
+            }
+        };
+    }
+
+    let raw = if blk.stored_len > 0 {
+        read_block.read_block(blk)?
+    } else {
+        Cow::Borrowed(&[][..])
+    };
+    let dict = if blk.encoding == Encoding::Dict {
+        dict_source.get(pidx)
+    } else {
+        None
+    };
+    if node.is_varlen_child {
+        decode_varlen_child_block(&raw, blk, dt, expected_len, dict.as_deref())
+    } else if let Some(m) = mask
+        && !m.all_ones()
+    {
+        decode_mini_block_selected(&raw, blk, dt, dict.as_deref(), m)
+    } else {
+        decode_mini_block(&raw, blk, dt, dict.as_deref())
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

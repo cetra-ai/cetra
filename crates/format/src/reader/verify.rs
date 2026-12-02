@@ -1,13 +1,16 @@
 //! Whole-file and sibling `.ctpk` chunk pack integrity verification.
 
+use std::borrow::Cow;
+
 use crate::FormatError;
-use crate::format::{Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES};
+use crate::format::{COL_FLAG_IS_VARLEN_CHILD, Encoding, LocalityGroup, MAX_BATCH_DECODED_BYTES};
 use crate::payload::pack::ChunkPackReader;
-use crate::payload::{FLAT_REF_CHUNKS, decode_payload_refs_flat};
+use crate::payload::{FLAT_REF_CHUNKS, decode_payload_refs_flat, parse_varlen_payload_refs_body};
 use crate::types::FormatSchema;
 use crate::writer::L0_LOCAL_PACK_IDX;
 
 use super::CetraReader;
+use super::eval::decode_ancestor_chain_map;
 
 impl CetraReader {
     /// Performs full whole-file integrity verification of `.cetra` and its optional sibling
@@ -63,6 +66,16 @@ impl CetraReader {
             }
         }
 
+        if self.meta.has_embedded_pack() {
+            if pack.is_some() {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "external pack provided for file with embedded pack",
+                });
+            }
+            self.verify_full()?;
+            return Ok(());
+        }
+
         self.verify_full()?;
 
         let expected_pack_chunks = match pack {
@@ -85,25 +98,64 @@ impl CetraReader {
             }
         };
 
-        // Validate every PayloadRefRow::Chunks reference across all ExternalPayload columns & RGs.
-        let num_logical = self.meta.schema_meta.schema.len();
-        for cidx in 0..num_logical {
-            if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
+        self.verify_payload_refs_against_pack(expected_pack_chunks)
+    }
+
+    pub(super) fn verify_payload_refs_against_pack(
+        &self,
+        expected_pack_chunks: Option<usize>,
+    ) -> Result<(), FormatError> {
+        // Validate every PayloadRefRow::Chunks reference across all ExternalPayload columns & RGs
+        // (including shredded nested ExternalPayload leaf columns).
+        let num_phys_cols = self.meta.col_dir.len();
+        for cidx in 0..num_phys_cols {
+            let cd = &self.meta.col_dir[cidx];
+            if cd.locality_group != LocalityGroup::ExternalPayload {
                 continue;
             }
+            let is_varlen_child = (cd.col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+            let ancestor_headers = if is_varlen_child {
+                self.meta
+                    .ancestor_headers_for_pidx(cidx)
+                    .map(|(hdrs, _)| hdrs)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "missing ancestor headers for varlen ExternalPayload column",
+                    })?
+            } else {
+                Vec::new()
+            };
             for rg_idx in 0..self.meta.rg_dir.len() {
                 let rg = &self.meta.rg_dir[rg_idx];
                 let blks = self.meta.rg_blocks(cidx, rg_idx);
-                for blk in blks {
+                for (mb_idx, blk) in blks.iter().enumerate() {
                     if blk.encoding == Encoding::ConstNull {
                         continue;
                     }
+                    if blk.encoding != Encoding::PayloadRefs {
+                        return Err(FormatError::Corrupt {
+                            reason: "ExternalPayload block must use PayloadRefs or ConstNull encoding",
+                        });
+                    }
                     let raw = self.read_block_body(blk)?;
-                    let refs = decode_payload_refs_flat(
-                        &raw,
-                        blk.row_count as usize,
-                        MAX_BATCH_DECODED_BYTES,
-                    )?;
+                    let (expected_items, body): (usize, &[u8]) = if is_varlen_child {
+                        let mb_row_count =
+                            self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
+                        let anc = decode_ancestor_chain_map(
+                            &self.meta,
+                            rg_idx,
+                            mb_idx,
+                            mb_row_count,
+                            &ancestor_headers,
+                            &|hdr_blk| self.read_block_body(hdr_blk).map(Cow::Owned),
+                        )?;
+                        let (_hdr_nulls, inner) =
+                            parse_varlen_payload_refs_body(&raw, anc.expected_item_count)?;
+                        (anc.expected_item_count, inner)
+                    } else {
+                        (blk.row_count as usize, &raw)
+                    };
+                    let refs =
+                        decode_payload_refs_flat(body, expected_items, MAX_BATCH_DECODED_BYTES)?;
                     for r in 0..refs.len() {
                         if refs.row_kind(r) != FLAT_REF_CHUNKS {
                             continue;
@@ -161,8 +213,8 @@ mod tests {
 
     fn spans_test_schema() -> Arc<FormatSchema> {
         FormatSchema::try_new_arc(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
             FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap()
@@ -222,9 +274,10 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: ts,
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )
@@ -232,7 +285,7 @@ mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::FixedBytes16(
+                        DecodedFlat::FixedSizeBinary(
                             FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                         ),
                         None,
@@ -308,8 +361,8 @@ mod tests {
             .verify_full_with_pack(Some((pack_id, &pack_reader)), rows, Some(&expected_schema))
             .unwrap();
         let evolved_schema = FormatSchema::try_new(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
             FormatField::new("input", PhysicalType::Utf8, true),
             FormatField::new("added_nullable", PhysicalType::Utf8, true),
         ])
@@ -331,7 +384,7 @@ mod tests {
         // 3. Incompatible expected_schema fails (wrong type, missing file field, or missing non-nullable expected field).
         let wrong_type_schema = FormatSchema::try_new(vec![
             FormatField::new("start_time", PhysicalType::Int64, false),
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
             FormatField::new("input", PhysicalType::Utf8, true),
         ])
         .unwrap();
@@ -345,8 +398,8 @@ mod tests {
         assert!(err.is_corrupt());
 
         let missing_required_schema = FormatSchema::try_new(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
             FormatField::new("input", PhysicalType::Utf8, true),
             FormatField::new("required_new", PhysicalType::Int64, false),
         ])
@@ -361,8 +414,8 @@ mod tests {
         assert!(err.is_corrupt());
 
         let subset_schema = FormatSchema::try_new(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
         ])
         .unwrap();
         let err = reader
@@ -480,9 +533,10 @@ mod tests {
                 vec![
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::TimestampNs {
+                            DecodedFlat::Timestamp {
                                 values: vec![100, 200],
-                                utc: true,
+                                unit: crate::types::TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
                             },
                             None,
                         )
@@ -490,7 +544,7 @@ mod tests {
                     ),
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::FixedBytes16(
+                            DecodedFlat::FixedSizeBinary(
                                 FixedBinaryBuffer::try_new(16, vec![[1u8; 16]; 2].into_flattened())
                                     .unwrap(),
                             ),

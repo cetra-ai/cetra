@@ -1397,12 +1397,12 @@ impl<'a> I64ColView<'a> {
         match col {
             DecodedColumn::Const { value, .. } => match value {
                 ScalarValue::Int64(v) => Self::Const(Some(*v)),
-                ScalarValue::TimestampNs { value, .. } => Self::Const(Some(*value)),
+                ScalarValue::Timestamp { value, .. } => Self::Const(Some(*value)),
                 _ => Self::Const(None),
             },
             DecodedColumn::Flat(f) => {
                 let vals = match f.data() {
-                    DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+                    DecodedFlat::Int64(v) | DecodedFlat::Timestamp { values: v, .. } => {
                         v.as_slice()
                     }
                     _ => return Self::Other(col),
@@ -1621,7 +1621,7 @@ fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
     match col {
         DecodedColumn::Const { value, .. } => match value {
             ScalarValue::Int64(v) => Some(*v),
-            ScalarValue::TimestampNs { value, .. } => Some(*value),
+            ScalarValue::Timestamp { value, .. } => Some(*value),
             _ => None,
         },
         DecodedColumn::Flat(f) => {
@@ -1630,7 +1630,7 @@ fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
             }
             match f.data() {
                 DecodedFlat::Int64(v) => Some(v[row]),
-                DecodedFlat::TimestampNs { values, .. } => Some(values[row]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[row]),
                 _ => None,
             }
         }
@@ -1641,7 +1641,7 @@ fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
             let code = d.codes()[row] as usize;
             match d.values().data() {
                 DecodedFlat::Int64(v) => Some(v[code]),
-                DecodedFlat::TimestampNs { values, .. } => Some(values[code]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[code]),
                 _ => None,
             }
         }
@@ -1652,7 +1652,7 @@ fn read_i64_at(col: &DecodedColumn, row: usize) -> Option<i64> {
             }
             match r.values().data() {
                 DecodedFlat::Int64(v) => Some(v[run_idx]),
-                DecodedFlat::TimestampNs { values, .. } => Some(values[run_idx]),
+                DecodedFlat::Timestamp { values, .. } => Some(values[run_idx]),
                 _ => None,
             }
         }

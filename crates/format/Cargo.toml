@@ -40,6 +40,9 @@ memchr.workspace = true
 bytes.workspace = true
 thiserror.workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tempfile.workspace = true
+
 [dev-dependencies]
 arrow = { workspace = true, features = ["prettyprint"] }
 flate2.workspace = true
@@ -47,7 +50,6 @@ parquet = { workspace = true, features = ["arrow", "zstd", "lz4", "snap", "flate
 proptest.workspace = true
 rand.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 
 [[test]]
 name = "cetra_bench"

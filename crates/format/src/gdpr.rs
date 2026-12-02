@@ -1,5 +1,6 @@
 //! Airtight single-rewrite GDPR erasure protocol (`spec-v0.md` §5.4).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io::Write;
@@ -10,18 +11,26 @@ use crate::bitmap::Bitmap;
 use crate::codec::WriteProfile;
 use crate::column::{DecodedBatch, DecodedColumn};
 use crate::format::{
-    ChunkLoc, Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES,
-    PACK_FLAG_HAS_DICT, PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4,
-    PACK_FLAG_TOC_ZSTD, PACK_FRAME_FLAG_USES_DICT,
+    COL_FLAG_IS_PAYLOAD_REFS, COL_FLAG_IS_SHREDDED_SUBCOL, COL_FLAG_IS_VARLEN_CHILD, ChunkLoc,
+    Codec, Encoding, FLAG_L1_COMPACT, LocalityGroup, MAX_BATCH_DECODED_BYTES, PACK_FLAG_HAS_DICT,
+    PACK_FLAG_HAS_POSTING, PACK_FLAG_HAS_TRIGRAM, PACK_FLAG_TOC_LZ4, PACK_FLAG_TOC_ZSTD,
+    PACK_FRAME_FLAG_USES_DICT,
 };
 use crate::hooks::CancelFlag;
-use crate::io::RangeReader;
+use crate::io::{RangeReader, SubRangeReader};
 use crate::payload::pack::{ChunkPackBuilder, ChunkPackReader, PackWriteOptions, PackWriteStats};
 use crate::payload::posting::PackPostingGranularity;
-use crate::payload::{PayloadRefRow, decode_payload_refs, decode_payload_refs_selected};
+use crate::payload::{
+    PayloadRefRow, decode_payload_refs, decode_payload_refs_selected,
+    parse_varlen_payload_refs_body,
+};
 use crate::reader::CetraReader;
+use crate::reader::eval::{AncestorChainMap, decode_ancestor_chain_map};
 use crate::types::PhysicalType;
-use crate::writer::{CetraWriter, L0_LOCAL_PACK_IDX, WriteOptions, WriteStats};
+use crate::writer::{
+    CetraWriter, DEFAULT_EMBEDDED_PACK_SPILL_BYTES, L0_LOCAL_PACK_IDX, PackMode, SpillBuffer,
+    WriteOptions, WriteStats,
+};
 
 /// One live `.cetra` file in a `(project_id, day)` partition passed to [`gdpr_rewrite_day`].
 #[derive(Clone)]
@@ -188,39 +197,56 @@ where
     FSurv: FnMut(&DecodedBatch) -> Result<(), FormatError>,
 {
     check_cancel(cancel)?;
+    let old_cetra_rr = Arc::clone(&old_cetra);
     let statam = CetraReader::open(old_cetra, None)?;
     let meta = statam.meta();
     let input_rows = meta.row_count();
+    let embedded_span = meta.embedded_pack();
 
-    let opened_pack: Option<ChunkPackReader> = match old_pack {
-        Some((old_pack_id, old_pack_rr)) => {
-            if !meta.schema_meta.pack_ids.is_empty()
-                && meta.schema_meta.pack_ids.as_slice() != [old_pack_id]
-            {
-                return Err(FormatError::Corrupt {
-                    reason: "single-file GDPR cetra pack_ids mismatch",
-                });
-            }
-            let opened = ChunkPackReader::open(old_pack_rr)?;
-            if opened.pack_id() != old_pack_id {
-                return Err(FormatError::Corrupt {
-                    reason: "single-file GDPR pack_id header mismatch",
-                });
-            }
-            Some(opened)
+    let opened_pack: Option<ChunkPackReader> = if let Some((off, len)) = embedded_span {
+        if old_pack.is_some() || pack_out.is_some() {
+            return Err(FormatError::SchemaMismatch {
+                reason: "old_pack and pack_out must be None for embedded-pack GDPR rewrite",
+            });
         }
-        None => {
-            if let Some(&pack_id) = meta.schema_meta.pack_ids.first() {
-                return Err(FormatError::MissingPack { pack_id });
+        let old_pack_id = meta.schema_meta.pack_ids[0];
+        let sub = Arc::new(SubRangeReader::new(old_cetra_rr, off, len)?);
+        let opened = ChunkPackReader::open(sub)?;
+        if opened.pack_id() != old_pack_id {
+            return Err(FormatError::Corrupt {
+                reason: "single-file GDPR embedded pack_id header mismatch",
+            });
+        }
+        Some(opened)
+    } else {
+        match old_pack {
+            Some((old_pack_id, old_pack_rr)) => {
+                if !meta.schema_meta.pack_ids.is_empty()
+                    && meta.schema_meta.pack_ids.as_slice() != [old_pack_id]
+                {
+                    return Err(FormatError::Corrupt {
+                        reason: "single-file GDPR cetra pack_ids mismatch",
+                    });
+                }
+                let opened = ChunkPackReader::open(old_pack_rr)?;
+                if opened.pack_id() != old_pack_id {
+                    return Err(FormatError::Corrupt {
+                        reason: "single-file GDPR pack_id header mismatch",
+                    });
+                }
+                Some(opened)
             }
-            None
+            None => {
+                if let Some(&pack_id) = meta.schema_meta.pack_ids.first() {
+                    return Err(FormatError::MissingPack { pack_id });
+                }
+                None
+            }
         }
     };
 
     let num_rgs = meta.num_row_groups();
-    let payload_cols: Vec<usize> = (0..meta.schema().len())
-        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
-        .collect();
+    let payload_cols = collect_payload_col_indices(meta);
 
     let mut rg_surviving_masks: Vec<Bitmap> = Vec::with_capacity(num_rgs);
     let mut rg_surviving_counts: Vec<usize> = Vec::with_capacity(num_rgs);
@@ -254,41 +280,69 @@ where
                 (live_chunks.as_mut(), boundary_utf8_chunks.as_mut())
         {
             for &cidx in &payload_cols {
-                let is_utf8_col = meta.schema().fields()[cidx].data_type == PhysicalType::Utf8;
+                let is_utf8_col = meta.phys_col_types[cidx] == PhysicalType::Utf8;
+                let is_varlen_child =
+                    (meta.col_dir[cidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+                let ancestor_headers = meta
+                    .ancestor_headers_for_pidx(cidx)
+                    .map(|(h, _)| h)
+                    .unwrap_or_default();
                 let blks = meta.rg_blocks(cidx, rg_idx);
                 let mut mb_row_start = 0usize;
-                for blk in blks {
+                for (mb_idx, blk) in blks.iter().enumerate() {
                     let mb_rows = blk.row_count as usize;
                     if blk.encoding != Encoding::ConstNull {
                         let mb_surv_mask = surviving_mask.slice(mb_row_start, mb_rows)?;
                         if !mb_surv_mask.all_zeros() {
-                            let raw = statam.read_block_body(blk)?;
-                            let selected = decode_payload_refs_selected(
-                                &raw,
+                            let anc = decode_gdpr_ancestors(
+                                &statam,
+                                meta,
+                                rg_idx,
+                                mb_idx,
                                 mb_rows,
-                                &mb_surv_mask,
-                                MAX_BATCH_DECODED_BYTES,
+                                &ancestor_headers,
                             )?;
-                            for (_, row_ref) in selected {
-                                if let PayloadRefRow::Chunks(refs) = row_ref {
-                                    let is_multi_chunk_utf8 = is_utf8_col && refs.len() > 1;
-                                    for (pidx, cid) in refs {
-                                        if pidx == L0_LOCAL_PACK_IDX {
-                                            continue;
-                                        }
-                                        if pidx != 0 {
-                                            return Err(FormatError::Corrupt {
-                                                reason: "single-file GDPR external pack_idx != 0",
-                                            });
-                                        }
-                                        if (cid as usize) >= live_bm.len() {
-                                            return Err(FormatError::Corrupt {
-                                                reason: "payload ref chunk_id out of pack bounds during GDPR",
-                                            });
-                                        }
-                                        let _ = live_bm.set(cid as usize, true);
-                                        if is_multi_chunk_utf8 {
-                                            let _ = boundary_bm.set(cid as usize, true);
+                            let (expected_items, active_mask) = match &anc {
+                                Some(a) => (
+                                    a.expected_item_count,
+                                    a.expand_top_mask(&mb_surv_mask, true)?,
+                                ),
+                                None => (mb_rows, mb_surv_mask),
+                            };
+                            if !active_mask.all_zeros() {
+                                let raw = statam.read_block_body(blk)?;
+                                let body = if is_varlen_child {
+                                    parse_varlen_payload_refs_body(&raw, expected_items)?.1
+                                } else {
+                                    &raw[..]
+                                };
+                                let selected = decode_payload_refs_selected(
+                                    body,
+                                    expected_items,
+                                    &active_mask,
+                                    MAX_BATCH_DECODED_BYTES,
+                                )?;
+                                for (_, row_ref) in selected {
+                                    if let PayloadRefRow::Chunks(refs) = row_ref {
+                                        let is_multi_chunk_utf8 = is_utf8_col && refs.len() > 1;
+                                        for (pidx, cid) in refs {
+                                            if pidx == L0_LOCAL_PACK_IDX {
+                                                continue;
+                                            }
+                                            if pidx != 0 {
+                                                return Err(FormatError::Corrupt {
+                                                    reason: "single-file GDPR external pack_idx != 0",
+                                                });
+                                            }
+                                            if (cid as usize) >= live_bm.len() {
+                                                return Err(FormatError::Corrupt {
+                                                    reason: "payload ref chunk_id out of pack bounds during GDPR",
+                                                });
+                                            }
+                                            let _ = live_bm.set(cid as usize, true);
+                                            if is_multi_chunk_utf8 {
+                                                let _ = boundary_bm.set(cid as usize, true);
+                                            }
                                         }
                                     }
                                 }
@@ -328,7 +382,7 @@ where
         ));
     }
 
-    // Streaming Pack Rewrite (when old_pack is Some).
+    // Streaming Pack Rewrite (when old_pack or embedded pack is Some).
     let mut frames_copied_verbatim = 0usize;
     let mut frames_rewritten = 0usize;
     let mut frames_dropped = 0usize;
@@ -336,6 +390,7 @@ where
     let mut pack_stats: Option<PackWriteStats> = None;
     let mut written_pack_id: Option<[u8; 16]> = None;
     let mut chunk_remap: Vec<Option<u32>> = Vec::new();
+    let mut embedded_spill: Option<SpillBuffer> = None;
 
     if let (Some(pack), Some(live), Some(boundary_utf8)) =
         (&opened_pack, &live_chunks, &boundary_utf8_chunks)
@@ -347,187 +402,40 @@ where
         if live_count == 0 {
             frames_dropped = toc.frames.len();
             chunks_purged = total_chunks;
+        } else if embedded_span.is_some() {
+            let (spill, p_stats, remap, counts) = rewrite_pack_frames_into_writer(
+                pack,
+                new_pack_id,
+                live,
+                boundary_utf8,
+                SpillBuffer::new(DEFAULT_EMBEDDED_PACK_SPILL_BYTES),
+                cancel,
+            )?;
+            frames_copied_verbatim = counts.frames_copied_verbatim;
+            frames_rewritten = counts.frames_rewritten;
+            frames_dropped = counts.frames_dropped;
+            chunks_purged = counts.chunks_purged;
+            chunk_remap = remap;
+            pack_stats = Some(p_stats);
+            written_pack_id = Some(new_pack_id);
+            embedded_spill = Some(spill);
         } else {
             let wp = pack_out.take().ok_or(FormatError::SchemaMismatch {
                 reason: "pack_out is required when live external pack chunks survive",
             })?;
-            let enable_trigram_skip = (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
-                || toc.postscript.trigram_len > 0
-                || (toc.postscript.flags & PACK_FLAG_HAS_POSTING) != 0
-                || toc.postscript.posting_len > 0;
-            let posting_granularity = pack
-                .read_posting_meta()?
-                .map(|m| m.granularity)
-                .unwrap_or_else(PackPostingGranularity::from_env);
-            let pack_opts = PackWriteOptions {
-                codec: default_gdpr_pack_codec(),
-                zstd_level: 3,
-                target_frame_raw_bytes: 64 * 1024,
-                enable_trigram_skip,
-                posting_granularity,
-                max_frame_raw_bytes_cap: None,
-                compress_toc_lz4: (toc.postscript.flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD))
-                    != 0,
-                emit_hash_table: toc.postscript.hash_table_off != 0,
-                write_threads: 1,
-            };
-            let mut builder = ChunkPackBuilder::new_streaming(new_pack_id, pack_opts, wp)?;
-            builder.enable_boundary_tracking();
-
-            let hashes = pack.read_hash_table()?;
-            let hashes_ok = !pack_opts.emit_hash_table || hashes.len() == total_chunks;
-            let edges = pack.read_edge_table()?;
-            chunk_remap = vec![None; total_chunks];
-
-            if toc.frames_contiguous {
-                for (fid, f_entry) in toc.frames.iter().enumerate() {
-                    check_cancel(cancel)?;
-                    let first_cid = f_entry.first_chunk_id as usize;
-                    let cnt = f_entry.chunk_count as usize;
-                    let live_in_frame = (first_cid..first_cid + cnt)
-                        .filter(|&c| live.get(c))
-                        .count();
-
-                    if live_in_frame == 0 {
-                        frames_dropped += 1;
-                        chunks_purged += cnt;
-                        continue;
-                    }
-
-                    let has_utf8_boundary_in_frame =
-                        (first_cid..first_cid + cnt).any(|cid| boundary_utf8.get(cid));
-                    let edges_ok = if edges.is_empty() {
-                        !has_utf8_boundary_in_frame
-                    } else {
-                        edges.len() == total_chunks
-                            && (first_cid..first_cid + cnt).all(|cid| {
-                                let loc = toc.chunks[cid];
-                                !(boundary_utf8.get(cid)
-                                    && loc.raw_len > 0
-                                    && (edges[cid].0.is_empty() || edges[cid].1.is_empty()))
-                            })
-                    };
-                    // Disable verbatim frame copy whenever trigram/posting index is enabled so
-                    // surviving chunks are re-indexed cleanly without leaking erased trigrams.
-                    let trigram_verbatim_ok =
-                        !pack_opts.enable_trigram_skip && toc.postscript.posting_len == 0;
-
-                    if live_in_frame == cnt
-                        && frame_has_no_slack(
-                            &toc.chunks[first_cid..first_cid + cnt],
-                            f_entry.raw_len,
-                        )
-                        && (f_entry.flags & PACK_FRAME_FLAG_USES_DICT) == 0
-                        && hashes_ok
-                        && edges_ok
-                        && trigram_verbatim_ok
-                    {
-                        let raw_frame = pack.read_frame_raw(fid as u32)?;
-                        let chunk_meta: Vec<(u32, u32)> = (first_cid..first_cid + cnt)
-                            .map(|cid| {
-                                let loc = toc.chunks[cid];
-                                (loc.offset_in_frame, loc.raw_len)
-                            })
-                            .collect();
-                        let frame_hashes = if hashes.len() == total_chunks {
-                            Some(&hashes[first_cid..first_cid + cnt])
-                        } else {
-                            None
-                        };
-                        let empty_edges: Vec<(Vec<u8>, Vec<u8>)>;
-                        let edge_slice = if edges.is_empty() {
-                            empty_edges = vec![(Vec::new(), Vec::new()); cnt];
-                            &empty_edges[..]
-                        } else {
-                            &edges[first_cid..first_cid + cnt]
-                        };
-
-                        let new_cids = builder.append_raw_frame(
-                            &raw_frame,
-                            *f_entry,
-                            &chunk_meta,
-                            frame_hashes,
-                            &[],
-                            edge_slice,
-                        )?;
-                        for (offset, new_cid) in new_cids.into_iter().enumerate() {
-                            let old_cid = first_cid + offset;
-                            chunk_remap[old_cid] = Some(new_cid);
-                            if boundary_utf8.get(old_cid) {
-                                builder.mark_boundary_chunk(new_cid);
-                            }
-                        }
-                        frames_copied_verbatim += 1;
-                    } else {
-                        let decoded = pack.read_frame_decompressed(fid as u32)?;
-                        for (old_cid, slot) in
-                            chunk_remap.iter_mut().enumerate().skip(first_cid).take(cnt)
-                        {
-                            let loc = toc.chunks[old_cid];
-                            if live.get(old_cid) {
-                                let start = loc.offset_in_frame as usize;
-                                let end = start.checked_add(loc.raw_len as usize).ok_or(
-                                    FormatError::Corrupt {
-                                        reason: "chunk slice offset overflow during GDPR",
-                                    },
-                                )?;
-                                let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                                    reason: "chunk slice out of decompressed frame bounds during GDPR",
-                                })?;
-                                let new_cid = builder.intern_chunk(slice)?;
-                                *slot = Some(new_cid);
-                                if boundary_utf8.get(old_cid) {
-                                    builder.mark_boundary_chunk(new_cid);
-                                }
-                            } else {
-                                chunks_purged += 1;
-                            }
-                        }
-                        frames_rewritten += 1;
-                    }
-                }
-            } else {
-                let mut chunks_by_frame: Vec<Vec<usize>> = vec![Vec::new(); toc.frames.len()];
-                for (old_cid, loc) in toc.chunks.iter().enumerate() {
-                    chunks_by_frame[loc.frame_id as usize].push(old_cid);
-                }
-                for (fid, frame_cids) in chunks_by_frame.into_iter().enumerate() {
-                    check_cancel(cancel)?;
-                    let mut live_cids = Vec::new();
-                    for old_cid in frame_cids {
-                        if live.get(old_cid) {
-                            live_cids.push(old_cid);
-                        } else {
-                            chunks_purged += 1;
-                        }
-                    }
-                    if live_cids.is_empty() {
-                        frames_dropped += 1;
-                        continue;
-                    }
-                    let decoded = pack.read_frame_decompressed(fid as u32)?;
-                    for old_cid in live_cids {
-                        let loc = toc.chunks[old_cid];
-                        let start = loc.offset_in_frame as usize;
-                        let end = start.checked_add(loc.raw_len as usize).ok_or(
-                            FormatError::Corrupt {
-                                reason: "chunk slice offset overflow during GDPR",
-                            },
-                        )?;
-                        let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                            reason: "chunk slice out of decompressed frame bounds during GDPR",
-                        })?;
-                        let new_cid = builder.intern_chunk(slice)?;
-                        chunk_remap[old_cid] = Some(new_cid);
-                        if boundary_utf8.get(old_cid) {
-                            builder.mark_boundary_chunk(new_cid);
-                        }
-                    }
-                    frames_rewritten += 1;
-                }
-            }
-
-            let (wp_done, p_stats) = builder.finish_into_inner()?;
+            let (wp_done, p_stats, remap, counts) = rewrite_pack_frames_into_writer(
+                pack,
+                new_pack_id,
+                live,
+                boundary_utf8,
+                wp,
+                cancel,
+            )?;
+            frames_copied_verbatim = counts.frames_copied_verbatim;
+            frames_rewritten = counts.frames_rewritten;
+            frames_dropped = counts.frames_dropped;
+            chunks_purged = counts.chunks_purged;
+            chunk_remap = remap;
             pack_out = Some(wp_done);
             pack_stats = Some(p_stats);
             written_pack_id = Some(new_pack_id);
@@ -535,16 +443,16 @@ where
     }
 
     // Pass B: RG-by-RG stream surviving rows into CetraWriter<WS>.
-    let expected_payload_cols: Vec<String> = (0..meta.schema().len())
-        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
-        .map(|i| meta.schema().fields()[i].name.clone())
-        .collect();
-    let write_opts = match write_options {
+    let expected_payload_cols = collect_payload_col_paths(meta)?;
+    let mut write_opts = match write_options {
         Some(mut opts) => {
             opts.pack_id = written_pack_id;
             opts.payload_cols = expected_payload_cols;
             if opts.sort_cols.is_empty() {
                 opts.sort_cols = meta.schema_meta.sort_cols.clone();
+            }
+            if opts.arrow_schema_ipc.is_none() {
+                opts.arrow_schema_ipc = meta.schema_meta.arrow_schema_ipc.clone();
             }
             opts
         }
@@ -554,13 +462,20 @@ where
             opts
         }
     };
+    normalize_gdpr_write_options(&mut write_opts);
     let mut writer = CetraWriter::new_with_owned_pack(
         cetra_out,
         Arc::clone(meta.schema()),
         write_opts,
         None::<ChunkPackBuilder>,
     )?;
-    writer.set_pack_ids(written_pack_id.into_iter().collect());
+    if embedded_span.is_some() {
+        if let Some(spill) = embedded_spill {
+            writer.set_prebuilt_embedded_pack(new_pack_id, spill)?;
+        }
+    } else {
+        writer.set_pack_ids(written_pack_id.into_iter().collect());
+    }
 
     for (rg_idx, (surviving_mask, surv_cnt)) in rg_surviving_masks
         .into_iter()
@@ -574,6 +489,7 @@ where
 
         let batch = statam.read_non_payload_rg_batch(rg_idx)?;
         let surviving_indices: Vec<u32> = surviving_mask.iter_ones().map(|i| i as u32).collect();
+        let did_take = surviving_indices.len() < batch.raw_len();
         let surviving_batch = gather_surviving_non_payload_batch(&batch, &surviving_indices)?;
         on_surviving_batch(&surviving_batch)?;
 
@@ -585,52 +501,102 @@ where
                 HashMap::with_capacity(payload_cols.len());
 
             for &cidx in &payload_cols {
-                let mut out_rows = Vec::with_capacity(surv_cnt);
+                let path = meta.phys_col_path(cidx).ok_or(FormatError::Corrupt {
+                    reason: "ExternalPayload physical column missing path during GDPR",
+                })?;
+                let out_pidx = writer
+                    .phys_col_id_for_path(&path)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "ExternalPayload physical column missing in GDPR output writer",
+                    })?;
+                let is_varlen_child =
+                    (meta.col_dir[cidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+                let nullable = phys_col_nullable(meta, cidx);
+                let ancestor_headers = meta
+                    .ancestor_headers_for_pidx(cidx)
+                    .map(|(h, _)| h)
+                    .unwrap_or_default();
+                let mut out_rows = if is_varlen_child {
+                    Vec::new()
+                } else {
+                    Vec::with_capacity(surv_cnt)
+                };
                 let blks = meta.rg_blocks(cidx, rg_idx);
                 let mut mb_row_start = 0usize;
-                for blk in blks {
+                for (mb_idx, blk) in blks.iter().enumerate() {
                     let mb_rows = blk.row_count as usize;
                     let mb_surv_mask = surviving_mask.slice(mb_row_start, mb_rows)?;
-                    let mb_surv_cnt = mb_surv_mask.count_ones();
-                    if mb_surv_cnt > 0 {
-                        if blk.encoding == Encoding::ConstNull {
-                            out_rows.resize(out_rows.len() + mb_surv_cnt, PayloadRefRow::Null);
-                        } else {
-                            let raw = statam.read_block_body(blk)?;
-                            let selected = decode_payload_refs_selected(
-                                &raw,
-                                mb_rows,
-                                &mb_surv_mask,
-                                MAX_BATCH_DECODED_BYTES,
-                            )?;
-                            for (_, row) in selected {
-                                match row {
-                                    PayloadRefRow::Null => out_rows.push(PayloadRefRow::Null),
-                                    PayloadRefRow::Inline(b) => {
-                                        out_rows.push(PayloadRefRow::Inline(b));
+                    if !mb_surv_mask.all_zeros() {
+                        let anc = decode_gdpr_ancestors(
+                            &statam,
+                            meta,
+                            rg_idx,
+                            mb_idx,
+                            mb_rows,
+                            &ancestor_headers,
+                        )?;
+                        let (expected_items, item_surv_mask) = match &anc {
+                            Some(a) => (
+                                a.expected_item_count,
+                                a.expand_top_mask_for_gdpr(&mb_surv_mask, did_take)?,
+                            ),
+                            None => (mb_rows, mb_surv_mask),
+                        };
+                        let item_surv_cnt = item_surv_mask.count_ones();
+                        if item_surv_cnt > 0 {
+                            if blk.encoding == Encoding::ConstNull {
+                                let fill = gdpr_inactive_payload_ref(nullable);
+                                out_rows.resize(out_rows.len() + item_surv_cnt, fill);
+                            } else {
+                                let raw = statam.read_block_body(blk)?;
+                                let body = if is_varlen_child {
+                                    parse_varlen_payload_refs_body(&raw, expected_items)?.1
+                                } else {
+                                    &raw[..]
+                                };
+                                let selected = decode_payload_refs_selected(
+                                    body,
+                                    expected_items,
+                                    &item_surv_mask,
+                                    MAX_BATCH_DECODED_BYTES,
+                                )?;
+                                for (item_idx, row) in selected {
+                                    if anc
+                                        .as_ref()
+                                        .and_then(|a| a.item_active.as_ref())
+                                        .is_some_and(|act| !act.get(item_idx))
+                                    {
+                                        out_rows.push(gdpr_inactive_payload_ref(nullable));
+                                        continue;
                                     }
-                                    PayloadRefRow::Chunks(refs) => {
-                                        let mut new_refs = Vec::with_capacity(refs.len());
-                                        for (old_pidx, old_cid) in refs {
-                                            if old_pidx == L0_LOCAL_PACK_IDX {
-                                                has_l0_chunks = true;
-                                                new_refs.push((L0_LOCAL_PACK_IDX, old_cid));
-                                            } else {
-                                                if old_pidx != 0 {
-                                                    return Err(FormatError::Corrupt {
-                                                        reason: "single-file GDPR external pack_idx != 0",
-                                                    });
-                                                }
-                                                let new_cid = chunk_remap
-                                                    .get(old_cid as usize)
-                                                    .and_then(|opt| *opt)
-                                                    .ok_or(FormatError::Corrupt {
-                                                        reason: "surviving chunk missing from single-file GDPR remap",
-                                                    })?;
-                                                new_refs.push((0u16, new_cid));
-                                            }
+                                    match row {
+                                        PayloadRefRow::Null => out_rows.push(PayloadRefRow::Null),
+                                        PayloadRefRow::Inline(b) => {
+                                            out_rows.push(PayloadRefRow::Inline(b));
                                         }
-                                        out_rows.push(PayloadRefRow::Chunks(new_refs));
+                                        PayloadRefRow::Chunks(refs) => {
+                                            let mut new_refs = Vec::with_capacity(refs.len());
+                                            for (old_pidx, old_cid) in refs {
+                                                if old_pidx == L0_LOCAL_PACK_IDX {
+                                                    has_l0_chunks = true;
+                                                    new_refs.push((L0_LOCAL_PACK_IDX, old_cid));
+                                                } else {
+                                                    if old_pidx != 0 {
+                                                        return Err(FormatError::Corrupt {
+                                                            reason: "single-file GDPR external pack_idx != 0",
+                                                        });
+                                                    }
+                                                    let new_cid = chunk_remap
+                                                        .get(old_cid as usize)
+                                                        .and_then(|opt| *opt)
+                                                        .ok_or(FormatError::Corrupt {
+                                                            reason: "surviving chunk missing from single-file GDPR remap",
+                                                        })?;
+                                                    new_refs.push((0u16, new_cid));
+                                                }
+                                            }
+                                            out_rows.push(PayloadRefRow::Chunks(new_refs));
+                                        }
                                     }
                                 }
                             }
@@ -638,7 +604,7 @@ where
                     }
                     mb_row_start += mb_rows;
                 }
-                remapped_refs.insert(cidx, out_rows);
+                remapped_refs.insert(out_pidx, out_rows);
             }
 
             let mut l0_source = if has_l0_chunks {
@@ -689,21 +655,49 @@ pub fn extract_rg_non_payload_and_refs(
 ) -> Result<(DecodedBatch, HashMap<usize, Vec<PayloadRefRow>>), FormatError> {
     let meta = reader.meta();
     let batch = reader.read_non_payload_rg_batch(rg_idx)?;
-    let payload_cols: Vec<usize> = (0..meta.schema().fields().len())
-        .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
-        .collect();
+    let payload_cols = collect_payload_col_indices(meta);
     let mut refs_by_col: HashMap<usize, Vec<PayloadRefRow>> =
         HashMap::with_capacity(payload_cols.len());
     for cidx in payload_cols {
+        let is_varlen_child = (meta.col_dir[cidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+        let nullable = phys_col_nullable(meta, cidx);
+        let ancestor_headers = meta
+            .ancestor_headers_for_pidx(cidx)
+            .map(|(h, _)| h)
+            .unwrap_or_default();
         let blks = meta.rg_blocks(cidx, rg_idx);
-        let mut out_rows = Vec::with_capacity(batch.raw_len());
-        for blk in blks {
+        let mut out_rows = if is_varlen_child {
+            Vec::new()
+        } else {
+            Vec::with_capacity(batch.raw_len())
+        };
+        for (mb_idx, blk) in blks.iter().enumerate() {
             let mb_rows = blk.row_count as usize;
+            let anc =
+                decode_gdpr_ancestors(reader, meta, rg_idx, mb_idx, mb_rows, &ancestor_headers)?;
+            let expected_items = anc.as_ref().map_or(mb_rows, |a| a.expected_item_count);
+            if expected_items == 0 {
+                continue;
+            }
             if blk.encoding == Encoding::ConstNull {
-                out_rows.resize(out_rows.len() + mb_rows, PayloadRefRow::Null);
+                let fill = gdpr_inactive_payload_ref(nullable);
+                out_rows.resize(out_rows.len() + expected_items, fill);
             } else {
                 let raw = reader.read_block_body(blk)?;
-                let decoded = decode_payload_refs(&raw, mb_rows, MAX_BATCH_DECODED_BYTES)?;
+                let body = if is_varlen_child {
+                    parse_varlen_payload_refs_body(&raw, expected_items)?.1
+                } else {
+                    &raw[..]
+                };
+                let mut decoded =
+                    decode_payload_refs(body, expected_items, MAX_BATCH_DECODED_BYTES)?;
+                if let Some(act) = anc.as_ref().and_then(|a| a.item_active.as_ref()) {
+                    for (idx, row) in decoded.iter_mut().enumerate() {
+                        if !act.get(idx) {
+                            *row = gdpr_inactive_payload_ref(nullable);
+                        }
+                    }
+                }
                 out_rows.extend(decoded);
             }
         }
@@ -720,6 +714,7 @@ pub fn repack_l1_cetra_preserving_packs<W: Write>(
     out: W,
     threads: usize,
 ) -> Result<WriteStats, FormatError> {
+    let reader_for_emb = Arc::clone(&reader);
     let statam = CetraReader::open(reader, None)?;
     let meta = statam.meta();
     if meta.rg_dir.iter().any(|rg| rg.l0_payload_len != 0) {
@@ -730,23 +725,56 @@ pub fn repack_l1_cetra_preserving_packs<W: Write>(
 
     let mut write_opts = derive_write_options_from_meta(meta);
     write_opts.write_threads = threads.max(1);
-    let mut writer = CetraWriter::new_with_owned_pack(
-        out,
-        Arc::clone(meta.schema()),
-        write_opts,
-        None::<ChunkPackBuilder>,
-    )?;
-    writer.set_pack_ids(meta.schema_meta.pack_ids.clone());
+    let mut writer = if let Some((off, len)) = meta.embedded_pack() {
+        write_opts.pack_mode = PackMode::External;
+        write_opts.pack_paths.clear();
+        let spill = copy_range_to_spill(
+            reader_for_emb.as_ref(),
+            off,
+            len,
+            DEFAULT_EMBEDDED_PACK_SPILL_BYTES,
+        )?;
+        let mut w = CetraWriter::new_with_owned_pack(
+            out,
+            Arc::clone(meta.schema()),
+            write_opts,
+            None::<ChunkPackBuilder>,
+        )?;
+        w.set_prebuilt_embedded_pack(meta.schema_meta.pack_ids[0], spill)?;
+        w
+    } else {
+        write_opts.pack_paths = meta.schema_meta.pack_paths.clone();
+        let mut w = CetraWriter::new_with_owned_pack(
+            out,
+            Arc::clone(meta.schema()),
+            write_opts,
+            None::<ChunkPackBuilder>,
+        )?;
+        w.set_pack_ids(meta.schema_meta.pack_ids.clone());
+        w
+    };
 
-    let has_payload_cols = (0..meta.schema().fields().len())
-        .any(|i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload);
+    let payload_cols = collect_payload_col_indices(meta);
 
     for rg_idx in 0..meta.num_row_groups() {
         let (batch, refs_by_col) = extract_rg_non_payload_and_refs(&statam, rg_idx)?;
-        if !has_payload_cols || refs_by_col.is_empty() {
+        if payload_cols.is_empty() || refs_by_col.is_empty() {
             writer.write_batch(&batch)?;
         } else {
-            writer.write_batch_with_prechunked_refs(&batch, &refs_by_col, None)?;
+            let mut remapped_refs: HashMap<usize, Vec<PayloadRefRow>> =
+                HashMap::with_capacity(refs_by_col.len());
+            for (old_cidx, rows) in refs_by_col {
+                let path = meta.phys_col_path(old_cidx).ok_or(FormatError::Corrupt {
+                    reason: "ExternalPayload physical column missing path during repack",
+                })?;
+                let out_pidx = writer
+                    .phys_col_id_for_path(&path)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "ExternalPayload physical column missing in repack output writer",
+                    })?;
+                remapped_refs.insert(out_pidx, rows);
+            }
+            writer.write_batch_with_prechunked_refs(&batch, &remapped_refs, None)?;
         }
     }
 
@@ -756,10 +784,20 @@ pub fn repack_l1_cetra_preserving_packs<W: Write>(
 
 type PackRemapTable = HashMap<[u8; 16], ([u8; 16], Vec<Option<u32>>)>;
 
+struct EmbeddedFilePlan {
+    offset: u64,
+    len: u64,
+    old_pack_id: [u8; 16],
+    pack: ChunkPackReader,
+    live_chunks: Bitmap,
+    boundary_utf8_chunks: Bitmap,
+}
+
 struct ScannedFilePlan {
     reader: CetraReader,
     has_erased: bool,
     rg_plans: Vec<RgSurvivingPlan>,
+    embedded_pack: Option<EmbeddedFilePlan>,
 }
 
 struct RgSurvivingPlan {
@@ -803,15 +841,34 @@ pub fn gdpr_rewrite_day(
     for input in files {
         let statam = CetraReader::open(Arc::clone(&input.reader), None)?;
         let meta = statam.meta();
-        for &pack_id in &meta.schema_meta.pack_ids {
-            if !pack_readers.contains_key(&pack_id) {
-                return Err(FormatError::MissingPack { pack_id });
+        let mut embedded_plan = if let Some((off, len)) = meta.embedded_pack() {
+            let old_pack_id = meta.schema_meta.pack_ids[0];
+            let sub = Arc::new(SubRangeReader::new(Arc::clone(&input.reader), off, len)?);
+            let opened = ChunkPackReader::open(sub)?;
+            if opened.pack_id() != old_pack_id {
+                return Err(FormatError::Corrupt {
+                    reason: "embedded pack_id header mismatch during GDPR",
+                });
             }
-        }
+            let chunk_count = opened.toc().chunks.len();
+            Some(EmbeddedFilePlan {
+                offset: off,
+                len,
+                old_pack_id,
+                pack: opened,
+                live_chunks: Bitmap::new_zeroed(chunk_count),
+                boundary_utf8_chunks: Bitmap::new_zeroed(chunk_count),
+            })
+        } else {
+            for &pack_id in &meta.schema_meta.pack_ids {
+                if !pack_readers.contains_key(&pack_id) {
+                    return Err(FormatError::MissingPack { pack_id });
+                }
+            }
+            None
+        };
         let num_rgs = meta.num_row_groups();
-        let payload_cols: Vec<usize> = (0..meta.schema().len())
-            .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
-            .collect();
+        let payload_cols = collect_payload_col_indices(meta);
 
         let mut has_erased = false;
         let mut rg_plans = Vec::with_capacity(num_rgs);
@@ -820,11 +877,13 @@ pub fn gdpr_rewrite_day(
             let batch = statam.read_non_payload_rg_batch(rg_idx)?;
             let rg_rows = batch.raw_len();
             let mut surviving_indices = Vec::with_capacity(rg_rows);
+            let mut surviving_mask = Bitmap::new_zeroed(rg_rows);
             for r in 0..rg_rows {
                 if should_erase(&batch, r) {
                     has_erased = true;
                 } else {
                     surviving_indices.push(r as u32);
+                    let _ = surviving_mask.set(r, true);
                 }
             }
 
@@ -832,59 +891,128 @@ pub fn gdpr_rewrite_day(
                 HashMap::with_capacity(payload_cols.len());
 
             if !surviving_indices.is_empty() {
+                let did_take = surviving_indices.len() < rg_rows;
                 for &cidx in &payload_cols {
+                    let is_utf8_col = meta.phys_col_types[cidx] == PhysicalType::Utf8;
+                    let is_varlen_child =
+                        (meta.col_dir[cidx].col_flags & COL_FLAG_IS_VARLEN_CHILD) != 0;
+                    let nullable = phys_col_nullable(meta, cidx);
+                    let ancestor_headers = meta
+                        .ancestor_headers_for_pidx(cidx)
+                        .map(|(h, _)| h)
+                        .unwrap_or_default();
                     let blks = meta.rg_blocks(cidx, rg_idx);
-                    let mut all_rg_refs = Vec::with_capacity(rg_rows);
-                    for blk in blks {
-                        if blk.encoding == Encoding::ConstNull {
-                            all_rg_refs.resize(
-                                all_rg_refs.len() + blk.row_count as usize,
-                                PayloadRefRow::Null,
-                            );
-                        } else {
-                            let raw = statam.read_block_body(blk)?;
-                            let decoded = decode_payload_refs(
-                                &raw,
-                                blk.row_count as usize,
-                                MAX_BATCH_DECODED_BYTES,
+                    let mut surviving_refs = if is_varlen_child {
+                        Vec::new()
+                    } else {
+                        Vec::with_capacity(surviving_indices.len())
+                    };
+                    let mut mb_row_start = 0usize;
+                    for (mb_idx, blk) in blks.iter().enumerate() {
+                        let mb_rows = blk.row_count as usize;
+                        let mb_surv_mask = surviving_mask.slice(mb_row_start, mb_rows)?;
+                        if !mb_surv_mask.all_zeros() {
+                            let anc = decode_gdpr_ancestors(
+                                &statam,
+                                meta,
+                                rg_idx,
+                                mb_idx,
+                                mb_rows,
+                                &ancestor_headers,
                             )?;
-                            all_rg_refs.extend(decoded);
-                        }
-                    }
-
-                    let is_utf8_col = meta.schema().fields()[cidx].data_type == PhysicalType::Utf8;
-                    let mut surviving_refs = Vec::with_capacity(surviving_indices.len());
-                    for &idx in &surviving_indices {
-                        let row_ref = &all_rg_refs[idx as usize];
-                        if let PayloadRefRow::Chunks(refs) = row_ref {
-                            let is_multi_chunk_utf8 = is_utf8_col && refs.len() > 1;
-                            for &(pidx, cid) in refs {
-                                if pidx != L0_LOCAL_PACK_IDX {
-                                    let pack_id = *meta
-                                        .schema_meta
-                                        .pack_ids
-                                        .get(pidx as usize)
-                                        .ok_or(FormatError::Corrupt {
-                                            reason: "payload ref pack_idx out of bounds during GDPR",
-                                        })?;
-                                    let bm = live_chunks
-                                        .get_mut(&pack_id)
-                                        .ok_or(FormatError::MissingPack { pack_id })?;
-                                    if (cid as usize) >= bm.len() {
-                                        return Err(FormatError::Corrupt {
-                                            reason: "payload ref chunk_id out of pack bounds during GDPR",
-                                        });
-                                    }
-                                    let _ = bm.set(cid as usize, true);
-                                    if is_multi_chunk_utf8
-                                        && let Some(b_bm) = boundary_utf8_chunks.get_mut(&pack_id)
-                                    {
-                                        let _ = b_bm.set(cid as usize, true);
+                            let (expected_items, item_surv_mask) = match &anc {
+                                Some(a) => (
+                                    a.expected_item_count,
+                                    a.expand_top_mask_for_gdpr(&mb_surv_mask, did_take)?,
+                                ),
+                                None => (mb_rows, mb_surv_mask),
+                            };
+                            let item_surv_cnt = item_surv_mask.count_ones();
+                            if item_surv_cnt > 0 {
+                                if blk.encoding == Encoding::ConstNull {
+                                    let fill = gdpr_inactive_payload_ref(nullable);
+                                    surviving_refs
+                                        .resize(surviving_refs.len() + item_surv_cnt, fill);
+                                } else {
+                                    let raw = statam.read_block_body(blk)?;
+                                    let body = if is_varlen_child {
+                                        parse_varlen_payload_refs_body(&raw, expected_items)?.1
+                                    } else {
+                                        &raw[..]
+                                    };
+                                    let selected = decode_payload_refs_selected(
+                                        body,
+                                        expected_items,
+                                        &item_surv_mask,
+                                        MAX_BATCH_DECODED_BYTES,
+                                    )?;
+                                    for (item_idx, row_ref) in selected {
+                                        if anc
+                                            .as_ref()
+                                            .and_then(|a| a.item_active.as_ref())
+                                            .is_some_and(|act| !act.get(item_idx))
+                                        {
+                                            surviving_refs
+                                                .push(gdpr_inactive_payload_ref(nullable));
+                                            continue;
+                                        }
+                                        if let PayloadRefRow::Chunks(ref refs) = row_ref {
+                                            let is_multi_chunk_utf8 = is_utf8_col && refs.len() > 1;
+                                            for &(pidx, cid) in refs {
+                                                if pidx != L0_LOCAL_PACK_IDX {
+                                                    if let Some(ref mut emb) = embedded_plan {
+                                                        if pidx != 0 {
+                                                            return Err(FormatError::Corrupt {
+                                                                reason: "embedded payload ref pack_idx != 0 during GDPR",
+                                                            });
+                                                        }
+                                                        if (cid as usize) >= emb.live_chunks.len() {
+                                                            return Err(FormatError::Corrupt {
+                                                                reason: "payload ref chunk_id out of embedded pack bounds during GDPR",
+                                                            });
+                                                        }
+                                                        let _ =
+                                                            emb.live_chunks.set(cid as usize, true);
+                                                        if is_multi_chunk_utf8 {
+                                                            let _ = emb
+                                                                .boundary_utf8_chunks
+                                                                .set(cid as usize, true);
+                                                        }
+                                                    } else {
+                                                        let pack_id = *meta
+                                                            .schema_meta
+                                                            .pack_ids
+                                                            .get(pidx as usize)
+                                                            .ok_or(FormatError::Corrupt {
+                                                                reason: "payload ref pack_idx out of bounds during GDPR",
+                                                            })?;
+                                                        let bm = live_chunks
+                                                            .get_mut(&pack_id)
+                                                            .ok_or(FormatError::MissingPack {
+                                                                pack_id,
+                                                            })?;
+                                                        if (cid as usize) >= bm.len() {
+                                                            return Err(FormatError::Corrupt {
+                                                                reason: "payload ref chunk_id out of pack bounds during GDPR",
+                                                            });
+                                                        }
+                                                        let _ = bm.set(cid as usize, true);
+                                                        if is_multi_chunk_utf8
+                                                            && let Some(b_bm) = boundary_utf8_chunks
+                                                                .get_mut(&pack_id)
+                                                        {
+                                                            let _ = b_bm.set(cid as usize, true);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        surviving_refs.push(row_ref);
                                     }
                                 }
                             }
                         }
-                        surviving_refs.push(row_ref.clone());
+                        mb_row_start += mb_rows;
                     }
                     payload_refs.insert(cidx, surviving_refs);
                 }
@@ -901,10 +1029,11 @@ pub fn gdpr_rewrite_day(
             reader: statam,
             has_erased,
             rg_plans,
+            embedded_pack: embedded_plan,
         });
     }
 
-    // Step 2: Rewrite any pack that has dead chunks (or a legacy DictSection).
+    // Step 2: Rewrite any external pack that has dead chunks (or a legacy DictSection).
     let mut stats = GdprRewriteStats::default();
     let mut new_packs = Vec::new();
     let mut retired_pack_ids = Vec::new();
@@ -939,182 +1068,20 @@ pub fn gdpr_rewrite_day(
 
         stats.packs_rewritten += 1;
         let new_pack_id = derive_gdpr_pack_id(old_pack_id);
-        let enable_trigram_skip = (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
-            || toc.postscript.trigram_len > 0
-            || (toc.postscript.flags & PACK_FLAG_HAS_POSTING) != 0
-            || toc.postscript.posting_len > 0;
-        let posting_granularity = pack
-            .read_posting_meta()?
-            .map(|m| m.granularity)
-            .unwrap_or_else(PackPostingGranularity::from_env);
-        let pack_opts = PackWriteOptions {
-            codec: default_gdpr_pack_codec(),
-            zstd_level: 3,
-            target_frame_raw_bytes: 64 * 1024,
-            enable_trigram_skip,
-            posting_granularity,
-            max_frame_raw_bytes_cap: None,
-            compress_toc_lz4: (toc.postscript.flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD))
-                != 0,
-            emit_hash_table: toc.postscript.hash_table_off != 0,
-            write_threads: 1,
-        };
-        let mut builder = ChunkPackBuilder::new(new_pack_id, pack_opts);
-        builder.enable_boundary_tracking();
         let boundary_utf8 = &boundary_utf8_chunks[&old_pack_id];
-
-        let hashes = pack.read_hash_table()?;
-        let hashes_ok = !pack_opts.emit_hash_table || hashes.len() == total_chunks;
-        let edges = pack.read_edge_table()?;
-        let mut chunk_remap = vec![None; total_chunks];
-
-        if toc.frames_contiguous {
-            for (fid, f_entry) in toc.frames.iter().enumerate() {
-                let first_cid = f_entry.first_chunk_id as usize;
-                let cnt = f_entry.chunk_count as usize;
-                let live_in_frame = (first_cid..first_cid + cnt)
-                    .filter(|&c| live.get(c))
-                    .count();
-
-                if live_in_frame == 0 {
-                    stats.frames_dropped += 1;
-                    stats.chunks_purged += cnt;
-                    for cid in first_cid..first_cid + cnt {
-                        stats.bytes_purged = stats
-                            .bytes_purged
-                            .saturating_add(u64::from(toc.chunks[cid].raw_len));
-                    }
-                    continue;
-                }
-
-                let has_utf8_boundary_in_frame =
-                    (first_cid..first_cid + cnt).any(|cid| boundary_utf8.get(cid));
-                let edges_ok = if edges.is_empty() {
-                    !has_utf8_boundary_in_frame
-                } else {
-                    edges.len() == total_chunks
-                        && (first_cid..first_cid + cnt).all(|cid| {
-                            let loc = toc.chunks[cid];
-                            !(boundary_utf8.get(cid)
-                                && loc.raw_len > 0
-                                && (edges[cid].0.is_empty() || edges[cid].1.is_empty()))
-                        })
-                };
-                // Disable verbatim frame copy whenever trigram/posting index is enabled so
-                // surviving chunks are re-indexed cleanly without leaking erased trigrams.
-                let trigram_verbatim_ok =
-                    !pack_opts.enable_trigram_skip && toc.postscript.posting_len == 0;
-
-                if live_in_frame == cnt
-                    && frame_has_no_slack(&toc.chunks[first_cid..first_cid + cnt], f_entry.raw_len)
-                    && (f_entry.flags & PACK_FRAME_FLAG_USES_DICT) == 0
-                    && hashes_ok
-                    && edges_ok
-                    && trigram_verbatim_ok
-                {
-                    let raw_frame = pack.read_frame_raw(fid as u32)?;
-                    let chunk_meta: Vec<(u32, u32)> = (first_cid..first_cid + cnt)
-                        .map(|cid| {
-                            let loc = toc.chunks[cid];
-                            (loc.offset_in_frame, loc.raw_len)
-                        })
-                        .collect();
-                    let frame_hashes = if hashes.len() == total_chunks {
-                        Some(&hashes[first_cid..first_cid + cnt])
-                    } else {
-                        None
-                    };
-                    let empty_edges: Vec<(Vec<u8>, Vec<u8>)>;
-                    let edge_slice = if edges.is_empty() {
-                        empty_edges = vec![(Vec::new(), Vec::new()); cnt];
-                        &empty_edges[..]
-                    } else {
-                        &edges[first_cid..first_cid + cnt]
-                    };
-
-                    let new_cids = builder.append_raw_frame(
-                        &raw_frame,
-                        *f_entry,
-                        &chunk_meta,
-                        frame_hashes,
-                        &[],
-                        edge_slice,
-                    )?;
-                    for (offset, new_cid) in new_cids.into_iter().enumerate() {
-                        let old_cid = first_cid + offset;
-                        chunk_remap[old_cid] = Some(new_cid);
-                        if boundary_utf8.get(old_cid) {
-                            builder.mark_boundary_chunk(new_cid);
-                        }
-                    }
-                    stats.frames_copied_verbatim += 1;
-                } else {
-                    let decoded = pack.read_frame_decompressed(fid as u32)?;
-                    for (old_cid, slot) in
-                        chunk_remap.iter_mut().enumerate().skip(first_cid).take(cnt)
-                    {
-                        let loc = toc.chunks[old_cid];
-                        if live.get(old_cid) {
-                            let start = loc.offset_in_frame as usize;
-                            let end = start + loc.raw_len as usize;
-                            let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                                reason: "chunk slice out of decompressed frame bounds during GDPR",
-                            })?;
-                            let new_cid = builder.intern_chunk(slice)?;
-                            *slot = Some(new_cid);
-                            if boundary_utf8.get(old_cid) {
-                                builder.mark_boundary_chunk(new_cid);
-                            }
-                        } else {
-                            stats.chunks_purged += 1;
-                            stats.bytes_purged =
-                                stats.bytes_purged.saturating_add(u64::from(loc.raw_len));
-                        }
-                    }
-                    stats.frames_rewritten += 1;
-                }
-            }
-        } else {
-            let mut chunks_by_frame: Vec<Vec<usize>> = vec![Vec::new(); toc.frames.len()];
-            for (old_cid, loc) in toc.chunks.iter().enumerate() {
-                chunks_by_frame[loc.frame_id as usize].push(old_cid);
-            }
-            for (fid, frame_cids) in chunks_by_frame.into_iter().enumerate() {
-                let mut live_cids = Vec::new();
-                for old_cid in frame_cids {
-                    if live.get(old_cid) {
-                        live_cids.push(old_cid);
-                    } else {
-                        stats.chunks_purged += 1;
-                        stats.bytes_purged = stats
-                            .bytes_purged
-                            .saturating_add(u64::from(toc.chunks[old_cid].raw_len));
-                    }
-                }
-                if live_cids.is_empty() {
-                    stats.frames_dropped += 1;
-                    continue;
-                }
-                let decoded = pack.read_frame_decompressed(fid as u32)?;
-                for old_cid in live_cids {
-                    let loc = toc.chunks[old_cid];
-                    let start = loc.offset_in_frame as usize;
-                    let end = start + loc.raw_len as usize;
-                    let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
-                        reason: "chunk slice out of decompressed frame bounds during GDPR",
-                    })?;
-                    let new_cid = builder.intern_chunk(slice)?;
-                    chunk_remap[old_cid] = Some(new_cid);
-                    if boundary_utf8.get(old_cid) {
-                        builder.mark_boundary_chunk(new_cid);
-                    }
-                }
-                stats.frames_rewritten += 1;
-            }
-        }
-
-        let mut new_bytes = Vec::new();
-        let pack_stats = builder.finish(&mut new_bytes)?;
+        let (new_bytes, pack_stats, chunk_remap, counts) = rewrite_pack_frames_into_writer(
+            pack,
+            new_pack_id,
+            live,
+            boundary_utf8,
+            Vec::new(),
+            None,
+        )?;
+        stats.frames_copied_verbatim += counts.frames_copied_verbatim;
+        stats.frames_rewritten += counts.frames_rewritten;
+        stats.frames_dropped += counts.frames_dropped;
+        stats.chunks_purged += counts.chunks_purged;
+        stats.bytes_purged = stats.bytes_purged.saturating_add(counts.bytes_purged);
         new_packs.push(RewrittenPackFile {
             old_pack_id,
             new_pack_id,
@@ -1129,29 +1096,175 @@ pub fn gdpr_rewrite_day(
     let mut rewritten_files = Vec::new();
     for (input, plan) in files.iter().zip(file_plans) {
         let meta = plan.reader.meta();
-        let touches_rewritten_pack = meta
-            .schema_meta
-            .pack_ids
-            .iter()
-            .any(|pid| pack_remap.contains_key(pid) || fully_dead_packs.contains(pid));
+        let touches_rewritten_pack = if plan.embedded_pack.is_some() {
+            false
+        } else {
+            meta.schema_meta
+                .pack_ids
+                .iter()
+                .any(|pid| pack_remap.contains_key(pid) || fully_dead_packs.contains(pid))
+        };
 
-        if !plan.has_erased && !touches_rewritten_pack {
+        let embedded_needs_rewrite = plan.embedded_pack.as_ref().is_some_and(|emb| {
+            let has_legacy_dict = (emb.pack.postscript().flags & PACK_FLAG_HAS_DICT) != 0;
+            let live_count = emb.live_chunks.count_ones();
+            has_legacy_dict || live_count < emb.live_chunks.len()
+        });
+
+        if !plan.has_erased && !touches_rewritten_pack && !embedded_needs_rewrite {
             continue;
         }
 
         stats.files_rewritten += 1;
-        let expected_payload_cols: Vec<String> = (0..meta.schema().len())
-            .filter(|&i| meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload)
-            .map(|i| meta.schema().fields()[i].name.clone())
-            .collect();
-        let write_opts = match &input.write_options {
+        let expected_payload_cols = collect_payload_col_paths(meta)?;
+        let mut write_opts = match &input.write_options {
             Some(opts) => {
                 let mut cloned = opts.clone();
                 cloned.payload_cols = expected_payload_cols;
+                if cloned.arrow_schema_ipc.is_none() {
+                    cloned.arrow_schema_ipc = meta.schema_meta.arrow_schema_ipc.clone();
+                }
                 cloned
             }
             None => derive_write_options_from_meta(meta),
         };
+        normalize_gdpr_write_options(&mut write_opts);
+
+        let mut new_bytes = Vec::new();
+        if let Some(emb) = plan.embedded_pack {
+            let total_chunks = emb.live_chunks.len();
+            let live_count = emb.live_chunks.count_ones();
+            let has_legacy_embedded_dict = (emb.pack.postscript().flags & PACK_FLAG_HAS_DICT) != 0;
+
+            let (prebuilt_embedded, embedded_chunk_remap) = if live_count == 0 {
+                let toc = emb.pack.toc();
+                stats.frames_dropped += toc.frames.len();
+                stats.chunks_purged += total_chunks;
+                for loc in &toc.chunks {
+                    stats.bytes_purged = stats.bytes_purged.saturating_add(u64::from(loc.raw_len));
+                }
+                (None, None)
+            } else if live_count < total_chunks || has_legacy_embedded_dict {
+                stats.packs_rewritten += 1;
+                let new_pack_id = derive_gdpr_pack_id(emb.old_pack_id);
+                let (spill, _, remap, counts) = rewrite_pack_frames_into_writer(
+                    &emb.pack,
+                    new_pack_id,
+                    &emb.live_chunks,
+                    &emb.boundary_utf8_chunks,
+                    SpillBuffer::new(DEFAULT_EMBEDDED_PACK_SPILL_BYTES),
+                    None,
+                )?;
+                stats.frames_copied_verbatim += counts.frames_copied_verbatim;
+                stats.frames_rewritten += counts.frames_rewritten;
+                stats.frames_dropped += counts.frames_dropped;
+                stats.chunks_purged += counts.chunks_purged;
+                stats.bytes_purged = stats.bytes_purged.saturating_add(counts.bytes_purged);
+                (Some((new_pack_id, spill)), Some(remap))
+            } else {
+                let spill = copy_range_to_spill(
+                    input.reader.as_ref(),
+                    emb.offset,
+                    emb.len,
+                    DEFAULT_EMBEDDED_PACK_SPILL_BYTES,
+                )?;
+                (Some((emb.old_pack_id, spill)), None)
+            };
+
+            let mut writer = CetraWriter::new(
+                std::io::Cursor::new(&mut new_bytes),
+                Arc::clone(meta.schema()),
+                write_opts,
+                None,
+            )?;
+            if let Some((emb_pid, spill)) = prebuilt_embedded {
+                writer.set_prebuilt_embedded_pack(emb_pid, spill)?;
+            }
+
+            for (rg_idx, rg_plan) in plan.rg_plans.into_iter().enumerate() {
+                if rg_plan.surviving_indices.is_empty() {
+                    continue;
+                }
+
+                let surviving_batch = gather_surviving_non_payload_batch(
+                    &rg_plan.non_payload_batch,
+                    &rg_plan.surviving_indices,
+                )?;
+
+                let mut has_l0_chunks = false;
+                let mut remapped_refs: HashMap<usize, Vec<PayloadRefRow>> =
+                    HashMap::with_capacity(rg_plan.payload_refs.len());
+
+                for (cidx, rows) in rg_plan.payload_refs {
+                    let path = meta.phys_col_path(cidx).ok_or(FormatError::Corrupt {
+                        reason: "ExternalPayload physical column missing path during GDPR",
+                    })?;
+                    let out_pidx = writer.phys_col_id_for_path(&path).ok_or(FormatError::Corrupt {
+                        reason: "ExternalPayload physical column missing in embedded GDPR writer",
+                    })?;
+                    let mut out_rows = Vec::with_capacity(rows.len());
+                    for row in rows {
+                        match row {
+                            PayloadRefRow::Null => out_rows.push(PayloadRefRow::Null),
+                            PayloadRefRow::Inline(b) => out_rows.push(PayloadRefRow::Inline(b)),
+                            PayloadRefRow::Chunks(refs) => {
+                                let mut new_refs = Vec::with_capacity(refs.len());
+                                for (old_pidx, old_cid) in refs {
+                                    if old_pidx == L0_LOCAL_PACK_IDX {
+                                        has_l0_chunks = true;
+                                        new_refs.push((L0_LOCAL_PACK_IDX, old_cid));
+                                    } else {
+                                        if old_pidx != 0 {
+                                            return Err(FormatError::Corrupt {
+                                                reason: "embedded payload ref pack_idx != 0 during GDPR remap",
+                                            });
+                                        }
+                                        if let Some(ref remap) = embedded_chunk_remap {
+                                            let new_cid = remap
+                                                .get(old_cid as usize)
+                                                .and_then(|opt| *opt)
+                                                .ok_or(FormatError::Corrupt {
+                                                    reason: "surviving chunk missing from embedded GDPR remap",
+                                                })?;
+                                            new_refs.push((0u16, new_cid));
+                                        } else {
+                                            new_refs.push((0u16, old_cid));
+                                        }
+                                    }
+                                }
+                                out_rows.push(PayloadRefRow::Chunks(new_refs));
+                            }
+                        }
+                    }
+                    remapped_refs.insert(out_pidx, out_rows);
+                }
+
+                let mut l0_source = if has_l0_chunks {
+                    let src = plan.reader.open_l0_payload_for_rg(rg_idx)?.ok_or(
+                        FormatError::Corrupt {
+                            reason: "missing L0 payload region for L0 chunk reference",
+                        },
+                    )?;
+                    Some(src)
+                } else {
+                    None
+                };
+
+                writer.write_batch_with_prechunked_refs(
+                    &surviving_batch,
+                    &remapped_refs,
+                    l0_source.as_mut(),
+                )?;
+            }
+
+            let write_stats = writer.finish()?;
+            rewritten_files.push(RewrittenCetraFile {
+                file_id: input.file_id.clone(),
+                bytes: new_bytes,
+                stats: write_stats,
+            });
+            continue;
+        }
 
         // Build remapped pack_ids list strictly from packs actually referenced by surviving rows.
         let mut used_old_pidxs = BTreeSet::new();
@@ -1203,7 +1316,6 @@ pub fn gdpr_rewrite_day(
             }
         }
 
-        let mut new_bytes = Vec::new();
         let mut writer = CetraWriter::new(
             std::io::Cursor::new(&mut new_bytes),
             Arc::clone(meta.schema()),
@@ -1227,6 +1339,14 @@ pub fn gdpr_rewrite_day(
                 HashMap::with_capacity(rg_plan.payload_refs.len());
 
             for (cidx, rows) in rg_plan.payload_refs {
+                let path = meta.phys_col_path(cidx).ok_or(FormatError::Corrupt {
+                    reason: "ExternalPayload physical column missing path during GDPR",
+                })?;
+                let out_pidx = writer
+                    .phys_col_id_for_path(&path)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "ExternalPayload physical column missing in GDPR output writer",
+                    })?;
                 let mut out_rows = Vec::with_capacity(rows.len());
                 for row in rows {
                     match row {
@@ -1265,7 +1385,7 @@ pub fn gdpr_rewrite_day(
                         }
                     }
                 }
-                remapped_refs.insert(cidx, out_rows);
+                remapped_refs.insert(out_pidx, out_rows);
             }
 
             let mut l0_source = if has_l0_chunks {
@@ -1301,6 +1421,249 @@ pub fn gdpr_rewrite_day(
         retired_pack_ids,
         stats,
     })
+}
+
+#[derive(Default)]
+struct PackFrameRewriteCounts {
+    frames_copied_verbatim: usize,
+    frames_rewritten: usize,
+    frames_dropped: usize,
+    chunks_purged: usize,
+    bytes_purged: u64,
+}
+
+#[allow(clippy::type_complexity)]
+fn rewrite_pack_frames_into_writer<W: Write>(
+    pack: &ChunkPackReader,
+    new_pack_id: [u8; 16],
+    live: &Bitmap,
+    boundary_utf8: &Bitmap,
+    out: W,
+    cancel: Option<&Arc<dyn CancelFlag>>,
+) -> Result<(W, PackWriteStats, Vec<Option<u32>>, PackFrameRewriteCounts), FormatError> {
+    let toc = pack.toc();
+    let total_chunks = live.len();
+    let enable_trigram_skip = (toc.postscript.flags & PACK_FLAG_HAS_TRIGRAM) != 0
+        || toc.postscript.trigram_len > 0
+        || (toc.postscript.flags & PACK_FLAG_HAS_POSTING) != 0
+        || toc.postscript.posting_len > 0;
+    let posting_granularity = pack
+        .read_posting_meta()?
+        .map(|m| m.granularity)
+        .unwrap_or_else(PackPostingGranularity::from_env);
+    let pack_opts = PackWriteOptions {
+        codec: default_gdpr_pack_codec(),
+        zstd_level: 3,
+        target_frame_raw_bytes: 64 * 1024,
+        enable_trigram_skip,
+        posting_granularity,
+        max_frame_raw_bytes_cap: None,
+        compress_toc_lz4: (toc.postscript.flags & (PACK_FLAG_TOC_LZ4 | PACK_FLAG_TOC_ZSTD)) != 0,
+        emit_hash_table: toc.postscript.hash_table_off != 0,
+        write_threads: 1,
+    };
+    let mut builder = ChunkPackBuilder::new_streaming(new_pack_id, pack_opts, out)?;
+    builder.enable_boundary_tracking();
+
+    let hashes = pack.read_hash_table()?;
+    let hashes_ok = !pack_opts.emit_hash_table || hashes.len() == total_chunks;
+    let edges = pack.read_edge_table()?;
+    let mut chunk_remap = vec![None; total_chunks];
+    let mut counts = PackFrameRewriteCounts::default();
+
+    if toc.frames_contiguous {
+        for (fid, f_entry) in toc.frames.iter().enumerate() {
+            check_cancel(cancel)?;
+            let first_cid = f_entry.first_chunk_id as usize;
+            let cnt = f_entry.chunk_count as usize;
+            let live_in_frame = (first_cid..first_cid + cnt)
+                .filter(|&c| live.get(c))
+                .count();
+
+            if live_in_frame == 0 {
+                counts.frames_dropped += 1;
+                counts.chunks_purged += cnt;
+                for cid in first_cid..first_cid + cnt {
+                    counts.bytes_purged = counts
+                        .bytes_purged
+                        .saturating_add(u64::from(toc.chunks[cid].raw_len));
+                }
+                continue;
+            }
+
+            let has_utf8_boundary_in_frame =
+                (first_cid..first_cid + cnt).any(|cid| boundary_utf8.get(cid));
+            let edges_ok = if edges.is_empty() {
+                !has_utf8_boundary_in_frame
+            } else {
+                edges.len() == total_chunks
+                    && (first_cid..first_cid + cnt).all(|cid| {
+                        let loc = toc.chunks[cid];
+                        !(boundary_utf8.get(cid)
+                            && loc.raw_len > 0
+                            && (edges[cid].0.is_empty() || edges[cid].1.is_empty()))
+                    })
+            };
+            // Disable verbatim frame copy whenever trigram/posting index is enabled so
+            // surviving chunks are re-indexed cleanly without leaking erased trigrams.
+            let trigram_verbatim_ok =
+                !pack_opts.enable_trigram_skip && toc.postscript.posting_len == 0;
+
+            if live_in_frame == cnt
+                && frame_has_no_slack(&toc.chunks[first_cid..first_cid + cnt], f_entry.raw_len)
+                && (f_entry.flags & PACK_FRAME_FLAG_USES_DICT) == 0
+                && hashes_ok
+                && edges_ok
+                && trigram_verbatim_ok
+            {
+                let raw_frame = pack.read_frame_raw(fid as u32)?;
+                let chunk_meta: Vec<(u32, u32)> = (first_cid..first_cid + cnt)
+                    .map(|cid| {
+                        let loc = toc.chunks[cid];
+                        (loc.offset_in_frame, loc.raw_len)
+                    })
+                    .collect();
+                let frame_hashes = if hashes.len() == total_chunks {
+                    Some(&hashes[first_cid..first_cid + cnt])
+                } else {
+                    None
+                };
+                let empty_edges: Vec<(Vec<u8>, Vec<u8>)>;
+                let edge_slice = if edges.is_empty() {
+                    empty_edges = vec![(Vec::new(), Vec::new()); cnt];
+                    &empty_edges[..]
+                } else {
+                    &edges[first_cid..first_cid + cnt]
+                };
+
+                let new_cids = builder.append_raw_frame(
+                    &raw_frame,
+                    *f_entry,
+                    &chunk_meta,
+                    frame_hashes,
+                    &[],
+                    edge_slice,
+                )?;
+                for (offset, new_cid) in new_cids.into_iter().enumerate() {
+                    let old_cid = first_cid + offset;
+                    chunk_remap[old_cid] = Some(new_cid);
+                    if boundary_utf8.get(old_cid) {
+                        builder.mark_boundary_chunk(new_cid);
+                    }
+                }
+                counts.frames_copied_verbatim += 1;
+            } else {
+                let decoded = pack.read_frame_decompressed(fid as u32)?;
+                for (old_cid, slot) in chunk_remap.iter_mut().enumerate().skip(first_cid).take(cnt)
+                {
+                    let loc = toc.chunks[old_cid];
+                    if live.get(old_cid) {
+                        let start = loc.offset_in_frame as usize;
+                        let end = start.checked_add(loc.raw_len as usize).ok_or(
+                            FormatError::Corrupt {
+                                reason: "chunk slice offset overflow during GDPR",
+                            },
+                        )?;
+                        let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
+                            reason: "chunk slice out of decompressed frame bounds during GDPR",
+                        })?;
+                        let new_cid = builder.intern_chunk(slice)?;
+                        *slot = Some(new_cid);
+                        if boundary_utf8.get(old_cid) {
+                            builder.mark_boundary_chunk(new_cid);
+                        }
+                    } else {
+                        counts.chunks_purged += 1;
+                        counts.bytes_purged =
+                            counts.bytes_purged.saturating_add(u64::from(loc.raw_len));
+                    }
+                }
+                counts.frames_rewritten += 1;
+            }
+        }
+    } else {
+        let mut chunks_by_frame: Vec<Vec<usize>> = vec![Vec::new(); toc.frames.len()];
+        for (old_cid, loc) in toc.chunks.iter().enumerate() {
+            chunks_by_frame[loc.frame_id as usize].push(old_cid);
+        }
+        for (fid, frame_cids) in chunks_by_frame.into_iter().enumerate() {
+            check_cancel(cancel)?;
+            let mut live_cids = Vec::new();
+            for old_cid in frame_cids {
+                if live.get(old_cid) {
+                    live_cids.push(old_cid);
+                } else {
+                    counts.chunks_purged += 1;
+                    counts.bytes_purged = counts
+                        .bytes_purged
+                        .saturating_add(u64::from(toc.chunks[old_cid].raw_len));
+                }
+            }
+            if live_cids.is_empty() {
+                counts.frames_dropped += 1;
+                continue;
+            }
+            let decoded = pack.read_frame_decompressed(fid as u32)?;
+            for old_cid in live_cids {
+                let loc = toc.chunks[old_cid];
+                let start = loc.offset_in_frame as usize;
+                let end = start
+                    .checked_add(loc.raw_len as usize)
+                    .ok_or(FormatError::Corrupt {
+                        reason: "chunk slice offset overflow during GDPR",
+                    })?;
+                let slice = decoded.get(start..end).ok_or(FormatError::Corrupt {
+                    reason: "chunk slice out of decompressed frame bounds during GDPR",
+                })?;
+                let new_cid = builder.intern_chunk(slice)?;
+                chunk_remap[old_cid] = Some(new_cid);
+                if boundary_utf8.get(old_cid) {
+                    builder.mark_boundary_chunk(new_cid);
+                }
+            }
+            counts.frames_rewritten += 1;
+        }
+    }
+
+    let (done_out, stats) = builder.finish_into_inner()?;
+    Ok((done_out, stats, chunk_remap, counts))
+}
+
+fn copy_range_to_spill(
+    reader: &dyn RangeReader,
+    offset: u64,
+    len: u64,
+    spill_threshold_bytes: usize,
+) -> Result<SpillBuffer, FormatError> {
+    const CHUNK: u64 = 1024 * 1024;
+    let mut spill = SpillBuffer::new(spill_threshold_bytes);
+    let mut pos = 0u64;
+    while pos < len {
+        let take = (len - pos).min(CHUNK);
+        let start = offset.checked_add(pos).ok_or(FormatError::BoundsExceeded {
+            reason: "embedded pack copy offset overflow",
+        })?;
+        let end = start.checked_add(take).ok_or(FormatError::BoundsExceeded {
+            reason: "embedded pack copy end overflow",
+        })?;
+        let bytes = reader.read_range(start..end)?;
+        if bytes.len() as u64 != take {
+            return Err(FormatError::Corrupt {
+                reason: "short read while copying embedded pack verbatim",
+            });
+        }
+        spill.write_all(&bytes)?;
+        pos += take;
+    }
+    Ok(spill)
+}
+
+fn normalize_gdpr_write_options(opts: &mut WriteOptions) {
+    opts.pack_mode = match opts.profile {
+        WriteProfile::L0Fast => PackMode::LocalL0,
+        WriteProfile::L1Compact => PackMode::External,
+    };
+    opts.pack_paths.clear();
 }
 
 /// Returns `true` iff `chunks` cover `0..raw_len` completely with zero unreferenced slack bytes.
@@ -1366,6 +1729,98 @@ fn gather_surviving_non_payload_batch(
     DecodedBatch::try_new_all(Arc::clone(schema), new_cols, new_len)
 }
 
+fn collect_payload_col_indices(meta: &crate::reader::CetraFileMeta) -> Vec<usize> {
+    (0..meta.col_dir.len())
+        .filter(|&i| (meta.col_dir[i].col_flags & COL_FLAG_IS_PAYLOAD_REFS) != 0)
+        .collect()
+}
+
+fn collect_payload_col_paths(
+    meta: &crate::reader::CetraFileMeta,
+) -> Result<Vec<String>, FormatError> {
+    collect_payload_col_indices(meta)
+        .into_iter()
+        .map(|i| {
+            meta.phys_col_path(i).ok_or(FormatError::Corrupt {
+                reason: "ExternalPayload physical column missing path",
+            })
+        })
+        .collect()
+}
+
+fn phys_col_nullable(meta: &crate::reader::CetraFileMeta, pidx: usize) -> bool {
+    let fields = meta.schema().fields();
+    if let Some(f) = fields.get(pidx) {
+        return f.nullable;
+    }
+    fn find_in(
+        dt: &PhysicalType,
+        children: &[crate::format::ShreddedStructField],
+        target: usize,
+    ) -> Option<bool> {
+        let mut cur = dt;
+        while let PhysicalType::List(inner) = cur {
+            cur = inner.as_ref();
+        }
+        let PhysicalType::Struct(sfields) = cur else {
+            return None;
+        };
+        for sf in children {
+            let f = &sfields[sf.field_idx as usize];
+            if sf.phys_col_id as usize == target {
+                return Some(f.nullable);
+            }
+            if !sf.children.is_empty()
+                && let Some(n) = find_in(&f.data_type, &sf.children, target)
+            {
+                return Some(n);
+            }
+        }
+        None
+    }
+    for dir in &meta.schema_meta.shredded_structs {
+        if let Some(n) = find_in(
+            &fields[dir.logical_col_idx as usize].data_type,
+            &dir.children,
+            pidx,
+        ) {
+            return n;
+        }
+    }
+    true
+}
+
+#[inline]
+fn gdpr_inactive_payload_ref(nullable: bool) -> PayloadRefRow {
+    if nullable {
+        PayloadRefRow::Null
+    } else {
+        PayloadRefRow::Inline(Vec::new())
+    }
+}
+
+fn decode_gdpr_ancestors(
+    reader: &CetraReader,
+    meta: &crate::reader::CetraFileMeta,
+    rg_idx: usize,
+    mb_idx: usize,
+    mb_rows: usize,
+    ancestor_headers: &[usize],
+) -> Result<Option<AncestorChainMap>, FormatError> {
+    if ancestor_headers.is_empty() {
+        return Ok(None);
+    }
+    let anc = decode_ancestor_chain_map(
+        meta,
+        rg_idx,
+        mb_idx,
+        mb_rows,
+        ancestor_headers,
+        &|hdr_blk| reader.read_block_body(hdr_blk).map(Cow::Owned),
+    )?;
+    Ok(Some(anc))
+}
+
 fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteOptions {
     let profile = if (meta.postscript.flags & FLAG_L1_COMPACT) != 0 {
         WriteProfile::L1Compact
@@ -1375,14 +1830,13 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
     let fields = meta.schema().fields();
     let mut opts = WriteOptions::new(profile);
     opts.sort_cols = meta.schema_meta.sort_cols.clone();
-    opts.payload_cols = fields
-        .iter()
-        .enumerate()
-        .filter(|&(i, f)| {
-            matches!(f.data_type, PhysicalType::Utf8 | PhysicalType::Binary)
-                && meta.col_dir[i].locality_group == LocalityGroup::ExternalPayload
+    opts.payload_cols = (0..meta.col_dir.len())
+        .filter(|&i| {
+            let cd = &meta.col_dir[i];
+            (cd.col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) == 0
+                && (cd.col_flags & COL_FLAG_IS_PAYLOAD_REFS) != 0
         })
-        .map(|(_, f)| f.name.clone())
+        .filter_map(|i| meta.phys_col_path(i))
         .collect();
     opts.layout.wide_cols = fields
         .iter()
@@ -1390,28 +1844,47 @@ fn derive_write_options_from_meta(meta: &crate::reader::CetraFileMeta) -> WriteO
         .filter(|&(i, _)| meta.col_dir[i].locality_group == LocalityGroup::WideRow)
         .map(|(_, f)| f.name.clone())
         .collect();
+    let core_structs: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .filter(|&(i, f)| {
+            matches!(f.data_type, PhysicalType::Struct(_))
+                && meta.col_dir[i].locality_group == LocalityGroup::Core
+        })
+        .map(|(_, f)| f.name.clone())
+        .collect();
+    if !core_structs.is_empty() {
+        opts.layout.core_col_tiers.push(core_structs);
+    }
     opts.layout.auto_promote_wide_utf8 = false;
 
     let mut bloom_cols = Vec::new();
     let mut hot_bloom: Option<String> = None;
     let mut trigram_cols = Vec::new();
-    for (i, f) in fields.iter().enumerate() {
+    for i in 0..meta.col_dir.len() {
         let cd = &meta.col_dir[i];
-        if cd.bloom_len > 0 {
-            bloom_cols.push(f.name.clone());
+        if (cd.col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) != 0 {
+            continue;
+        }
+        if i < fields.len() && cd.bloom_len > 0 {
+            let name = fields[i].name.clone();
+            bloom_cols.push(name.clone());
             if (cd.col_flags & crate::format::COL_FLAG_BLOOM_IN_HOT_TAIL) != 0
                 && hot_bloom.is_none()
             {
-                hot_bloom = Some(f.name.clone());
+                hot_bloom = Some(name);
             }
         }
-        if (cd.col_flags & crate::format::COL_FLAG_HAS_TRIGRAM_INDEX) != 0 {
-            trigram_cols.push(f.name.clone());
+        if (cd.col_flags & crate::format::COL_FLAG_HAS_TRIGRAM_INDEX) != 0
+            && let Some(path) = meta.phys_col_path(i)
+        {
+            trigram_cols.push(path);
         }
     }
     opts.bloom_cols = bloom_cols;
     opts.hot_bloom_col = hot_bloom;
     opts.narrow_trigram_cols = trigram_cols;
+    opts.arrow_schema_ipc = meta.schema_meta.arrow_schema_ipc.clone();
     opts
 }
 
@@ -2845,7 +3318,7 @@ mod tests {
     #[test]
     fn gdpr_single_file_streaming_verbatim_rewrite_drop_zero_byte_erasure() {
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
             FormatField::new("user_id", PhysicalType::Utf8, false),
             FormatField::new("input", PhysicalType::Utf8, true),
         ])
@@ -2895,9 +3368,10 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: ts,
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )
@@ -3096,7 +3570,7 @@ mod tests {
     #[test]
     fn gdpr_single_file_streaming_zero_live_chunks_drops_pack() {
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
             FormatField::new("user_id", PhysicalType::Utf8, false),
             FormatField::new("input", PhysicalType::Utf8, true),
         ])
@@ -3108,9 +3582,10 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: vec![10, 20],
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )
@@ -3190,8 +3665,8 @@ mod tests {
     fn gdpr_streaming_discards_dict_and_rewrites_l0_without_pack() {
         // 1. L0Fast self-contained file (old_pack = None).
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
-            FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+            FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
             FormatField::new("user_id", PhysicalType::Utf8, true),
             FormatField::new("input", PhysicalType::Utf8, true),
         ])
@@ -3201,7 +3676,7 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::FixedBytes16(
+                        DecodedFlat::FixedSizeBinary(
                             FixedBinaryBuffer::try_new(
                                 16,
                                 (vec![[1u8; 16], [2u8; 16]]).into_flattened(),
@@ -3214,9 +3689,10 @@ mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: vec![100, 200],
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )
@@ -3310,7 +3786,7 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::FixedBytes16(
+                        DecodedFlat::FixedSizeBinary(
                             FixedBinaryBuffer::try_new(16, (tids).into_flattened()).unwrap(),
                         ),
                         None,
@@ -3319,9 +3795,10 @@ mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: ts,
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )
@@ -4024,5 +4501,985 @@ mod tests {
         );
         let scanned = new_r_b.scan(&ScanRequest::default()).unwrap();
         assert_eq!(scanned.iter().map(DecodedBatch::num_rows).sum::<usize>(), 4);
+    }
+
+    #[test]
+    fn embedded_pack_single_file_and_day_rewrite_purges_erased_bytes_self_contained() {
+        use crate::reader::SubstringQuery;
+        use crate::writer::{EmbeddedPackOptions, PackMode};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("input", PhysicalType::Utf8, true),
+        ])
+        .unwrap();
+
+        let make_file = |rows: &[(i64, &str, Option<&str>)],
+                         pack_id: Option<[u8; 16]>,
+                         ipc: Option<Vec<u8>>|
+         -> (Vec<u8>, WriteStats) {
+            let ids: Vec<i64> = rows.iter().map(|&(id, _, _)| id).collect();
+            let users: Vec<&str> = rows.iter().map(|&(_, u, _)| u).collect();
+            let mut inputs: Vec<&str> = Vec::with_capacity(rows.len());
+            let mut input_bm = Bitmap::new_ones(rows.len());
+            for (idx, &(_, _, inp)) in rows.iter().enumerate() {
+                match inp {
+                    Some(s) => inputs.push(s),
+                    None => {
+                        inputs.push("");
+                        input_bm.set(idx, false).unwrap();
+                    }
+                }
+            }
+            let batch = DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(users).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(inputs).unwrap()),
+                            Some(input_bm),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                rows.len(),
+            )
+            .unwrap();
+
+            let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+            opts.payload_cols = vec!["input".to_owned()];
+            opts.narrow_trigram_cols = vec!["input".to_owned()];
+            opts.pack_id = pack_id;
+            opts.arrow_schema_ipc = ipc;
+            opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+                pack_options: test_pack_opts(),
+                spill_threshold_bytes: 32 * 1024 * 1024,
+            });
+            let mut out = Vec::new();
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut out),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            let (_, stats, _) = w.finish_into_inner().unwrap();
+            (out, stats)
+        };
+
+        let secret_a = format!("ERASED_EMBEDDED_SECRET_AAA_{}", "s".repeat(450));
+        let keep_a = format!("KEEP_EMBEDDED_PAYLOAD_AAA_{}", "k".repeat(450));
+        let ipc_meta = vec![0xCA, 0xFE, 0xBA, 0xBE];
+        let (emb_a, stats_a) = make_file(
+            &[
+                (1, "erase_u1", Some(secret_a.as_str())),
+                (2, "keep_u1", Some(keep_a.as_str())),
+                (3, "erase_u2", Some(secret_a.as_str())),
+                (4, "keep_u2", Some("inline_short")),
+            ],
+            None,
+            Some(ipc_meta.clone()),
+        );
+        assert!(stats_a.embedded_pack_bytes > 0);
+
+        // 1. Single-file streaming rejects old_pack / pack_out when input has embedded pack.
+        let new_pid = [0x91u8; 16];
+        let dummy_pack = {
+            let mut pb = ChunkPackBuilder::new([0x12; 16], test_pack_opts());
+            pb.intern_chunk(b"dummy").unwrap();
+            let mut buf = Vec::new();
+            pb.finish(&mut buf).unwrap();
+            buf
+        };
+        assert!(matches!(
+            gdpr_rewrite_single_file_streaming(
+                Arc::new(SliceReader::new(emb_a.clone())),
+                Some(([0x12; 16], Arc::new(SliceReader::new(dummy_pack)))),
+                new_pid,
+                std::io::Cursor::new(Vec::new()),
+                None::<std::io::Cursor<Vec<u8>>>,
+                None,
+                None,
+                &mut |b| Ok(Bitmap::new_zeroed(b.raw_len())),
+                &mut |_| Ok(()),
+            ),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+        assert!(matches!(
+            gdpr_rewrite_single_file_streaming(
+                Arc::new(SliceReader::new(emb_a.clone())),
+                None,
+                new_pid,
+                std::io::Cursor::new(Vec::new()),
+                Some(std::io::Cursor::new(Vec::new())),
+                None,
+                None,
+                &mut |b| Ok(Bitmap::new_zeroed(b.raw_len())),
+                &mut |_| Ok(()),
+            ),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+
+        // 2. Single-file streaming rewrite produces self-contained embedded `.cetra`, preserves
+        //    `arrow_schema_ipc`, purges erased secret bytes, and passes `verify_full`.
+        let mut caller_bad_opts = WriteOptions::new(WriteProfile::L1Compact);
+        caller_bad_opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions::default());
+        caller_bad_opts.pack_paths = vec!["stale/path.ctpk".to_owned()];
+        let (out_single, pack_out_single, gdpr_stats_single) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(emb_a.clone())),
+            None,
+            new_pid,
+            std::io::Cursor::new(Vec::new()),
+            None::<std::io::Cursor<Vec<u8>>>,
+            Some(caller_bad_opts),
+            None,
+            &mut |b| {
+                let col = b.column_by_name("user_id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let crate::types::ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                        && u.starts_with("erase_")
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert!(pack_out_single.is_none());
+        assert_eq!(gdpr_stats_single.surviving_rows, 2);
+        assert_eq!(gdpr_stats_single.erased_rows, 2);
+        assert_eq!(gdpr_stats_single.new_pack_id, Some(new_pid));
+        assert!(gdpr_stats_single.pack_stats.is_some());
+        assert!(
+            gdpr_stats_single
+                .cetra_stats
+                .as_ref()
+                .unwrap()
+                .embedded_pack_bytes
+                > 0
+        );
+        let rewritten_single_bytes = out_single.into_inner();
+        assert!(memmem::find(&rewritten_single_bytes, b"ERASED_EMBEDDED_SECRET_AAA").is_none());
+        let r_single =
+            CetraReader::open(Arc::new(SliceReader::new(rewritten_single_bytes)), None).unwrap();
+        assert!(r_single.meta().has_embedded_pack());
+        assert_eq!(
+            r_single.meta().schema_meta.arrow_schema_ipc.as_deref(),
+            Some(ipc_meta.as_slice())
+        );
+        r_single.verify_full().unwrap();
+        let hits_single = r_single
+            .scan(&ScanRequest {
+                projection: Some(vec![0, 2]),
+                substrings: vec![vec![SubstringQuery {
+                    column: "input".to_owned(),
+                    needle: b"keep_embedded_payload_aaa".to_vec(),
+                    case_insensitive: true,
+                }]],
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            hits_single
+                .iter()
+                .map(DecodedBatch::num_rows)
+                .sum::<usize>(),
+            1
+        );
+        let hit_single_batch = hits_single[0].compact().unwrap();
+        assert_eq!(
+            hit_single_batch.column(0).unwrap().get_scalar(0).unwrap(),
+            crate::types::ScalarValue::Int64(2)
+        );
+
+        // 3. Single-file streaming rewrite when only inline/null rows survive (`live_count == 0`)
+        //    omits embedded pack cleanly.
+        let (out_no_live, _, stats_no_live) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(emb_a.clone())),
+            None,
+            new_pid,
+            std::io::Cursor::new(Vec::new()),
+            None::<std::io::Cursor<Vec<u8>>>,
+            None,
+            None,
+            &mut |b| {
+                let col = b.column_by_name("id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let crate::types::ScalarValue::Int64(id) = col.get_scalar(r).unwrap()
+                        && id != 4
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(stats_no_live.surviving_rows, 1);
+        assert_eq!(stats_no_live.new_pack_id, None);
+        assert!(stats_no_live.pack_stats.is_none());
+        let r_no_live =
+            CetraReader::open(Arc::new(SliceReader::new(out_no_live.into_inner())), None).unwrap();
+        assert!(!r_no_live.meta().has_embedded_pack());
+        assert!(r_no_live.meta().schema_meta.pack_ids.is_empty());
+        r_no_live.verify_full().unwrap();
+
+        // 4. `gdpr_rewrite_day` across:
+        //    - file_a: embedded with dead chunks (Case B rewrite)
+        //    - file_b: embedded with erased inline row & 100% live chunks (Case C verbatim copy)
+        //    - file_c: embedded with 0 erased rows & colliding external UUID in `packs` (untouched!)
+        //    - file_d: embedded where surviving rows have 0 live chunks (Case A omit pack)
+        //    - file_e: external-pack file sharing the same day (coexistence check)
+        let secret_b = format!("ERASED_DAY_SECRET_BBB_{}", "b".repeat(450));
+        let keep_b = format!("KEEP_DAY_PAYLOAD_BBB_{}", "m".repeat(450));
+        let (emb_b, _) = make_file(
+            &[
+                (10, "erase_b1", Some("inline_dead")),
+                (11, "keep_b1", Some(keep_b.as_str())),
+            ],
+            Some([0xB1; 16]),
+            Some(ipc_meta.clone()),
+        );
+        let colliding_id = [0xC1; 16];
+        let (emb_c, _) = make_file(
+            &[(20, "keep_c1", Some(keep_b.as_str()))],
+            Some(colliding_id),
+            None,
+        );
+        let (emb_d, _) = make_file(
+            &[
+                (30, "erase_d1", Some(secret_b.as_str())),
+                (31, "keep_d1", Some("inline_surv_d")),
+            ],
+            None,
+            None,
+        );
+
+        let ext_id = [0xE1; 16];
+        let mut ext_pb = ChunkPackBuilder::new(ext_id, test_pack_opts());
+        let mut ext_opts = WriteOptions::new(WriteProfile::L1Compact);
+        ext_opts.payload_cols = vec!["input".to_owned()];
+        ext_opts.pack_id = Some(ext_id);
+        let ext_batch = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![40, 41]), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices(["erase_e1", "keep_e1"]).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8(
+                            Utf8Buffer::try_from_slices([secret_b.as_str(), keep_b.as_str()])
+                                .unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            2,
+        )
+        .unwrap();
+        let mut ext_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut ext_bytes),
+                Arc::clone(&schema),
+                ext_opts,
+                Some(&mut ext_pb),
+            )
+            .unwrap();
+            w.write_batch(&ext_batch).unwrap();
+            w.finish().unwrap();
+        }
+        let mut ext_pack_bytes = Vec::new();
+        ext_pb.finish(&mut ext_pack_bytes).unwrap();
+
+        // Also place a colliding UUID external pack in `packs` (with dead chunk) to verify
+        // it never triggers `touches_rewritten_pack` on `emb_c`.
+        let mut coll_pb = ChunkPackBuilder::new(colliding_id, test_pack_opts());
+        coll_pb.intern_chunk(&vec![b'Q'; 400]).unwrap();
+        let mut coll_pack_bytes = Vec::new();
+        coll_pb.finish(&mut coll_pack_bytes).unwrap();
+
+        let mut day_packs: HashMap<[u8; 16], Arc<dyn RangeReader>> = HashMap::new();
+        day_packs.insert(ext_id, Arc::new(SliceReader::new(ext_pack_bytes)));
+        day_packs.insert(colliding_id, Arc::new(SliceReader::new(coll_pack_bytes)));
+
+        let day_inputs = vec![
+            GdprFileInput {
+                file_id: "emb_a".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_a)),
+                write_options: None,
+            },
+            GdprFileInput {
+                file_id: "emb_b".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_b)),
+                write_options: None,
+            },
+            GdprFileInput {
+                file_id: "emb_c".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_c)),
+                write_options: None,
+            },
+            GdprFileInput {
+                file_id: "emb_d".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_d)),
+                write_options: None,
+            },
+            GdprFileInput {
+                file_id: "ext_e".to_owned(),
+                reader: Arc::new(SliceReader::new(ext_bytes)),
+                write_options: None,
+            },
+        ];
+
+        let day_res = gdpr_rewrite_day(&day_inputs, &day_packs, &|batch, row| {
+            let col = batch.column_by_name("user_id").unwrap();
+            matches!(col.get_scalar(row).unwrap(), crate::types::ScalarValue::Utf8(u) if u.starts_with("erase_"))
+        })
+        .unwrap();
+
+        let rewritten_ids: Vec<&str> = day_res
+            .rewritten_files
+            .iter()
+            .map(|f| f.file_id.as_str())
+            .collect();
+        assert_eq!(rewritten_ids, vec!["emb_a", "emb_b", "emb_d", "ext_e"]);
+        // Embedded pack IDs must NEVER appear in `new_packs` or `retired_pack_ids`.
+        assert_eq!(day_res.retired_pack_ids, vec![colliding_id, ext_id]);
+        assert_eq!(day_res.new_packs.len(), 1);
+        assert_eq!(day_res.new_packs[0].old_pack_id, ext_id);
+
+        for f in &day_res.rewritten_files {
+            assert!(memmem::find(&f.bytes, b"ERASED_EMBEDDED_SECRET_AAA").is_none());
+            assert!(memmem::find(&f.bytes, b"ERASED_DAY_SECRET_BBB").is_none());
+            let r = CetraReader::open(Arc::new(SliceReader::new(f.bytes.clone())), None).unwrap();
+            match f.file_id.as_str() {
+                "emb_a" => {
+                    assert!(r.meta().has_embedded_pack());
+                    assert_eq!(
+                        r.meta().schema_meta.arrow_schema_ipc.as_deref(),
+                        Some(ipc_meta.as_slice())
+                    );
+                    r.verify_full().unwrap();
+                }
+                "emb_b" => {
+                    assert!(r.meta().has_embedded_pack());
+                    assert_eq!(r.meta().schema_meta.pack_ids, vec![[0xB1; 16]]);
+                    assert_eq!(
+                        r.meta().schema_meta.arrow_schema_ipc.as_deref(),
+                        Some(ipc_meta.as_slice())
+                    );
+                    r.verify_full().unwrap();
+                }
+                "emb_d" => {
+                    assert!(!r.meta().has_embedded_pack());
+                    assert!(r.meta().schema_meta.pack_ids.is_empty());
+                    r.verify_full().unwrap();
+                }
+                "ext_e" => {
+                    assert!(!r.meta().has_embedded_pack());
+                    let new_ext_pr = Arc::new(
+                        ChunkPackReader::open(Arc::new(SliceReader::new(
+                            day_res.new_packs[0].bytes.clone(),
+                        )))
+                        .unwrap(),
+                    );
+                    r.verify_full_with_pack(
+                        Some((day_res.new_packs[0].new_pack_id, &new_ext_pr)),
+                        1,
+                        Some(&schema),
+                    )
+                    .unwrap();
+                }
+                other => panic!("unexpected rewritten file {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn nested_external_payload_erasure_purges_child_chunks_zero_bytes_remaining() {
+        use crate::column::{DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+        use crate::reader::{ScanRequest, SubstringQuery};
+        use crate::types::{FormatField, FormatSchema, ScalarValue};
+        use crate::writer::{EmbeddedPackOptions, PackMode};
+
+        let msg_fields = vec![
+            FormatField::new("role", PhysicalType::Utf8, false),
+            FormatField::new("content", PhysicalType::Utf8, true),
+        ];
+        let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+        let meta_fields = vec![FormatField::new("note", PhysicalType::Utf8, true)];
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new(
+                "messages",
+                PhysicalType::List(Box::new(msg_struct_dt.clone())),
+                true,
+            ),
+            FormatField::new("meta", PhysicalType::Struct(meta_fields.clone()), true),
+        ])
+        .unwrap();
+
+        let secret_msg = format!("SECRET_NESTED_MSG_ERASE_{}", "e".repeat(600));
+        let secret_note = format!("SECRET_META_NOTE_ERASE_{}", "n".repeat(600));
+        let keep_msg = format!("KEEP_NESTED_MSG_SURVIVE_{}", "k".repeat(600));
+        let keep_note = format!("KEEP_META_NOTE_SURVIVE_{}", "m".repeat(600));
+
+        // 4 rows:
+        // - row 0: erase_u1 -> nested secret_msg + secret_note
+        // - row 1: keep_u1 -> keep_msg + keep_note
+        // - row 2: keep_u2 -> empty list `[]`, NULL `meta`
+        // - row 3: erase_u2 -> secret_msg, inline note
+        let make_batch = || {
+            let mut meta_nulls = Bitmap::new_ones(4);
+            meta_nulls.set(2, false).unwrap();
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30, 40]), None)
+                            .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices([
+                                    "erase_u1", "keep_u1", "keep_u2", "erase_u2",
+                                ])
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::List {
+                                item_type: msg_struct_dt.clone(),
+                                offsets: vec![0, 1, 2, 2, 3],
+                                values: Box::new(DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Struct {
+                                            fields: msg_fields.clone(),
+                                            columns: vec![
+                                                DecodedColumn::Flat(
+                                                    DecodedFlatColumn::try_new(
+                                                        DecodedFlat::Utf8(
+                                                            Utf8Buffer::try_from_slices([
+                                                                "user",
+                                                                "assistant",
+                                                                "user",
+                                                            ])
+                                                            .unwrap(),
+                                                        ),
+                                                        None,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                DecodedColumn::Flat(
+                                                    DecodedFlatColumn::try_new(
+                                                        DecodedFlat::Utf8(
+                                                            Utf8Buffer::try_from_slices([
+                                                                secret_msg.as_str(),
+                                                                keep_msg.as_str(),
+                                                                secret_msg.as_str(),
+                                                            ])
+                                                            .unwrap(),
+                                                        ),
+                                                        None,
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                            ],
+                                            row_count: 3,
+                                        },
+                                        None,
+                                    )
+                                    .unwrap(),
+                                )),
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct {
+                                fields: meta_fields.clone(),
+                                columns: vec![DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Utf8(
+                                            Utf8Buffer::try_from_slices([
+                                                secret_note.as_str(),
+                                                keep_note.as_str(),
+                                                "placeholder_under_null_meta",
+                                                "inline_dead_note",
+                                            ])
+                                            .unwrap(),
+                                        ),
+                                        None,
+                                    )
+                                    .unwrap(),
+                                )],
+                                row_count: 4,
+                            },
+                            Some(meta_nulls),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                4,
+            )
+            .unwrap()
+        };
+
+        // 1. External pack single-file streaming GDPR erasure.
+        let old_pack_id = [0xD1; 16];
+        let new_pack_id = [0xD2; 16];
+        let mut pb = ChunkPackBuilder::new(old_pack_id, test_pack_opts());
+        let mut ext_opts = WriteOptions::new(WriteProfile::L1Compact);
+        ext_opts.pack_id = Some(old_pack_id);
+        ext_opts.payload_cols = vec!["messages.content".to_owned(), "meta.note".to_owned()];
+        ext_opts.narrow_trigram_cols = vec!["messages.content".to_owned()];
+        ext_opts.mini_block_size = 2;
+        ext_opts.row_group_size = 2;
+
+        let mut old_cetra_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut old_cetra_bytes),
+                Arc::clone(&schema),
+                ext_opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&make_batch()).unwrap();
+            w.finish().unwrap();
+        }
+        let mut old_pack_bytes = Vec::new();
+        pb.finish(&mut old_pack_bytes).unwrap();
+
+        let (out_cetra, out_pack, single_stats) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(old_cetra_bytes.clone())),
+            Some((
+                old_pack_id,
+                Arc::new(SliceReader::new(old_pack_bytes.clone())),
+            )),
+            new_pack_id,
+            std::io::Cursor::new(Vec::new()),
+            Some(std::io::Cursor::new(Vec::new())),
+            None,
+            None,
+            &mut |b| {
+                let col = b.column_by_name("user_id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                        && u.starts_with("erase_")
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(single_stats.surviving_rows, 2);
+        assert_eq!(single_stats.erased_rows, 2);
+        let new_cetra_bytes = out_cetra.into_inner();
+        let new_pack_bytes = out_pack.unwrap().into_inner();
+        assert!(memmem::find(&new_cetra_bytes, b"SECRET_NESTED_MSG_ERASE").is_none());
+        assert!(memmem::find(&new_cetra_bytes, b"SECRET_META_NOTE_ERASE").is_none());
+        assert!(memmem::find(&new_pack_bytes, b"SECRET_NESTED_MSG_ERASE").is_none());
+        assert!(memmem::find(&new_pack_bytes, b"SECRET_META_NOTE_ERASE").is_none());
+
+        let new_pr =
+            Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(new_pack_bytes))).unwrap());
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert(new_pack_id, Arc::clone(&new_pr));
+        let r_ext = CetraReader::open(
+            Arc::new(SliceReader::new(new_cetra_bytes)),
+            Some(Arc::new(resolver)),
+        )
+        .unwrap();
+        r_ext
+            .verify_full_with_pack(Some((new_pack_id, &new_pr)), 2, Some(&schema))
+            .unwrap();
+
+        let dead_hits = r_ext
+            .scan(&ScanRequest {
+                projection: Some(vec![0]),
+                substrings: vec![vec![SubstringQuery::like(
+                    "messages.content",
+                    "SECRET_NESTED_MSG_ERASE",
+                )]],
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            dead_hits.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+            0
+        );
+
+        let live_hits = r_ext
+            .scan(&ScanRequest {
+                projection: Some(vec![0, 2, 3]),
+                substrings: vec![vec![SubstringQuery::like(
+                    "messages.content",
+                    "KEEP_NESTED_MSG_SURVIVE",
+                )]],
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            live_hits.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+            1
+        );
+        let b0 = live_hits[0].compact().unwrap();
+        assert_eq!(
+            b0.column(0).unwrap().get_scalar(0).unwrap(),
+            ScalarValue::Int64(20)
+        );
+
+        // 2. Embedded-pack `gdpr_rewrite_day` erasure.
+        let mut emb_opts = WriteOptions::new(WriteProfile::L1Compact);
+        emb_opts.pack_id = Some([0xE9; 16]);
+        emb_opts.payload_cols = vec!["messages.content".to_owned(), "meta.note".to_owned()];
+        emb_opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+            pack_options: test_pack_opts(),
+            spill_threshold_bytes: 8 * 1024 * 1024,
+        });
+        let mut emb_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut emb_bytes),
+                Arc::clone(&schema),
+                emb_opts,
+                None,
+            )
+            .unwrap();
+            w.write_batch(&make_batch()).unwrap();
+            w.finish().unwrap();
+        }
+        let day_res = gdpr_rewrite_day(
+            &[GdprFileInput {
+                file_id: "nested_emb".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_bytes)),
+                write_options: None,
+            }],
+            &HashMap::new(),
+            &|batch, row| {
+                let col = batch.column_by_name("user_id").unwrap();
+                matches!(col.get_scalar(row).unwrap(), ScalarValue::Utf8(u) if u.starts_with("erase_"))
+            },
+        )
+        .unwrap();
+        assert_eq!(day_res.rewritten_files.len(), 1);
+        let emb_out = &day_res.rewritten_files[0].bytes;
+        assert!(memmem::find(emb_out, b"SECRET_NESTED_MSG_ERASE").is_none());
+        assert!(memmem::find(emb_out, b"SECRET_META_NOTE_ERASE").is_none());
+        let r_emb = CetraReader::open(Arc::new(SliceReader::new(emb_out.clone())), None).unwrap();
+        r_emb.verify_full().unwrap();
+        let all_emb = r_emb.scan(&ScanRequest::default()).unwrap();
+        assert_eq!(all_emb.iter().map(DecodedBatch::num_rows).sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn nested_external_payload_erasure_with_nullable_struct_wrapping_list_placeholder_items() {
+        use crate::column::{DecodedFlat, DecodedFlatColumn, Utf8Buffer};
+        use crate::reader::ScanRequest;
+        use crate::types::{FormatField, FormatSchema, ScalarValue};
+        use crate::writer::{EmbeddedPackOptions, PackMode};
+
+        let item_fields = vec![FormatField::new("content", PhysicalType::Utf8, true)];
+        let item_struct_dt = PhysicalType::Struct(item_fields.clone());
+        let items_list_dt = PhysicalType::List(Box::new(item_struct_dt.clone()));
+        let s_fields = vec![FormatField::new("items", items_list_dt, false)];
+        let s_dt = PhysicalType::Struct(s_fields.clone());
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::Int64, false),
+            FormatField::new("user_id", PhysicalType::Utf8, false),
+            FormatField::new("s", s_dt.clone(), true),
+        ])
+        .unwrap();
+
+        let keep_before_0 = format!("KEEP_BEFORE_0_{}", "a".repeat(600));
+        let keep_before_1 = format!("KEEP_BEFORE_1_{}", "b".repeat(600));
+        let erase_secret = format!("ERASE_SECRET_PAYLOAD_{}", "e".repeat(600));
+        let placeholder_0 = format!("PLACEHOLDER_NULL_S_0_{}", "p".repeat(600));
+        let placeholder_1 = format!("PLACEHOLDER_NULL_S_1_{}", "q".repeat(600));
+        let keep_after_0 = format!("KEEP_AFTER_0_{}", "z".repeat(600));
+
+        // 4 rows in one RG/MB:
+        // - row 0 (keep_before): non-null `s`, 2 items
+        // - row 1 (erase_me): non-null `s`, 1 item (erased by GDPR)
+        // - row 2 (keep_null_s): NULL `s` with 2 non-empty placeholder items in input batch
+        // - row 3 (keep_after): non-null `s`, 1 item
+        let make_batch = || {
+            let mut s_nulls = Bitmap::new_ones(4);
+            s_nulls.set(2, false).unwrap();
+
+            let items_col = DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: item_struct_dt.clone(),
+                        offsets: vec![0, 2, 3, 5, 6],
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Struct {
+                                    fields: item_fields.clone(),
+                                    columns: vec![DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8(
+                                                Utf8Buffer::try_from_slices([
+                                                    keep_before_0.as_str(),
+                                                    keep_before_1.as_str(),
+                                                    erase_secret.as_str(),
+                                                    placeholder_0.as_str(),
+                                                    placeholder_1.as_str(),
+                                                    keep_after_0.as_str(),
+                                                ])
+                                                .unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    )],
+                                    row_count: 6,
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        )),
+                    },
+                    None,
+                )
+                .unwrap(),
+            );
+
+            DecodedBatch::try_new_all(
+                Arc::clone(&schema),
+                vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30, 40]), None)
+                            .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices([
+                                    "keep_before",
+                                    "erase_me",
+                                    "keep_null_s",
+                                    "keep_after",
+                                ])
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct {
+                                fields: s_fields.clone(),
+                                columns: vec![items_col],
+                                row_count: 4,
+                            },
+                            Some(s_nulls),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                4,
+            )
+            .unwrap()
+        };
+
+        let assert_surviving_rows = |reader: &CetraReader| {
+            let batches = reader.scan(&ScanRequest::default()).unwrap();
+            assert_eq!(batches.iter().map(DecodedBatch::num_rows).sum::<usize>(), 3);
+            let mut ids = Vec::new();
+            let mut s_vals = Vec::new();
+            for b in batches {
+                let c = b.compact().unwrap();
+                let id_col = c.column(0).unwrap();
+                let s_col = c.column(2).unwrap();
+                for r in 0..c.num_rows() {
+                    ids.push(id_col.get_scalar(r).unwrap());
+                    s_vals.push(s_col.get_scalar(r).unwrap());
+                }
+            }
+            assert_eq!(
+                ids,
+                vec![
+                    ScalarValue::Int64(10),
+                    ScalarValue::Int64(30),
+                    ScalarValue::Int64(40),
+                ]
+            );
+            let make_s = |contents: &[&str]| ScalarValue::Struct {
+                fields: s_fields.clone(),
+                values: vec![ScalarValue::List {
+                    item_type: item_struct_dt.clone(),
+                    values: contents
+                        .iter()
+                        .map(|c| ScalarValue::Struct {
+                            fields: item_fields.clone(),
+                            values: vec![ScalarValue::Utf8((*c).to_owned())],
+                        })
+                        .collect(),
+                }],
+            };
+            assert_eq!(
+                s_vals[0],
+                make_s(&[keep_before_0.as_str(), keep_before_1.as_str()])
+            );
+            assert_eq!(s_vals[1], ScalarValue::Null(s_dt.clone()));
+            assert_eq!(s_vals[2], make_s(&[keep_after_0.as_str()]));
+        };
+
+        // 1. Single-file streaming GDPR with external pack.
+        let old_pack_id = [0xE1; 16];
+        let new_pack_id = [0xE2; 16];
+        let mut pb = ChunkPackBuilder::new(old_pack_id, test_pack_opts());
+        let mut ext_opts = WriteOptions::new(WriteProfile::L1Compact);
+        ext_opts.pack_id = Some(old_pack_id);
+        ext_opts.payload_cols = vec!["s.items.content".to_owned()];
+        ext_opts.mini_block_size = 16;
+        ext_opts.row_group_size = 16;
+
+        let mut old_cetra_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut old_cetra_bytes),
+                Arc::clone(&schema),
+                ext_opts,
+                Some(&mut pb),
+            )
+            .unwrap();
+            w.write_batch(&make_batch()).unwrap();
+            w.finish().unwrap();
+        }
+        let mut old_pack_bytes = Vec::new();
+        pb.finish(&mut old_pack_bytes).unwrap();
+
+        let (out_cetra, out_pack, single_stats) = gdpr_rewrite_single_file_streaming(
+            Arc::new(SliceReader::new(old_cetra_bytes)),
+            Some((old_pack_id, Arc::new(SliceReader::new(old_pack_bytes)))),
+            new_pack_id,
+            std::io::Cursor::new(Vec::new()),
+            Some(std::io::Cursor::new(Vec::new())),
+            None,
+            None,
+            &mut |b| {
+                let col = b.column_by_name("user_id").unwrap();
+                let mut bm = Bitmap::new_zeroed(b.raw_len());
+                for r in 0..b.raw_len() {
+                    if let ScalarValue::Utf8(u) = col.get_scalar(r).unwrap()
+                        && u == "erase_me"
+                    {
+                        bm.set(r, true).unwrap();
+                    }
+                }
+                Ok(bm)
+            },
+            &mut |_| Ok(()),
+        )
+        .unwrap();
+
+        assert_eq!(single_stats.surviving_rows, 3);
+        assert_eq!(single_stats.erased_rows, 1);
+        let new_cetra_bytes = out_cetra.into_inner();
+        let new_pack_bytes = out_pack.unwrap().into_inner();
+        assert!(memmem::find(&new_cetra_bytes, b"ERASE_SECRET_PAYLOAD").is_none());
+        assert!(memmem::find(&new_pack_bytes, b"ERASE_SECRET_PAYLOAD").is_none());
+
+        let new_pr =
+            Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(new_pack_bytes))).unwrap());
+        let mut resolver = InMemoryPackResolver::new();
+        resolver.insert(new_pack_id, Arc::clone(&new_pr));
+        let r_ext = CetraReader::open(
+            Arc::new(SliceReader::new(new_cetra_bytes)),
+            Some(Arc::new(resolver)),
+        )
+        .unwrap();
+        r_ext
+            .verify_full_with_pack(Some((new_pack_id, &new_pr)), 3, Some(&schema))
+            .unwrap();
+        assert_surviving_rows(&r_ext);
+
+        // 2. Embedded-pack `gdpr_rewrite_day`.
+        let mut emb_opts = WriteOptions::new(WriteProfile::L1Compact);
+        emb_opts.pack_id = Some([0xE3; 16]);
+        emb_opts.payload_cols = vec!["s.items.content".to_owned()];
+        emb_opts.mini_block_size = 16;
+        emb_opts.row_group_size = 16;
+        emb_opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+            pack_options: test_pack_opts(),
+            spill_threshold_bytes: 8 * 1024 * 1024,
+        });
+        let mut emb_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut emb_bytes),
+                Arc::clone(&schema),
+                emb_opts,
+                None,
+            )
+            .unwrap();
+            w.write_batch(&make_batch()).unwrap();
+            w.finish().unwrap();
+        }
+        let day_res = gdpr_rewrite_day(
+            &[GdprFileInput {
+                file_id: "nullable_struct_list_placeholder".to_owned(),
+                reader: Arc::new(SliceReader::new(emb_bytes)),
+                write_options: None,
+            }],
+            &HashMap::new(),
+            &|batch, row| {
+                let col = batch.column_by_name("user_id").unwrap();
+                matches!(col.get_scalar(row).unwrap(), ScalarValue::Utf8(u) if u == "erase_me")
+            },
+        )
+        .unwrap();
+        assert_eq!(day_res.rewritten_files.len(), 1);
+        let emb_out = &day_res.rewritten_files[0].bytes;
+        assert!(memmem::find(emb_out, b"ERASE_SECRET_PAYLOAD").is_none());
+        let r_emb = CetraReader::open(Arc::new(SliceReader::new(emb_out.clone())), None).unwrap();
+        r_emb.verify_full().unwrap();
+        assert_surviving_rows(&r_emb);
     }
 }

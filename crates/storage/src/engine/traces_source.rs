@@ -431,8 +431,9 @@ impl TracesSource {
             if exclude_experiments
                 && let Some(meta_idx) = meta.schema_meta.schema.index_of(traces::METADATA)
             {
-                if meta.schema_meta.schema.fields()[meta_idx].data_type
-                    != cetra_format::PhysicalType::MapUtf8
+                if !meta.schema_meta.schema.fields()[meta_idx]
+                    .data_type
+                    .is_map_utf8()
                 {
                     return Ok(true);
                 }

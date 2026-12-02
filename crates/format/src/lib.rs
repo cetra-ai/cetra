@@ -31,24 +31,26 @@ pub use codec::{
 };
 pub use column::{
     BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    DecodedRleColumn, EventsBuffer, FixedBinaryBuffer, LinksBuffer, MapUtf8Buffer, RawUtf8Buffer,
-    Selection, Utf8Buffer,
+    DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
 };
 pub use error::FormatError;
 pub use format::{
     BLOB_DEDICATED_FRAME_BYTES, BLOB_MAX_CHUNK_BYTES, BLOB_SMALL_FRAME_TARGET_BYTES,
     BLOCK_ENTRY_LEN, BLOCK_FLAG_FSST_SUBCHUNKED, BLOCK_FRAME_HEADER_LEN, BLOCK_MAGIC, BLOOM_MAGIC,
-    BLOOM_RG_MAGIC, BlockEntry, CHECKSUM_ALG_CRC32C, CHUNK_LOC_LEN, COLUMN_DIR_ENTRY_LEN, ChunkLoc,
-    Codec, ColumnDirEntry, DEFAULT_TAIL_HINT, DICT_MAGIC, Encoding, FILE_HEADER_LEN, FILE_MAGIC,
-    FORMAT_VERSION, FRAME_ENTRY_LEN, FileHeader, FileSchemaMeta, FrameEntry, LAZY_INDEX_ENTRY_LEN,
-    LazyIndexEntry, LazyIndexKind, LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES,
-    MAX_BLOOM_BYTES, MAX_CHUNKS_PER_ROW, MAX_COLUMNS, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK,
-    MAX_DICT_BYTES, MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_NESTING_DEPTH,
-    MAX_REF_CHAIN_DEPTH, MAX_ROW_GROUPS, MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE,
-    MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE, PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC,
-    PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN, PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN,
-    POSTSCRIPT_MAGIC, PackHeader, PackPostscript, Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE,
-    RowGroupEntry, ShreddedMapDir, ShreddedMapKeyEntry,
+    BLOOM_RG_MAGIC, BlockEntry, CHECKSUM_ALG_CRC32C, CHUNK_LOC_LEN, COL_FLAG_IS_VARLEN_CHILD,
+    COLUMN_DIR_ENTRY_LEN, ChunkLoc, Codec, ColumnDirEntry, DEFAULT_TAIL_HINT, DICT_MAGIC, Encoding,
+    FILE_HEADER_LEN, FILE_MAGIC, FLAG_EMBEDDED_PACK, FLAG_HAS_ARROW_SCHEMA, FLAG_HAS_PACK_PATHS,
+    FLAG_HAS_SHREDDED_STRUCTS, FORMAT_VERSION, FRAME_ENTRY_LEN, FileHeader, FileSchemaMeta,
+    FrameEntry, LAZY_INDEX_ENTRY_LEN, LazyIndexEntry, LazyIndexKind, LocalityGroup,
+    MAX_ARROW_SCHEMA_BYTES, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, MAX_BLOOM_BYTES,
+    MAX_CHUNKS_PER_ROW, MAX_DECOMPRESS_RATIO, MAX_DECOMPRESS_SLACK, MAX_DICT_BYTES,
+    MAX_FRAME_RAW_BYTES, MAX_HOT_TAIL_BYTES, MAX_LOGICAL_COLUMNS, MAX_NESTING_DEPTH,
+    MAX_PACK_PATH_BYTES, MAX_PHYSICAL_COLUMNS, MAX_REF_CHAIN_DEPTH, MAX_ROW_GROUPS,
+    MAX_ROW_PAYLOAD_BYTES, MAX_ROWS_PER_FILE, MAX_SHREDDED_KEYS, MAX_TOTAL_BLOCKS, MINI_BLOCK_SIZE,
+    PACK_FRAME_HEADER_LEN, PACK_FRAME_MAGIC, PACK_HEADER_LEN, PACK_MAGIC, PACK_POSTSCRIPT_LEN,
+    PACK_POSTSCRIPT_MAGIC, POSTSCRIPT_LEN, POSTSCRIPT_MAGIC, PackHeader, PackPostscript,
+    Postscript, ROW_GROUP_ENTRY_LEN, ROW_GROUP_SIZE, RowGroupEntry, ShreddedMapDir,
+    ShreddedMapKeyEntry, ShreddedStructDir, ShreddedStructField, validate_relative_pack_path,
 };
 pub use gdpr::{
     GdprFileInput, GdprRewriteReport, GdprRewriteResult, GdprRewriteStats, RewrittenCetraFile,
@@ -59,7 +61,7 @@ pub use gdpr::{extract_rg_non_payload_and_refs, repack_l1_cetra_preserving_packs
 pub use hooks::{AtomicCancelFlag, CancelFlag, FixedMemoryBudget, MemoryBudget};
 pub use io::{
     FileReader, IoCounters, RangeReader, S3_CACHE_BLOCK_BYTES, SimulatedS3Config, SimulatedS3Mode,
-    SimulatedS3Reader, SliceReader, simulate_wave_latency_ms,
+    SimulatedS3Reader, SliceReader, SubRangeReader, simulate_wave_latency_ms,
 };
 pub use parallel::{ExecutorScopeGuard, TaskExecutor, enter_executor_scope};
 pub use payload::{
@@ -80,6 +82,10 @@ pub use reader::{
 };
 pub use simd::{FilterOp, Sbbf, TrigramBloom, cetra_bloom_hash};
 pub use types::{
-    EventItem, FormatField, FormatSchema, Interval, LinkItem, PhysicalType, ScalarValue,
+    FormatField, FormatSchema, Interval, MAX_DECIMAL128_PRECISION, MAX_DECIMAL256_PRECISION,
+    MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN, MAX_TZ_BYTES, PhysicalType, ScalarValue, TimeUnit,
 };
-pub use writer::{CetraWriter, L0_LOCAL_PACK_IDX, LayoutHints, WriteOptions, WriteStats};
+pub use writer::{
+    CetraWriter, DEFAULT_EMBEDDED_PACK_SPILL_BYTES, EmbeddedPackOptions, L0_LOCAL_PACK_IDX,
+    LayoutHints, PackMode, WriteOptions, WriteStats,
+};

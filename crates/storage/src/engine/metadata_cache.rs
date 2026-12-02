@@ -277,7 +277,7 @@ mod tests {
     use cetra_format::{
         CetraFileMeta, CetraWriter, ChunkPackBuilder, ChunkPackReader, DecodedBatch, DecodedColumn,
         DecodedFlat, DecodedFlatColumn, FormatField, FormatSchema, PackToc, PackWriteOptions,
-        PhysicalType, SliceReader, WriteOptions, WriteProfile,
+        PhysicalType, SliceReader, TimeUnit, WriteOptions, WriteProfile,
     };
     use uuid::Uuid;
 
@@ -286,7 +286,10 @@ mod tests {
     fn sample_statam_meta_with_col(num_rows: usize, col_name: &str) -> Arc<CetraFileMeta> {
         let schema = FormatSchema::try_new_arc(vec![FormatField::new(
             col_name,
-            PhysicalType::TimestampNs { utc: true },
+            PhysicalType::Timestamp {
+                unit: TimeUnit::Nanosecond,
+                tz: Some("UTC".to_owned()),
+            },
             false,
         )])
         .unwrap();
@@ -294,8 +297,15 @@ mod tests {
         let batch = DecodedBatch::try_new_all(
             Arc::clone(&schema),
             vec![DecodedColumn::Flat(
-                DecodedFlatColumn::try_new(DecodedFlat::TimestampNs { values, utc: true }, None)
-                    .unwrap(),
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Timestamp {
+                        values,
+                        unit: TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
+                    },
+                    None,
+                )
+                .unwrap(),
             )],
             num_rows,
         )

@@ -9,7 +9,7 @@
 //!   on `max_inline` when true max length `> 16` (clearing `MIN_MAX_VALID` on
 //!   all-`0xFF` overflow).
 //! - `Decimal128` stores full 16 B `i128` LE bounds.
-//! - `Interval`, `List`, `MapUtf8`, `Events`, `Links` always clear `MIN_MAX_VALID`.
+//! - `Interval`, `List`, `FixedSizeList`, `Map`, `Struct` always clear `MIN_MAX_VALID`.
 //! - `Dict` range/prefix pruning requires `COL_FLAG_DICT_SORTED`.
 
 use std::fmt;
@@ -21,7 +21,9 @@ use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_HAS_NAN, BLOCK_FLAG_HAS_NULLS, BLOCK_FLAG_MIN_MAX_VALID,
     BlockEntry, COL_FLAG_DICT_SORTED, Encoding,
 };
-use crate::types::{PhysicalType, ScalarValue};
+use crate::types::{
+    PhysicalType, ScalarValue, f16_canonical_zero, f16_is_nan, f16_to_f32, f16_total_cmp,
+};
 
 /// Zone-map metadata computed for one mini-block.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -69,9 +71,11 @@ impl ZoneMapSummary {
 pub enum ZoneValue {
     /// Boolean literal.
     Bool(bool),
-    /// Signed 64-bit integer literal.
+    /// Signed 64-bit integer literal (`Int8..Int64`, `Date64`, `Time32`, `Time64`, `Duration`).
     I64(i64),
-    /// IEEE-754 64-bit float literal.
+    /// Unsigned 64-bit integer literal (`UInt8..UInt64`).
+    U64(u64),
+    /// IEEE-754 64-bit float literal (`Float16`, `Float32`, `Float64`).
     F64(f64),
     /// 128-bit decimal unscaled literal.
     Decimal128(i128),
@@ -79,7 +83,7 @@ pub enum ZoneValue {
     TimestampNs(i64),
     /// Days-since-epoch date literal.
     Date(i32),
-    /// Raw byte literal (`Utf8`, `Binary`, `FixedBytes8`, `FixedBytes16`).
+    /// Raw byte literal (`Utf8`, `Binary`, `FixedSizeBinary`).
     Bytes(Vec<u8>),
 }
 
@@ -88,6 +92,7 @@ impl fmt::Debug for ZoneValue {
         match self {
             Self::Bool(v) => f.debug_tuple("Bool").field(v).finish(),
             Self::I64(v) => f.debug_tuple("I64").field(v).finish(),
+            Self::U64(v) => f.debug_tuple("U64").field(v).finish(),
             Self::F64(v) => f.debug_tuple("F64").field(v).finish(),
             Self::Decimal128(_) => f.write_str("Decimal128"),
             Self::TimestampNs(_) => f.write_str("TimestampNs"),
@@ -140,6 +145,11 @@ impl fmt::Debug for ZonePred {
             Self::Prefix(p) => f.debug_struct("Prefix").field("len", &p.len()).finish(),
         }
     }
+}
+
+#[inline]
+fn canonicalize_f32(v: f32) -> f32 {
+    if v == 0.0 { 0.0 } else { v }
 }
 
 #[inline]
@@ -288,12 +298,93 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
             s.min_inline[0] = u8::from(*b);
             s.max_inline[0] = u8::from(*b);
         }
-        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int8(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 1;
+            s.max_inline_len = 1;
+            s.min_inline[0] = *v as u8;
+            s.max_inline[0] = *v as u8;
+        }
+        ScalarValue::UInt8(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 1;
+            s.max_inline_len = 1;
+            s.min_inline[0] = *v;
+            s.max_inline[0] = *v;
+        }
+        ScalarValue::Int16(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 2;
+            s.max_inline_len = 2;
+            s.min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            s.max_inline[0..2].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::UInt16(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 2;
+            s.max_inline_len = 2;
+            s.min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            s.max_inline[0..2].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::Int32(v) | ScalarValue::Date32(v) | ScalarValue::Time32 { value: v, .. } => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 4;
+            s.max_inline_len = 4;
+            s.min_inline[0..4].copy_from_slice(&v.to_le_bytes());
+            s.max_inline[0..4].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::UInt32(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 4;
+            s.max_inline_len = 4;
+            s.min_inline[0..4].copy_from_slice(&v.to_le_bytes());
+            s.max_inline[0..4].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::Int64(v)
+        | ScalarValue::Date64(v)
+        | ScalarValue::Time64 { value: v, .. }
+        | ScalarValue::Timestamp { value: v, .. }
+        | ScalarValue::Duration { value: v, .. } => {
             s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
             s.min_inline_len = 8;
             s.max_inline_len = 8;
             s.min_inline[0..8].copy_from_slice(&v.to_le_bytes());
             s.max_inline[0..8].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::UInt64(v) => {
+            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+            s.min_inline_len = 8;
+            s.max_inline_len = 8;
+            s.min_inline[0..8].copy_from_slice(&v.to_le_bytes());
+            s.max_inline[0..8].copy_from_slice(&v.to_le_bytes());
+        }
+        ScalarValue::Float16(v) => {
+            if f16_is_nan(*v) {
+                s.block_flags |= BLOCK_FLAG_HAS_NAN;
+                s.min_inline_len = 2;
+                s.min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            } else {
+                let c = f16_canonical_zero(*v);
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 2;
+                s.max_inline_len = 2;
+                s.min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+                s.max_inline[0..2].copy_from_slice(&c.to_le_bytes());
+            }
+        }
+        ScalarValue::Float32(v) => {
+            if v.is_nan() {
+                s.block_flags |= BLOCK_FLAG_HAS_NAN;
+                s.min_inline_len = 4;
+                s.min_inline[0..4].copy_from_slice(&v.to_bits().to_le_bytes());
+            } else {
+                let c = canonicalize_f32(*v);
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 4;
+                s.max_inline_len = 4;
+                s.min_inline[0..4].copy_from_slice(&v.to_bits().to_le_bytes());
+                s.max_inline[0..4].copy_from_slice(&c.to_bits().to_le_bytes());
+            }
         }
         ScalarValue::Float64(v) => {
             if v.is_nan() {
@@ -319,26 +410,16 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
             s.min_inline.copy_from_slice(&v.to_le_bytes());
             s.max_inline.copy_from_slice(&v.to_le_bytes());
         }
-        ScalarValue::Date32(v) => {
-            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-            s.min_inline_len = 4;
-            s.max_inline_len = 4;
-            s.min_inline[0..4].copy_from_slice(&v.to_le_bytes());
-            s.max_inline[0..4].copy_from_slice(&v.to_le_bytes());
-        }
-        ScalarValue::FixedBytes8(b) => {
-            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-            s.min_inline_len = 8;
-            s.max_inline_len = 8;
-            s.min_inline[0..8].copy_from_slice(b);
-            s.max_inline[0..8].copy_from_slice(b);
-        }
-        ScalarValue::FixedBytes16(b) => {
-            s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-            s.min_inline_len = 16;
-            s.max_inline_len = 16;
-            s.min_inline.copy_from_slice(b);
-            s.max_inline.copy_from_slice(b);
+        ScalarValue::FixedSizeBinary(b) => {
+            if b.len() <= 16 {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = b.len() as u8;
+                s.max_inline_len = b.len() as u8;
+                s.min_inline[..b.len()].copy_from_slice(b);
+                s.max_inline[..b.len()].copy_from_slice(b);
+            } else {
+                set_varbytes_bounds(b, b, &mut s);
+            }
         }
         ScalarValue::Utf8(str_val) => {
             set_varbytes_bounds(str_val.as_bytes(), str_val.as_bytes(), &mut s);
@@ -346,11 +427,12 @@ fn zone_map_from_scalar(value: &ScalarValue, null_count: u16, base_flags: u8) ->
         ScalarValue::Binary(bytes) => {
             set_varbytes_bounds(bytes, bytes, &mut s);
         }
-        ScalarValue::Interval(_)
+        ScalarValue::Decimal256 { .. }
+        | ScalarValue::Interval(_)
         | ScalarValue::List { .. }
-        | ScalarValue::MapUtf8(_)
-        | ScalarValue::Events(_)
-        | ScalarValue::Links(_) => {
+        | ScalarValue::FixedSizeList { .. }
+        | ScalarValue::Map { .. }
+        | ScalarValue::Struct { .. } => {
             // MIN_MAX_VALID stays 0.
         }
     }
@@ -402,6 +484,39 @@ fn for_each_included_row(
     }
 }
 
+fn min_max_ord_masked<T: Ord + Copy>(
+    vals: &[T],
+    null_count: u16,
+    nulls: Option<&Bitmap>,
+    active: Option<&Bitmap>,
+) -> Option<(T, T)> {
+    let mut bounds: Option<(T, T)> = None;
+    if active.is_none() && nulls.is_none() {
+        if let Some((&first, rest)) = vals.split_first() {
+            let mut mn = first;
+            let mut mx = first;
+            for &v in rest {
+                if v < mn {
+                    mn = v;
+                }
+                if v > mx {
+                    mx = v;
+                }
+            }
+            bounds = Some((mn, mx));
+        }
+    } else {
+        for_each_included_row(vals.len(), null_count, nulls, active, |i| {
+            let v = vals[i];
+            bounds = Some(match bounds {
+                Some((mn, mx)) => (mn.min(v), mx.max(v)),
+                None => (v, v),
+            });
+        });
+    }
+    bounds
+}
+
 fn zone_map_from_flat_masked(
     flat: &DecodedFlatColumn,
     null_count: u16,
@@ -445,34 +560,170 @@ fn zone_map_from_flat_masked(
                 s.max_inline[0] = u8::from(max_v);
             }
         }
-        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
-            let mut min_v = i64::MAX;
-            let mut max_v = i64::MIN;
-            let mut any = false;
-            if unmasked {
-                if let Some((&first, rest)) = vals.split_first() {
-                    any = true;
-                    min_v = first;
-                    max_v = first;
-                    for &v in rest {
-                        min_v = min_v.min(v);
-                        max_v = max_v.max(v);
-                    }
-                }
-            } else {
-                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
-                    let v = vals[i];
-                    any = true;
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
-                });
+        DecodedFlat::Int8(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 1;
+                s.max_inline_len = 1;
+                s.min_inline[0] = min_v as u8;
+                s.max_inline[0] = max_v as u8;
             }
-            if any {
+        }
+        DecodedFlat::UInt8(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 1;
+                s.max_inline_len = 1;
+                s.min_inline[0] = min_v;
+                s.max_inline[0] = max_v;
+            }
+        }
+        DecodedFlat::Int16(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 2;
+                s.max_inline_len = 2;
+                s.min_inline[0..2].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..2].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt16(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 2;
+                s.max_inline_len = 2;
+                s.min_inline[0..2].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..2].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::Int32(vals)
+        | DecodedFlat::Date32(vals)
+        | DecodedFlat::Time32 { values: vals, .. } => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 4;
+                s.max_inline_len = 4;
+                s.min_inline[0..4].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..4].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt32(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 4;
+                s.max_inline_len = 4;
+                s.min_inline[0..4].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..4].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::Int64(vals)
+        | DecodedFlat::Date64(vals)
+        | DecodedFlat::Time64 { values: vals, .. }
+        | DecodedFlat::Timestamp { values: vals, .. }
+        | DecodedFlat::Duration { values: vals, .. } => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
                 s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
                 s.min_inline_len = 8;
                 s.max_inline_len = 8;
                 s.min_inline[0..8].copy_from_slice(&min_v.to_le_bytes());
                 s.max_inline[0..8].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt64(vals) => {
+            if let Some((min_v, max_v)) = min_max_ord_masked(vals, null_count, nulls, active) {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 8;
+                s.max_inline_len = 8;
+                s.min_inline[0..8].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..8].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::Float16(vals) => {
+            let mut has_nan = false;
+            let mut min_v = 0u16;
+            let mut max_v = 0u16;
+            let mut any_non_nan = false;
+            let mut visit = |v: u16| {
+                if f16_is_nan(v) {
+                    has_nan = true;
+                } else {
+                    let c = f16_canonical_zero(v);
+                    if !any_non_nan {
+                        min_v = c;
+                        max_v = c;
+                        any_non_nan = true;
+                    } else {
+                        if f16_total_cmp(c, min_v) == std::cmp::Ordering::Less {
+                            min_v = c;
+                        }
+                        if f16_total_cmp(c, max_v) == std::cmp::Ordering::Greater {
+                            max_v = c;
+                        }
+                    }
+                }
+            };
+            if unmasked {
+                for &v in vals {
+                    visit(v);
+                }
+            } else {
+                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
+                    visit(vals[i]);
+                });
+            }
+            if has_nan {
+                s.block_flags |= BLOCK_FLAG_HAS_NAN;
+            }
+            if any_non_nan {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 2;
+                s.max_inline_len = 2;
+                s.min_inline[0..2].copy_from_slice(&min_v.to_le_bytes());
+                s.max_inline[0..2].copy_from_slice(&max_v.to_le_bytes());
+            }
+        }
+        DecodedFlat::Float32(vals) => {
+            let mut has_nan = false;
+            let mut min_v = f32::INFINITY;
+            let mut max_v = f32::NEG_INFINITY;
+            let mut any_non_nan = false;
+            let mut visit = |v: f32| {
+                if v.is_nan() {
+                    has_nan = true;
+                } else {
+                    let c = canonicalize_f32(v);
+                    if !any_non_nan {
+                        min_v = c;
+                        max_v = c;
+                        any_non_nan = true;
+                    } else {
+                        if c < min_v {
+                            min_v = c;
+                        }
+                        if c > max_v {
+                            max_v = c;
+                        }
+                    }
+                }
+            };
+            if unmasked {
+                for &v in vals {
+                    visit(v);
+                }
+            } else {
+                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
+                    visit(vals[i]);
+                });
+            }
+            if has_nan {
+                s.block_flags |= BLOCK_FLAG_HAS_NAN;
+            }
+            if any_non_nan {
+                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                s.min_inline_len = 4;
+                s.max_inline_len = 4;
+                s.min_inline[0..4].copy_from_slice(&min_v.to_bits().to_le_bytes());
+                s.max_inline[0..4].copy_from_slice(&max_v.to_bits().to_le_bytes());
             }
         }
         DecodedFlat::Float64(vals) => {
@@ -520,28 +771,7 @@ fn zone_map_from_flat_masked(
             }
         }
         DecodedFlat::Decimal128 { values, .. } => {
-            let mut min_v = i128::MAX;
-            let mut max_v = i128::MIN;
-            let mut any = false;
-            if unmasked {
-                if let Some((&first, rest)) = values.split_first() {
-                    any = true;
-                    min_v = first;
-                    max_v = first;
-                    for &v in rest {
-                        min_v = min_v.min(v);
-                        max_v = max_v.max(v);
-                    }
-                }
-            } else {
-                for_each_included_row(values.len(), null_count, nulls, active, |i| {
-                    let v = values[i];
-                    any = true;
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
-                });
-            }
-            if any {
+            if let Some((min_v, max_v)) = min_max_ord_masked(values, null_count, nulls, active) {
                 s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
                 s.min_inline_len = 16;
                 s.max_inline_len = 16;
@@ -549,122 +779,32 @@ fn zone_map_from_flat_masked(
                 s.max_inline.copy_from_slice(&max_v.to_le_bytes());
             }
         }
-        DecodedFlat::Date32(vals) => {
-            let mut min_v = i32::MAX;
-            let mut max_v = i32::MIN;
-            let mut any = false;
-            if unmasked {
-                if let Some((&first, rest)) = vals.split_first() {
-                    any = true;
-                    min_v = first;
-                    max_v = first;
-                    for &v in rest {
-                        min_v = min_v.min(v);
-                        max_v = max_v.max(v);
-                    }
+        DecodedFlat::FixedSizeBinary(fb) => {
+            let w = fb.width() as usize;
+            let mut min_s: Option<&[u8]> = None;
+            let mut max_s: Option<&[u8]> = None;
+            for_each_included_row(fb.len(), null_count, nulls, active, |i| {
+                if let Some(b) = fb.get(i) {
+                    min_s = Some(match min_s {
+                        Some(m) if m <= b => m,
+                        _ => b,
+                    });
+                    max_s = Some(match max_s {
+                        Some(m) if m >= b => m,
+                        _ => b,
+                    });
                 }
-            } else {
-                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
-                    let v = vals[i];
-                    any = true;
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
-                });
-            }
-            if any {
-                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-                s.min_inline_len = 4;
-                s.max_inline_len = 4;
-                s.min_inline[0..4].copy_from_slice(&min_v.to_le_bytes());
-                s.max_inline[0..4].copy_from_slice(&max_v.to_le_bytes());
-            }
-        }
-        DecodedFlat::FixedBytes8(fb) => {
-            let vals = fb.bytes().as_chunks::<8>().0;
-            let mut min_v = [0xFFu8; 8];
-            let mut max_v = [0x00u8; 8];
-            let mut any = false;
-            if unmasked {
-                if let Some((&first, rest)) = vals.split_first() {
-                    any = true;
-                    min_v = first;
-                    max_v = first;
-                    for &v in rest {
-                        if v < min_v {
-                            min_v = v;
-                        }
-                        if v > max_v {
-                            max_v = v;
-                        }
-                    }
+            });
+            if let (Some(mn), Some(mx)) = (min_s, max_s) {
+                if w <= 16 {
+                    s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
+                    s.min_inline_len = w as u8;
+                    s.max_inline_len = w as u8;
+                    s.min_inline[..w].copy_from_slice(mn);
+                    s.max_inline[..w].copy_from_slice(mx);
+                } else {
+                    set_varbytes_bounds(mn, mx, &mut s);
                 }
-            } else {
-                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
-                    let v = vals[i];
-                    if !any {
-                        min_v = v;
-                        max_v = v;
-                        any = true;
-                    } else {
-                        if v < min_v {
-                            min_v = v;
-                        }
-                        if v > max_v {
-                            max_v = v;
-                        }
-                    }
-                });
-            }
-            if any {
-                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-                s.min_inline_len = 8;
-                s.max_inline_len = 8;
-                s.min_inline[0..8].copy_from_slice(&min_v);
-                s.max_inline[0..8].copy_from_slice(&max_v);
-            }
-        }
-        DecodedFlat::FixedBytes16(fb) => {
-            let vals = fb.bytes().as_chunks::<16>().0;
-            let mut min_v = [0xFFu8; 16];
-            let mut max_v = [0x00u8; 16];
-            let mut any = false;
-            if unmasked {
-                if let Some((&first, rest)) = vals.split_first() {
-                    any = true;
-                    min_v = first;
-                    max_v = first;
-                    for &v in rest {
-                        if v < min_v {
-                            min_v = v;
-                        }
-                        if v > max_v {
-                            max_v = v;
-                        }
-                    }
-                }
-            } else {
-                for_each_included_row(vals.len(), null_count, nulls, active, |i| {
-                    let v = vals[i];
-                    if !any {
-                        min_v = v;
-                        max_v = v;
-                        any = true;
-                    } else {
-                        if v < min_v {
-                            min_v = v;
-                        }
-                        if v > max_v {
-                            max_v = v;
-                        }
-                    }
-                });
-            }
-            if any {
-                s.block_flags |= BLOCK_FLAG_MIN_MAX_VALID;
-                s.min_inline_len = 16;
-                s.max_inline_len = 16;
-                s.min_inline.copy_from_slice(&min_v);
-                s.max_inline.copy_from_slice(&max_v);
             }
         }
         DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
@@ -707,11 +847,13 @@ fn zone_map_from_flat_masked(
                 set_varbytes_bounds(mn, mx, &mut s);
             }
         }
-        DecodedFlat::Interval(_)
+        DecodedFlat::Decimal256 { .. }
+        | DecodedFlat::Interval(_)
         | DecodedFlat::List { .. }
+        | DecodedFlat::FixedSizeList { .. }
+        | DecodedFlat::Map { .. }
         | DecodedFlat::MapUtf8(_)
-        | DecodedFlat::Events(_)
-        | DecodedFlat::Links(_) => {
+        | DecodedFlat::Struct { .. } => {
             // MIN_MAX_VALID stays 0.
         }
     }
@@ -762,9 +904,18 @@ pub fn zone_map_may_match(
     let has_nan = (entry.block_flags & BLOCK_FLAG_HAS_NAN) != 0;
 
     match pred {
-        ZonePred::IsNull => return entry.null_count > 0,
+        ZonePred::IsNull => {
+            return entry.null_count > 0 || (entry.block_flags & BLOCK_FLAG_HAS_NULLS) != 0;
+        }
         ZonePred::IsNotNull => {
-            if matches!(dt, PhysicalType::Float64) && has_nan {
+            if (entry.block_flags & BLOCK_FLAG_ALL_NULL) != 0 {
+                return false;
+            }
+            if matches!(
+                dt,
+                PhysicalType::Float16 | PhysicalType::Float32 | PhysicalType::Float64
+            ) && has_nan
+            {
                 return true;
             }
             return entry.null_count < entry.row_count;
@@ -787,11 +938,12 @@ pub fn zone_map_may_match(
 
     match dt {
         PhysicalType::Null
+        | PhysicalType::Decimal256 { .. }
         | PhysicalType::Interval
         | PhysicalType::List(_)
-        | PhysicalType::MapUtf8
-        | PhysicalType::Events
-        | PhysicalType::Links => true,
+        | PhysicalType::FixedSizeList { .. }
+        | PhysicalType::Map { .. }
+        | PhysicalType::Struct(_) => true,
         PhysicalType::Bool => {
             if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
                 return true;
@@ -803,7 +955,54 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
-        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
+        PhysicalType::Int8 => {
+            if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
+                return true;
+            }
+            let min_v = i64::from(entry.min_inline[0] as i8);
+            let max_v = i64::from(entry.max_inline[0] as i8);
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return true;
+            }
+            let min_v = i64::from(read_i16_le(&entry.min_inline));
+            let max_v = i64::from(read_i16_le(&entry.max_inline));
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int32 | PhysicalType::Time32(_) => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return true;
+            }
+            let min_v = i64::from(read_i32_le(&entry.min_inline));
+            let max_v = i64::from(read_i32_le(&entry.max_inline));
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int64
+        | PhysicalType::Date64
+        | PhysicalType::Time64(_)
+        | PhysicalType::Duration(_) => {
+            if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
+                return true;
+            }
+            let min_v = read_i64_le(&entry.min_inline);
+            let max_v = read_i64_le(&entry.max_inline);
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Timestamp { .. } => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return true;
             }
@@ -825,6 +1024,50 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
+        PhysicalType::UInt8 => {
+            if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
+                return true;
+            }
+            let min_v = u64::from(entry.min_inline[0]);
+            let max_v = u64::from(entry.max_inline[0]);
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return true;
+            }
+            let min_v = u64::from(read_u16_le(&entry.min_inline));
+            let max_v = u64::from(read_u16_le(&entry.max_inline));
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt32 => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return true;
+            }
+            let min_v = u64::from(read_u32_le(&entry.min_inline));
+            let max_v = u64::from(read_u32_le(&entry.max_inline));
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt64 => {
+            if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
+                return true;
+            }
+            let min_v = read_u64_le(&entry.min_inline);
+            let max_v = read_u64_le(&entry.max_inline);
+            eval_ord_pred(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
         PhysicalType::Decimal128 { .. } => {
             if entry.min_inline_len < 16 || entry.max_inline_len < 16 {
                 return true;
@@ -836,18 +1079,40 @@ pub fn zone_map_may_match(
                 _ => None,
             })
         }
+        PhysicalType::Float16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return true;
+            }
+            let min_f = canonicalize_f64(f64::from(f16_to_f32(read_u16_le(&entry.min_inline))));
+            let max_f = canonicalize_f64(f64::from(f16_to_f32(read_u16_le(&entry.max_inline))));
+            if min_f.is_nan() || max_f.is_nan() || min_f > max_f {
+                return true;
+            }
+            eval_f64_pred(min_f, max_f, has_nan, pred)
+        }
+        PhysicalType::Float32 => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return true;
+            }
+            let min_f = canonicalize_f64(f64::from(f32::from_bits(read_u32_le(&entry.min_inline))));
+            let max_f = canonicalize_f64(f64::from(f32::from_bits(read_u32_le(&entry.max_inline))));
+            if min_f.is_nan() || max_f.is_nan() || min_f > max_f {
+                return true;
+            }
+            eval_f64_pred(min_f, max_f, has_nan, pred)
+        }
         PhysicalType::Float64 => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return true;
             }
             let min_f = canonicalize_f64(f64::from_bits(read_u64_le(&entry.min_inline)));
             let max_f = canonicalize_f64(f64::from_bits(read_u64_le(&entry.max_inline)));
+            if min_f.is_nan() || max_f.is_nan() || min_f > max_f {
+                return true;
+            }
             eval_f64_pred(min_f, max_f, has_nan, pred)
         }
-        PhysicalType::Utf8
-        | PhysicalType::Binary
-        | PhysicalType::FixedBytes8
-        | PhysicalType::FixedBytes16 => {
+        PhysicalType::Utf8 | PhysicalType::Binary | PhysicalType::FixedSizeBinary(_) => {
             if entry.min_inline_len > 16 || entry.max_inline_len > 16 {
                 return true;
             }
@@ -1074,8 +1339,23 @@ fn eval_bytes_pred(min_b: &[u8], max_b: &[u8], pred: &ZonePred) -> bool {
 }
 
 #[inline]
+fn read_i16_le(buf: &[u8; 16]) -> i16 {
+    i16::from_le_bytes([buf[0], buf[1]])
+}
+
+#[inline]
+fn read_u16_le(buf: &[u8; 16]) -> u16 {
+    u16::from_le_bytes([buf[0], buf[1]])
+}
+
+#[inline]
 fn read_i32_le(buf: &[u8; 16]) -> i32 {
     i32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
+}
+
+#[inline]
+fn read_u32_le(buf: &[u8; 16]) -> u32 {
+    u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
 }
 
 #[inline]
@@ -1108,17 +1388,22 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &Zon
     }
 
     let has_nan = (entry.block_flags & BLOCK_FLAG_HAS_NAN) != 0;
-    if matches!(dt, PhysicalType::Float64) && has_nan {
+    if matches!(
+        dt,
+        PhysicalType::Float16 | PhysicalType::Float32 | PhysicalType::Float64
+    ) && has_nan
+    {
         return false;
     }
 
     match dt {
         PhysicalType::Null
+        | PhysicalType::Decimal256 { .. }
         | PhysicalType::Interval
         | PhysicalType::List(_)
-        | PhysicalType::MapUtf8
-        | PhysicalType::Events
-        | PhysicalType::Links => false,
+        | PhysicalType::FixedSizeList { .. }
+        | PhysicalType::Map { .. }
+        | PhysicalType::Struct(_) => false,
         PhysicalType::Bool => {
             if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
                 return false;
@@ -1130,7 +1415,54 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &Zon
                 _ => None,
             })
         }
-        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
+        PhysicalType::Int8 => {
+            if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
+                return false;
+            }
+            let min_v = i64::from(entry.min_inline[0] as i8);
+            let max_v = i64::from(entry.max_inline[0] as i8);
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return false;
+            }
+            let min_v = i64::from(read_i16_le(&entry.min_inline));
+            let max_v = i64::from(read_i16_le(&entry.max_inline));
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int32 | PhysicalType::Time32(_) => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return false;
+            }
+            let min_v = i64::from(read_i32_le(&entry.min_inline));
+            let max_v = i64::from(read_i32_le(&entry.max_inline));
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Int64
+        | PhysicalType::Date64
+        | PhysicalType::Time64(_)
+        | PhysicalType::Duration(_) => {
+            if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
+                return false;
+            }
+            let min_v = read_i64_le(&entry.min_inline);
+            let max_v = read_i64_le(&entry.max_inline);
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::I64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::Timestamp { .. } => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
                 return false;
             }
@@ -1152,6 +1484,50 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &Zon
                 _ => None,
             })
         }
+        PhysicalType::UInt8 => {
+            if entry.min_inline_len < 1 || entry.max_inline_len < 1 {
+                return false;
+            }
+            let min_v = u64::from(entry.min_inline[0]);
+            let max_v = u64::from(entry.max_inline[0]);
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return false;
+            }
+            let min_v = u64::from(read_u16_le(&entry.min_inline));
+            let max_v = u64::from(read_u16_le(&entry.max_inline));
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt32 => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return false;
+            }
+            let min_v = u64::from(read_u32_le(&entry.min_inline));
+            let max_v = u64::from(read_u32_le(&entry.max_inline));
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
+        PhysicalType::UInt64 => {
+            if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
+                return false;
+            }
+            let min_v = read_u64_le(&entry.min_inline);
+            let max_v = read_u64_le(&entry.max_inline);
+            eval_ord_always_matches(min_v, max_v, pred, |v| match v {
+                ZoneValue::U64(x) => Some(*x),
+                _ => None,
+            })
+        }
         PhysicalType::Decimal128 { .. } => {
             if entry.min_inline_len < 16 || entry.max_inline_len < 16 {
                 return false;
@@ -1162,6 +1538,28 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &Zon
                 ZoneValue::Decimal128(x) => Some(*x),
                 _ => None,
             })
+        }
+        PhysicalType::Float16 => {
+            if entry.min_inline_len < 2 || entry.max_inline_len < 2 {
+                return false;
+            }
+            let min_f = canonicalize_f64(f64::from(f16_to_f32(read_u16_le(&entry.min_inline))));
+            let max_f = canonicalize_f64(f64::from(f16_to_f32(read_u16_le(&entry.max_inline))));
+            if min_f.is_nan() || max_f.is_nan() || min_f > max_f {
+                return false;
+            }
+            eval_f64_always_matches(min_f, max_f, pred)
+        }
+        PhysicalType::Float32 => {
+            if entry.min_inline_len < 4 || entry.max_inline_len < 4 {
+                return false;
+            }
+            let min_f = canonicalize_f64(f64::from(f32::from_bits(read_u32_le(&entry.min_inline))));
+            let max_f = canonicalize_f64(f64::from(f32::from_bits(read_u32_le(&entry.max_inline))));
+            if min_f.is_nan() || max_f.is_nan() || min_f > max_f {
+                return false;
+            }
+            eval_f64_always_matches(min_f, max_f, pred)
         }
         PhysicalType::Float64 => {
             if entry.min_inline_len < 8 || entry.max_inline_len < 8 {
@@ -1174,20 +1572,16 @@ pub fn zone_map_always_matches(entry: &BlockEntry, dt: &PhysicalType, pred: &Zon
             }
             eval_f64_always_matches(min_f, max_f, pred)
         }
-        PhysicalType::FixedBytes8 => {
-            if entry.min_inline_len != 8 || entry.max_inline_len != 8 {
+        PhysicalType::FixedSizeBinary(w) => {
+            if *w > 16 {
+                return matches!(pred, ZonePred::IsNotNull);
+            }
+            let w_u8 = *w as u8;
+            if entry.min_inline_len != w_u8 || entry.max_inline_len != w_u8 {
                 return false;
             }
-            let min_b = &entry.min_inline[..8];
-            let max_b = &entry.max_inline[..8];
-            eval_exact_bytes_always_matches(min_b, max_b, pred)
-        }
-        PhysicalType::FixedBytes16 => {
-            if entry.min_inline_len != 16 || entry.max_inline_len != 16 {
-                return false;
-            }
-            let min_b = &entry.min_inline[..16];
-            let max_b = &entry.max_inline[..16];
+            let min_b = &entry.min_inline[..usize::from(w_u8)];
+            let max_b = &entry.max_inline[..usize::from(w_u8)];
             eval_exact_bytes_always_matches(min_b, max_b, pred)
         }
         PhysicalType::Utf8 | PhysicalType::Binary => {
@@ -1330,7 +1724,8 @@ mod tests {
             block_flags: zm.block_flags,
             min_inline_len: zm.min_inline_len,
             max_inline_len: zm.max_inline_len,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: zm.min_inline,
             max_inline: zm.max_inline,
         }
@@ -1426,18 +1821,19 @@ mod tests {
             &ZonePred::Eq(ZoneValue::Bytes(b"0123456789abcdef_long".to_vec())),
         ));
 
-        // 2. Numeric I64 / TimestampNs bounds
+        // 2. Numeric I64 / Timestamp bounds
         let ts_col = DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::TimestampNs {
+                DecodedFlat::Timestamp {
                     values: vec![100, 150, 200],
-                    utc: true,
+                    unit: crate::types::TimeUnit::Nanosecond,
+                    tz: Some("UTC".into()),
                 },
                 None,
             )
             .unwrap(),
         );
-        let ts_dt = PhysicalType::TimestampNs { utc: true };
+        let ts_dt = PhysicalType::timestamp_utc();
         let blk_ts = make_entry(Encoding::DeltaBitpack, compute_zone_map(&ts_col), 3);
         assert!(zone_map_always_matches(
             &blk_ts,
@@ -1537,8 +1933,8 @@ mod tests {
         for dt in [
             PhysicalType::Utf8,
             PhysicalType::Binary,
-            PhysicalType::FixedBytes8,
-            PhysicalType::FixedBytes16,
+            PhysicalType::fixed_bytes8(),
+            PhysicalType::fixed_bytes16(),
         ] {
             assert!(zone_map_may_match(
                 &entry,
@@ -1590,7 +1986,7 @@ mod tests {
                         s.max_inline[0] = u8::from(mx);
                     }
                 }
-                DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
+                DecodedFlat::Int64(vals) | DecodedFlat::Timestamp { values: vals, .. } => {
                     let (mut mn, mut mx, mut any) = (i64::MAX, i64::MIN, false);
                     for (i, &v) in vals.iter().enumerate() {
                         if is_inc(i) {
@@ -1677,7 +2073,7 @@ mod tests {
                         s.max_inline[0..4].copy_from_slice(&mx.to_le_bytes());
                     }
                 }
-                DecodedFlat::FixedBytes8(fb) => {
+                DecodedFlat::FixedSizeBinary(fb) if fb.width() == 8 => {
                     let vals = fb.bytes().as_chunks::<8>().0;
                     let (mut mn, mut mx, mut any) = ([0xFFu8; 8], [0x00u8; 8], false);
                     for (i, v) in vals.iter().enumerate() {
@@ -1704,7 +2100,7 @@ mod tests {
                         s.max_inline[0..8].copy_from_slice(&mx);
                     }
                 }
-                DecodedFlat::FixedBytes16(fb) => {
+                DecodedFlat::FixedSizeBinary(fb) if fb.width() == 16 => {
                     let vals = fb.bytes().as_chunks::<16>().0;
                     let (mut mn, mut mx, mut any) = ([0xFFu8; 16], [0x00u8; 16], false);
                     for (i, v) in vals.iter().enumerate() {
@@ -1836,10 +2232,11 @@ mod tests {
             .collect();
         check_all_modes("i64", DecodedFlat::Int64(i64_vals.clone()));
         check_all_modes(
-            "timestamp_ns",
-            DecodedFlat::TimestampNs {
+            "timestamp",
+            DecodedFlat::Timestamp {
                 values: i64_vals,
-                utc: true,
+                unit: crate::types::TimeUnit::Nanosecond,
+                tz: Some("UTC".into()),
             },
         );
 
@@ -1868,18 +2265,18 @@ mod tests {
         let date_vals: Vec<i32> = (0..n).map(|i| (i as i32) * 11 - 500).collect();
         check_all_modes("date", DecodedFlat::Date32(date_vals));
 
-        // FixedBytes8 & FixedBytes16
+        // FixedSizeBinary(8) & FixedSizeBinary(16)
         let fb8_bytes: Vec<u8> = (0..n)
             .flat_map(|i| [((i * 19) & 0xFF) as u8, (i & 0xFF) as u8, 1, 2, 3, 4, 5, 6])
             .collect();
         check_all_modes(
             "fixed_bytes8",
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, fb8_bytes).unwrap()),
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(8, fb8_bytes).unwrap()),
         );
         let fb16_bytes: Vec<u8> = (0..n).flat_map(|i| [((i * 23) & 0xFF) as u8; 16]).collect();
         check_all_modes(
             "fixed_bytes16",
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, fb16_bytes).unwrap()),
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, fb16_bytes).unwrap()),
         );
 
         // Utf8 (short <= 16B and long > 16B)
@@ -1920,5 +2317,110 @@ mod tests {
                 BinaryBuffer::try_from_slices(bin_rows.iter().map(Vec::as_slice)).unwrap(),
             ),
         );
+    }
+
+    #[test]
+    fn unsigned_u64_and_float16_float32_and_fixed_binary_gt16_zone_maps() {
+        // 1. UInt64 above i64::MAX (including u64::MAX)
+        let u64_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::UInt64(vec![i64::MAX as u64 + 1, u64::MAX - 10, u64::MAX]),
+                None,
+            )
+            .unwrap(),
+        );
+        let blk_u64 = make_entry(Encoding::ForBitpack, compute_zone_map(&u64_col), 3);
+        assert!(!zone_map_may_match(
+            &blk_u64,
+            &PhysicalType::UInt64,
+            0,
+            &ZonePred::Lt(ZoneValue::U64(i64::MAX as u64 + 1)),
+            None,
+        ));
+        assert!(zone_map_may_match(
+            &blk_u64,
+            &PhysicalType::UInt64,
+            0,
+            &ZonePred::Eq(ZoneValue::U64(u64::MAX)),
+            None,
+        ));
+        assert!(zone_map_always_matches(
+            &blk_u64,
+            &PhysicalType::UInt64,
+            &ZonePred::Gt(ZoneValue::U64(i64::MAX as u64)),
+        ));
+
+        // 2. Float16 & Float32 NaN 3VL
+        let f16_nan = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Float16(vec![0x8000, 0x7E00, 0x3C00]), // -0.0, NaN, 1.0
+                None,
+            )
+            .unwrap(),
+        );
+        let blk_f16_nan = make_entry(Encoding::Plain, compute_zone_map(&f16_nan), 3);
+        assert_ne!(blk_f16_nan.block_flags & BLOCK_FLAG_HAS_NAN, 0);
+        assert!(zone_map_may_match(
+            &blk_f16_nan,
+            &PhysicalType::Float16,
+            0,
+            &ZonePred::Gt(ZoneValue::F64(10.0)),
+            None,
+        ));
+        assert!(zone_map_may_match(
+            &blk_f16_nan,
+            &PhysicalType::Float16,
+            0,
+            &ZonePred::IsNotNull,
+            None,
+        ));
+        assert!(!zone_map_always_matches(
+            &blk_f16_nan,
+            &PhysicalType::Float16,
+            &ZonePred::IsNotNull,
+        ));
+
+        let f32_nan = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(DecodedFlat::Float32(vec![-0.0_f32, f32::NAN, 2.5]), None)
+                .unwrap(),
+        );
+        let blk_f32_nan = make_entry(Encoding::Plain, compute_zone_map(&f32_nan), 3);
+        assert_ne!(blk_f32_nan.block_flags & BLOCK_FLAG_HAS_NAN, 0);
+        assert!(zone_map_may_match(
+            &blk_f32_nan,
+            &PhysicalType::Float32,
+            0,
+            &ZonePred::Ne(ZoneValue::F64(99.0)),
+            None,
+        ));
+        assert!(!zone_map_always_matches(
+            &blk_f32_nan,
+            &PhysicalType::Float32,
+            &ZonePred::Between(ZoneValue::F64(-1.0), ZoneValue::F64(5.0)),
+        ));
+
+        // 3. FixedSizeBinary(32): prefix-only zone map never claims always_matches for Eq.
+        let mut val32 = [0x11u8; 32];
+        val32[31] = 0x22;
+        let fsb32 =
+            DecodedColumn::try_new_const(ScalarValue::FixedSizeBinary(val32.to_vec()), 4).unwrap();
+        let blk_fsb32 = make_entry(Encoding::Const, compute_zone_map(&fsb32), 4);
+        assert!(zone_map_may_match(
+            &blk_fsb32,
+            &PhysicalType::FixedSizeBinary(32),
+            0,
+            &ZonePred::Eq(ZoneValue::Bytes(val32.to_vec())),
+            None,
+        ));
+        assert!(!zone_map_always_matches(
+            &blk_fsb32,
+            &PhysicalType::FixedSizeBinary(32),
+            &ZonePred::Eq(ZoneValue::Bytes(val32.to_vec())),
+        ));
+        assert!(zone_map_always_matches(
+            &blk_fsb32,
+            &PhysicalType::FixedSizeBinary(32),
+            &ZonePred::IsNotNull,
+        ));
     }
 }

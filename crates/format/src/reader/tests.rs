@@ -3,8 +3,7 @@ use std::ops::Range;
 use crate::bitmap::Bitmap;
 use crate::column::{
     BinaryBuffer, DecodedBatch, DecodedColumn, DecodedDictColumn, DecodedFlat, DecodedFlatColumn,
-    DecodedRleColumn, EventsBuffer, FixedBinaryBuffer, LinksBuffer, MapUtf8Buffer, RawUtf8Buffer,
-    Utf8Buffer,
+    DecodedRleColumn, FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, Selection, Utf8Buffer,
 };
 use crate::types::ScalarValue;
 use crate::types::{FormatField, FormatSchema, Interval, PhysicalType};
@@ -27,6 +26,7 @@ fn as_utf8_view(col: &DecodedFlatColumn) -> Utf8ColView<'_> {
 }
 
 use super::eval::eval_dict_pred;
+use super::plan::ResolvedSubTarget;
 use super::*;
 use crate::WriteProfile;
 use crate::codec::ZoneValue;
@@ -37,8 +37,8 @@ use crate::format::{
     ROW_GROUP_ENTRY_LEN,
 };
 use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
-use crate::payload::decode_payload_refs_flat;
 use crate::payload::pack::{ChunkPackBuilder, PackWriteOptions};
+use crate::payload::{FlatPayloadRefs, PayloadRefRow, decode_payload_refs_flat};
 use crate::writer::{
     CetraWriter, L0_PAYLOAD_DIR_MAGIC, WriteOptions, test_scores_write_options,
     test_spans_write_options, test_traces_write_options,
@@ -61,9 +61,9 @@ fn test_pack_opts() -> PackWriteOptions {
 
 fn make_spans_schema() -> Arc<FormatSchema> {
     FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
-        FormatField::new("span_id", PhysicalType::FixedBytes8, false),
-        FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+        FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
         FormatField::new("name", PhysicalType::Utf8, false),
         FormatField::new("status_code", PhysicalType::Utf8, false),
         FormatField::new("model", PhysicalType::Utf8, true),
@@ -84,9 +84,25 @@ fn make_spans_schema() -> Arc<FormatSchema> {
             PhysicalType::List(Box::new(PhysicalType::Utf8)),
             true,
         ),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
-        FormatField::new("events", PhysicalType::Events, true),
-        FormatField::new("links", PhysicalType::Links, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
+        FormatField::new(
+            "events",
+            PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                FormatField::new("name", PhysicalType::Utf8, false),
+                FormatField::new("attributes", PhysicalType::Utf8, true),
+            ]))),
+            true,
+        ),
+        FormatField::new(
+            "links",
+            PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+                FormatField::new("attributes", PhysicalType::Utf8, true),
+            ]))),
+            true,
+        ),
         FormatField::new("input", PhysicalType::Utf8, true),
         FormatField::new("output", PhysicalType::Utf8, true),
     ])
@@ -224,7 +240,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
     let cols = vec![
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::FixedBytes16(
+                DecodedFlat::FixedSizeBinary(
                     FixedBinaryBuffer::try_new(16, trace_ids.into_flattened()).unwrap(),
                 ),
                 None,
@@ -233,7 +249,7 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::FixedBytes8(
+                DecodedFlat::FixedSizeBinary(
                     FixedBinaryBuffer::try_new(8, span_ids.into_flattened()).unwrap(),
                 ),
                 None,
@@ -242,9 +258,10 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::TimestampNs {
+                DecodedFlat::Timestamp {
                     values: start_times,
-                    utc: true,
+                    unit: crate::types::TimeUnit::Nanosecond,
+                    tz: Some("UTC".to_owned()),
                 },
                 None,
             )
@@ -337,32 +354,132 @@ fn make_spans_batch(schema: &Arc<FormatSchema>, start_row: usize, count: usize) 
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Events(Box::new(
-                    EventsBuffer::try_new(
-                        ev_offsets,
-                        ev_times,
-                        RawUtf8Buffer::try_from_slices(ev_names).unwrap(),
-                        RawUtf8Buffer::try_from_slices(ev_attrs).unwrap(),
-                        None,
-                    )
-                    .unwrap(),
-                )),
+                DecodedFlat::List {
+                    item_type: PhysicalType::Struct(vec![
+                        FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                        FormatField::new("name", PhysicalType::Utf8, false),
+                        FormatField::new("attributes", PhysicalType::Utf8, true),
+                    ]),
+                    offsets: ev_offsets,
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct {
+                                fields: vec![
+                                    FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                                    FormatField::new("name", PhysicalType::Utf8, false),
+                                    FormatField::new("attributes", PhysicalType::Utf8, true),
+                                ],
+                                row_count: ev_times.len(),
+                                columns: vec![
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Timestamp {
+                                                values: ev_times,
+                                                unit: crate::types::TimeUnit::Nanosecond,
+                                                tz: Some("UTC".to_owned()),
+                                            },
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8Raw(
+                                                RawUtf8Buffer::try_from_slices(ev_names).unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8Raw(
+                                                RawUtf8Buffer::try_from_slices(ev_attrs).unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                ],
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    )),
+                },
                 None,
             )
             .unwrap(),
         ),
         DecodedColumn::Flat(
             DecodedFlatColumn::try_new(
-                DecodedFlat::Links(Box::new(
-                    LinksBuffer::try_new(
-                        lk_offsets,
-                        FixedBinaryBuffer::try_new(16, lk_tids.into_flattened()).unwrap(),
-                        FixedBinaryBuffer::try_new(8, lk_sids.into_flattened()).unwrap(),
-                        RawUtf8Buffer::try_from_slices(lk_attrs).unwrap(),
-                        None,
-                    )
-                    .unwrap(),
-                )),
+                DecodedFlat::List {
+                    item_type: PhysicalType::Struct(vec![
+                        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                        FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+                        FormatField::new("attributes", PhysicalType::Utf8, true),
+                    ]),
+                    offsets: lk_offsets,
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct {
+                                fields: vec![
+                                    FormatField::new(
+                                        "trace_id",
+                                        PhysicalType::fixed_bytes16(),
+                                        false,
+                                    ),
+                                    FormatField::new(
+                                        "span_id",
+                                        PhysicalType::fixed_bytes8(),
+                                        false,
+                                    ),
+                                    FormatField::new("attributes", PhysicalType::Utf8, true),
+                                ],
+                                row_count: lk_attrs.len(),
+                                columns: vec![
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::FixedSizeBinary(
+                                                FixedBinaryBuffer::try_new(
+                                                    16,
+                                                    lk_tids.into_flattened(),
+                                                )
+                                                .unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::FixedSizeBinary(
+                                                FixedBinaryBuffer::try_new(
+                                                    8,
+                                                    lk_sids.into_flattened(),
+                                                )
+                                                .unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                    DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8Raw(
+                                                RawUtf8Buffer::try_from_slices(lk_attrs).unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    ),
+                                ],
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    )),
+                },
                 None,
             )
             .unwrap(),
@@ -468,10 +585,10 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
 
     // 2. Traces table roundtrip (L0Fast & L1Compact).
     let traces_schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
         FormatField::new("session_id", PhysicalType::Utf8, true),
         FormatField::new("user_id", PhysicalType::Utf8, true),
-        FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
         FormatField::new("duration_ns", PhysicalType::Int64, false),
         FormatField::new(
             "total_cost",
@@ -481,7 +598,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
             },
             true,
         ),
-        FormatField::new("metadata", PhysicalType::MapUtf8, true),
+        FormatField::new("metadata", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
     let n = 64;
@@ -500,7 +617,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -523,9 +640,10 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -543,7 +661,16 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
                 )
                 .unwrap(),
             ),
-            DecodedColumn::try_new_const(ScalarValue::MapUtf8(Vec::new()), n).unwrap(),
+            DecodedColumn::try_new_const(
+                ScalarValue::Map {
+                    key_type: PhysicalType::Utf8,
+                    value_type: PhysicalType::Utf8,
+                    value_nullable: true,
+                    entries: Vec::new(),
+                },
+                n,
+            )
+            .unwrap(),
         ],
         n,
     )
@@ -575,9 +702,9 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
 
     // 3. Scores table roundtrip (L0Fast & L1Compact).
     let scores_schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
-        FormatField::new("score_id", PhysicalType::FixedBytes16, false),
-        FormatField::new("timestamp", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("score_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("timestamp", PhysicalType::timestamp_utc(), false),
         FormatField::new("name", PhysicalType::Utf8, false),
         FormatField::new("value", PhysicalType::Float64, false),
         FormatField::new("date", PhysicalType::Date32, false),
@@ -605,7 +732,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, sc_tids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -614,7 +741,7 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, sc_ids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -623,9 +750,10 @@ fn end_to_end_roundtrip_spans_traces_scores_l0_and_l1() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: sc_ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -797,10 +925,10 @@ fn cold_open_is_1_get_and_point_lookup_is_le_2_gets_on_simulated_s3() {
 #[test]
 fn late_materialization_skips_wide_columns_on_empty_filter() {
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
-        FormatField::new("start_time", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("start_time", PhysicalType::timestamp_utc(), false),
         FormatField::new("status_code", PhysicalType::Utf8, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
         FormatField::new("input", PhysicalType::Utf8, true),
     ])
     .unwrap();
@@ -843,7 +971,7 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -852,9 +980,10 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -966,7 +1095,7 @@ fn late_materialization_skips_wide_columns_on_empty_filter() {
 fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
 
@@ -1066,12 +1195,15 @@ fn shredded_map_key_query_reads_only_subcolumn_and_skips_residual() {
     assert_eq!(out.num_rows(), n / 8);
     let got_col = out.column(1).unwrap().materialize().unwrap();
     for r in 0..out.num_rows() {
-        let ScalarValue::MapUtf8(entries) = got_col.get_scalar(r).unwrap() else {
-            panic!("expected MapUtf8");
+        let ScalarValue::Map { entries, .. } = got_col.get_scalar(r).unwrap() else {
+            panic!("expected Map");
         };
         assert_eq!(
             entries,
-            vec![("customer_id".to_owned(), Some("cust_3".to_owned()))]
+            vec![(
+                ScalarValue::Utf8("customer_id".to_owned()),
+                ScalarValue::Utf8("cust_3".to_owned()),
+            )]
         );
     }
 }
@@ -1229,7 +1361,7 @@ fn substring_search_e2e_inline_pack_boundary_and_spans_name() {
 #[test]
 fn empty_file_desc_limit_and_column_encoding_passthrough() {
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("ts", PhysicalType::timestamp_utc(), false),
         FormatField::new("const_col", PhysicalType::Utf8, false),
         FormatField::new("rle_col", PhysicalType::Int64, false),
         FormatField::new("dict_col", PhysicalType::Utf8, false),
@@ -1277,9 +1409,10 @@ fn empty_file_desc_limit_and_column_encoding_passthrough() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -1336,7 +1469,7 @@ fn empty_file_desc_limit_and_column_encoding_passthrough() {
     let got_ts: Vec<i64> = (0..5)
         .map(
             |r| match got_desc.column(0).unwrap().get_scalar(r).unwrap() {
-                ScalarValue::TimestampNs { value, .. } => value,
+                ScalarValue::Timestamp { value, .. } => value,
                 other => panic!("unexpected ts {other:?}"),
             },
         )
@@ -1347,7 +1480,7 @@ fn empty_file_desc_limit_and_column_encoding_passthrough() {
 #[test]
 fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("ts", PhysicalType::timestamp_utc(), false),
         FormatField::new("flag", PhysicalType::Int64, false),
     ])
     .unwrap();
@@ -1373,9 +1506,10 @@ fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -1419,7 +1553,7 @@ fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
     assert_eq!(out.num_rows(), 5);
     let mut got_ts: Vec<i64> = (0..5)
         .map(|r| match out.column(0).unwrap().get_scalar(r).unwrap() {
-            ScalarValue::TimestampNs { value, .. } => value,
+            ScalarValue::Timestamp { value, .. } => value,
             other => panic!("unexpected {other:?}"),
         })
         .collect();
@@ -1442,7 +1576,7 @@ fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
     assert_eq!(out_f.num_rows(), 5);
     let mut got_f: Vec<i64> = (0..5)
         .map(|r| match out_f.column(0).unwrap().get_scalar(r).unwrap() {
-            ScalarValue::TimestampNs { value, .. } => value,
+            ScalarValue::Timestamp { value, .. } => value,
             other => panic!("unexpected {other:?}"),
         })
         .collect();
@@ -1457,7 +1591,7 @@ fn desc_limit_returns_exact_newest_timestamps_on_20k_sorted_file() {
 fn shredded_map_filter_with_full_map_projection_preserves_rare_residual_keys() {
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
 
@@ -1538,15 +1672,25 @@ fn shredded_map_filter_with_full_map_projection_preserves_rare_residual_keys() {
 
     let got_col = out.column(1).unwrap().materialize().unwrap();
     // Row with id=10 is at output row 5 (even rows 0, 2, 4, 6, 8, 10).
-    let ScalarValue::MapUtf8(row10_entries) = got_col.get_scalar(5).unwrap() else {
-        panic!("expected MapUtf8");
+    let ScalarValue::Map {
+        entries: row10_entries,
+        ..
+    } = got_col.get_scalar(5).unwrap()
+    else {
+        panic!("expected Map");
     };
     assert!(
-        row10_entries.contains(&("env".to_owned(), Some("prod".to_owned()))),
+        row10_entries.contains(&(
+            ScalarValue::Utf8("env".to_owned()),
+            ScalarValue::Utf8("prod".to_owned()),
+        )),
         "missing shredded key env"
     );
     assert!(
-        row10_entries.contains(&("rare_tag".to_owned(), Some("vip_payload".to_owned()))),
+        row10_entries.contains(&(
+            ScalarValue::Utf8("rare_tag".to_owned()),
+            ScalarValue::Utf8("vip_payload".to_owned()),
+        )),
         "rare residual key rare_tag was dropped during full map projection!"
     );
 }
@@ -1936,7 +2080,7 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
     use crate::simd::bloom::Sbbf;
 
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
         FormatField::new("v", PhysicalType::Int64, false),
     ])
     .unwrap();
@@ -1949,7 +2093,7 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -2080,18 +2224,34 @@ fn corrupt_bf02_bloom_count_mismatch_returns_corrupt_error() {
 #[test]
 fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
-        FormatField::new("span_id", PhysicalType::FixedBytes8, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
         FormatField::new("name", PhysicalType::Utf8, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, false),
+        FormatField::new("attributes", PhysicalType::map_utf8(), false),
         FormatField::new(
             "tags",
             PhysicalType::List(Box::new(PhysicalType::Utf8)),
             false,
         ),
-        FormatField::new("events", PhysicalType::Events, false),
-        FormatField::new("links", PhysicalType::Links, false),
-        FormatField::new("parent_span_id", PhysicalType::FixedBytes8, true),
+        FormatField::new(
+            "events",
+            PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                FormatField::new("name", PhysicalType::Utf8, false),
+                FormatField::new("attributes", PhysicalType::Utf8, true),
+            ]))),
+            false,
+        ),
+        FormatField::new(
+            "links",
+            PhysicalType::List(Box::new(PhysicalType::Struct(vec![
+                FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+                FormatField::new("attributes", PhysicalType::Utf8, true),
+            ]))),
+            false,
+        ),
+        FormatField::new("parent_span_id", PhysicalType::fixed_bytes8(), true),
     ])
     .unwrap();
 
@@ -2175,7 +2335,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, tids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -2184,7 +2344,7 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes8(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(8, sids.into_flattened()).unwrap(),
                     ),
                     None,
@@ -2241,40 +2401,149 @@ fn point_lookup_sparse_decode_parity_l0fast_and_l1compact() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::Events(Box::new(
-                        EventsBuffer::try_new(
-                            ev_offs,
-                            ev_times,
-                            RawUtf8Buffer::try_from_slices(ev_names).unwrap(),
-                            RawUtf8Buffer::try_from_slices(ev_attrs.iter().map(String::as_str))
-                                .unwrap(),
-                            None,
-                        )
-                        .unwrap(),
-                    )),
+                    DecodedFlat::List {
+                        item_type: PhysicalType::Struct(vec![
+                            FormatField::new("time", PhysicalType::timestamp_utc(), false),
+                            FormatField::new("name", PhysicalType::Utf8, false),
+                            FormatField::new("attributes", PhysicalType::Utf8, true),
+                        ]),
+                        offsets: ev_offs,
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Struct {
+                                    fields: vec![
+                                        FormatField::new(
+                                            "time",
+                                            PhysicalType::timestamp_utc(),
+                                            false,
+                                        ),
+                                        FormatField::new("name", PhysicalType::Utf8, false),
+                                        FormatField::new("attributes", PhysicalType::Utf8, true),
+                                    ],
+                                    row_count: ev_times.len(),
+                                    columns: vec![
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Timestamp {
+                                                    values: ev_times,
+                                                    unit: crate::types::TimeUnit::Nanosecond,
+                                                    tz: Some("UTC".to_owned()),
+                                                },
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8Raw(
+                                                    RawUtf8Buffer::try_from_slices(ev_names)
+                                                        .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8Raw(
+                                                    RawUtf8Buffer::try_from_slices(
+                                                        ev_attrs.iter().map(String::as_str),
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                    ],
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        )),
+                    },
                     None,
                 )
                 .unwrap(),
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::Links(Box::new(
-                        LinksBuffer::try_new(
-                            lk_offs,
-                            FixedBinaryBuffer::try_new(16, lk_tids.into_flattened()).unwrap(),
-                            FixedBinaryBuffer::try_new(8, lk_sids.into_flattened()).unwrap(),
-                            RawUtf8Buffer::try_from_slices(lk_attrs.iter().map(String::as_str))
-                                .unwrap(),
-                            None,
-                        )
-                        .unwrap(),
-                    )),
+                    DecodedFlat::List {
+                        item_type: PhysicalType::Struct(vec![
+                            FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+                            FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+                            FormatField::new("attributes", PhysicalType::Utf8, true),
+                        ]),
+                        offsets: lk_offs,
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Struct {
+                                    fields: vec![
+                                        FormatField::new(
+                                            "trace_id",
+                                            PhysicalType::fixed_bytes16(),
+                                            false,
+                                        ),
+                                        FormatField::new(
+                                            "span_id",
+                                            PhysicalType::fixed_bytes8(),
+                                            false,
+                                        ),
+                                        FormatField::new("attributes", PhysicalType::Utf8, true),
+                                    ],
+                                    row_count: lk_attrs.len(),
+                                    columns: vec![
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::FixedSizeBinary(
+                                                    FixedBinaryBuffer::try_new(
+                                                        16,
+                                                        lk_tids.into_flattened(),
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::FixedSizeBinary(
+                                                    FixedBinaryBuffer::try_new(
+                                                        8,
+                                                        lk_sids.into_flattened(),
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8Raw(
+                                                    RawUtf8Buffer::try_from_slices(
+                                                        lk_attrs.iter().map(String::as_str),
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                    ],
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        )),
+                    },
                     None,
                 )
                 .unwrap(),
             ),
             DecodedColumn::Const {
-                value: ScalarValue::Null(PhysicalType::FixedBytes8),
+                value: ScalarValue::Null(PhysicalType::fixed_bytes8()),
                 len: n,
             },
         ],
@@ -2531,7 +2800,7 @@ fn parallel_read_threads_matches_single_threaded_on_substring_and_wide_point_loo
     // Pick a trace_id from the middle of the dataset for a wide point lookup.
     let target_tid = match full_batch.column(0).unwrap() {
         DecodedColumn::Flat(fc) => match fc.data() {
-            DecodedFlat::FixedBytes16(v) => <[u8; 16]>::try_from(v.get(155).unwrap()).unwrap(),
+            DecodedFlat::FixedSizeBinary(v) => <[u8; 16]>::try_from(v.get(155).unwrap()).unwrap(),
             _ => panic!("expected FixedBytes16 trace_id"),
         },
         _ => panic!("expected flat trace_id"),
@@ -2867,7 +3136,7 @@ fn parallel_miniblock_scan_matches_single_threaded_across_multiple_mbs() {
     // - `region_id`: I64 bucketed metric
     let schema = Arc::new(
         FormatSchema::try_new(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("url", PhysicalType::Utf8, false),
             FormatField::new("title", PhysicalType::Utf8, false),
             FormatField::new("region_id", PhysicalType::Int64, false),
@@ -2901,9 +3170,10 @@ fn parallel_miniblock_scan_matches_single_threaded_across_multiple_mbs() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts_vals,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -3254,7 +3524,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
     // End-to-end CetraReader query with narrow trigram index + Unicode ILIKE + projection.
     let schema = Arc::new(
         FormatSchema::try_new(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("title", PhysicalType::Utf8, false),
         ])
         .unwrap(),
@@ -3280,9 +3550,10 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts_vals,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -3334,7 +3605,7 @@ fn raw_utf8_phase1_substring_parity_and_unicode_narrow_trigram_pruning() {
         let scanned = reader.scan(&req).unwrap();
         let combined = concat_scanned_batches(&schema, &scanned);
         assert_eq!(combined.num_rows(), expected_rows.len());
-        let DecodedFlat::TimestampNs { values, .. } = combined
+        let DecodedFlat::Timestamp { values, .. } = combined
             .column(0)
             .unwrap()
             .materialize()
@@ -3373,7 +3644,8 @@ fn raw_utf8_block_substring_rejects_corrupt_const_plain_fsst_and_dict() {
         block_flags: BLOCK_FLAG_CONST_EMPTY_COLLECTION,
         min_inline_len: 0,
         max_inline_len: 0,
-        reserved: [0; 3],
+        ext_flags: 0,
+        reserved: [0; 2],
         min_inline: [0; 16],
         max_inline: [0; 16],
     };
@@ -3547,7 +3819,7 @@ fn reader_rejects_multi_chunk_payload_referencing_pack_without_edge_table() {
     let pack_id = [0xD4u8; 16];
     let schema = Arc::new(
         FormatSchema::try_new(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("body", PhysicalType::Utf8, true),
         ])
         .unwrap(),
@@ -3566,9 +3838,10 @@ fn reader_rejects_multi_chunk_payload_referencing_pack_without_edge_table() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: vec![1_700_000_000_000_000_000, 1_700_000_000_001_000_000],
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -3700,7 +3973,7 @@ fn reader_rejects_multi_chunk_payload_referencing_pack_without_edge_table() {
 fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity() {
     let schema = Arc::new(
         FormatSchema::try_new(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("bucket", PhysicalType::Int64, true),
             FormatField::new("score", PhysicalType::Float64, false),
             FormatField::new("service", PhysicalType::Utf8, true),
@@ -3761,9 +4034,10 @@ fn take_rows_random_access_schema_compact_selection_all_and_min_savings_parity()
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: ts_vals,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -3908,7 +4182,7 @@ fn b4_point_mode_mixed_shredded_and_residual_or_is_not_null_map_predicates() {
     let schema = Arc::new(
         FormatSchema::try_new(vec![
             FormatField::new("id", PhysicalType::Int64, false),
-            FormatField::new("attributes", PhysicalType::MapUtf8, true),
+            FormatField::new("attributes", PhysicalType::map_utf8(), true),
         ])
         .unwrap(),
     );
@@ -4413,9 +4687,10 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: unsorted_ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -4473,7 +4748,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
     let merged_unsorted = concat_scanned_batches(&schema, &out_unsorted);
     assert_eq!(merged_unsorted.num_rows(), 8);
     let got_ts_col = merged_unsorted.column(0).unwrap().materialize().unwrap();
-    let DecodedFlat::TimestampNs { values: got_ts, .. } = got_ts_col.data() else {
+    let DecodedFlat::Timestamp { values: got_ts, .. } = got_ts_col.data() else {
         panic!("expected TimestampNs");
     };
     assert!(got_ts.contains(&999));
@@ -4490,7 +4765,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
     let merged_head = concat_scanned_batches(&schema, &out_point_head);
     assert_eq!(merged_head.num_rows(), 3);
     let head_ts_col = merged_head.column(0).unwrap().materialize().unwrap();
-    let DecodedFlat::TimestampNs {
+    let DecodedFlat::Timestamp {
         values: head_ts, ..
     } = head_ts_col.data()
     else {
@@ -4512,9 +4787,10 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: sorted_ts,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -4657,7 +4933,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
     let merged_desc = concat_scanned_batches(&schema, &desc_filtered);
     assert_eq!(merged_desc.num_rows(), 3);
     let d_ts_col = merged_desc.column(0).unwrap().materialize().unwrap();
-    let DecodedFlat::TimestampNs { values: d_ts, .. } = d_ts_col.data() else {
+    let DecodedFlat::Timestamp { values: d_ts, .. } = d_ts_col.data() else {
         panic!("expected TimestampNs");
     };
     let mut d_ts_sorted = d_ts.clone();
@@ -4676,7 +4952,7 @@ fn m12_sort_desc_hint_unsorted_safety_point_head_and_scan_coalescing() {
     let merged_unfilt = concat_scanned_batches(&schema, &desc_unfiltered);
     assert_eq!(merged_unfilt.num_rows(), 10);
     let u_ts_col = merged_unfilt.column(0).unwrap().materialize().unwrap();
-    let DecodedFlat::TimestampNs { values: u_ts, .. } = u_ts_col.data() else {
+    let DecodedFlat::Timestamp { values: u_ts, .. } = u_ts_col.data() else {
         panic!("expected TimestampNs");
     };
     let mut u_ts_sorted = u_ts.clone();
@@ -5232,7 +5508,7 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
                 PhysicalType::List(Box::new(PhysicalType::Utf8)),
                 true,
             ),
-            FormatField::new("attrs", PhysicalType::MapUtf8, true),
+            FormatField::new("attrs", PhysicalType::map_utf8(), true),
         ])
         .unwrap(),
     );
@@ -5424,7 +5700,8 @@ fn subchunked_fsst_e2e_scan_take_and_eval_utf8_substring_parity() {
         block_flags: crate::format::BLOCK_FLAG_FSST_SUBCHUNKED,
         min_inline_len: 0,
         max_inline_len: 0,
-        reserved: [0; 3],
+        ext_flags: 0,
+        reserved: [0; 2],
         min_inline: [0; 16],
         max_inline: [0; 16],
     };
@@ -6653,7 +6930,12 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
     // Direct check: sharing one `RetainedPackChunks::default()` across all 4 RGs / 8 MBs
     // strictly enforces `<= PHASE1_RETAINED_CHUNKS_MAX_BYTES` (64 MiB).
     let sub_q = SubstringQuery::like("input", "CAP_TEST_HIT_");
-    let subs = vec![vec![(1usize, sub_q)]];
+    let subs = vec![vec![ResolvedSubTarget {
+        phys_col: 1usize,
+        ancestor_headers: Vec::new(),
+        is_varlen_child: false,
+        query: sub_q,
+    }]];
     let wave_retained = RetainedPackChunks::default();
     let mut total_hits = 0usize;
     for rg_idx in 0..big_reader.meta().rg_dir.len() {
@@ -6662,6 +6944,7 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
             rg_idx,
             &mbs,
             &[0, 1],
+            &HashMap::new(),
             &HashMap::new(),
             None,
             &TimeRange::unbounded(),
@@ -6683,6 +6966,7 @@ fn pass13_fix_b2_partial_cache_hit_and_multi_rg_shared_retention() {
                 &mbs,
                 &plan,
                 &[0, 1],
+                &[1],
                 None,
                 &TimeRange::unbounded(),
                 &[],
@@ -7996,7 +8280,7 @@ fn pass18_remote_single_wave_folding_normal_l0_and_shredded_map() {
     // Phase-2 candidate bytes, it would exceed 1.5 MiB and fail to fold into 1 wave!
     let schema_map = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attrs", PhysicalType::MapUtf8, false),
+        FormatField::new("attrs", PhysicalType::map_utf8(), false),
     ])
     .unwrap();
     let n_map = 2_000usize;
@@ -9818,10 +10102,10 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
     // unshredded MapUtf8 (attrs_unshred), WideRow (tags), and ExternalPayload (input, blob).
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("trace_id", PhysicalType::FixedBytes16, false),
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
         FormatField::new("model", PhysicalType::Utf8, true),
-        FormatField::new("attrs_shred", PhysicalType::MapUtf8, true),
-        FormatField::new("attrs_unshred", PhysicalType::MapUtf8, true),
+        FormatField::new("attrs_shred", PhysicalType::map_utf8(), true),
+        FormatField::new("attrs_unshred", PhysicalType::map_utf8(), true),
         FormatField::new(
             "tags",
             PhysicalType::List(Box::new(PhysicalType::Utf8)),
@@ -9943,7 +10227,7 @@ fn pass22_fused_phase2_and_direct_take_payload_parity() {
             DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::FixedBytes16(
+                    DecodedFlat::FixedSizeBinary(
                         FixedBinaryBuffer::try_new(16, tids.clone().into_flattened()).unwrap(),
                     ),
                     None,
@@ -10247,7 +10531,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
         FormatField::new("tag", PhysicalType::Utf8, false),
-        FormatField::new("attrs_shred", PhysicalType::MapUtf8, true),
+        FormatField::new("attrs_shred", PhysicalType::map_utf8(), true),
         FormatField::new("p_big", PhysicalType::Utf8, true),
         FormatField::new("p_small1", PhysicalType::Utf8, true),
         FormatField::new("p_small2", PhysicalType::Binary, true),
@@ -10506,12 +10790,13 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         reader
             .ensure_rg_payload_refs_decoded(0, &mut active_mbs, &proj_pcols, &read_blk, 8)
             .unwrap();
-        let (expected_ext, expected_l0) =
-            CetraReader::collect_chunk_refs_for_mbs(&active_mbs, &proj_pcols);
+        let (expected_ext, expected_l0) = reader
+            .collect_chunk_refs_for_mbs(0, &active_mbs, &proj_pcols, &read_blk)
+            .unwrap();
         assert!(expected_l0.is_empty());
 
         let plan = reader
-            .plan_payload_waves(&active_mbs, &proj_pcols, None)
+            .plan_payload_waves(0, &active_mbs, &proj_pcols, None, &read_blk)
             .unwrap();
         let PayloadWavePlan::SingleWave {
             by_pack,
@@ -10541,9 +10826,11 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         for (max_packs, max_ids, max_bytes) in [(0, 1024, 1024), (1024, 0, 1024), (1024, 1024, 0)] {
             let capped = reader
                 .plan_payload_waves_with_caps(
+                    0,
                     &active_mbs,
                     &proj_pcols,
                     None,
+                    &read_blk,
                     max_packs,
                     max_ids,
                     max_bytes,
@@ -10559,7 +10846,9 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         mask = Bitmap::new_zeroed(n);
         let empty_mbs = vec![(0usize, mask, HashMap::new())];
         assert!(matches!(
-            reader.plan_payload_waves(&empty_mbs, &proj_pcols, None).unwrap(),
+            reader
+                .plan_payload_waves(0, &empty_mbs, &proj_pcols, None, &read_blk)
+                .unwrap(),
             PayloadWavePlan::MultiWave(ref w) if w.is_empty()
         ));
     }
@@ -10579,7 +10868,9 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
             ),
         );
         let active_mbs = vec![(0usize, Bitmap::new_ones(5), p1)];
-        let plan = reader.plan_payload_waves(&active_mbs, &[3], None).unwrap();
+        let plan = reader
+            .plan_payload_waves(0, &active_mbs, &[3], None, &read_blk)
+            .unwrap();
         let PayloadWavePlan::MultiWave(waves) = plan else {
             panic!("expected MultiWave when cumulative inline bytes exceed 128 MiB");
         };
@@ -10596,11 +10887,11 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         );
         let over_mbs = vec![(0usize, Bitmap::new_ones(1), p1_over)];
         assert!(matches!(
-            reader.plan_payload_waves(&over_mbs, &[3], None),
+            reader.plan_payload_waves(0, &over_mbs, &[3], None, &read_blk),
             Err(FormatError::BoundsExceeded { .. })
         ));
         assert!(matches!(
-            reader.split_payload_waves_multi(&over_mbs, &[3], None),
+            reader.split_payload_waves_multi(0, &over_mbs, &[3], None, &read_blk,),
             Err(FormatError::BoundsExceeded { .. })
         ));
     }
@@ -10764,7 +11055,7 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
         .ensure_rg_payload_refs_decoded(0, &mut l0_mbs, &proj_pcols, &l0_read_blk, 8)
         .unwrap();
     let l0_single = l0_reader
-        .plan_payload_waves(&l0_mbs, &proj_pcols, Some(&l0_parsed))
+        .plan_payload_waves(0, &l0_mbs, &proj_pcols, Some(&l0_parsed), &l0_read_blk)
         .unwrap();
     assert!(matches!(
         l0_single,
@@ -10772,7 +11063,16 @@ fn pass23_hash_free_wave_plan_parity_and_multiwave_fallback() {
             if by_pack.last().map(|(p, _)| *p) == Some(crate::writer::L0_LOCAL_PACK_IDX)
     ));
     let l0_capped = l0_reader
-        .plan_payload_waves_with_caps(&l0_mbs, &proj_pcols, Some(&l0_parsed), 1024, 1024, 0)
+        .plan_payload_waves_with_caps(
+            0,
+            &l0_mbs,
+            &proj_pcols,
+            Some(&l0_parsed),
+            &l0_read_blk,
+            1024,
+            1024,
+            0,
+        )
         .unwrap();
     assert!(matches!(l0_capped, PayloadWavePlan::MultiWave(ref w) if w.len() == 1));
 }
@@ -10968,8 +11268,8 @@ fn pass24_fused_take_rg_and_lpt_pack_frames_parity() {
         FormatField::new("id", PhysicalType::Int64, false),
         FormatField::new("service", PhysicalType::Utf8, false),
         FormatField::new("all_null", PhysicalType::Utf8, true),
-        FormatField::new("attrs_res", PhysicalType::MapUtf8, true),
-        FormatField::new("attrs_fast", PhysicalType::MapUtf8, false),
+        FormatField::new("attrs_res", PhysicalType::map_utf8(), true),
+        FormatField::new("attrs_fast", PhysicalType::map_utf8(), false),
         FormatField::new("payload_text", PhysicalType::Utf8, true),
         FormatField::new("payload_blob", PhysicalType::Binary, true),
     ])
@@ -11636,10 +11936,10 @@ fn pass25_widerow_subchunked_fsst_and_stage1_shredded_residual_parity() {
     let n = 128usize; // 2 mini-blocks of 64 rows in multi-MB mode; 1 mini-block of 128 in single-MB mode
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attrs_large_res", PhysicalType::MapUtf8, true),
-        FormatField::new("attrs_const_null", PhysicalType::MapUtf8, true),
-        FormatField::new("attrs_const_with_res", PhysicalType::MapUtf8, true),
-        FormatField::new("attrs_fast", PhysicalType::MapUtf8, false),
+        FormatField::new("attrs_large_res", PhysicalType::map_utf8(), true),
+        FormatField::new("attrs_const_null", PhysicalType::map_utf8(), true),
+        FormatField::new("attrs_const_with_res", PhysicalType::map_utf8(), true),
+        FormatField::new("attrs_fast", PhysicalType::map_utf8(), false),
         FormatField::new("payload", PhysicalType::Utf8, true),
     ])
     .unwrap();
@@ -12295,7 +12595,7 @@ fn m35_2_3vl_filter_expr_and_duplicate_map_key_first_match() {
     // Part B: Duplicate map key first-match parity (unshredded L0Fast AND shredded L1Compact).
     let map_schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
     let m_n = 32usize;
@@ -12585,7 +12885,7 @@ fn m35_3_rg_indices_and_custom_task_executor_dispatch() {
 fn m35_4_shredded_subcol_null_count_and_map_read_mode_keys_only() {
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
 
@@ -13116,7 +13416,7 @@ fn m35_m1_multiframe_stpk_search_dispatches_on_task_executor() {
 fn m35_m1_phase1_map_key_filter_with_phase2_keys_only_projection() {
     let schema = FormatSchema::try_new_arc(vec![
         FormatField::new("id", PhysicalType::Int64, false),
-        FormatField::new("attributes", PhysicalType::MapUtf8, true),
+        FormatField::new("attributes", PhysicalType::map_utf8(), true),
     ])
     .unwrap();
 
@@ -13300,7 +13600,7 @@ fn pass26_plain_subchunked_end_to_end_scan_substring_nested_and_take() {
             PhysicalType::List(Box::new(PhysicalType::Utf8)),
             false,
         ),
-        FormatField::new("attrs", PhysicalType::MapUtf8, false),
+        FormatField::new("attrs", PhysicalType::map_utf8(), false),
     ])
     .unwrap();
 
@@ -15693,8 +15993,8 @@ fn header_rejects_dynamic_flag_bits_and_static_flag_mismatch() {
 #[test]
 fn time_range_prunes_arbitrary_timestamp_column_name() {
     let schema = FormatSchema::try_new_arc(vec![
-        FormatField::new("event_at", PhysicalType::TimestampNs { utc: true }, false),
-        FormatField::new("other_at", PhysicalType::TimestampNs { utc: true }, false),
+        FormatField::new("event_at", PhysicalType::timestamp_utc(), false),
+        FormatField::new("other_at", PhysicalType::timestamp_utc(), false),
         FormatField::new("seq", PhysicalType::Int64, false),
     ])
     .unwrap();
@@ -15708,9 +16008,10 @@ fn time_range_prunes_arbitrary_timestamp_column_name() {
         vec![
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: event_at,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -15718,9 +16019,10 @@ fn time_range_prunes_arbitrary_timestamp_column_name() {
             ),
             DecodedColumn::Flat(
                 DecodedFlatColumn::try_new(
-                    DecodedFlat::TimestampNs {
+                    DecodedFlat::Timestamp {
                         values: other_at,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
                     None,
                 )
@@ -15827,4 +16129,2002 @@ fn time_range_prunes_arbitrary_timestamp_column_name() {
     )
     .unwrap_err();
     assert!(matches!(err_topk, FormatError::SchemaMismatch { .. }));
+}
+
+#[test]
+fn embedded_pack_rejects_overlap_and_mutual_exclusion_with_pack_paths() {
+    use crate::format::{
+        CHECKSUM_ALG_CRC32C, FILE_HEADER_LEN, FLAG_HAS_PACK_PATHS, FLAG_HAS_PACK_REFS,
+        FLAG_HOT_TAIL_LZ4, FLAG_L1_COMPACT, FORMAT_VERSION, FileHeader, FileSchemaMeta,
+        PACK_HEADER_LEN, PACK_POSTSCRIPT_LEN, encode_schema,
+    };
+    use crate::writer::{EmbeddedPackOptions, PackMode};
+
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("body", PhysicalType::Utf8, true),
+    ])
+    .unwrap();
+    let payloads: Vec<String> = (0..4)
+        .map(|i| format!("payload_{i}_{}", "x".repeat(400)))
+        .collect();
+    let refs: Vec<&str> = payloads.iter().map(String::as_str).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2, 3]), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Utf8(Utf8Buffer::try_from_slices(refs).unwrap()),
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        4,
+    )
+    .unwrap();
+
+    let fixed_pack_id = [0x44u8; 16];
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.payload_cols = vec!["body".to_owned()];
+    opts.narrow_trigram_cols = vec!["body".to_owned()];
+    opts.pack_id = Some(fixed_pack_id);
+    opts.compress_hot_tail_lz4 = false;
+    opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+        pack_options: test_pack_opts(),
+        spill_threshold_bytes: 32 * 1024 * 1024,
+    });
+
+    let mut valid_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut valid_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let valid_meta =
+        CetraFileMeta::read_from(&SliceReader::new(valid_bytes.clone()), None).unwrap();
+    let (emb_off, emb_len) = valid_meta.embedded_pack().unwrap();
+
+    // Helper to rebuild Hot Tail + Postscript with custom `flags` / `schema_meta`.
+    let rewrite_tail = |base: &[u8], new_flags: u16, new_schema_meta: &FileSchemaMeta| -> Vec<u8> {
+        let old_ps = Postscript::decode(&base[base.len() - POSTSCRIPT_LEN..]).unwrap();
+        let old_tail_start = base.len() - old_ps.hot_tail_len as usize;
+        let old_body = &base[old_tail_start..base.len() - POSTSCRIPT_LEN];
+        let new_schema_bytes = encode_schema(new_schema_meta).unwrap();
+        let old_schema_len = old_ps.schema_len as usize;
+        let delta = new_schema_bytes.len() as isize - old_schema_len as isize;
+        let shift = |off: u32| -> u32 { (off as isize + delta) as u32 };
+
+        let mut new_body = Vec::new();
+        new_body.extend_from_slice(&new_schema_bytes);
+        new_body.extend_from_slice(&old_body[old_schema_len..]);
+
+        let mut new_ps = old_ps;
+        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.schema_len = new_schema_bytes.len() as u32;
+        new_ps.col_dir_off = shift(old_ps.col_dir_off);
+        new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
+        new_ps.block_dir_off = shift(old_ps.block_dir_off);
+        new_ps.hot_bloom_off = shift(old_ps.hot_bloom_off);
+        new_ps.hot_dict_off = shift(old_ps.hot_dict_off);
+        new_ps.lazy_dir_off = shift(old_ps.lazy_dir_off);
+        new_ps.hot_tail_raw_len = new_body.len() as u32;
+        new_ps.hot_tail_len = (new_body.len() + POSTSCRIPT_LEN) as u32;
+        new_ps.hot_tail_crc32c = crc32c::crc32c(&new_body);
+
+        let mut out = base[..old_tail_start].to_vec();
+        out.extend_from_slice(&new_body);
+        out.extend_from_slice(&new_ps.encode());
+        out
+    };
+
+    // 1. FLAG_EMBEDDED_PACK | FLAG_HAS_PACK_PATHS rejected.
+    let mut bad_mutual = valid_bytes.clone();
+    {
+        let mut ps = Postscript::decode(&bad_mutual[bad_mutual.len() - POSTSCRIPT_LEN..]).unwrap();
+        ps.flags |= FLAG_HAS_PACK_PATHS;
+        let start = bad_mutual.len() - POSTSCRIPT_LEN;
+        bad_mutual[start..].copy_from_slice(&ps.encode());
+    }
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(bad_mutual), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 2. FLAG_EMBEDDED_PACK without FLAG_HAS_PACK_REFS rejected.
+    let mut no_refs = valid_bytes.clone();
+    {
+        let mut ps = Postscript::decode(&no_refs[no_refs.len() - POSTSCRIPT_LEN..]).unwrap();
+        ps.flags &= !FLAG_HAS_PACK_REFS;
+        let start = no_refs.len() - POSTSCRIPT_LEN;
+        no_refs[start..].copy_from_slice(&ps.encode());
+    }
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(no_refs), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 3. FLAG_EMBEDDED_PACK without FLAG_L1_COMPACT rejected.
+    let mut no_l1 = valid_bytes.clone();
+    {
+        let mut ps = Postscript::decode(&no_l1[no_l1.len() - POSTSCRIPT_LEN..]).unwrap();
+        ps.flags &= !FLAG_L1_COMPACT;
+        let hdr = FileHeader {
+            format_version: FORMAT_VERSION,
+            flags: 0,
+            reserved_kind: 0,
+            checksum_alg: CHECKSUM_ALG_CRC32C,
+            reserved0: 0,
+            required_features: 0,
+            enc_envelope_offset: 0,
+            enc_envelope_len: 0,
+        };
+        no_l1[..FILE_HEADER_LEN].copy_from_slice(&hdr.encode());
+        let start = no_l1.len() - POSTSCRIPT_LEN;
+        no_l1[start..].copy_from_slice(&ps.encode());
+    }
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(no_l1), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 4. Embedded pack smaller than PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN rejected.
+    let mut too_small_meta = valid_meta.schema_meta.clone();
+    too_small_meta.embedded_pack =
+        Some((emb_off, (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN - 1) as u64));
+    let too_small = rewrite_tail(&valid_bytes, valid_meta.postscript.flags, &too_small_meta);
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(too_small), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 5. Embedded pack overlapping preceding RG (offset < max_rg_end) rejected.
+    let mut overlap_rg_meta = valid_meta.schema_meta.clone();
+    overlap_rg_meta.embedded_pack = Some((emb_off - 1, emb_len));
+    let overlap_rg = rewrite_tail(&valid_bytes, valid_meta.postscript.flags, &overlap_rg_meta);
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(overlap_rg), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 6. Embedded pack overlapping lazy index / hot tail (offset + len > min_lazy_off) rejected.
+    let mut overlap_lazy_meta = valid_meta.schema_meta.clone();
+    overlap_lazy_meta.embedded_pack = Some((emb_off, emb_len + 1));
+    let overlap_lazy = rewrite_tail(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &overlap_lazy_meta,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(overlap_lazy), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 7. Embedded pack offset + len overflow rejected.
+    let mut overflow_meta = valid_meta.schema_meta.clone();
+    overflow_meta.embedded_pack = Some((
+        u64::MAX - 10,
+        (PACK_HEADER_LEN + PACK_POSTSCRIPT_LEN) as u64,
+    ));
+    let overflow_bytes = rewrite_tail(&valid_bytes, valid_meta.postscript.flags, &overflow_meta);
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(overflow_bytes), None),
+        Err(FormatError::BoundsExceeded { .. })
+    ));
+
+    // 8. External PackResolver with colliding UUID cannot shadow embedded pack!
+    let mut bogus_pb = ChunkPackBuilder::new(fixed_pack_id, test_pack_opts());
+    bogus_pb.intern_chunk(&vec![b'Z'; 400]).unwrap();
+    let mut bogus_pack_bytes = Vec::new();
+    bogus_pb.finish(&mut bogus_pack_bytes).unwrap();
+    let bogus_pr =
+        Arc::new(ChunkPackReader::open(Arc::new(SliceReader::new(bogus_pack_bytes))).unwrap());
+    let mut resolver = InMemoryPackResolver::new();
+    resolver.insert(fixed_pack_id, bogus_pr);
+
+    let r = CetraReader::open(
+        Arc::new(SliceReader::new(valid_bytes)),
+        Some(Arc::new(resolver)),
+    )
+    .unwrap();
+    let res = r
+        .scan(&ScanRequest {
+            projection: Some(vec![0, 1]),
+            substrings: vec![vec![SubstringQuery {
+                column: "body".to_owned(),
+                needle: b"payload_2".to_vec(),
+                case_insensitive: false,
+            }]],
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(res.iter().map(DecodedBatch::num_rows).sum::<usize>(), 1);
+    let hit_batch = res[0].compact().unwrap();
+    assert_eq!(
+        hit_batch.column(0).unwrap().get_scalar(0).unwrap(),
+        ScalarValue::Int64(2)
+    );
+}
+
+#[test]
+fn map_utf8_shredded_fast_path_preserved_under_unified_map_type() {
+    let attrs_dt = PhysicalType::map_utf8();
+    assert!(attrs_dt.is_map_utf8());
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("attributes", attrs_dt, true),
+    ])
+    .unwrap();
+
+    let n = 64usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let mut offsets = vec![0u32];
+    let mut keys = Vec::new();
+    let mut vals = Vec::new();
+    let mut val_valid = Vec::new();
+    let mut row_valid = Vec::with_capacity(n);
+
+    for i in 0..n {
+        if i == 17 {
+            row_valid.push(false);
+            offsets.push(keys.len() as u32);
+            continue;
+        }
+        row_valid.push(true);
+        // Hot keys promoted to shredded sub-columns: "service" and "env".
+        keys.push("service".to_owned());
+        vals.push(format!("svc_{}", i % 4));
+        val_valid.push(true);
+        if i % 10 != 0 {
+            keys.push("env".to_owned());
+            if i == 5 {
+                vals.push(String::new());
+                val_valid.push(false);
+            } else {
+                vals.push(if i % 2 == 0 { "prod" } else { "staging" }.to_owned());
+                val_valid.push(true);
+            }
+        }
+        // Rare residual key only on a few rows.
+        if i % 8 == 0 {
+            keys.push(format!("req_id_{i}"));
+            vals.push(format!("r_{i}"));
+            val_valid.push(true);
+        }
+        offsets.push(keys.len() as u32);
+    }
+
+    let mk_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let mv_refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::MapUtf8(Box::new(
+                        MapUtf8Buffer::try_new(
+                            offsets,
+                            RawUtf8Buffer::try_from_slices(mk_refs).unwrap(),
+                            RawUtf8Buffer::try_from_slices(mv_refs).unwrap(),
+                            Some(Bitmap::from_bools(&val_valid)),
+                        )
+                        .unwrap(),
+                    )),
+                    Some(Bitmap::from_bools(&row_valid)),
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let opts = test_spans_write_options(WriteProfile::L1Compact);
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let reader = CetraReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+    assert!(
+        !reader.meta().schema_meta.shredded_maps.is_empty(),
+        "expected unified Map(Utf8, Utf8, true) to promote hot shredded sub-columns"
+    );
+    let sm = &reader.meta().schema_meta.shredded_maps[0];
+    assert!(sm.keys.iter().any(|k| k.key == "service"));
+    assert!(sm.keys.iter().any(|k| k.key == "env"));
+
+    // 1. MapReadMode::Full
+    let full_batches = reader
+        .scan(&ScanRequest {
+            map_projections: HashMap::from([("attributes".to_owned(), MapReadMode::Full)]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let full = concat_scanned_batches(&schema, &full_batches);
+    assert_eq!(full.num_rows(), n);
+    let full_attrs = full.column(1).unwrap().materialize().unwrap();
+    let orig_attrs = batch.column(1).unwrap().materialize().unwrap();
+    let sorted_map_pairs =
+        |col: &DecodedFlatColumn, row: usize| -> Option<Vec<(String, Option<String>)>> {
+            if col.is_null(row) {
+                return None;
+            }
+            let ScalarValue::Map { entries, .. } = col.get_scalar(row).unwrap() else {
+                panic!("expected Map scalar");
+            };
+            let mut pairs: Vec<(String, Option<String>)> = entries
+                .into_iter()
+                .map(|(k, v)| {
+                    let ScalarValue::Utf8(ks) = k else {
+                        panic!("expected Utf8 key");
+                    };
+                    let vs = match v {
+                        ScalarValue::Null(_) => None,
+                        ScalarValue::Utf8(s) => Some(s),
+                        _ => panic!("expected Utf8/Null value"),
+                    };
+                    (ks, vs)
+                })
+                .collect();
+            pairs.sort();
+            Some(pairs)
+        };
+    for r in 0..n {
+        assert_eq!(
+            sorted_map_pairs(&full_attrs, r),
+            sorted_map_pairs(&orig_attrs, r),
+            "row {r} mismatch in MapReadMode::Full"
+        );
+    }
+
+    // 2. MapReadMode::KeysOnly
+    let ko_batches = reader
+        .scan(&ScanRequest {
+            map_projections: HashMap::from([("attributes".to_owned(), MapReadMode::KeysOnly)]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let ko = concat_scanned_batches(&schema, &ko_batches);
+    let ko_attrs = ko.column(1).unwrap().materialize().unwrap();
+    assert!(ko_attrs.is_null(17));
+    let ScalarValue::Map {
+        entries: row8_ko, ..
+    } = ko_attrs.get_scalar(8).unwrap()
+    else {
+        panic!("expected Map scalar");
+    };
+    let mut row8_keys: Vec<String> = row8_ko
+        .into_iter()
+        .map(|(k, v)| {
+            assert_eq!(v, ScalarValue::Utf8(String::new()));
+            let ScalarValue::Utf8(ks) = k else {
+                panic!("expected Utf8 key");
+            };
+            ks
+        })
+        .collect();
+    row8_keys.sort();
+    assert_eq!(row8_keys, vec!["env", "req_id_8", "service"]);
+
+    // 3. MapReadMode::Keys(["service", "req_id_8"]) (one promoted sub-column + one residual key)
+    let proj_batches = reader
+        .scan(&ScanRequest {
+            map_projections: HashMap::from([(
+                "attributes".to_owned(),
+                MapReadMode::Keys(vec!["service".to_owned(), "req_id_8".to_owned()]),
+            )]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let proj = concat_scanned_batches(&schema, &proj_batches);
+    let proj_attrs = proj.column(1).unwrap().materialize().unwrap();
+    assert!(proj_attrs.is_null(17));
+    let ScalarValue::Map {
+        entries: mut row8_proj,
+        ..
+    } = proj_attrs.get_scalar(8).unwrap()
+    else {
+        panic!("expected Map scalar");
+    };
+    row8_proj.sort_by(|a, b| match (&a.0, &b.0) {
+        (ScalarValue::Utf8(ka), ScalarValue::Utf8(kb)) => ka.cmp(kb),
+        _ => std::cmp::Ordering::Equal,
+    });
+    assert_eq!(
+        row8_proj,
+        vec![
+            (
+                ScalarValue::Utf8("req_id_8".to_owned()),
+                ScalarValue::Utf8("r_8".to_owned()),
+            ),
+            (
+                ScalarValue::Utf8("service".to_owned()),
+                ScalarValue::Utf8("svc_0".to_owned()),
+            ),
+        ]
+    );
+    let ScalarValue::Map {
+        entries: row5_proj, ..
+    } = proj_attrs.get_scalar(5).unwrap()
+    else {
+        panic!("expected Map scalar");
+    };
+    assert_eq!(
+        row5_proj,
+        vec![(
+            ScalarValue::Utf8("service".to_owned()),
+            ScalarValue::Utf8("svc_1".to_owned()),
+        )]
+    );
+}
+
+#[test]
+fn shredded_struct_corrupt_tree_orphan_pidx_and_varlen_mismatches_rejected() {
+    use crate::codec::nested::decode_shredded_list_header;
+    use crate::format::{
+        BLOCK_FLAG_HAS_NULLS, COL_FLAG_IS_VARLEN_CHILD, FLAG_HAS_SHREDDED_STRUCTS, FileSchemaMeta,
+        MAX_PHYSICAL_COLUMNS, decode_schema_with_flags, encode_schema,
+    };
+
+    // 1. Exponential nested-struct / node-budget DoS wire payload rejected without OOM.
+    {
+        let mut schema_wire = Vec::new();
+        schema_wire.push(0u8); // sort_cols = 0
+        schema_wire.extend_from_slice(&0u16.to_le_bytes()); // pack_ids = 0
+        schema_wire.extend_from_slice(&1u16.to_le_bytes()); // 1 logical column
+        schema_wire.extend_from_slice(&1u16.to_le_bytes()); // field name len
+        schema_wire.push(b's');
+        schema_wire.push(28u8); // PhysicalType::Struct tag
+        let too_many = (MAX_PHYSICAL_COLUMNS + 1) as u16;
+        schema_wire.extend_from_slice(&too_many.to_le_bytes());
+        for _ in 0..too_many {
+            schema_wire.extend_from_slice(&1u16.to_le_bytes());
+            schema_wire.push(b'a');
+            schema_wire.push(4u8); // Int64 tag
+            schema_wire.push(1u8); // nullable
+        }
+        schema_wire.push(1u8); // nullable
+        schema_wire.push(1u8); // LocalityGroup::WideRow
+        schema_wire.extend_from_slice(&0u16.to_le_bytes()); // shredded_maps = 0
+        assert!(matches!(
+            decode_schema_with_flags(&schema_wire, 0),
+            Err(FormatError::Corrupt { .. } | FormatError::BoundsExceeded { .. })
+        ));
+    }
+
+    // 2. Non-zero counts_d[r] under a NULL list row in ShreddedListHeader rejected as Corrupt.
+    {
+        // outer_len = 2; row 0 is NULL (bit 0 = 0), row 1 is valid (bit 1 = 1).
+        // counts_0 = [1, 1] violates canonical NULL-list compaction invariant!
+        let raw = vec![
+            0b0000_0010u8, // outer_nulls: row 0 null, row 1 valid
+            1u8,           // len_bw = 1 bit per count
+            0b0000_0011u8, // counts_0 = [1, 1]
+            0u8,           // has_elem_nulls = 0
+        ];
+        let blk = BlockEntry {
+            first_row: 0,
+            row_count: 2,
+            null_count: 1,
+            offset: 64,
+            stored_len: raw.len() as u32,
+            raw_len: raw.len() as u32,
+            encoding: Encoding::ShreddedListHeader,
+            codec: Codec::None,
+            block_flags: BLOCK_FLAG_HAS_NULLS,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        assert!(matches!(
+            decode_shredded_list_header(&raw, &blk, 2, 1, false),
+            Err(FormatError::Corrupt { .. })
+        ));
+    }
+
+    // Build a minimal valid file containing both a top-level `Struct` and a `List<Struct>`.
+    let direct_fields = vec![FormatField::new("k", PhysicalType::Int32, false)];
+    let list_item_fields = vec![FormatField::new("v", PhysicalType::Utf8, true)];
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("s", PhysicalType::Struct(direct_fields.clone()), true),
+        FormatField::new(
+            "ls",
+            PhysicalType::List(Box::new(PhysicalType::Struct(list_item_fields.clone()))),
+            true,
+        ),
+    ])
+    .unwrap();
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2]), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::Struct {
+                        fields: direct_fields,
+                        columns: vec![DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Int32(vec![10, 20]), None)
+                                .unwrap(),
+                        )],
+                        row_count: 2,
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: PhysicalType::Struct(list_item_fields.clone()),
+                        offsets: vec![0, 1, 2],
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Struct {
+                                    fields: list_item_fields,
+                                    columns: vec![DecodedColumn::Flat(
+                                        DecodedFlatColumn::try_new(
+                                            DecodedFlat::Utf8(
+                                                Utf8Buffer::try_from_slices(["x", "y"]).unwrap(),
+                                            ),
+                                            None,
+                                        )
+                                        .unwrap(),
+                                    )],
+                                    row_count: 2,
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        )),
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        2,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L0Fast);
+    opts.compress_hot_tail_lz4 = false;
+    let mut valid_bytes = Vec::new();
+    {
+        let mut w =
+            CetraWriter::new(std::io::Cursor::new(&mut valid_bytes), schema, opts, None).unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let valid_meta =
+        CetraFileMeta::read_from(&SliceReader::new(valid_bytes.clone()), None).unwrap();
+
+    // Helper to rebuild the Hot Tail with mutated `flags`, `schema_meta`, `col_dir`, `block_dir`.
+    let rewrite_tail_full = |base: &[u8],
+                             new_flags: u16,
+                             new_schema_meta: &FileSchemaMeta,
+                             new_col_dir: &[ColumnDirEntry],
+                             new_block_dir: &[BlockEntry]|
+     -> Vec<u8> {
+        let old_ps = Postscript::decode(&base[base.len() - POSTSCRIPT_LEN..]).unwrap();
+        let old_tail_start = base.len() - old_ps.hot_tail_len as usize;
+        let old_body = &base[old_tail_start..base.len() - POSTSCRIPT_LEN];
+        let new_schema_bytes = encode_schema(new_schema_meta).unwrap();
+        let old_schema_len = old_ps.schema_len as usize;
+        let delta = new_schema_bytes.len() as isize - old_schema_len as isize;
+        let shift = |off: u32| -> u32 { (off as isize + delta) as u32 };
+
+        let mut new_body = Vec::new();
+        new_body.extend_from_slice(&new_schema_bytes);
+        new_body.extend_from_slice(&old_body[old_schema_len..]);
+
+        let col_off = shift(old_ps.col_dir_off) as usize;
+        for (i, cd) in new_col_dir.iter().enumerate() {
+            let s = col_off + i * COLUMN_DIR_ENTRY_LEN;
+            new_body[s..s + COLUMN_DIR_ENTRY_LEN].copy_from_slice(&cd.encode());
+        }
+        let blk_off = shift(old_ps.block_dir_off) as usize;
+        for (i, blk) in new_block_dir.iter().enumerate() {
+            let s = blk_off + i * BLOCK_ENTRY_LEN;
+            new_body[s..s + BLOCK_ENTRY_LEN].copy_from_slice(&blk.encode());
+        }
+
+        let mut new_ps = old_ps;
+        new_ps.flags = new_flags & !FLAG_HOT_TAIL_LZ4;
+        new_ps.schema_len = new_schema_bytes.len() as u32;
+        new_ps.col_dir_off = shift(old_ps.col_dir_off);
+        new_ps.rg_dir_off = shift(old_ps.rg_dir_off);
+        new_ps.block_dir_off = shift(old_ps.block_dir_off);
+        new_ps.hot_bloom_off = shift(old_ps.hot_bloom_off);
+        new_ps.hot_dict_off = shift(old_ps.hot_dict_off);
+        new_ps.lazy_dir_off = shift(old_ps.lazy_dir_off);
+        new_ps.hot_tail_raw_len = new_body.len() as u32;
+        new_ps.hot_tail_len = (new_body.len() + POSTSCRIPT_LEN) as u32;
+        new_ps.hot_tail_crc32c = crc32c::crc32c(&new_body);
+
+        let mut out = base[..old_tail_start].to_vec();
+        out.extend_from_slice(&new_body);
+        out.extend_from_slice(&new_ps.encode());
+        out
+    };
+
+    // 3. Missing FLAG_HAS_SHREDDED_STRUCTS when schema has Struct columns rejected.
+    let mut no_flag_meta = valid_meta.schema_meta.clone();
+    no_flag_meta.shredded_structs.clear();
+    let no_flag_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags & !FLAG_HAS_SHREDDED_STRUCTS,
+        &no_flag_meta,
+        &valid_meta.col_dir,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(no_flag_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 4. Orphan pidx in num_logical..num_phys (duplicate phys_col_id leaving another pidx unowned) rejected.
+    let mut dup_pidx_meta = valid_meta.schema_meta.clone();
+    dup_pidx_meta.shredded_structs[1].children[0].phys_col_id =
+        dup_pidx_meta.shredded_structs[0].children[0].phys_col_id;
+    let dup_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &dup_pidx_meta,
+        &valid_meta.col_dir,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(dup_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 5. Wrong list_depth or wrong field_idx rejected.
+    let mut bad_depth_meta = valid_meta.schema_meta.clone();
+    bad_depth_meta.shredded_structs[0].list_depth = 1;
+    let bad_depth_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &bad_depth_meta,
+        &valid_meta.col_dir,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(bad_depth_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+    let mut bad_fidx_meta = valid_meta.schema_meta.clone();
+    bad_fidx_meta.shredded_structs[0].children[0].field_idx = 1;
+    let bad_fidx_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &bad_fidx_meta,
+        &valid_meta.col_dir,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(bad_fidx_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 6. Mismatched COL_FLAG_IS_VARLEN_CHILD flags rejected (cleared on varlen child, set on non-varlen, set on logical).
+    let s_child_pidx = valid_meta.schema_meta.shredded_structs[0].children[0].phys_col_id as usize;
+    let ls_child_pidx = valid_meta.schema_meta.shredded_structs[1].children[0].phys_col_id as usize;
+    let mut cleared_varlen_cols = valid_meta.col_dir.clone();
+    cleared_varlen_cols[ls_child_pidx].col_flags &= !COL_FLAG_IS_VARLEN_CHILD;
+    let cleared_varlen_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &valid_meta.schema_meta,
+        &cleared_varlen_cols,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(cleared_varlen_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    let mut spurious_varlen_cols = valid_meta.col_dir.clone();
+    spurious_varlen_cols[s_child_pidx].col_flags |= COL_FLAG_IS_VARLEN_CHILD;
+    let spurious_varlen_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &valid_meta.schema_meta,
+        &spurious_varlen_cols,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(spurious_varlen_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    let mut logical_varlen_cols = valid_meta.col_dir.clone();
+    logical_varlen_cols[1].col_flags |= COL_FLAG_IS_VARLEN_CHILD;
+    let logical_varlen_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &valid_meta.schema_meta,
+        &logical_varlen_cols,
+        &valid_meta.block_dir,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(logical_varlen_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 7. Non-zero BlockEntry::null_count on a COL_FLAG_IS_VARLEN_CHILD column rejected.
+    let mut bad_varlen_blks = valid_meta.block_dir.clone();
+    let ls_blk_idx = valid_meta.col_dir[ls_child_pidx].first_block_idx as usize;
+    bad_varlen_blks[ls_blk_idx].null_count = 1;
+    let bad_varlen_blk_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &valid_meta.schema_meta,
+        &valid_meta.col_dir,
+        &bad_varlen_blks,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(bad_varlen_blk_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+
+    // 8. Forged 0-byte inline StructEncoded with BLOCK_FLAG_HAS_NULLS set rejected.
+    let mut forged_struct_blks = valid_meta.block_dir.clone();
+    let s_blk_idx = valid_meta.col_dir[1].first_block_idx as usize;
+    forged_struct_blks[s_blk_idx].block_flags |= BLOCK_FLAG_HAS_NULLS;
+    let forged_struct_bytes = rewrite_tail_full(
+        &valid_bytes,
+        valid_meta.postscript.flags,
+        &valid_meta.schema_meta,
+        &valid_meta.col_dir,
+        &forged_struct_blks,
+    );
+    assert!(matches!(
+        CetraFileMeta::read_from(&SliceReader::new(forged_struct_bytes), None),
+        Err(FormatError::Corrupt { .. })
+    ));
+}
+
+#[test]
+fn field_paths_prunes_unreferenced_struct_children_io() {
+    use crate::types::FormatField;
+
+    let msg_fields = vec![
+        FormatField::new("role", PhysicalType::Utf8, false),
+        FormatField::new("content", PhysicalType::Utf8, true),
+    ];
+    let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+    let msgs_list_dt = PhysicalType::List(Box::new(msg_struct_dt.clone()));
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("messages", msgs_list_dt, true),
+    ])
+    .unwrap();
+
+    // 48 rows across 3 mini-blocks (mini_block_size = 16):
+    // - MB 0 (rows 0..16): all NULL `messages` (`ConstNull`)
+    // - MB 1 (rows 16..32): all empty `messages = []` (`BLOCK_FLAG_CONST_EMPTY_COLLECTION`)
+    // - MB 2 (rows 32..48): populated with `role` and multi-KiB `content` stored in `.ctpk`.
+    let n = 48usize;
+    let ids: Vec<i64> = (0..n as i64).collect();
+    let mut list_nulls = Bitmap::new_ones(n);
+    for r in 0..16 {
+        list_nulls.set(r, false).unwrap();
+    }
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0u32);
+    let mut roles = Vec::new();
+    let mut contents: Vec<Option<String>> = Vec::new();
+    for r in 0..n {
+        if r >= 32 {
+            roles.push(if r % 2 == 0 { "user" } else { "assistant" });
+            contents.push(Some(format!("LARGE_PAYLOAD_BODY_{r}_{}", "X".repeat(2048))));
+            offsets.push(roles.len() as u32);
+        } else {
+            offsets.push(roles.len() as u32);
+        }
+    }
+    let mut content_nulls = Bitmap::new_ones(contents.len());
+    for (i, c) in contents.iter().enumerate() {
+        if c.is_none() {
+            content_nulls.set(i, false).unwrap();
+        }
+    }
+    let content_strs: Vec<&str> = contents
+        .iter()
+        .map(|o| o.as_deref().unwrap_or(""))
+        .collect();
+
+    let struct_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: msg_fields,
+                columns: vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(roles).unwrap()),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(Utf8Buffer::try_from_slices(content_strs).unwrap()),
+                            Some(content_nulls),
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                row_count: contents.len(),
+            },
+            None,
+        )
+        .unwrap(),
+    );
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: msg_struct_dt,
+                        offsets,
+                        values: Box::new(struct_col),
+                    },
+                    Some(list_nulls),
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let pack_id = [0x51u8; 16];
+    let mut pb = ChunkPackBuilder::new(pack_id, test_pack_opts());
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.pack_id = Some(pack_id);
+    opts.mini_block_size = 16;
+    opts.row_group_size = 48;
+    opts.payload_cols = vec!["messages.content".to_owned()];
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            Some(&mut pb),
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+    let mut pack_bytes = Vec::new();
+    pb.finish(&mut pack_bytes).unwrap();
+
+    struct LazyS3PackResolver {
+        expected_id: [u8; 16],
+        s3: Arc<SimulatedS3Reader>,
+    }
+    impl PackResolver for LazyS3PackResolver {
+        fn resolve(&self, pack_id: [u8; 16]) -> Result<Arc<ChunkPackReader>, FormatError> {
+            if pack_id != self.expected_id {
+                return Err(FormatError::MissingPack { pack_id });
+            }
+            Ok(Arc::new(ChunkPackReader::open(
+                Arc::clone(&self.s3) as Arc<dyn RangeReader>
+            )?))
+        }
+    }
+
+    let pack_s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        pack_bytes,
+        SimulatedS3Config::default(),
+    ));
+    let resolver = Arc::new(LazyS3PackResolver {
+        expected_id: pack_id,
+        s3: Arc::clone(&pack_s3),
+    });
+
+    let file_s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        file_bytes.clone(),
+        SimulatedS3Config::default(),
+    ));
+    let reader = CetraReader::open(
+        Arc::clone(&file_s3) as Arc<dyn RangeReader>,
+        Some(Arc::clone(&resolver) as Arc<dyn PackResolver>),
+    )
+    .unwrap();
+
+    // 1. Project ONLY `messages.role` via `field_paths`: skips `.ctpk`, skips `messages.content`,
+    //    handles `ConstNull` (MB 0) and `BLOCK_FLAG_CONST_EMPTY_COLLECTION` (MB 1) cleanly!
+    file_s3.reset_counters();
+    pack_s3.reset_counters();
+    let pruned_req = ScanRequest {
+        projection: Some(vec![0, 1]),
+        field_paths: HashMap::from([("messages".to_owned(), vec!["role".to_owned()])]),
+        ..ScanRequest::default()
+    };
+    let pruned_batches = reader.scan(&pruned_req).unwrap();
+    let pruned_file_bytes_read = file_s3.counters().bytes_requested;
+    assert_eq!(
+        pack_s3.counters().gets,
+        0,
+        "pruned `messages.role` projection must never read .ctpk"
+    );
+
+    let role_only_struct =
+        PhysicalType::Struct(vec![FormatField::new("role", PhysicalType::Utf8, false)]);
+    let pruned_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new(
+            "messages",
+            PhysicalType::List(Box::new(role_only_struct)),
+            true,
+        ),
+    ])
+    .unwrap();
+    let pruned_combined = concat_scanned_batches(&pruned_schema, &pruned_batches);
+    assert_eq!(pruned_combined.num_rows(), n);
+    let pruned_msgs = pruned_combined.column(1).unwrap().materialize().unwrap();
+    for r in 0..16 {
+        assert!(pruned_msgs.is_null(r), "MB0 row {r} should be NULL");
+    }
+    for r in 16..32 {
+        assert_eq!(
+            pruned_msgs.get_scalar(r).unwrap(),
+            ScalarValue::List {
+                item_type: PhysicalType::Struct(vec![FormatField::new(
+                    "role",
+                    PhysicalType::Utf8,
+                    false
+                )]),
+                values: Vec::new(),
+            },
+            "MB1 row {r} should be empty list"
+        );
+    }
+    for r in 32..48 {
+        let exp_role = if r % 2 == 0 { "user" } else { "assistant" };
+        let role_fields = vec![FormatField::new("role", PhysicalType::Utf8, false)];
+        assert_eq!(
+            pruned_msgs.get_scalar(r).unwrap(),
+            ScalarValue::List {
+                item_type: PhysicalType::Struct(role_fields.clone()),
+                values: vec![ScalarValue::Struct {
+                    fields: role_fields,
+                    values: vec![ScalarValue::Utf8(exp_role.to_owned())],
+                }],
+            }
+        );
+    }
+
+    // Also verify WITHOUT any PackResolver at all (proving .ctpk is never opened!).
+    let no_pack_reader =
+        CetraReader::open(Arc::new(SliceReader::new(file_bytes.clone())), None).unwrap();
+    let no_pack_batches = no_pack_reader.scan(&pruned_req).unwrap();
+    assert_eq!(
+        no_pack_batches
+            .iter()
+            .map(DecodedBatch::num_rows)
+            .sum::<usize>(),
+        n
+    );
+
+    // Streaming iterator & `take_rows` with `field_paths` parity check:
+    let mut iter = Arc::new(no_pack_reader)
+        .scan_iter(pruned_req.clone())
+        .unwrap();
+    let mut iter_batches = Vec::new();
+    while let Some(b) = iter.next_batch(None, None).unwrap() {
+        iter_batches.push(b);
+    }
+    let iter_combined = concat_scanned_batches(&pruned_schema, &iter_batches);
+    assert_eq!(iter_combined.num_rows(), n);
+    let taken = reader
+        .take_rows_with_limits_and_map_proj(
+            &[0, 16, 33],
+            Some(&[0, 1]),
+            &Arc::new(HashMap::new()),
+            &pruned_req.field_paths,
+            1,
+            None,
+            None,
+        )
+        .unwrap();
+    let taken_combined = concat_scanned_batches(&pruned_schema, &taken);
+    let taken_msgs = taken_combined.column(1).unwrap().materialize().unwrap();
+    assert!(taken_msgs.is_null(0));
+    assert_eq!(
+        taken_msgs.get_scalar(1).unwrap(),
+        ScalarValue::List {
+            item_type: PhysicalType::Struct(vec![FormatField::new(
+                "role",
+                PhysicalType::Utf8,
+                false
+            )]),
+            values: Vec::new(),
+        }
+    );
+
+    // 2. Compare against unpruned full `messages` scan (which DOES read `messages.content` + `.ctpk`).
+    let file_s3_full = Arc::new(SimulatedS3Reader::from_bytes(
+        file_bytes,
+        SimulatedS3Config::default(),
+    ));
+    let reader_full = CetraReader::open(
+        Arc::clone(&file_s3_full) as Arc<dyn RangeReader>,
+        Some(resolver as Arc<dyn PackResolver>),
+    )
+    .unwrap();
+    file_s3_full.reset_counters();
+    pack_s3.reset_counters();
+    let full_batches = reader_full
+        .scan(&ScanRequest {
+            projection: Some(vec![0, 1]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    assert_eq!(concat_scanned_batches(&schema, &full_batches).num_rows(), n);
+    let full_file_bytes_read = file_s3_full.counters().bytes_requested;
+    assert!(
+        pruned_file_bytes_read < full_file_bytes_read,
+        "pruned bytes ({pruned_file_bytes_read}) must be strictly less than unpruned ({full_file_bytes_read})"
+    );
+    assert!(
+        pack_s3.counters().gets > 0,
+        "unpruned scan should read .ctpk pack"
+    );
+
+    // 3. Invalid `field_paths` fail eagerly with `SchemaMismatch`:
+    for bad_fp in [
+        HashMap::from([("missing_col".to_owned(), vec!["a".to_owned()])]),
+        HashMap::from([("id".to_owned(), vec!["x".to_owned()])]),
+        HashMap::from([("messages".to_owned(), Vec::new())]),
+        HashMap::from([("messages".to_owned(), vec!["nonexistent".to_owned()])]),
+        HashMap::from([("messages".to_owned(), vec!["".to_owned()])]),
+    ] {
+        let bad_req = ScanRequest {
+            projection: Some(vec![0]),
+            field_paths: bad_fp,
+            ..ScanRequest::default()
+        };
+        assert!(matches!(
+            reader.scan(&bad_req),
+            Err(FormatError::SchemaMismatch { .. })
+        ));
+    }
+}
+
+#[test]
+fn nested_external_payload_cr01_substring_search_and_embedded_pack() {
+    use crate::types::FormatField;
+    use crate::writer::{EmbeddedPackOptions, PackMode};
+
+    let msg_fields = vec![
+        FormatField::new("role", PhysicalType::Utf8, false),
+        FormatField::new("content", PhysicalType::Utf8, true),
+    ];
+    let msg_struct_dt = PhysicalType::Struct(msg_fields.clone());
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("score", PhysicalType::Int64, false),
+        FormatField::new(
+            "messages",
+            PhysicalType::List(Box::new(msg_struct_dt.clone())),
+            true,
+        ),
+    ])
+    .unwrap();
+
+    // Build 64 top-level rows across 2 RGs (row_group_size = 32, mini_block_size = 16).
+    // Place hits in specific rows across multiple items, inline + single-chunk + boundary chunk!
+    let n = 64usize;
+    let mut ids = Vec::with_capacity(n);
+    let mut scores = Vec::with_capacity(n);
+    let mut offsets = Vec::with_capacity(n + 1);
+    offsets.push(0u32);
+    let mut roles = Vec::new();
+    let mut contents = Vec::new();
+
+    for r in 0..n {
+        ids.push(r as i64);
+        scores.push((r as i64) * 10);
+        // Each top-level row gets 2 items (except empty at r == 7).
+        if r == 7 {
+            offsets.push(roles.len() as u32);
+            continue;
+        }
+        roles.push("user");
+        let filler = " alpha_beta_gamma_padding ".repeat(350); // ~9 KiB > 8 KiB chunk size
+        let first_msg = if r == 5 {
+            format!("short inline hit RareInlineNeedle row_{r}")
+        } else if r == 19 {
+            format!("nested single chunk UniqueNestedToken_Alpha_{filler}")
+        } else if r == 45 {
+            // Put needle near chunk boundary (~8185 bytes in) so multi-chunk edge matching is hit.
+            let mut s = "x".repeat(8185);
+            s.push_str("BOUNDARY_SPLIT_TOKEN_45");
+            s.push_str(&"y".repeat(4096));
+            s
+        } else {
+            format!("ordinary background message row_{r}_a {}", "z".repeat(400))
+        };
+        contents.push(first_msg);
+
+        roles.push("assistant");
+        let second_msg = if r == 50 {
+            format!("reply also has UniqueNestedToken_Alpha {}", "w".repeat(500))
+        } else {
+            format!("ordinary background reply row_{r}_b {}", "q".repeat(400))
+        };
+        contents.push(second_msg);
+        offsets.push(roles.len() as u32);
+    }
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(DecodedFlatColumn::try_new(DecodedFlat::Int64(ids), None).unwrap()),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(scores), None).unwrap(),
+            ),
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::List {
+                        item_type: msg_struct_dt,
+                        offsets,
+                        values: Box::new(DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Struct {
+                                    fields: msg_fields,
+                                    columns: vec![
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8(
+                                                    Utf8Buffer::try_from_slices(roles).unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                        DecodedColumn::Flat(
+                                            DecodedFlatColumn::try_new(
+                                                DecodedFlat::Utf8(
+                                                    Utf8Buffer::try_from_slices(
+                                                        contents.iter().map(String::as_str),
+                                                    )
+                                                    .unwrap(),
+                                                ),
+                                                None,
+                                            )
+                                            .unwrap(),
+                                        ),
+                                    ],
+                                    row_count: 126,
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        )),
+                    },
+                    None,
+                )
+                .unwrap(),
+            ),
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut pack_opts = test_pack_opts();
+    pack_opts.target_frame_raw_bytes = 8 * 1024;
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.pack_id = Some([0x77u8; 16]);
+    opts.mini_block_size = 16;
+    opts.row_group_size = 32;
+    opts.payload_cols = vec!["messages.content".to_owned()];
+    opts.narrow_trigram_cols = vec!["messages.role".to_owned()];
+    opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+        pack_options: pack_opts,
+        spill_threshold_bytes: 16 * 1024 * 1024,
+    });
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let s3 = Arc::new(SimulatedS3Reader::from_bytes(
+        file_bytes,
+        SimulatedS3Config::default(),
+    ));
+    let reader = CetraReader::open(Arc::clone(&s3) as Arc<dyn RangeReader>, None).unwrap();
+    reader.verify_full().unwrap();
+
+    let rfp = reader
+        .meta()
+        .resolve_field_path("messages.content")
+        .unwrap()
+        .expect("messages.content must resolve");
+    assert!(
+        reader.meta().has_chunk_row_index(rfp.phys_col_id),
+        "messages.content must have CR01 lazy index"
+    );
+
+    // 1. Short case-insensitive needle ("ne") -> finds inline row 5 (and nothing bogus).
+    let collect_ids = |batches: &[DecodedBatch]| -> Vec<i64> {
+        let mut out = Vec::new();
+        for b in batches {
+            let c = b.compact().unwrap();
+            let col = c.column(0).unwrap();
+            for r in 0..c.num_rows() {
+                if let ScalarValue::Int64(v) = col.get_scalar(r).unwrap() {
+                    out.push(v);
+                }
+            }
+        }
+        out
+    };
+
+    let inline_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::ilike(
+            "messages.content",
+            "rareinlineneedle",
+        )]],
+        ..ScanRequest::default()
+    };
+    assert_eq!(collect_ids(&reader.scan(&inline_req).unwrap()), vec![5]);
+
+    // Verify short (< 3 byte) ILIKE hits CR01/short path accurately on chunked tokens:
+    let short_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::ilike("messages.content", "qx")]],
+        ..ScanRequest::default()
+    };
+    // Every normal assistant msg ends with 'q's; none contains "qx".
+    assert!(collect_ids(&reader.scan(&short_req).unwrap()).is_empty());
+
+    // 2. Long CR01 case-insensitive search (rows 19 and 50).
+    let long_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::ilike(
+            "messages.content",
+            "uniquenestedtoken_alpha",
+        )]],
+        ..ScanRequest::default()
+    };
+    s3.reset_counters();
+    let long_hits = reader.scan(&long_req).unwrap();
+    assert_eq!(collect_ids(&long_hits), vec![19, 50]);
+
+    // Streaming iterator parity:
+    let mut iter = Arc::clone(&Arc::new(
+        CetraReader::open(Arc::clone(&s3) as Arc<dyn RangeReader>, None).unwrap(),
+    ))
+    .scan_iter(long_req)
+    .unwrap();
+    let mut iter_batches = Vec::new();
+    while let Some(b) = iter.next_batch(None, None).unwrap() {
+        iter_batches.push(b);
+    }
+    assert_eq!(collect_ids(&iter_batches), vec![19, 50]);
+
+    // 3. Multi-chunk boundary CR01 search (row 45).
+    let boundary_req = ScanRequest {
+        projection: Some(vec![0]),
+        substrings: vec![vec![SubstringQuery::ilike(
+            "messages.content",
+            "boundary_split_token_45",
+        )]],
+        ..ScanRequest::default()
+    };
+    assert_eq!(collect_ids(&reader.scan(&boundary_req).unwrap()), vec![45]);
+
+    // 4. Wave-1 CR01 deferral + Phase-2 `field_paths` projection (`SELECT id, messages.role WHERE messages.content ILIKE ...`)
+    //    AND `top_k` with `field_paths`:
+    let deferred_p2_req = ScanRequest {
+        projection: Some(vec![0, 2]),
+        field_paths: HashMap::from([("messages".to_owned(), vec!["role".to_owned()])]),
+        substrings: vec![vec![SubstringQuery::ilike(
+            "messages.content",
+            "uniquenestedtoken_alpha",
+        )]],
+        top_k: Some(TopKSpec::desc(1, 1)),
+        ..ScanRequest::default()
+    };
+    let topk_hits = reader.scan(&deferred_p2_req).unwrap();
+    assert_eq!(collect_ids(&topk_hits), vec![50]);
+    let role_only_struct =
+        PhysicalType::Struct(vec![FormatField::new("role", PhysicalType::Utf8, false)]);
+    let topk_proj_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new(
+            "messages",
+            PhysicalType::List(Box::new(role_only_struct)),
+            true,
+        ),
+    ])
+    .unwrap();
+    assert_eq!(topk_hits[0].schema().as_ref(), topk_proj_schema.as_ref());
+    assert_eq!(topk_hits[0].num_rows(), 1);
+}
+
+#[test]
+fn nullable_struct_and_list_placeholder_bytes_excluded_from_cr01_and_substring() {
+    use crate::types::FormatField;
+    use crate::writer::{EmbeddedPackOptions, PackMode};
+
+    let s_fields = vec![
+        FormatField::new("role", PhysicalType::Utf8, true),
+        FormatField::new("secret", PhysicalType::Utf8, false),
+    ];
+    let list_item_fields = vec![
+        FormatField::new("kind", PhysicalType::Utf8, true),
+        FormatField::new("body", PhysicalType::Utf8, false),
+    ];
+    let list_item_dt = PhysicalType::Struct(list_item_fields.clone());
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new(
+            "nullable_struct",
+            PhysicalType::Struct(s_fields.clone()),
+            true,
+        ),
+        FormatField::new(
+            "messages",
+            PhysicalType::List(Box::new(list_item_dt.clone())),
+            true,
+        ),
+    ])
+    .unwrap();
+
+    // 4 top-level rows with PLACEHOLDER_DO_NOT_MATCH planted strictly under NULL ancestors:
+    // - Row 0: `nullable_struct` = NULL (underlying role/secret hold huge PLACEHOLDER_DO_NOT_MATCH!)
+    // - Row 1: `messages` outer list = NULL (underlying slice has item with PLACEHOLDER_DO_NOT_MATCH!)
+    // - Row 2: `messages` list has 2 items: elem 0 is NULL inner struct (`elem_nulls = false`, dummy
+    //          PLACEHOLDER_DO_NOT_MATCH), elem 1 is valid ("legit_payload").
+    // - Row 3: completely normal valid row ("normal_role", "normal_body").
+    let sentinel = format!("PLACEHOLDER_DO_NOT_MATCH_{}", "P".repeat(1200));
+    let plain_sentinel = format!("PLAIN_PLACEHOLDER_MASKED_OUT_{}", "M".repeat(600));
+
+    let mut s_nulls = Bitmap::new_ones(4);
+    s_nulls.set(0, false).unwrap();
+    let s_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: s_fields,
+                columns: vec![
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices([
+                                    plain_sentinel.as_str(),
+                                    "ok_r1",
+                                    "ok_r2",
+                                    "ok_r3",
+                                ])
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                    DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8(
+                                Utf8Buffer::try_from_slices([
+                                    sentinel.as_str(),
+                                    "safe_secret_1",
+                                    "safe_secret_2",
+                                    "safe_secret_3",
+                                ])
+                                .unwrap(),
+                            ),
+                            None,
+                        )
+                        .unwrap(),
+                    ),
+                ],
+                row_count: 4,
+            },
+            Some(s_nulls),
+        )
+        .unwrap(),
+    );
+
+    // 4 list items total:
+    // - row 0 -> 0..0 (empty)
+    // - row 1 (NULL list!) -> 0..1 (points at sentinel dummy item!)
+    // - row 2 -> 1..3 (item 1 has elem_nulls=false & sentinel; item 2 is legit)
+    // - row 3 -> 3..4 (legit)
+    let mut list_nulls = Bitmap::new_ones(4);
+    list_nulls.set(1, false).unwrap();
+    let mut elem_nulls = Bitmap::new_ones(4);
+    elem_nulls.set(1, false).unwrap();
+    let list_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: list_item_dt.clone(),
+                offsets: vec![0, 0, 1, 3, 4],
+                values: Box::new(DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Struct {
+                            fields: list_item_fields.clone(),
+                            columns: vec![
+                                DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Utf8(
+                                            Utf8Buffer::try_from_slices([
+                                                plain_sentinel.as_str(),
+                                                plain_sentinel.as_str(),
+                                                "valid_kind",
+                                                "normal_kind",
+                                            ])
+                                            .unwrap(),
+                                        ),
+                                        None,
+                                    )
+                                    .unwrap(),
+                                ),
+                                DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Utf8(
+                                            Utf8Buffer::try_from_slices([
+                                                sentinel.as_str(),
+                                                sentinel.as_str(),
+                                                "legit_payload",
+                                                "normal_body",
+                                            ])
+                                            .unwrap(),
+                                        ),
+                                        None,
+                                    )
+                                    .unwrap(),
+                                ),
+                            ],
+                            row_count: 4,
+                        },
+                        Some(elem_nulls),
+                    )
+                    .unwrap(),
+                )),
+            },
+            Some(list_nulls),
+        )
+        .unwrap(),
+    );
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![0, 1, 2, 3]), None).unwrap(),
+            ),
+            s_col,
+            list_col,
+        ],
+        4,
+    )
+    .unwrap();
+
+    for profile in [WriteProfile::L1Compact, WriteProfile::L0Fast] {
+        let mut opts = WriteOptions::new(profile);
+        opts.payload_cols = vec![
+            "nullable_struct.secret".to_owned(),
+            "messages.body".to_owned(),
+        ];
+        opts.narrow_trigram_cols = vec![
+            "nullable_struct.role".to_owned(),
+            "messages.kind".to_owned(),
+        ];
+        if profile == WriteProfile::L1Compact {
+            opts.pack_id = Some([0x99u8; 16]);
+            opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+                pack_options: test_pack_opts(),
+                spill_threshold_bytes: 8 * 1024 * 1024,
+            });
+        }
+
+        let mut file_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                std::io::Cursor::new(&mut file_bytes),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            w.write_batch(&batch).unwrap();
+            w.finish().unwrap();
+        }
+
+        // Neither `.cetra` nor embedded `.ctpk` may retain placeholder sentinel bytes!
+        assert!(
+            memchr::memmem::find(&file_bytes, b"PLACEHOLDER_DO_NOT_MATCH").is_none(),
+            "placeholder bytes leaked into {profile:?} output file"
+        );
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+        reader.verify_full().unwrap();
+
+        for (path, needle) in [
+            ("nullable_struct.role", "PLAIN_PLACEHOLDER_MASKED_OUT"),
+            ("nullable_struct.secret", "PLACEHOLDER_DO_NOT_MATCH"),
+            ("messages.kind", "PLAIN_PLACEHOLDER_MASKED_OUT"),
+            ("messages.body", "PLACEHOLDER_DO_NOT_MATCH"),
+        ] {
+            let hits = reader
+                .scan(&ScanRequest {
+                    projection: Some(vec![0]),
+                    substrings: vec![vec![SubstringQuery::like(path, needle)]],
+                    ..ScanRequest::default()
+                })
+                .unwrap();
+            assert_eq!(
+                hits.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+                0,
+                "false positive SubstringQuery hit on {path} ({profile:?})"
+            );
+        }
+
+        // Full scan returns NULL on masked structs/lists and exact surviving valid items.
+        let all = reader.scan(&ScanRequest::default()).unwrap();
+        let combined = concat_scanned_batches(&schema, &all);
+        assert_eq!(combined.num_rows(), 4);
+        assert!(
+            combined
+                .column(1)
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .is_null(0)
+        );
+        assert!(
+            combined
+                .column(2)
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .is_null(1)
+        );
+        assert_eq!(
+            combined
+                .column(2)
+                .unwrap()
+                .materialize()
+                .unwrap()
+                .get_scalar(2)
+                .unwrap(),
+            ScalarValue::List {
+                item_type: list_item_dt.clone(),
+                values: vec![
+                    ScalarValue::Null(list_item_dt.clone()),
+                    ScalarValue::Struct {
+                        fields: list_item_fields.clone(),
+                        values: vec![
+                            ScalarValue::Utf8("valid_kind".to_owned()),
+                            ScalarValue::Utf8("legit_payload".to_owned()),
+                        ],
+                    },
+                ],
+            }
+        );
+    }
+}
+
+#[test]
+fn nullable_outer_struct_wrapping_non_null_inner_struct_external_payload_roundtrip() {
+    use crate::types::FormatField;
+    use crate::{EmbeddedPackOptions, PackMode};
+
+    let inner_fields = vec![FormatField::new("content", PhysicalType::Utf8, false)];
+    let inner_struct_dt = PhysicalType::Struct(inner_fields.clone());
+    let outer_fields = vec![FormatField::new("inner", inner_struct_dt, false)];
+    let outer_struct_dt = PhysicalType::Struct(outer_fields.clone());
+    let list_item_fields = vec![FormatField::new("content", PhysicalType::Utf8, false)];
+    let list_item_dt = PhysicalType::Struct(list_item_fields.clone());
+    let list_dt = PhysicalType::List(Box::new(list_item_dt.clone()));
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("outer", outer_struct_dt.clone(), true),
+        FormatField::new("items", list_dt, false),
+    ])
+    .unwrap();
+
+    // 8 rows across 2 mini-blocks (mini_block_size = 4, row_group_size = 8):
+    // - MB 0 (rows 0..4): mixed NULL / non-null `outer`; `items` has non-null + NULL struct item
+    // - MB 1 (rows 4..8): all-NULL `outer`; `items` row 4 has 2 all-NULL struct items so
+    //   `items.content` encodes as `Encoding::ConstNull` with `!nullable` and all-zero `payload_mask`.
+    let n = 8usize;
+    let p0 = format!("OUTER_PAYLOAD_ROW0_{}", "a".repeat(600));
+    let p2 = format!("OUTER_PAYLOAD_ROW2_{}", "b".repeat(600));
+    let item_p0 = format!("LIST_ITEM_PAYLOAD_0_{}", "c".repeat(600));
+
+    let mut outer_nulls = Bitmap::new_ones(n);
+    for r in [1usize, 3, 4, 5, 6, 7] {
+        outer_nulls.set(r, false).unwrap();
+    }
+    let outer_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: outer_fields.clone(),
+                columns: vec![DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Struct {
+                            fields: inner_fields.clone(),
+                            columns: vec![DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::Utf8(
+                                        Utf8Buffer::try_from_slices([
+                                            p0.as_str(),
+                                            "PLACEHOLDER_1",
+                                            p2.as_str(),
+                                            "PLACEHOLDER_3",
+                                            "PLACEHOLDER_4",
+                                            "PLACEHOLDER_5",
+                                            "PLACEHOLDER_6",
+                                            "PLACEHOLDER_7",
+                                        ])
+                                        .unwrap(),
+                                    ),
+                                    None,
+                                )
+                                .unwrap(),
+                            )],
+                            row_count: n,
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                )],
+                row_count: n,
+            },
+            Some(outer_nulls),
+        )
+        .unwrap(),
+    );
+
+    let mut elem_nulls = Bitmap::new_ones(4);
+    elem_nulls.set(1, false).unwrap();
+    elem_nulls.set(2, false).unwrap();
+    elem_nulls.set(3, false).unwrap();
+    let items_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: list_item_dt.clone(),
+                offsets: vec![0, 1, 2, 2, 2, 4, 4, 4, 4],
+                values: Box::new(DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Struct {
+                            fields: list_item_fields.clone(),
+                            columns: vec![DecodedColumn::Flat(
+                                DecodedFlatColumn::try_new(
+                                    DecodedFlat::Utf8(
+                                        Utf8Buffer::try_from_slices([
+                                            item_p0.as_str(),
+                                            "PLACEHOLDER_ITEM_1",
+                                            "PLACEHOLDER_ITEM_2",
+                                            "PLACEHOLDER_ITEM_3",
+                                        ])
+                                        .unwrap(),
+                                    ),
+                                    None,
+                                )
+                                .unwrap(),
+                            )],
+                            row_count: 4,
+                        },
+                        Some(elem_nulls),
+                    )
+                    .unwrap(),
+                )),
+            },
+            None,
+        )
+        .unwrap(),
+    );
+
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64((0..n as i64).collect()), None)
+                    .unwrap(),
+            ),
+            outer_col,
+            items_col,
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut opts = WriteOptions::new(WriteProfile::L1Compact);
+    opts.mini_block_size = 4;
+    opts.row_group_size = 8;
+    opts.payload_cols = vec!["outer.inner.content".to_owned(), "items.content".to_owned()];
+    opts.pack_id = Some([0x7A; 16]);
+    opts.pack_mode = PackMode::Embedded(EmbeddedPackOptions {
+        pack_options: test_pack_opts(),
+        spill_threshold_bytes: 8 * 1024 * 1024,
+    });
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            opts,
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let reader = CetraReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+    reader.verify_full().unwrap();
+
+    let make_outer = |s: &str| ScalarValue::Struct {
+        fields: outer_fields.clone(),
+        values: vec![ScalarValue::Struct {
+            fields: inner_fields.clone(),
+            values: vec![ScalarValue::Utf8(s.to_owned())],
+        }],
+    };
+    let expected_outer = |r: usize| match r {
+        0 => make_outer(&p0),
+        2 => make_outer(&p2),
+        _ => ScalarValue::Null(outer_struct_dt.clone()),
+    };
+    let expected_items = |r: usize| match r {
+        0 => ScalarValue::List {
+            item_type: list_item_dt.clone(),
+            values: vec![ScalarValue::Struct {
+                fields: list_item_fields.clone(),
+                values: vec![ScalarValue::Utf8(item_p0.clone())],
+            }],
+        },
+        1 => ScalarValue::List {
+            item_type: list_item_dt.clone(),
+            values: vec![ScalarValue::Null(list_item_dt.clone())],
+        },
+        4 => ScalarValue::List {
+            item_type: list_item_dt.clone(),
+            values: vec![
+                ScalarValue::Null(list_item_dt.clone()),
+                ScalarValue::Null(list_item_dt.clone()),
+            ],
+        },
+        _ => ScalarValue::List {
+            item_type: list_item_dt.clone(),
+            values: Vec::new(),
+        },
+    };
+
+    // 1. Full scan.
+    let all = concat_scanned_batches(&schema, &reader.scan(&ScanRequest::default()).unwrap());
+    assert_eq!(all.num_rows(), n);
+    let out_col = all.column(1).unwrap().materialize().unwrap();
+    let it_col = all.column(2).unwrap().materialize().unwrap();
+    for r in 0..n {
+        assert_eq!(out_col.get_scalar(r).unwrap(), expected_outer(r));
+        assert_eq!(it_col.get_scalar(r).unwrap(), expected_items(r));
+    }
+
+    // 2. Filtered scan hitting mixed NULL/non-null rows across both mini-blocks (`id >= 1`).
+    let filt = concat_scanned_batches(
+        &schema,
+        &reader
+            .scan(&ScanRequest {
+                predicates: vec![Predicate::new("id", ZonePred::Ge(ZoneValue::I64(1)))],
+                ..ScanRequest::default()
+            })
+            .unwrap(),
+    );
+    assert_eq!(filt.num_rows(), 7);
+    let filt_out = filt.column(1).unwrap().materialize().unwrap();
+    let filt_it = filt.column(2).unwrap().materialize().unwrap();
+    for (idx, r) in (1..n).enumerate() {
+        assert_eq!(filt_out.get_scalar(idx).unwrap(), expected_outer(r));
+        assert_eq!(filt_it.get_scalar(idx).unwrap(), expected_items(r));
+    }
+
+    // 3. `take_rows` selecting a mix of NULL and non-null rows across MB 0 and MB 1.
+    let take_ids = [0usize, 1, 2, 4, 7];
+    let taken = concat_scanned_batches(
+        &schema,
+        &reader
+            .take_rows(
+                &take_ids.iter().map(|&r| r as u64).collect::<Vec<_>>(),
+                None,
+                1,
+            )
+            .unwrap(),
+    );
+    assert_eq!(taken.num_rows(), take_ids.len());
+    let tk_out = taken.column(1).unwrap().materialize().unwrap();
+    let tk_it = taken.column(2).unwrap().materialize().unwrap();
+    for (pos, &r) in take_ids.iter().enumerate() {
+        assert_eq!(tk_out.get_scalar(pos).unwrap(), expected_outer(r));
+        assert_eq!(tk_it.get_scalar(pos).unwrap(), expected_items(r));
+    }
+}
+
+#[test]
+fn field_paths_backtracks_across_dotted_field_names() {
+    use crate::types::FormatField;
+
+    let a_fields = vec![FormatField::new("x", PhysicalType::Int64, false)];
+    let ab_fields = vec![FormatField::new("y", PhysicalType::Int64, false)];
+    let top_fields = vec![
+        FormatField::new("a", PhysicalType::Struct(a_fields.clone()), false),
+        FormatField::new("a.b", PhysicalType::Struct(ab_fields.clone()), false),
+    ];
+    let schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new("top", PhysicalType::Struct(top_fields), false),
+    ])
+    .unwrap();
+
+    let n = 3usize;
+    let a_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: a_fields,
+                columns: vec![DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![10, 20, 30]), None).unwrap(),
+                )],
+                row_count: n,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let ab_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: ab_fields.clone(),
+                columns: vec![DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![100, 200, 300]), None)
+                        .unwrap(),
+                )],
+                row_count: n,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let top_col = DecodedColumn::Flat(
+        DecodedFlatColumn::try_new(
+            DecodedFlat::Struct {
+                fields: vec![
+                    FormatField::new(
+                        "a",
+                        PhysicalType::Struct(vec![FormatField::new(
+                            "x",
+                            PhysicalType::Int64,
+                            false,
+                        )]),
+                        false,
+                    ),
+                    FormatField::new("a.b", PhysicalType::Struct(ab_fields.clone()), false),
+                ],
+                columns: vec![a_col, ab_col],
+                row_count: n,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let batch = DecodedBatch::try_new_all(
+        Arc::clone(&schema),
+        vec![
+            DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2, 3]), None).unwrap(),
+            ),
+            top_col,
+        ],
+        n,
+    )
+    .unwrap();
+
+    let mut file_bytes = Vec::new();
+    {
+        let mut w = CetraWriter::new(
+            std::io::Cursor::new(&mut file_bytes),
+            Arc::clone(&schema),
+            WriteOptions::new(WriteProfile::L1Compact),
+            None,
+        )
+        .unwrap();
+        w.write_batch(&batch).unwrap();
+        w.finish().unwrap();
+    }
+
+    let reader = CetraReader::open(Arc::new(SliceReader::new(file_bytes)), None).unwrap();
+    let pruned_schema = FormatSchema::try_new_arc(vec![
+        FormatField::new("id", PhysicalType::Int64, false),
+        FormatField::new(
+            "top",
+            PhysicalType::Struct(vec![FormatField::new(
+                "a.b",
+                PhysicalType::Struct(ab_fields.clone()),
+                false,
+            )]),
+            false,
+        ),
+    ])
+    .unwrap();
+
+    let res = reader
+        .scan(&ScanRequest {
+            projection: Some(vec![0, 1]),
+            field_paths: HashMap::from([("top".to_owned(), vec!["a.b.y".to_owned()])]),
+            ..ScanRequest::default()
+        })
+        .unwrap();
+    let combined = concat_scanned_batches(&pruned_schema, &res);
+    assert_eq!(combined.num_rows(), n);
+    let top_out = combined.column(1).unwrap().materialize().unwrap();
+    for (r, expected_y) in [100i64, 200, 300].into_iter().enumerate() {
+        assert_eq!(
+            top_out.get_scalar(r).unwrap(),
+            ScalarValue::Struct {
+                fields: vec![FormatField::new(
+                    "a.b",
+                    PhysicalType::Struct(ab_fields.clone()),
+                    false,
+                )],
+                values: vec![ScalarValue::Struct {
+                    fields: ab_fields.clone(),
+                    values: vec![ScalarValue::Int64(expected_y)],
+                }],
+            }
+        );
+    }
+
+    let err = reader.scan(&ScanRequest {
+        projection: Some(vec![0, 1]),
+        field_paths: HashMap::from([("top".to_owned(), vec!["a.b.missing".to_owned()])]),
+        ..ScanRequest::default()
+    });
+    assert!(matches!(err, Err(FormatError::SchemaMismatch { .. })));
 }

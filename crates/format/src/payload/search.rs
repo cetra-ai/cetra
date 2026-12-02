@@ -11121,7 +11121,7 @@ mod tests {
         // 2. `.stbl` narrow_trigrams: 0 block reads on absent Cyrillic + zero false negatives on matches.
         let schema = Arc::new(
             FormatSchema::try_new(vec![
-                FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+                FormatField::new("ts", PhysicalType::timestamp_utc(), false),
                 FormatField::new("title", PhysicalType::Utf8, false),
             ])
             .unwrap(),
@@ -11146,9 +11146,10 @@ mod tests {
             vec![
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::TimestampNs {
+                        DecodedFlat::Timestamp {
                             values: ts_vals,
-                            utc: true,
+                            unit: crate::types::TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
                         },
                         None,
                     )

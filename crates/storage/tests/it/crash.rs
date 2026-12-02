@@ -711,19 +711,19 @@ fn scan_statam_columns(
 fn read_fixed16(col: &DecodedColumn, row: usize) -> Option<[u8; 16]> {
     match col {
         DecodedColumn::Flat(flat) if !flat.is_null(row) => match flat.data() {
-            DecodedFlat::FixedBytes16(vals) => {
+            DecodedFlat::FixedSizeBinary(vals) => {
                 vals.get(row).and_then(|s| <[u8; 16]>::try_from(s).ok())
             }
             _ => None,
         },
         DecodedColumn::Const {
-            value: ScalarValue::FixedBytes16(b),
+            value: ScalarValue::FixedSizeBinary(b),
             len,
-        } if row < *len => Some(*b),
+        } if row < *len => <[u8; 16]>::try_from(b.as_slice()).ok(),
         DecodedColumn::Dict(dict) if !dict.is_null(row) => {
             let code = *dict.codes().get(row)? as usize;
             match dict.values().data() {
-                DecodedFlat::FixedBytes16(vals) => {
+                DecodedFlat::FixedSizeBinary(vals) => {
                     vals.get(code).and_then(|s| <[u8; 16]>::try_from(s).ok())
                 }
                 _ => None,
@@ -732,7 +732,7 @@ fn read_fixed16(col: &DecodedColumn, row: usize) -> Option<[u8; 16]> {
         DecodedColumn::Rle(rle) if row < rle.len() => {
             let run = rle.run_ends().partition_point(|&end| (end as usize) <= row);
             match rle.values().data() {
-                DecodedFlat::FixedBytes16(vals) => {
+                DecodedFlat::FixedSizeBinary(vals) => {
                     vals.get(run).and_then(|s| <[u8; 16]>::try_from(s).ok())
                 }
                 _ => None,

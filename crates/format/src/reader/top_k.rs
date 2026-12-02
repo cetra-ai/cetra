@@ -9,8 +9,7 @@ use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
 
 use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, Selection};
-use crate::types::ScalarValue;
-use crate::types::{FormatSchema, PhysicalType};
+use crate::types::{FormatSchema, PhysicalType, ScalarValue, f16_to_f32};
 
 use crate::FormatError;
 use crate::bitmap::Bitmap;
@@ -23,10 +22,9 @@ use crate::hooks::{CancelFlag, MemoryBudget};
 use crate::payload::search::RetainedPackChunks;
 
 use super::payload::ParsedL0Payload;
-use super::plan::{BlockCacheReader, DecodedPhase1, ResolvedFilterExpr};
+use super::plan::{BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget};
 use super::{
-    CetraReader, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, Predicate, ScanRequest, SubstringQuery,
-    TimeRange,
+    CetraReader, IO_WAVE_MAX_BYTES, IdLookup, MapReadMode, Predicate, ScanRequest, TimeRange,
 };
 
 /// Late-materialized Top-K pushdown specification for [`ScanRequest::top_k`].
@@ -36,7 +34,7 @@ use super::{
 /// skipping Row Groups and mini-blocks whose zone-map bounds cannot enter the top-K heap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopKSpec {
-    /// Logical column index to order by (`I64`, `TimestampNs`, `Date`, `F64`).
+    /// Logical column index to order by (integers, floats, dates, times, timestamps, durations).
     pub col_idx: usize,
     /// `true` for `ORDER BY col DESC LIMIT k`, `false` for `ASC`.
     pub descending: bool,
@@ -70,16 +68,30 @@ impl TopKSpec {
 pub(super) fn is_supported_top_k_type(dt: &PhysicalType) -> bool {
     matches!(
         dt,
-        PhysicalType::Int64
-            | PhysicalType::TimestampNs { .. }
-            | PhysicalType::Date32
+        PhysicalType::Int8
+            | PhysicalType::Int16
+            | PhysicalType::Int32
+            | PhysicalType::Int64
+            | PhysicalType::UInt8
+            | PhysicalType::UInt16
+            | PhysicalType::UInt32
+            | PhysicalType::UInt64
+            | PhysicalType::Float16
+            | PhysicalType::Float32
             | PhysicalType::Float64
+            | PhysicalType::Date32
+            | PhysicalType::Date64
+            | PhysicalType::Time32(_)
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
     )
 }
 
 #[derive(Debug, Clone, Copy)]
 enum TopKKey {
     I64(i64),
+    U64(u64),
     F64(f64),
 }
 
@@ -101,11 +113,14 @@ impl Ord for TopKKey {
     fn cmp(&self, other: &Self) -> Ordering {
         match (*self, *other) {
             (Self::I64(a), Self::I64(b)) => a.cmp(&b),
+            (Self::U64(a), Self::U64(b)) => a.cmp(&b),
             (Self::F64(a), Self::F64(b)) => a.total_cmp(&b),
             // Keys within one query share a single column DataType; fallback variant order keeps
             // `Ord` total without panicking.
-            (Self::I64(_), Self::F64(_)) => Ordering::Less,
-            (Self::F64(_), Self::I64(_)) => Ordering::Greater,
+            (Self::I64(_), _) => Ordering::Less,
+            (_, Self::I64(_)) => Ordering::Greater,
+            (Self::U64(_), Self::F64(_)) => Ordering::Less,
+            (Self::F64(_), Self::U64(_)) => Ordering::Greater,
         }
     }
 }
@@ -153,6 +168,21 @@ impl Ord for TopKHeapEntry {
     }
 }
 
+fn f64_top_k_bounds(lo_raw: f64, hi_raw: f64) -> Option<(TopKKey, TopKKey)> {
+    if lo_raw.is_nan() || hi_raw.is_nan() {
+        return None;
+    }
+    // Zone maps canonicalize `-0.0` to `+0.0`, while `f64::total_cmp` orders `-0.0 < +0.0`.
+    // Widen `+0.0` lower bound to `-0.0` (`ASC` never prunes `-0.0`) and canonicalize `-0.0`
+    // upper bound to `+0.0` (`DESC` never prunes `+0.0`).
+    let lo = if lo_raw == 0.0 { -0.0 } else { lo_raw };
+    let hi = if hi_raw == 0.0 { 0.0 } else { hi_raw };
+    if lo.total_cmp(&hi) == Ordering::Greater {
+        return None;
+    }
+    Some((TopKKey::F64(lo), TopKKey::F64(hi)))
+}
+
 /// Decodes exact scalar `(min, max)` zone-map bounds for `blk` when valid and `NaN`-free.
 fn block_top_k_bounds(blk: &BlockEntry, dt: &PhysicalType) -> Option<(TopKKey, TopKKey)> {
     if blk.encoding == Encoding::Dict
@@ -163,7 +193,35 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &PhysicalType) -> Option<(TopKKey, T
         return None;
     }
     match dt {
-        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } => {
+        PhysicalType::Int8 => {
+            if blk.min_inline_len != 1 || blk.max_inline_len != 1 {
+                return None;
+            }
+            let lo = i64::from(blk.min_inline[0] as i8);
+            let hi = i64::from(blk.max_inline[0] as i8);
+            (lo <= hi).then_some((TopKKey::I64(lo), TopKKey::I64(hi)))
+        }
+        PhysicalType::Int16 => {
+            if blk.min_inline_len != 2 || blk.max_inline_len != 2 {
+                return None;
+            }
+            let lo = i64::from(i16::from_le_bytes(blk.min_inline[0..2].try_into().ok()?));
+            let hi = i64::from(i16::from_le_bytes(blk.max_inline[0..2].try_into().ok()?));
+            (lo <= hi).then_some((TopKKey::I64(lo), TopKKey::I64(hi)))
+        }
+        PhysicalType::Int32 | PhysicalType::Date32 | PhysicalType::Time32(_) => {
+            if blk.min_inline_len != 4 || blk.max_inline_len != 4 {
+                return None;
+            }
+            let lo = i64::from(i32::from_le_bytes(blk.min_inline[0..4].try_into().ok()?));
+            let hi = i64::from(i32::from_le_bytes(blk.max_inline[0..4].try_into().ok()?));
+            (lo <= hi).then_some((TopKKey::I64(lo), TopKKey::I64(hi)))
+        }
+        PhysicalType::Int64
+        | PhysicalType::Date64
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_) => {
             if blk.min_inline_len != 8 || blk.max_inline_len != 8 {
                 return None;
             }
@@ -171,13 +229,63 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &PhysicalType) -> Option<(TopKKey, T
             let hi = i64::from_le_bytes(blk.max_inline[0..8].try_into().ok()?);
             (lo <= hi).then_some((TopKKey::I64(lo), TopKKey::I64(hi)))
         }
-        PhysicalType::Date32 => {
+        PhysicalType::UInt8 => {
+            if blk.min_inline_len != 1 || blk.max_inline_len != 1 {
+                return None;
+            }
+            let lo = u64::from(blk.min_inline[0]);
+            let hi = u64::from(blk.max_inline[0]);
+            (lo <= hi).then_some((TopKKey::U64(lo), TopKKey::U64(hi)))
+        }
+        PhysicalType::UInt16 => {
+            if blk.min_inline_len != 2 || blk.max_inline_len != 2 {
+                return None;
+            }
+            let lo = u64::from(u16::from_le_bytes(blk.min_inline[0..2].try_into().ok()?));
+            let hi = u64::from(u16::from_le_bytes(blk.max_inline[0..2].try_into().ok()?));
+            (lo <= hi).then_some((TopKKey::U64(lo), TopKKey::U64(hi)))
+        }
+        PhysicalType::UInt32 => {
             if blk.min_inline_len != 4 || blk.max_inline_len != 4 {
                 return None;
             }
-            let lo = i32::from_le_bytes(blk.min_inline[0..4].try_into().ok()?);
-            let hi = i32::from_le_bytes(blk.max_inline[0..4].try_into().ok()?);
-            (lo <= hi).then_some((TopKKey::I64(i64::from(lo)), TopKKey::I64(i64::from(hi))))
+            let lo = u64::from(u32::from_le_bytes(blk.min_inline[0..4].try_into().ok()?));
+            let hi = u64::from(u32::from_le_bytes(blk.max_inline[0..4].try_into().ok()?));
+            (lo <= hi).then_some((TopKKey::U64(lo), TopKKey::U64(hi)))
+        }
+        PhysicalType::UInt64 => {
+            if blk.min_inline_len != 8 || blk.max_inline_len != 8 {
+                return None;
+            }
+            let lo = u64::from_le_bytes(blk.min_inline[0..8].try_into().ok()?);
+            let hi = u64::from_le_bytes(blk.max_inline[0..8].try_into().ok()?);
+            (lo <= hi).then_some((TopKKey::U64(lo), TopKKey::U64(hi)))
+        }
+        PhysicalType::Float16 => {
+            if (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
+                || blk.min_inline_len != 2
+                || blk.max_inline_len != 2
+            {
+                return None;
+            }
+            let lo_raw = f64::from(f16_to_f32(u16::from_le_bytes(
+                blk.min_inline[0..2].try_into().ok()?,
+            )));
+            let hi_raw = f64::from(f16_to_f32(u16::from_le_bytes(
+                blk.max_inline[0..2].try_into().ok()?,
+            )));
+            f64_top_k_bounds(lo_raw, hi_raw)
+        }
+        PhysicalType::Float32 => {
+            if (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
+                || blk.min_inline_len != 4
+                || blk.max_inline_len != 4
+            {
+                return None;
+            }
+            let lo_raw = f64::from(f32::from_le_bytes(blk.min_inline[0..4].try_into().ok()?));
+            let hi_raw = f64::from(f32::from_le_bytes(blk.max_inline[0..4].try_into().ok()?));
+            f64_top_k_bounds(lo_raw, hi_raw)
         }
         PhysicalType::Float64 => {
             if (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
@@ -187,14 +295,8 @@ fn block_top_k_bounds(blk: &BlockEntry, dt: &PhysicalType) -> Option<(TopKKey, T
                 return None;
             }
             let lo_raw = f64::from_le_bytes(blk.min_inline[0..8].try_into().ok()?);
-            let hi = f64::from_le_bytes(blk.max_inline[0..8].try_into().ok()?);
-            if lo_raw.is_nan() || hi.is_nan() || lo_raw.total_cmp(&hi) == Ordering::Greater {
-                return None;
-            }
-            // Zone maps canonicalize `-0.0` to `+0.0`, while `f64::total_cmp` orders
-            // `-0.0 < +0.0`. Widen `+0.0` lower bound to `-0.0` so `ASC` never prunes `-0.0`.
-            let lo = if lo_raw == 0.0 { -0.0 } else { lo_raw };
-            Some((TopKKey::F64(lo), TopKKey::F64(hi)))
+            let hi_raw = f64::from_le_bytes(blk.max_inline[0..8].try_into().ok()?);
+            f64_top_k_bounds(lo_raw, hi_raw)
         }
         _ => None,
     }
@@ -263,6 +365,29 @@ fn push_null_candidate(null_rows: &mut BinaryHeap<u64>, global_row: u64, k: usiz
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn push_flat_top_k_rows(
+    mask: &Bitmap,
+    nulls: Option<&Bitmap>,
+    mb_first_row: u64,
+    descending: bool,
+    k: usize,
+    heap: &mut BinaryHeap<TopKHeapEntry>,
+    null_rows: &mut BinaryHeap<u64>,
+    key_at: impl Fn(usize) -> TopKKey,
+) {
+    for r in mask.iter_ones() {
+        let grow = mb_first_row.saturating_add(r as u64);
+        if nulls.is_some_and(|bm| !bm.get(r)) {
+            if heap.len() < k {
+                push_null_candidate(null_rows, grow, k);
+            }
+        } else {
+            push_non_null_candidate(heap, key_at(r), grow, descending, k);
+        }
+    }
+}
+
 fn push_column_top_k(
     col: &DecodedColumn,
     mask: &Bitmap,
@@ -276,10 +401,22 @@ fn push_column_top_k(
         DecodedColumn::Const { value, .. } => {
             let key_opt = match value {
                 ScalarValue::Null(_) => None,
-                ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
-                    Some(TopKKey::I64(*v))
-                }
-                ScalarValue::Date32(v) => Some(TopKKey::I64(i64::from(*v))),
+                ScalarValue::Int8(v) => Some(TopKKey::I64(i64::from(*v))),
+                ScalarValue::Int16(v) => Some(TopKKey::I64(i64::from(*v))),
+                ScalarValue::Int32(v)
+                | ScalarValue::Date32(v)
+                | ScalarValue::Time32 { value: v, .. } => Some(TopKKey::I64(i64::from(*v))),
+                ScalarValue::Int64(v)
+                | ScalarValue::Date64(v)
+                | ScalarValue::Time64 { value: v, .. }
+                | ScalarValue::Timestamp { value: v, .. }
+                | ScalarValue::Duration { value: v, .. } => Some(TopKKey::I64(*v)),
+                ScalarValue::UInt8(v) => Some(TopKKey::U64(u64::from(*v))),
+                ScalarValue::UInt16(v) => Some(TopKKey::U64(u64::from(*v))),
+                ScalarValue::UInt32(v) => Some(TopKKey::U64(u64::from(*v))),
+                ScalarValue::UInt64(v) => Some(TopKKey::U64(*v)),
+                ScalarValue::Float16(bits) => Some(TopKKey::F64(f64::from(f16_to_f32(*bits)))),
+                ScalarValue::Float32(v) => Some(TopKKey::F64(f64::from(*v))),
                 ScalarValue::Float64(v) => Some(TopKKey::F64(*v)),
                 _ => {
                     return Err(FormatError::SchemaMismatch {
@@ -316,60 +453,122 @@ fn push_column_top_k(
         DecodedColumn::Flat(fc) => {
             let nulls = fc.nulls();
             match fc.data() {
-                DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
-                    for r in mask.iter_ones() {
-                        let grow = mb_first_row.saturating_add(r as u64);
-                        if nulls.is_some_and(|bm| !bm.get(r)) {
-                            if heap.len() < k {
-                                push_null_candidate(null_rows, grow, k);
-                            }
-                        } else {
-                            push_non_null_candidate(
-                                heap,
-                                TopKKey::I64(vals[r]),
-                                grow,
-                                descending,
-                                k,
-                            );
-                        }
-                    }
-                }
-                DecodedFlat::Date32(vals) => {
-                    for r in mask.iter_ones() {
-                        let grow = mb_first_row.saturating_add(r as u64);
-                        if nulls.is_some_and(|bm| !bm.get(r)) {
-                            if heap.len() < k {
-                                push_null_candidate(null_rows, grow, k);
-                            }
-                        } else {
-                            push_non_null_candidate(
-                                heap,
-                                TopKKey::I64(i64::from(vals[r])),
-                                grow,
-                                descending,
-                                k,
-                            );
-                        }
-                    }
-                }
-                DecodedFlat::Float64(vals) => {
-                    for r in mask.iter_ones() {
-                        let grow = mb_first_row.saturating_add(r as u64);
-                        if nulls.is_some_and(|bm| !bm.get(r)) {
-                            if heap.len() < k {
-                                push_null_candidate(null_rows, grow, k);
-                            }
-                        } else {
-                            push_non_null_candidate(
-                                heap,
-                                TopKKey::F64(vals[r]),
-                                grow,
-                                descending,
-                                k,
-                            );
-                        }
-                    }
-                }
+                DecodedFlat::Int8(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::I64(i64::from(vals[r])),
+                ),
+                DecodedFlat::Int16(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::I64(i64::from(vals[r])),
+                ),
+                DecodedFlat::Int32(vals)
+                | DecodedFlat::Date32(vals)
+                | DecodedFlat::Time32 { values: vals, .. } => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::I64(i64::from(vals[r])),
+                ),
+                DecodedFlat::Int64(vals)
+                | DecodedFlat::Date64(vals)
+                | DecodedFlat::Time64 { values: vals, .. }
+                | DecodedFlat::Timestamp { values: vals, .. }
+                | DecodedFlat::Duration { values: vals, .. } => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::I64(vals[r]),
+                ),
+                DecodedFlat::UInt8(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::U64(u64::from(vals[r])),
+                ),
+                DecodedFlat::UInt16(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::U64(u64::from(vals[r])),
+                ),
+                DecodedFlat::UInt32(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::U64(u64::from(vals[r])),
+                ),
+                DecodedFlat::UInt64(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::U64(vals[r]),
+                ),
+                DecodedFlat::Float16(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::F64(f64::from(f16_to_f32(vals[r]))),
+                ),
+                DecodedFlat::Float32(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::F64(f64::from(vals[r])),
+                ),
+                DecodedFlat::Float64(vals) => push_flat_top_k_rows(
+                    mask,
+                    nulls,
+                    mb_first_row,
+                    descending,
+                    k,
+                    heap,
+                    null_rows,
+                    |r| TopKKey::F64(vals[r]),
+                ),
                 _ => {
                     return Err(FormatError::SchemaMismatch {
                         reason: "unsupported TopK order-by column data type",
@@ -426,7 +625,9 @@ impl CetraReader {
             }
             None => (0..num_logical).collect(),
         };
-        let proj_schema = schema.project(&proj_indices)?;
+        let (proj_schema, _) = self
+            .meta
+            .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
         for lk in &req.id_lookups {
             let cidx = schema
                 .index_of(&lk.column)
@@ -447,9 +648,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if pred.map_key.is_some() && !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_key predicate on non-MapUtf8 column",
+                    reason: "map_key predicate on non-Map<Utf8, Utf8, nullable> column",
                 });
             }
             if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
@@ -468,12 +669,12 @@ impl CetraReader {
         }
         for clause in &req.substrings {
             for sq in clause {
-                let cidx = schema
-                    .index_of(&sq.column)
-                    .ok_or(FormatError::SchemaMismatch {
+                let rfp = self.meta.resolve_field_path(&sq.column)?.ok_or(
+                    FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
-                    })?;
-                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
+                    },
+                )?;
+                if rfp.leaf_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
@@ -486,9 +687,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_projections specified for non-MapUtf8 column",
+                    reason: "map_projections specified for non-Map<Utf8, Utf8, nullable> column",
                 });
             }
         }
@@ -734,7 +935,7 @@ impl CetraReader {
         }
         let order_dt = &schema.fields()[spec.col_idx].data_type;
         let empty_lookups: [(usize, &IdLookup); 0] = [];
-        let empty_subs: [Vec<(usize, SubstringQuery)>; 0] = [];
+        let empty_subs: [Vec<ResolvedSubTarget>; 0] = [];
         let empty_bitmaps: [Vec<Option<Bitmap>>; 0] = [];
         let mut any_mb = false;
         let mut all_bounded = true;
@@ -818,7 +1019,10 @@ impl CetraReader {
             }
             None => (0..num_logical).collect(),
         };
-        let proj_schema = Arc::new(schema.project(&proj_indices)?);
+        let (proj_schema_val, _) = self
+            .meta
+            .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
+        let proj_schema = Arc::new(proj_schema_val);
         let time_col_idx = super::plan::resolve_time_column(schema, &req.time_range)?;
         let mut early_empty =
             req.time_range.is_empty() || self.meta.postscript.row_count == 0 || effective_k == 0;
@@ -848,9 +1052,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if pred.map_key.is_some() && !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_key predicate on non-MapUtf8 column",
+                    reason: "map_key predicate on non-Map<Utf8, Utf8, nullable> column",
                 });
             }
             if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
@@ -872,7 +1076,7 @@ impl CetraReader {
         for expr in &req.filter_exprs {
             resolved_filter_exprs.push(self.resolve_filter_expr(expr)?);
         }
-        let mut resolved_subs: Vec<Vec<(usize, SubstringQuery)>> =
+        let mut resolved_subs: Vec<Vec<ResolvedSubTarget>> =
             Vec::with_capacity(req.substrings.len());
         for clause in &req.substrings {
             if clause.is_empty() {
@@ -880,17 +1084,22 @@ impl CetraReader {
             }
             let mut rc = Vec::with_capacity(clause.len());
             for sq in clause {
-                let cidx = schema
-                    .index_of(&sq.column)
-                    .ok_or(FormatError::SchemaMismatch {
+                let rfp = self.meta.resolve_field_path(&sq.column)?.ok_or(
+                    FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
-                    })?;
-                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
+                    },
+                )?;
+                if rfp.leaf_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
                 }
-                rc.push((cidx, sq.clone()));
+                rc.push(ResolvedSubTarget {
+                    phys_col: rfp.phys_col_id,
+                    ancestor_headers: rfp.ancestor_headers,
+                    is_varlen_child: rfp.is_varlen_child,
+                    query: sq.clone(),
+                });
             }
             resolved_subs.push(rc);
         }
@@ -901,9 +1110,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_projections specified for non-MapUtf8 column",
+                    reason: "map_projections specified for non-Map<Utf8, Utf8, nullable> column",
                 });
             }
             match mode {
@@ -953,10 +1162,11 @@ impl CetraReader {
         let mut sub_cols_with_trigram: Vec<usize> = resolved_subs
             .iter()
             .flat_map(|cl| cl.iter())
-            .filter_map(|(cidx, _)| {
-                ((self.meta.col_dir[*cidx].col_flags & crate::format::COL_FLAG_HAS_TRIGRAM_INDEX)
+            .filter_map(|t| {
+                ((self.meta.col_dir[t.phys_col].col_flags
+                    & crate::format::COL_FLAG_HAS_TRIGRAM_INDEX)
                     != 0)
-                    .then_some(*cidx)
+                    .then_some(t.phys_col)
             })
             .collect();
         sub_cols_with_trigram.sort_unstable();
@@ -981,8 +1191,8 @@ impl CetraReader {
             self.collect_filter_expr_dict_cols(expr, &mut preload_dict_cols);
         }
         for clause in &resolved_subs {
-            for (cidx, _) in clause {
-                preload_dict_cols.push(*cidx);
+            for t in clause {
+                preload_dict_cols.push(t.phys_col);
             }
         }
         if !bloom_cols.is_empty() || !sub_cols_with_trigram.is_empty() {
@@ -1005,6 +1215,7 @@ impl CetraReader {
             &rg_order,
             &proj_indices,
             &proj_schema,
+            &req.field_paths,
             &map_proj_by_col,
             time_col_idx,
             &req.time_range,
@@ -1033,6 +1244,7 @@ impl CetraReader {
         rg_order: &[usize],
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
+        field_paths: &HashMap<String, Vec<String>>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
@@ -1040,7 +1252,7 @@ impl CetraReader {
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         read_threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
@@ -1052,6 +1264,7 @@ impl CetraReader {
             rg_order,
             proj_indices,
             proj_schema,
+            field_paths,
             map_proj_by_col,
             time_col_idx,
             time_range,
@@ -1076,6 +1289,7 @@ impl CetraReader {
         rg_order: &[usize],
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
+        field_paths: &HashMap<String, Vec<String>>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
@@ -1083,7 +1297,7 @@ impl CetraReader {
         lookup_hashes: &[(usize, Vec<u64>)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         read_threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
@@ -1215,10 +1429,12 @@ impl CetraReader {
             BinaryHeap::with_capacity(effective_k.min(65_536).saturating_add(1));
         let mut null_rows: BinaryHeap<u64> = BinaryHeap::new();
         let empty_map_proj: Arc<HashMap<usize, MapReadMode>> = Arc::new(HashMap::new());
+        let empty_structs: Arc<HashMap<usize, super::meta::ProjectedStructNode>> =
+            Arc::new(HashMap::new());
         let p1_proj = [order_col];
         let has_payload_sub = subs.iter().any(|cl| {
-            cl.iter().any(|(cidx, _)| {
-                self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            cl.iter().any(|t| {
+                self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
             })
         });
 
@@ -1229,6 +1445,7 @@ impl CetraReader {
                     cand.rg_idx,
                     &cand.surviving_mbs,
                     &p1_proj,
+                    &empty_structs,
                     &empty_map_proj,
                     time_col_idx,
                     time_range,
@@ -1449,6 +1666,7 @@ impl CetraReader {
                 &cand.surviving_mbs,
                 &plan,
                 &p1_proj,
+                &[],
                 time_col_idx,
                 time_range,
                 lookups,
@@ -1547,6 +1765,7 @@ impl CetraReader {
                     &sorted_rows,
                     Some(proj_indices),
                     map_proj_by_col,
+                    field_paths,
                     read_threads,
                     cancel,
                     res.as_deref_mut(),
@@ -1712,7 +1931,7 @@ mod tests {
 
     fn make_test_file() -> (Arc<CetraReader>, Vec<TestRow>) {
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, true),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), true),
             FormatField::new("score", PhysicalType::Float64, true),
             FormatField::new("kind", PhysicalType::Utf8, false),
             FormatField::new("payload", PhysicalType::Utf8, false),
@@ -1806,9 +2025,10 @@ mod tests {
                     vec![
                         DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::TimestampNs {
+                                DecodedFlat::Timestamp {
                                     values: ts_vals,
-                                    utc: true,
+                                    unit: crate::types::TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
                                 },
                                 Some(Bitmap::from_bools(&ts_valid)),
                             )
@@ -1892,11 +2112,12 @@ mod tests {
             assert_eq!(
                 ts,
                 match exp.1 {
-                    Some(v) => ScalarValue::TimestampNs {
+                    Some(v) => ScalarValue::Timestamp {
                         value: v,
-                        utc: true
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
-                    None => ScalarValue::Null(PhysicalType::TimestampNs { utc: true }),
+                    None => ScalarValue::Null(PhysicalType::timestamp_utc()),
                 }
             );
             assert_eq!(pay, ScalarValue::Utf8(exp.4.clone()));
@@ -1923,11 +2144,12 @@ mod tests {
             assert_eq!(
                 ts,
                 match exp.1 {
-                    Some(v) => ScalarValue::TimestampNs {
+                    Some(v) => ScalarValue::Timestamp {
                         value: v,
-                        utc: true
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     },
-                    None => ScalarValue::Null(PhysicalType::TimestampNs { utc: true }),
+                    None => ScalarValue::Null(PhysicalType::timestamp_utc()),
                 }
             );
         }
@@ -2009,7 +2231,7 @@ mod tests {
 
         let schema = FormatSchema::try_new_arc(vec![
             FormatField::new("score", PhysicalType::Float64, false),
-            FormatField::new("metadata", PhysicalType::MapUtf8, false),
+            FormatField::new("metadata", PhysicalType::map_utf8(), false),
         ])
         .unwrap();
 
@@ -2102,8 +2324,14 @@ mod tests {
             other => panic!("unexpected scalar: {other:?}"),
         }
         match b_keys[0].column(1).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::MapUtf8(pairs) => {
-                assert_eq!(pairs, vec![("tenant".to_owned(), Some("t-1-3".to_owned()))]);
+            ScalarValue::Map { entries, .. } => {
+                assert_eq!(
+                    entries,
+                    vec![(
+                        ScalarValue::Utf8("tenant".to_owned()),
+                        ScalarValue::Utf8("t-1-3".to_owned()),
+                    )]
+                );
             }
             other => panic!("unexpected map scalar: {other:?}"),
         }
@@ -2121,8 +2349,14 @@ mod tests {
         assert_eq!(b_ko.len(), 1);
         assert_eq!(b_ko[0].num_rows(), 2);
         match b_ko[0].column(1).unwrap().get_scalar(0).unwrap() {
-            ScalarValue::MapUtf8(pairs) => {
-                let mut got_keys: Vec<String> = pairs.into_iter().map(|(k, _)| k).collect();
+            ScalarValue::Map { entries, .. } => {
+                let mut got_keys: Vec<String> = entries
+                    .into_iter()
+                    .map(|(k, _)| match k {
+                        ScalarValue::Utf8(s) => s,
+                        other => panic!("unexpected key: {other:?}"),
+                    })
+                    .collect();
                 got_keys.sort();
                 assert_eq!(got_keys, vec!["env".to_owned(), "tenant".to_owned()]);
             }
@@ -2133,7 +2367,7 @@ mod tests {
     #[test]
     fn scan_top_k_files_prunes_dominated_files_and_merges_ties() {
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, true),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), true),
             FormatField::new("tag", PhysicalType::Utf8, false),
         ])
         .unwrap();
@@ -2153,9 +2387,10 @@ mod tests {
                 vec![
                     DecodedColumn::Flat(
                         DecodedFlatColumn::try_new(
-                            DecodedFlat::TimestampNs {
+                            DecodedFlat::Timestamp {
                                 values: raw_ts,
-                                utc: true,
+                                unit: crate::types::TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
                             },
                             Some(Bitmap::from_bools(&valid)),
                         )
@@ -2382,7 +2617,7 @@ mod tests {
         use crate::io::{RangeReader, SimulatedS3Config, SimulatedS3Reader};
 
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("kind", PhysicalType::Utf8, false),
             FormatField::new("pad", PhysicalType::Binary, false),
         ])
@@ -2425,9 +2660,10 @@ mod tests {
                     vec![
                         DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::TimestampNs {
+                                DecodedFlat::Timestamp {
                                     values: ts_vals,
-                                    utc: true,
+                                    unit: crate::types::TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
                                 },
                                 None,
                             )
@@ -2484,9 +2720,10 @@ mod tests {
             let expected_ts = 4_062i64 - (i as i64) * 2;
             assert_eq!(
                 batches[0].column(0).unwrap().get_scalar(i).unwrap(),
-                ScalarValue::TimestampNs {
+                ScalarValue::Timestamp {
                     value: expected_ts,
-                    utc: true,
+                    unit: crate::types::TimeUnit::Nanosecond,
+                    tz: Some("UTC".to_owned()),
                 }
             );
             assert_eq!(
@@ -2537,7 +2774,7 @@ mod tests {
         use crate::io::RangeReader;
 
         let schema = FormatSchema::try_new_arc(vec![
-            FormatField::new("ts", PhysicalType::TimestampNs { utc: true }, false),
+            FormatField::new("ts", PhysicalType::timestamp_utc(), false),
             FormatField::new("pad", PhysicalType::Binary, false),
         ])
         .unwrap();
@@ -2576,9 +2813,10 @@ mod tests {
                     vec![
                         DecodedColumn::Flat(
                             DecodedFlatColumn::try_new(
-                                DecodedFlat::TimestampNs {
+                                DecodedFlat::Timestamp {
                                     values: ts_vals,
-                                    utc: true,
+                                    unit: crate::types::TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
                                 },
                                 None,
                             )
@@ -2620,9 +2858,10 @@ mod tests {
             for i in 0..10usize {
                 assert_eq!(
                     batches[0].column(0).unwrap().get_scalar(i).unwrap(),
-                    ScalarValue::TimestampNs {
+                    ScalarValue::Timestamp {
                         value: 1_930i64 - (i as i64) * 10,
-                        utc: true,
+                        unit: crate::types::TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
                     }
                 );
             }
@@ -2657,5 +2896,236 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn top_k_unsigned_u64_above_i64_max_and_float16_float32_neg_zero() {
+        use std::collections::BinaryHeap;
+        use std::io::Cursor;
+
+        use super::{TopKHeapEntry, TopKKey, block_pruned_by_heap};
+        use crate::codec::WriteProfile;
+        use crate::column::{DecodedBatch, DecodedColumn, DecodedFlat, DecodedFlatColumn};
+        use crate::format::{BLOCK_FLAG_MIN_MAX_VALID, BlockEntry, Encoding};
+        use crate::io::SliceReader;
+        use crate::types::{FormatField, FormatSchema};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::UInt64, false),
+            FormatField::new("f16", PhysicalType::Float16, false),
+            FormatField::new("f32", PhysicalType::Float32, false),
+        ])
+        .unwrap();
+
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            row_group_size: 4,
+            mini_block_size: 4,
+            ..WriteOptions::default()
+        };
+
+        // Two RGs so zone-map bounds pruning is actively exercised across RGs:
+        // RG0: UInt64 small [1, 2, 10, 42], Float16 [-0.0, 1.0, -inf, 0.0], Float32 [-0.0, 2.0, -inf, 0.0]
+        // RG1: UInt64 > i64::MAX [u64::MAX - 5, u64::MAX, i64::MAX as u64 + 1, u64::MAX - 1],
+        //      Float16 [qNaN, 0.5, +inf, -0.0], Float32 [NaN, 0.5, +inf, -0.0]
+        let rg0_u64 = vec![1, 2, 10, 42];
+        let rg1_u64 = vec![u64::MAX - 5, u64::MAX, (i64::MAX as u64) + 1, u64::MAX - 1];
+        let rg0_f16 = vec![0x8000u16, 0x3C00, 0xFC00, 0x0000];
+        let rg1_f16 = vec![0x7E00u16, 0x3800, 0x7C00, 0x8000];
+        let rg0_f32 = vec![-0.0f32, 2.0, f32::NEG_INFINITY, 0.0];
+        let rg1_f32 = vec![f32::NAN, 0.5, f32::INFINITY, -0.0];
+
+        let mut bytes = Vec::new();
+        {
+            let mut w =
+                CetraWriter::new(Cursor::new(&mut bytes), Arc::clone(&schema), opts, None).unwrap();
+            for (u, f16v, f32v) in [(rg0_u64, rg0_f16, rg0_f32), (rg1_u64, rg1_f16, rg1_f32)] {
+                let b = DecodedBatch::try_new_all(
+                    Arc::clone(&schema),
+                    vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::UInt64(u), None).unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Float16(f16v), None).unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Float32(f32v), None).unwrap(),
+                        ),
+                    ],
+                    4,
+                )
+                .unwrap();
+                w.write_batch(&b).unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        let reader = CetraReader::open(Arc::new(SliceReader::new(bytes)), None).unwrap();
+
+        // 1. UInt64 DESC: u64::MAX > u64::MAX - 1 > u64::MAX - 5 (never wraps signed < 42).
+        let u64_desc = reader
+            .scan(&ScanRequest {
+                projection: Some(vec![0]),
+                top_k: Some(TopKSpec::desc(0, 3)),
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(u64_desc.len(), 1);
+        assert_eq!(
+            (0..3)
+                .map(|i| u64_desc[0].column(0).unwrap().get_scalar(i).unwrap())
+                .collect::<Vec<_>>(),
+            vec![
+                ScalarValue::UInt64(u64::MAX),
+                ScalarValue::UInt64(u64::MAX - 1),
+                ScalarValue::UInt64(u64::MAX - 5),
+            ]
+        );
+
+        // 2. UInt64 ASC: smallest first (1, 2, 10), not (i64::MAX as u64 + 1) treated as negative.
+        let u64_asc = reader
+            .scan(&ScanRequest {
+                projection: Some(vec![0]),
+                top_k: Some(TopKSpec::asc(0, 3)),
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            (0..3)
+                .map(|i| u64_asc[0].column(0).unwrap().get_scalar(i).unwrap())
+                .collect::<Vec<_>>(),
+            vec![
+                ScalarValue::UInt64(1),
+                ScalarValue::UInt64(2),
+                ScalarValue::UInt64(10),
+            ]
+        );
+
+        // 3. Float16 & Float32 DESC (NaN > +inf > 1.0/2.0) and ASC (-inf < -0.0 < +0.0).
+        for (col_idx, name) in [(1usize, "f16"), (2usize, "f32")] {
+            let desc = reader
+                .scan(&ScanRequest {
+                    projection: Some(vec![col_idx]),
+                    top_k: Some(TopKSpec::desc(col_idx, 2)),
+                    ..ScanRequest::default()
+                })
+                .unwrap();
+            let s0 = desc[0].column(0).unwrap().get_scalar(0).unwrap();
+            let s1 = desc[0].column(0).unwrap().get_scalar(1).unwrap();
+            match (col_idx, s0, s1) {
+                (1, ScalarValue::Float16(a), ScalarValue::Float16(b)) => {
+                    assert!(crate::types::f16_is_nan(a), "{name} first DESC must be NaN");
+                    assert_eq!(b, 0x7C00, "{name} second DESC must be +inf");
+                }
+                (2, ScalarValue::Float32(a), ScalarValue::Float32(b)) => {
+                    assert!(a.is_nan(), "{name} first DESC must be NaN");
+                    assert_eq!(b, f32::INFINITY, "{name} second DESC must be +inf");
+                }
+                other => panic!("unexpected {name} DESC result: {other:?}"),
+            }
+
+            let asc = reader
+                .scan(&ScanRequest {
+                    projection: Some(vec![col_idx]),
+                    top_k: Some(TopKSpec::asc(col_idx, 5)),
+                    ..ScanRequest::default()
+                })
+                .unwrap();
+            let got: Vec<ScalarValue> = (0..5)
+                .map(|i| asc[0].column(0).unwrap().get_scalar(i).unwrap())
+                .collect();
+            if col_idx == 1 {
+                assert_eq!(
+                    got[0..4],
+                    [
+                        ScalarValue::Float16(0xFC00), // -inf
+                        ScalarValue::Float16(0x8000), // -0.0 (row 0 in RG0)
+                        ScalarValue::Float16(0x8000), // -0.0 (row 7 in RG1)
+                        ScalarValue::Float16(0x0000), // +0.0 (row 3 in RG0)
+                    ]
+                );
+            } else {
+                match (&got[0], &got[1], &got[2], &got[3]) {
+                    (
+                        ScalarValue::Float32(a),
+                        ScalarValue::Float32(b),
+                        ScalarValue::Float32(c),
+                        ScalarValue::Float32(d),
+                    ) => {
+                        assert_eq!(*a, f32::NEG_INFINITY);
+                        assert_eq!(b.to_bits(), (-0.0f32).to_bits());
+                        assert_eq!(c.to_bits(), (-0.0f32).to_bits());
+                        assert_eq!(d.to_bits(), 0.0f32.to_bits());
+                    }
+                    other => panic!("unexpected f32 ASC: {other:?}"),
+                }
+            }
+        }
+
+        // 4. Crafted Float16 / Float32 / Float64 BlockEntry with `-0.0` as `max_inline` must NOT prune `+0.0` in DESC.
+        let mut heap = BinaryHeap::new();
+        heap.push(TopKHeapEntry {
+            key: TopKKey::F64(-0.0),
+            global_row: 0,
+            descending: true,
+        });
+        let f16_neg_zero_blk = BlockEntry {
+            first_row: 10,
+            row_count: 4,
+            null_count: 0,
+            offset: 0,
+            stored_len: 0,
+            raw_len: 0,
+            encoding: Encoding::Plain,
+            codec: Codec::None,
+            block_flags: BLOCK_FLAG_MIN_MAX_VALID,
+            min_inline_len: 2,
+            max_inline_len: 2,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: {
+                let mut b = [0u8; 16];
+                b[0..2].copy_from_slice(&0x8000u16.to_le_bytes());
+                b
+            },
+            max_inline: {
+                let mut b = [0u8; 16];
+                b[0..2].copy_from_slice(&0x8000u16.to_le_bytes());
+                b
+            },
+        };
+        assert!(!block_pruned_by_heap(
+            &f16_neg_zero_blk,
+            &PhysicalType::Float16,
+            true,
+            1,
+            &heap
+        ));
+        let mut f32_neg_zero_blk = f16_neg_zero_blk;
+        f32_neg_zero_blk.min_inline_len = 4;
+        f32_neg_zero_blk.max_inline_len = 4;
+        f32_neg_zero_blk.min_inline[0..4].copy_from_slice(&(-0.0f32).to_le_bytes());
+        f32_neg_zero_blk.max_inline[0..4].copy_from_slice(&(-0.0f32).to_le_bytes());
+        assert!(!block_pruned_by_heap(
+            &f32_neg_zero_blk,
+            &PhysicalType::Float32,
+            true,
+            1,
+            &heap
+        ));
+        let mut f64_neg_zero_blk = f16_neg_zero_blk;
+        f64_neg_zero_blk.min_inline_len = 8;
+        f64_neg_zero_blk.max_inline_len = 8;
+        f64_neg_zero_blk.min_inline[0..8].copy_from_slice(&(-0.0f64).to_le_bytes());
+        f64_neg_zero_blk.max_inline[0..8].copy_from_slice(&(-0.0f64).to_le_bytes());
+        assert!(!block_pruned_by_heap(
+            &f64_neg_zero_blk,
+            &PhysicalType::Float64,
+            true,
+            1,
+            &heap
+        ));
     }
 }

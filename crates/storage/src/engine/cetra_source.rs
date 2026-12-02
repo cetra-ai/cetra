@@ -2205,8 +2205,7 @@ fn id_lookup_zone_pred_in_meta(
         match dt {
             cetra_format::PhysicalType::Utf8
             | cetra_format::PhysicalType::Binary
-            | cetra_format::PhysicalType::FixedBytes8
-            | cetra_format::PhysicalType::FixedBytes16 => Some(ZoneValue::Bytes(b.to_vec())),
+            | cetra_format::PhysicalType::FixedSizeBinary(_) => Some(ZoneValue::Bytes(b.to_vec())),
             _ => None,
         }
     };
@@ -2294,8 +2293,12 @@ fn filter_expr_may_be_false_in_meta(
             };
             let blk = &rg_blocks_in_meta(meta, cidx, rg_idx)[mb_idx];
             let dt = &schema.fields()[cidx].data_type;
-            if matches!(dt, cetra_format::PhysicalType::Float64)
-                && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
+            if matches!(
+                dt,
+                cetra_format::PhysicalType::Float16
+                    | cetra_format::PhysicalType::Float32
+                    | cetra_format::PhysicalType::Float64
+            ) && (blk.block_flags & BLOCK_FLAG_HAS_NAN) != 0
             {
                 return true;
             }
@@ -3146,7 +3149,7 @@ impl StatamPartitionStream {
                         && file_schema
                             .fields()
                             .get(cidx)
-                            .is_some_and(|f| f.data_type == cetra_format::PhysicalType::MapUtf8)
+                            .is_some_and(|f| f.data_type.is_map_utf8())
                 });
                 if !is_valid_map {
                     continue;
@@ -3224,6 +3227,7 @@ impl StatamPartitionStream {
                 let req = ScanRequest {
                     projection: req_projection,
                     map_projections,
+                    field_paths: HashMap::new(),
                     time_range: self.plan.time_range.clone(),
                     id_lookups: classified.id_lookups,
                     predicates: classified.predicates,

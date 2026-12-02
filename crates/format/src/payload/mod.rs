@@ -304,7 +304,7 @@ pub(crate) fn encode_payload_refs_l0_from_bytes<F>(
     l0_pack_idx: u16,
     mut append_row_chunks: F,
     out: &mut Vec<u8>,
-) -> Result<u16, FormatError>
+) -> Result<u32, FormatError>
 where
     F: FnMut(&[u8], &mut Vec<u32>) -> Result<(), FormatError>,
 {
@@ -322,9 +322,11 @@ where
             }
         }
     }
-    let null_count_u16 = u16::try_from(null_count).unwrap_or(u16::MAX);
+    let null_count_u32 = u32::try_from(null_count).map_err(|_| FormatError::BoundsExceeded {
+        reason: "payload refs null_count overflows u32",
+    })?;
     if null_count == mb_len {
-        return Ok(null_count_u16);
+        return Ok(null_count_u32);
     }
 
     let has_nulls = null_count > 0;
@@ -382,7 +384,7 @@ where
         }
     }
 
-    Ok(null_count_u16)
+    Ok(null_count_u32)
 }
 
 /// Returns `true` if `raw_body` uses the self-framed `PAYLOAD_REFS_MODE_SUBCHUNKED` wire format
@@ -645,14 +647,17 @@ fn try_encode_payload_refs_split_inline(
 }
 
 /// Encodes `rows`, automatically choosing `PAYLOAD_REFS_MODE_SPLIT_INLINE` for mixed inline+chunk
-/// `L1Compact` blocks (`<= u16::MAX` rows) or 1024-row independently LZ4-compressed sub-chunks
-/// (`PAYLOAD_REFS_MODE_SUBCHUNKED`) for large `L1Compact` blocks (`> 1024` rows and `>= 64 KiB` raw)
-/// when the sub-chunked representation stays within `115%` and `+16 KiB` of monolithic LZ4.
+/// `L1Compact` blocks (`<= u16::MAX` rows) when `allow_split_inline` is `true`, or 1024-row
+/// independently LZ4-compressed sub-chunks (`PAYLOAD_REFS_MODE_SUBCHUNKED`) for large `L1Compact`
+/// blocks (`> 1024` rows and `>= 64 KiB` raw) when the sub-chunked representation stays within
+/// `115%` and `+16 KiB` of monolithic LZ4.
 pub(crate) fn encode_payload_refs_adaptive(
     rows: &[PayloadRefRow],
     profile: WriteProfile,
+    allow_split_inline: bool,
 ) -> Result<EncodedPayloadRefs, FormatError> {
-    if profile == WriteProfile::L1Compact
+    if allow_split_inline
+        && profile == WriteProfile::L1Compact
         && let Some(split) = try_encode_payload_refs_split_inline(rows)?
     {
         return Ok(split);
@@ -669,6 +674,34 @@ pub(crate) fn encode_payload_refs_adaptive(
     }
 
     Ok(EncodedPayloadRefs::Raw(plain_raw))
+}
+
+/// Strips and validates the 8-byte `(item_count: u32 LE, null_count: u32 LE)` prefix of a
+/// `COL_FLAG_IS_VARLEN_CHILD` `PayloadRefs` mini-block, rejecting `PAYLOAD_REFS_MODE_SPLIT_INLINE`
+/// as `FormatError::Corrupt`.
+pub(crate) fn parse_varlen_payload_refs_body(
+    raw: &[u8],
+    expected_item_count: usize,
+) -> Result<(u32, &[u8]), FormatError> {
+    if raw.len() < 8 {
+        return Err(FormatError::Corrupt {
+            reason: "truncated varlen PayloadRefs 8-byte header",
+        });
+    }
+    let item_count = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+    let null_count = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    if item_count != expected_item_count || (null_count as usize) > item_count {
+        return Err(FormatError::Corrupt {
+            reason: "varlen PayloadRefs header item_count/null_count mismatch",
+        });
+    }
+    let inner = &raw[8..];
+    if inner.first() == Some(&PAYLOAD_REFS_MODE_SPLIT_INLINE) {
+        return Err(FormatError::Corrupt {
+            reason: "varlen child PayloadRefs cannot use split-inline mode",
+        });
+    }
+    Ok((null_count, inner))
 }
 
 fn try_encode_payload_refs_subchunked(
@@ -4882,7 +4915,7 @@ mod tests {
             }
         }
         assert!(matches!(
-            encode_payload_refs_adaptive(&chunks_only, WriteProfile::L1Compact).unwrap(),
+            encode_payload_refs_adaptive(&chunks_only, WriteProfile::L1Compact, true).unwrap(),
             EncodedPayloadRefs::Subchunked(_)
         ));
 
@@ -4990,7 +5023,7 @@ mod tests {
                 body,
                 inline_prefix_len,
                 uncompressed_len,
-            } = encode_payload_refs_adaptive(&rows, WriteProfile::L1Compact).unwrap()
+            } = encode_payload_refs_adaptive(&rows, WriteProfile::L1Compact, true).unwrap()
             else {
                 panic!("expected SplitInline for row_count={row_count}");
             };
@@ -5098,7 +5131,8 @@ mod tests {
                 block_flags: BLOCK_FLAG_HAS_NULLS,
                 min_inline_len: 0,
                 max_inline_len: 0,
-                reserved: [0; 3],
+                ext_flags: 0,
+                reserved: [0; 2],
                 min_inline,
                 max_inline: [0; 16],
             };
@@ -5284,7 +5318,7 @@ mod tests {
             PayloadRefRow::Chunks(vec![(0, 1), (0, 2)]),
         ];
         let EncodedPayloadRefs::SplitInline { mut body, .. } =
-            encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact).unwrap()
+            encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact, true).unwrap()
         else {
             panic!("expected SplitInline");
         };
@@ -5304,7 +5338,7 @@ mod tests {
         // Forged pack_bounds (max_chunk_id too small OR pack_flags missing MULTI_CHUNK) -> rejected in all full decoders.
         let EncodedPayloadRefs::SplitInline {
             body: forged_base, ..
-        } = encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact).unwrap()
+        } = encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact, true).unwrap()
         else {
             panic!("expected SplitInline");
         };
@@ -5346,7 +5380,7 @@ mod tests {
         ];
         let EncodedPayloadRefs::SplitInline {
             body: hist_body, ..
-        } = encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact).unwrap()
+        } = encode_payload_refs_adaptive(&no_flag_rows, WriteProfile::L1Compact, true).unwrap()
         else {
             panic!("expected SplitInline for history parity");
         };

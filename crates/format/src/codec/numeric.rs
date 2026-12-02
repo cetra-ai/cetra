@@ -21,7 +21,7 @@ use crate::codec::zonemap::{ZoneMapSummary, compute_zone_map};
 use crate::codec::{EncodedMiniBlock, WriteProfile, preferred_block_codec};
 use crate::column::{
     BinaryBuffer, DecodedColumn, DecodedFlat, DecodedFlatColumn, DecodedRleColumn,
-    FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer,
+    FixedBinaryBuffer, MapUtf8Buffer, RawUtf8Buffer, logical_rle_parts_bytes,
 };
 use crate::format::{
     BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_CONST_EMPTY_COLLECTION, BLOCK_FLAG_FSST_SUBCHUNKED,
@@ -34,8 +34,33 @@ use crate::simd::bitpack::{
     min_bits_u64, pack_u32, pack_u64, packed_bytes_len, unpack_u32, unpack_u32_at, unpack_u64,
     unpack_u64_at, zigzag_decode_i64, zigzag_encode_i64,
 };
-use crate::types::{Interval, PhysicalType, ScalarValue};
+use crate::types::{Interval, MAX_FIXED_BINARY_WIDTH, PhysicalType, ScalarValue};
 use crate::{FormatError, MAX_BLOCK_RAW_BYTES};
+
+#[inline]
+pub(crate) fn block_take_row_bytes(dt: &PhysicalType) -> usize {
+    match dt {
+        PhysicalType::Decimal256 { .. } => 32,
+        PhysicalType::FixedSizeBinary(w) => (*w as usize).max(1),
+        _ => 16,
+    }
+}
+
+#[inline]
+pub(crate) fn check_block_row_bytes(
+    count: usize,
+    dt: &PhysicalType,
+    reason: &'static str,
+) -> Result<(), FormatError> {
+    let row_bytes = block_take_row_bytes(dt);
+    if count
+        .checked_mul(row_bytes)
+        .is_none_or(|b| b > MAX_BLOCK_RAW_BYTES)
+    {
+        return Err(FormatError::BoundsExceeded { reason });
+    }
+    Ok(())
+}
 
 /// Target row count per adaptive `LZ4`/`Zstd-1`/`None` sub-chunk inside `Encoding::Plain`
 /// (`Utf8` / `Binary`) when `BLOCK_FLAG_PLAIN_SUBCHUNKED` is set.
@@ -112,7 +137,7 @@ pub(crate) fn try_encode_const_or_null(
         });
     }
 
-    if zm.null_count != 0 {
+    if zm.null_count != 0 || (zm.block_flags & BLOCK_FLAG_HAS_NULLS) != 0 {
         return None;
     }
 
@@ -144,9 +169,49 @@ pub(crate) fn try_encode_const_or_null(
             min_inline[0] = u8::from(*b);
             min_inline_len = 1;
         }
-        ScalarValue::Int64(v) | ScalarValue::TimestampNs { value: v, .. } => {
+        ScalarValue::Int8(v) => {
+            min_inline[0] = *v as u8;
+            min_inline_len = 1;
+        }
+        ScalarValue::UInt8(v) => {
+            min_inline[0] = *v;
+            min_inline_len = 1;
+        }
+        ScalarValue::Int16(v) => {
+            min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 2;
+        }
+        ScalarValue::UInt16(v) => {
+            min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 2;
+        }
+        ScalarValue::Int32(v) | ScalarValue::Date32(v) | ScalarValue::Time32 { value: v, .. } => {
+            min_inline[0..4].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 4;
+        }
+        ScalarValue::UInt32(v) => {
+            min_inline[0..4].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 4;
+        }
+        ScalarValue::Int64(v)
+        | ScalarValue::Date64(v)
+        | ScalarValue::Time64 { value: v, .. }
+        | ScalarValue::Timestamp { value: v, .. }
+        | ScalarValue::Duration { value: v, .. } => {
             min_inline[0..8].copy_from_slice(&v.to_le_bytes());
             min_inline_len = 8;
+        }
+        ScalarValue::UInt64(v) => {
+            min_inline[0..8].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 8;
+        }
+        ScalarValue::Float16(v) => {
+            min_inline[0..2].copy_from_slice(&v.to_le_bytes());
+            min_inline_len = 2;
+        }
+        ScalarValue::Float32(v) => {
+            min_inline[0..4].copy_from_slice(&v.to_bits().to_le_bytes());
+            min_inline_len = 4;
         }
         ScalarValue::Float64(v) => {
             min_inline[0..8].copy_from_slice(&v.to_bits().to_le_bytes());
@@ -156,17 +221,9 @@ pub(crate) fn try_encode_const_or_null(
             min_inline.copy_from_slice(&v.to_le_bytes());
             min_inline_len = 16;
         }
-        ScalarValue::Date32(v) => {
-            min_inline[0..4].copy_from_slice(&v.to_le_bytes());
-            min_inline_len = 4;
-        }
-        ScalarValue::FixedBytes8(b) => {
-            min_inline[0..8].copy_from_slice(b);
-            min_inline_len = 8;
-        }
-        ScalarValue::FixedBytes16(b) => {
-            min_inline.copy_from_slice(b);
-            min_inline_len = 16;
+        ScalarValue::FixedSizeBinary(b) if b.len() <= 16 => {
+            min_inline[..b.len()].copy_from_slice(b);
+            min_inline_len = b.len() as u8;
         }
         ScalarValue::Interval(iv) => {
             min_inline[0..4].copy_from_slice(&iv.months.to_le_bytes());
@@ -190,19 +247,7 @@ pub(crate) fn try_encode_const_or_null(
             max_inline_len = 0;
             max_inline = [0u8; 16];
         }
-        ScalarValue::MapUtf8(m) if m.is_empty() => {
-            block_flags |= BLOCK_FLAG_CONST_EMPTY_COLLECTION;
-            min_inline_len = 0;
-            max_inline_len = 0;
-            max_inline = [0u8; 16];
-        }
-        ScalarValue::Events(e) if e.is_empty() => {
-            block_flags |= BLOCK_FLAG_CONST_EMPTY_COLLECTION;
-            min_inline_len = 0;
-            max_inline_len = 0;
-            max_inline = [0u8; 16];
-        }
-        ScalarValue::Links(l) if l.is_empty() => {
+        ScalarValue::Map { entries, .. } if entries.is_empty() => {
             block_flags |= BLOCK_FLAG_CONST_EMPTY_COLLECTION;
             min_inline_len = 0;
             max_inline_len = 0;
@@ -238,12 +283,75 @@ fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
                 None
             }
         }
+        DecodedFlat::Int8(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Int8(first))
+        }
+        DecodedFlat::Int16(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Int16(first))
+        }
+        DecodedFlat::Int32(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Int32(first))
+        }
         DecodedFlat::Int64(v) => {
             let first = v[0];
             v[1..]
                 .iter()
                 .all(|&x| x == first)
                 .then_some(ScalarValue::Int64(first))
+        }
+        DecodedFlat::UInt8(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::UInt8(first))
+        }
+        DecodedFlat::UInt16(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::UInt16(first))
+        }
+        DecodedFlat::UInt32(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::UInt32(first))
+        }
+        DecodedFlat::UInt64(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::UInt64(first))
+        }
+        DecodedFlat::Float16(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Float16(first))
+        }
+        DecodedFlat::Float32(v) => {
+            let first_bits = v[0].to_bits();
+            v[1..]
+                .iter()
+                .all(|x| x.to_bits() == first_bits)
+                .then_some(ScalarValue::Float32(v[0]))
         }
         DecodedFlat::Float64(v) => {
             let first_bits = v[0].to_bits();
@@ -267,22 +375,61 @@ fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
                     scale: *scale,
                 })
         }
-        DecodedFlat::TimestampNs { values, utc } => {
-            let first = values[0];
-            values[1..]
-                .iter()
-                .all(|&x| x == first)
-                .then_some(ScalarValue::TimestampNs {
-                    value: first,
-                    utc: *utc,
-                })
-        }
+        DecodedFlat::Decimal256 { .. } => None,
         DecodedFlat::Date32(v) => {
             let first = v[0];
             v[1..]
                 .iter()
                 .all(|&x| x == first)
                 .then_some(ScalarValue::Date32(first))
+        }
+        DecodedFlat::Date64(v) => {
+            let first = v[0];
+            v[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Date64(first))
+        }
+        DecodedFlat::Time32 { values, unit } => {
+            let first = values[0];
+            values[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Time32 {
+                    value: first,
+                    unit: *unit,
+                })
+        }
+        DecodedFlat::Time64 { values, unit } => {
+            let first = values[0];
+            values[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Time64 {
+                    value: first,
+                    unit: *unit,
+                })
+        }
+        DecodedFlat::Timestamp { values, unit, tz } => {
+            let first = values[0];
+            values[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Timestamp {
+                    value: first,
+                    unit: *unit,
+                    tz: tz.clone(),
+                })
+        }
+        DecodedFlat::Duration { values, unit } => {
+            let first = values[0];
+            values[1..]
+                .iter()
+                .all(|&x| x == first)
+                .then_some(ScalarValue::Duration {
+                    value: first,
+                    unit: *unit,
+                })
         }
         DecodedFlat::Interval(v) => {
             let first = v[0];
@@ -291,21 +438,14 @@ fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
                 .all(|&x| x == first)
                 .then_some(ScalarValue::Interval(first))
         }
-        DecodedFlat::FixedBytes8(v) => {
-            let chunks = v.bytes().as_chunks::<8>().0;
-            let first = chunks[0];
-            chunks[1..]
-                .iter()
-                .all(|&x| x == first)
-                .then_some(ScalarValue::FixedBytes8(first))
-        }
-        DecodedFlat::FixedBytes16(v) => {
-            let chunks = v.bytes().as_chunks::<16>().0;
-            let first = chunks[0];
-            chunks[1..]
-                .iter()
-                .all(|&x| x == first)
-                .then_some(ScalarValue::FixedBytes16(first))
+        DecodedFlat::FixedSizeBinary(v) => {
+            if v.width() > 16 {
+                return None;
+            }
+            let first = v.get(0)?;
+            (1..n)
+                .all(|i| v.get(i) == Some(first))
+                .then(|| ScalarValue::FixedSizeBinary(first.to_vec()))
         }
         DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
             let (offs, bytes) = flat.data().as_utf8_raw_parts()?;
@@ -336,11 +476,76 @@ fn flat_all_equal_scalar(flat: &DecodedFlatColumn) -> Option<ScalarValue> {
                 values: Vec::new(),
             })
         }
-        DecodedFlat::MapUtf8(m) => (m.entry_count() == 0).then(|| ScalarValue::MapUtf8(Vec::new())),
-        DecodedFlat::Events(e) => (e.event_count() == 0).then(|| ScalarValue::Events(Vec::new())),
-        DecodedFlat::Links(l) => (l.link_count() == 0).then(|| ScalarValue::Links(Vec::new())),
-        DecodedFlat::Null(_) => None,
+        DecodedFlat::FixedSizeList { .. } => None,
+        DecodedFlat::Map {
+            key_type,
+            value_type,
+            value_nullable,
+            offsets,
+            ..
+        } => (offsets.last() == Some(&0)).then(|| ScalarValue::Map {
+            key_type: key_type.clone(),
+            value_type: value_type.clone(),
+            value_nullable: *value_nullable,
+            entries: Vec::new(),
+        }),
+        DecodedFlat::MapUtf8(m) => (m.entry_count() == 0).then(|| ScalarValue::Map {
+            key_type: PhysicalType::Utf8,
+            value_type: PhysicalType::Utf8,
+            value_nullable: true,
+            entries: Vec::new(),
+        }),
+        DecodedFlat::Struct { .. } | DecodedFlat::Null(_) => None,
     }
+}
+
+fn check_fixed_size_list_const_null_bounds(
+    dt: &PhysicalType,
+    row_count: usize,
+) -> Result<bool, FormatError> {
+    match dt {
+        PhysicalType::FixedSizeList {
+            item_type,
+            len: list_len,
+        } => {
+            let child_len =
+                row_count
+                    .checked_mul(*list_len as usize)
+                    .ok_or(FormatError::BoundsExceeded {
+                        reason: "FixedSizeList ConstNull child count overflow",
+                    })?;
+            if child_len > u32::MAX as usize {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "FixedSizeList ConstNull child count exceeds u32::MAX",
+                });
+            }
+            let _ = check_fixed_size_list_const_null_bounds(item_type, child_len)?;
+            Ok(true)
+        }
+        PhysicalType::Struct(fields) => {
+            let mut has_fsl = false;
+            for f in fields {
+                has_fsl |= check_fixed_size_list_const_null_bounds(&f.data_type, row_count)?;
+            }
+            Ok(has_fsl)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn check_const_null_bounds(dt: &PhysicalType, row_count: usize) -> Result<(), FormatError> {
+    let has_fsl = check_fixed_size_list_const_null_bounds(dt, row_count)?;
+    if !has_fsl && !matches!(dt, PhysicalType::Struct(_)) {
+        return Ok(());
+    }
+    let data_bytes = crate::column::logical_flat_data_bytes(dt, row_count)?;
+    let nulls_bytes = row_count.div_ceil(64) * 8;
+    let total = data_bytes
+        .checked_add(nulls_bytes)
+        .ok_or(FormatError::BoundsExceeded {
+            reason: "FixedSizeList ConstNull byte size overflow",
+        })?;
+    crate::column::check_max_batch_decoded_bytes(total)
 }
 
 /// Decodes a `ConstNull` or `Const` mini-block purely from its [`BlockEntry`].
@@ -348,14 +553,24 @@ pub(crate) fn decode_const_block(
     entry: &BlockEntry,
     dt: &PhysicalType,
 ) -> Result<DecodedColumn, FormatError> {
-    let row_count = entry.row_count as usize;
+    decode_const_block_with_len(entry, dt, entry.row_count as usize)
+}
+
+/// Decodes a `ConstNull` or `Const` mini-block with an explicit `row_count: usize`
+/// (used for `COL_FLAG_IS_VARLEN_CHILD` blocks whose item count may exceed `u16::MAX`).
+pub(crate) fn decode_const_block_with_len(
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    row_count: usize,
+) -> Result<DecodedColumn, FormatError> {
     if entry.encoding == Encoding::ConstNull {
+        check_const_null_bounds(dt, row_count)?;
         return Ok(DecodedColumn::Const {
             value: ScalarValue::Null(dt.clone()),
             len: row_count,
         });
     }
-    if entry.null_count != 0 {
+    if entry.null_count != 0 || (entry.block_flags & BLOCK_FLAG_HAS_NULLS) != 0 {
         return Err(FormatError::Corrupt {
             reason: "Const block cannot have non-zero null_count",
         });
@@ -367,9 +582,16 @@ pub(crate) fn decode_const_block(
                 item_type: (**inner).clone(),
                 values: Vec::new(),
             },
-            PhysicalType::MapUtf8 => ScalarValue::MapUtf8(Vec::new()),
-            PhysicalType::Events => ScalarValue::Events(Vec::new()),
-            PhysicalType::Links => ScalarValue::Links(Vec::new()),
+            PhysicalType::Map {
+                key_type,
+                value_type,
+                value_nullable,
+            } => ScalarValue::Map {
+                key_type: (**key_type).clone(),
+                value_type: (**value_type).clone(),
+                value_nullable: *value_nullable,
+                entries: Vec::new(),
+            },
             _ => {
                 return Err(FormatError::Corrupt {
                     reason: "CONST_EMPTY_COLLECTION set on non-collection PhysicalType",
@@ -389,43 +611,164 @@ pub(crate) fn decode_const_block(
         });
     }
     let bytes = &entry.min_inline[..inline_len];
+    let bad_len = |reason| FormatError::Corrupt { reason };
     let val = match dt {
         PhysicalType::Bool => {
             if inline_len != 1 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const Bool inline length",
-                });
+                return Err(bad_len("invalid Const Bool inline length"));
             }
             ScalarValue::Bool(bytes[0] != 0)
         }
+        PhysicalType::Int8 => {
+            if inline_len != 1 {
+                return Err(bad_len("invalid Const Int8 inline length"));
+            }
+            ScalarValue::Int8(bytes[0] as i8)
+        }
+        PhysicalType::UInt8 => {
+            if inline_len != 1 {
+                return Err(bad_len("invalid Const UInt8 inline length"));
+            }
+            ScalarValue::UInt8(bytes[0])
+        }
+        PhysicalType::Int16 => {
+            if inline_len != 2 {
+                return Err(bad_len("invalid Const Int16 inline length"));
+            }
+            ScalarValue::Int16(i16::from_le_bytes([bytes[0], bytes[1]]))
+        }
+        PhysicalType::UInt16 => {
+            if inline_len != 2 {
+                return Err(bad_len("invalid Const UInt16 inline length"));
+            }
+            ScalarValue::UInt16(u16::from_le_bytes([bytes[0], bytes[1]]))
+        }
+        PhysicalType::Float16 => {
+            if inline_len != 2 {
+                return Err(bad_len("invalid Const Float16 inline length"));
+            }
+            ScalarValue::Float16(u16::from_le_bytes([bytes[0], bytes[1]]))
+        }
+        PhysicalType::Int32 => {
+            if inline_len != 4 {
+                return Err(bad_len("invalid Const Int32 inline length"));
+            }
+            ScalarValue::Int32(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        }
+        PhysicalType::UInt32 => {
+            if inline_len != 4 {
+                return Err(bad_len("invalid Const UInt32 inline length"));
+            }
+            ScalarValue::UInt32(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        }
+        PhysicalType::Float32 => {
+            if inline_len != 4 {
+                return Err(bad_len("invalid Const Float32 inline length"));
+            }
+            ScalarValue::Float32(f32::from_bits(u32::from_le_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3],
+            ])))
+        }
+        PhysicalType::Date32 => {
+            if inline_len != 4 {
+                return Err(bad_len("invalid Const Date inline length"));
+            }
+            ScalarValue::Date32(i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        }
+        PhysicalType::Time32(unit) => {
+            if inline_len != 4 {
+                return Err(bad_len("invalid Const Time32 inline length"));
+            }
+            ScalarValue::Time32 {
+                value: i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                unit: *unit,
+            }
+        }
         PhysicalType::Int64 => {
             if inline_len != 8 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const I64 inline length",
-                });
+                return Err(bad_len("invalid Const I64 inline length"));
             }
-            ScalarValue::Int64(i64::from_le_bytes(bytes.try_into().map_err(|_| {
-                FormatError::Corrupt {
-                    reason: "invalid Const I64 slice",
-                }
-            })?))
+            ScalarValue::Int64(i64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| bad_len("invalid Const I64 slice"))?,
+            ))
+        }
+        PhysicalType::UInt64 => {
+            if inline_len != 8 {
+                return Err(bad_len("invalid Const UInt64 inline length"));
+            }
+            ScalarValue::UInt64(u64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| bad_len("invalid Const UInt64 slice"))?,
+            ))
         }
         PhysicalType::Float64 => {
             if inline_len != 8 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const F64 inline length",
-                });
+                return Err(bad_len("invalid Const F64 inline length"));
             }
-            let bits = u64::from_le_bytes(bytes.try_into().map_err(|_| FormatError::Corrupt {
-                reason: "invalid Const F64 slice",
-            })?);
+            let bits = u64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| bad_len("invalid Const F64 slice"))?,
+            );
             ScalarValue::Float64(f64::from_bits(bits))
+        }
+        PhysicalType::Date64 => {
+            if inline_len != 8 {
+                return Err(bad_len("invalid Const Date64 inline length"));
+            }
+            ScalarValue::Date64(i64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| bad_len("invalid Const Date64 slice"))?,
+            ))
+        }
+        PhysicalType::Time64(unit) => {
+            if inline_len != 8 {
+                return Err(bad_len("invalid Const Time64 inline length"));
+            }
+            ScalarValue::Time64 {
+                value: i64::from_le_bytes(
+                    bytes
+                        .try_into()
+                        .map_err(|_| bad_len("invalid Const Time64 slice"))?,
+                ),
+                unit: *unit,
+            }
+        }
+        PhysicalType::Timestamp { unit, tz } => {
+            if inline_len != 8 {
+                return Err(bad_len("invalid Const Timestamp inline length"));
+            }
+            let value = i64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| bad_len("invalid Const Timestamp slice"))?,
+            );
+            ScalarValue::Timestamp {
+                value,
+                unit: *unit,
+                tz: tz.clone(),
+            }
+        }
+        PhysicalType::Duration(unit) => {
+            if inline_len != 8 {
+                return Err(bad_len("invalid Const Duration inline length"));
+            }
+            ScalarValue::Duration {
+                value: i64::from_le_bytes(
+                    bytes
+                        .try_into()
+                        .map_err(|_| bad_len("invalid Const Duration slice"))?,
+                ),
+                unit: *unit,
+            }
         }
         PhysicalType::Decimal128 { precision, scale } => {
             if inline_len != 16 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const Decimal128 inline length",
-                });
+                return Err(bad_len("invalid Const Decimal128 inline length"));
             }
             ScalarValue::Decimal128 {
                 value: i128::from_le_bytes(entry.min_inline),
@@ -433,33 +776,9 @@ pub(crate) fn decode_const_block(
                 scale: *scale,
             }
         }
-        PhysicalType::TimestampNs { utc } => {
-            if inline_len != 8 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const TimestampNs inline length",
-                });
-            }
-            let value = i64::from_le_bytes(bytes.try_into().map_err(|_| FormatError::Corrupt {
-                reason: "invalid Const TimestampNs slice",
-            })?);
-            ScalarValue::TimestampNs { value, utc: *utc }
-        }
-        PhysicalType::Date32 => {
-            if inline_len != 4 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const Date inline length",
-                });
-            }
-            let value = i32::from_le_bytes(bytes.try_into().map_err(|_| FormatError::Corrupt {
-                reason: "invalid Const Date slice",
-            })?);
-            ScalarValue::Date32(value)
-        }
         PhysicalType::Interval => {
             if inline_len != 16 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const Interval inline length",
-                });
+                return Err(bad_len("invalid Const Interval inline length"));
             }
             let months = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let days = i32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
@@ -473,28 +792,17 @@ pub(crate) fn decode_const_block(
                 nanos,
             })
         }
-        PhysicalType::FixedBytes8 => {
-            if inline_len != 8 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const FixedBytes8 inline length",
-                });
+        PhysicalType::FixedSizeBinary(w) => {
+            if *w == 0 || *w > 16 || inline_len != *w as usize {
+                return Err(bad_len(
+                    "invalid Const FixedSizeBinary width or inline length",
+                ));
             }
-            let mut arr = [0u8; 8];
-            arr.copy_from_slice(bytes);
-            ScalarValue::FixedBytes8(arr)
-        }
-        PhysicalType::FixedBytes16 => {
-            if inline_len != 16 {
-                return Err(FormatError::Corrupt {
-                    reason: "invalid Const FixedBytes16 inline length",
-                });
-            }
-            ScalarValue::FixedBytes16(entry.min_inline)
+            ScalarValue::FixedSizeBinary(bytes.to_vec())
         }
         PhysicalType::Utf8 => {
-            let s = std::str::from_utf8(bytes).map_err(|_| FormatError::Corrupt {
-                reason: "invalid UTF-8 in Const Utf8 inline",
-            })?;
+            let s = std::str::from_utf8(bytes)
+                .map_err(|_| bad_len("invalid UTF-8 in Const Utf8 inline"))?;
             ScalarValue::Utf8(s.to_owned())
         }
         PhysicalType::Binary => ScalarValue::Binary(bytes.to_vec()),
@@ -589,7 +897,20 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec,
             })
         }
-        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32 => {
+        PhysicalType::Int8
+        | PhysicalType::Int16
+        | PhysicalType::Int32
+        | PhysicalType::Int64
+        | PhysicalType::UInt8
+        | PhysicalType::UInt16
+        | PhysicalType::UInt32
+        | PhysicalType::UInt64
+        | PhysicalType::Date32
+        | PhysicalType::Date64
+        | PhysicalType::Time32(_)
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_) => {
             let (enc, inner_body) = if is_monotonic_sample_32(flat) {
                 if let Some(db) = encode_delta_bitpack_body(flat)? {
                     (Encoding::DeltaBitpack, db)
@@ -799,9 +1120,11 @@ pub(crate) fn encode_narrow_column_with_locality(
                 preferred_codec: block_codec,
             })
         }
-        PhysicalType::Interval
-        | PhysicalType::FixedBytes8
-        | PhysicalType::FixedBytes16
+        PhysicalType::Float16
+        | PhysicalType::Float32
+        | PhysicalType::Decimal256 { .. }
+        | PhysicalType::Interval
+        | PhysicalType::FixedSizeBinary(_)
         | PhysicalType::Null => {
             let raw = prepend_optional_nulls(flat.nulls(), encode_plain_body(flat)?);
             let preferred_codec = preferred_block_codec(profile, raw.len(), false);
@@ -818,9 +1141,9 @@ pub(crate) fn encode_narrow_column_with_locality(
             })
         }
         PhysicalType::List(_)
-        | PhysicalType::MapUtf8
-        | PhysicalType::Events
-        | PhysicalType::Links => Err(FormatError::SchemaMismatch {
+        | PhysicalType::FixedSizeList { .. }
+        | PhysicalType::Map { .. }
+        | PhysicalType::Struct(_) => Err(FormatError::SchemaMismatch {
             reason: "nested PhysicalType passed to narrow encoder",
         }),
     }
@@ -838,59 +1161,55 @@ pub(crate) fn prepend_optional_nulls(nulls: Option<&Bitmap>, inner_body: Vec<u8>
     raw
 }
 
-fn is_monotonic_sample_32(flat: &DecodedFlatColumn) -> bool {
-    let nulls = flat.nulls();
-    let mut prev: Option<i64> = None;
+fn is_monotonic_ord<T: Ord + Copy>(vals: &[T], nulls: Option<&Bitmap>) -> bool {
+    let mut prev: Option<T> = None;
     let mut dir: i8 = 0;
     let mut sampled = 0usize;
-
-    let mut step = |v: i64| -> Option<usize> {
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            continue;
+        }
         sampled += 1;
         if let Some(p) = prev {
             if v > p {
                 if dir == -1 {
-                    return None;
+                    return false;
                 }
                 dir = 1;
             } else if v < p {
                 if dir == 1 {
-                    return None;
+                    return false;
                 }
                 dir = -1;
             }
         }
         prev = Some(v);
-        Some(sampled)
-    };
-
-    match flat.data() {
-        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_none_or(|bm| bm.get(i)) {
-                    let Some(count) = step(v) else {
-                        return false;
-                    };
-                    if count >= 32 {
-                        break;
-                    }
-                }
-            }
+        if sampled >= 32 {
+            break;
         }
-        DecodedFlat::Date32(vals) => {
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_none_or(|bm| bm.get(i)) {
-                    let Some(count) = step(i64::from(v)) else {
-                        return false;
-                    };
-                    if count >= 32 {
-                        break;
-                    }
-                }
-            }
-        }
-        _ => return false,
     }
     sampled >= 2
+}
+
+fn is_monotonic_sample_32(flat: &DecodedFlatColumn) -> bool {
+    let nulls = flat.nulls();
+    match flat.data() {
+        DecodedFlat::Int8(vals) => is_monotonic_ord(vals, nulls),
+        DecodedFlat::Int16(vals) => is_monotonic_ord(vals, nulls),
+        DecodedFlat::Int32(vals)
+        | DecodedFlat::Date32(vals)
+        | DecodedFlat::Time32 { values: vals, .. } => is_monotonic_ord(vals, nulls),
+        DecodedFlat::Int64(vals)
+        | DecodedFlat::Date64(vals)
+        | DecodedFlat::Time64 { values: vals, .. }
+        | DecodedFlat::Timestamp { values: vals, .. }
+        | DecodedFlat::Duration { values: vals, .. } => is_monotonic_ord(vals, nulls),
+        DecodedFlat::UInt8(vals) => is_monotonic_ord(vals, nulls),
+        DecodedFlat::UInt16(vals) => is_monotonic_ord(vals, nulls),
+        DecodedFlat::UInt32(vals) => is_monotonic_ord(vals, nulls),
+        DecodedFlat::UInt64(vals) => is_monotonic_ord(vals, nulls),
+        _ => false,
+    }
 }
 
 fn extract_varlen_slices(flat: &DecodedFlatColumn) -> Result<Vec<&[u8]>, FormatError> {
@@ -936,14 +1255,27 @@ fn try_encode_rle(
     if !matches!(
         dt,
         PhysicalType::Bool
+            | PhysicalType::Int8
+            | PhysicalType::Int16
+            | PhysicalType::Int32
             | PhysicalType::Int64
+            | PhysicalType::UInt8
+            | PhysicalType::UInt16
+            | PhysicalType::UInt32
+            | PhysicalType::UInt64
+            | PhysicalType::Float16
+            | PhysicalType::Float32
             | PhysicalType::Float64
             | PhysicalType::Decimal128 { .. }
-            | PhysicalType::TimestampNs { .. }
+            | PhysicalType::Decimal256 { .. }
             | PhysicalType::Date32
+            | PhysicalType::Date64
+            | PhysicalType::Time32(_)
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
             | PhysicalType::Interval
-            | PhysicalType::FixedBytes8
-            | PhysicalType::FixedBytes16
+            | PhysicalType::FixedSizeBinary(_)
             | PhysicalType::Utf8
             | PhysicalType::Binary
     ) {
@@ -954,6 +1286,7 @@ fn try_encode_rle(
     if n < 2 {
         return Ok(None);
     }
+    check_block_row_bytes(n, dt, "Rle logical bytes exceed MAX_BLOCK_RAW_BYTES")?;
 
     let (run_values, run_ends) = match col {
         DecodedColumn::Rle(r) => {
@@ -980,6 +1313,12 @@ fn try_encode_rle(
         }
         _ => return Ok(None),
     };
+
+    if logical_rle_parts_bytes(&run_values, &run_ends)? > MAX_BLOCK_RAW_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "Rle logical bytes exceed MAX_BLOCK_RAW_BYTES",
+        });
+    }
 
     let num_runs = run_ends.len();
     let run_nulls = run_values.nulls();
@@ -1024,7 +1363,20 @@ fn encode_rle_inner(
 ) -> Result<(Encoding, Vec<u8>), FormatError> {
     match dt {
         PhysicalType::Bool => Ok((Encoding::BitpackBool, encode_plain_body(run_values)?)),
-        PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32 => {
+        PhysicalType::Int8
+        | PhysicalType::Int16
+        | PhysicalType::Int32
+        | PhysicalType::Int64
+        | PhysicalType::UInt8
+        | PhysicalType::UInt16
+        | PhysicalType::UInt32
+        | PhysicalType::UInt64
+        | PhysicalType::Date32
+        | PhysicalType::Date64
+        | PhysicalType::Time32(_)
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_) => {
             if let Some(fb) = encode_for_bitpack_body(run_values)? {
                 Ok((Encoding::ForBitpack, fb))
             } else {
@@ -1162,8 +1514,25 @@ fn has_runs_sample_64(flat: &DecodedFlatColumn) -> bool {
         DecodedFlat::Bool(bm) => {
             count_transitions_with(sample_n, nulls, |a, b| bm.get(a) == bm.get(b))
         }
-        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int8(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Int16(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Int32(v) | DecodedFlat::Date32(v) | DecodedFlat::Time32 { values: v, .. } => {
             count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b])
+        }
+        DecodedFlat::Int64(v)
+        | DecodedFlat::Date64(v)
+        | DecodedFlat::Time64 { values: v, .. }
+        | DecodedFlat::Timestamp { values: v, .. }
+        | DecodedFlat::Duration { values: v, .. } => {
+            count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b])
+        }
+        DecodedFlat::UInt8(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt16(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt32(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt64(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Float16(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Float32(v) => {
+            count_transitions_with(sample_n, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
         }
         DecodedFlat::Float64(v) => {
             count_transitions_with(sample_n, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
@@ -1171,16 +1540,21 @@ fn has_runs_sample_64(flat: &DecodedFlatColumn) -> bool {
         DecodedFlat::Decimal128 { values, .. } => {
             count_transitions_with(sample_n, nulls, |a, b| values[a] == values[b])
         }
-        DecodedFlat::Date32(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Decimal256 { values, .. } => {
+            count_transitions_with(sample_n, nulls, |a, b| values[a] == values[b])
+        }
         DecodedFlat::Interval(v) => count_transitions_with(sample_n, nulls, |a, b| v[a] == v[b]),
-        DecodedFlat::FixedBytes8(v) => {
-            let chunks = v.bytes().as_chunks::<8>().0;
-            count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
-        }
-        DecodedFlat::FixedBytes16(v) => {
-            let chunks = v.bytes().as_chunks::<16>().0;
-            count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
-        }
+        DecodedFlat::FixedSizeBinary(v) => match v.width() {
+            8 => {
+                let chunks = v.bytes().as_chunks::<8>().0;
+                count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
+            }
+            16 => {
+                let chunks = v.bytes().as_chunks::<16>().0;
+                count_transitions_with(sample_n, nulls, |a, b| chunks[a] == chunks[b])
+            }
+            _ => count_transitions_with(sample_n, nulls, |a, b| v.get(a) == v.get(b)),
+        },
         DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
             let (offs, bytes) = flat.data().as_utf8_raw_parts().unwrap_or((&[], &[]));
             count_transitions_with(sample_n, nulls, |a, b| {
@@ -1215,8 +1589,25 @@ fn compute_flat_runs(
         DecodedFlat::Bool(bm) => {
             collect_runs_with(n, max_runs, nulls, |a, b| bm.get(a) == bm.get(b))
         }
-        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int8(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Int16(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Int32(v) | DecodedFlat::Date32(v) | DecodedFlat::Time32 { values: v, .. } => {
             collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b])
+        }
+        DecodedFlat::Int64(v)
+        | DecodedFlat::Date64(v)
+        | DecodedFlat::Time64 { values: v, .. }
+        | DecodedFlat::Timestamp { values: v, .. }
+        | DecodedFlat::Duration { values: v, .. } => {
+            collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b])
+        }
+        DecodedFlat::UInt8(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt16(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt32(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::UInt64(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Float16(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Float32(v) => {
+            collect_runs_with(n, max_runs, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
         }
         DecodedFlat::Float64(v) => {
             collect_runs_with(n, max_runs, nulls, |a, b| v[a].to_bits() == v[b].to_bits())
@@ -1224,16 +1615,21 @@ fn compute_flat_runs(
         DecodedFlat::Decimal128 { values, .. } => {
             collect_runs_with(n, max_runs, nulls, |a, b| values[a] == values[b])
         }
-        DecodedFlat::Date32(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
+        DecodedFlat::Decimal256 { values, .. } => {
+            collect_runs_with(n, max_runs, nulls, |a, b| values[a] == values[b])
+        }
         DecodedFlat::Interval(v) => collect_runs_with(n, max_runs, nulls, |a, b| v[a] == v[b]),
-        DecodedFlat::FixedBytes8(v) => {
-            let chunks = v.bytes().as_chunks::<8>().0;
-            collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
-        }
-        DecodedFlat::FixedBytes16(v) => {
-            let chunks = v.bytes().as_chunks::<16>().0;
-            collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
-        }
+        DecodedFlat::FixedSizeBinary(v) => match v.width() {
+            8 => {
+                let chunks = v.bytes().as_chunks::<8>().0;
+                collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
+            }
+            16 => {
+                let chunks = v.bytes().as_chunks::<16>().0;
+                collect_runs_with(n, max_runs, nulls, |a, b| chunks[a] == chunks[b])
+            }
+            _ => collect_runs_with(n, max_runs, nulls, |a, b| v.get(a) == v.get(b)),
+        },
         DecodedFlat::Utf8(_) | DecodedFlat::Utf8Raw(_) => {
             let (offs, bytes) = flat.data().as_utf8_raw_parts().unwrap_or((&[], &[]));
             collect_runs_with(n, max_runs, nulls, |a, b| {
@@ -1254,6 +1650,101 @@ fn compute_flat_runs(
     Ok(Some((run_values, run_ends)))
 }
 
+fn encode_for_i64_slice(vals: &[i64], nulls: Option<&Bitmap>) -> Result<Vec<u8>, FormatError> {
+    let n = vals.len();
+    let mut min_v = i64::MAX;
+    let mut any = false;
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_none_or(|bm| bm.get(i)) {
+            any = true;
+            min_v = min_v.min(v);
+        }
+    }
+    if !any {
+        min_v = 0;
+    }
+    let mut deltas = Vec::with_capacity(n);
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            deltas.push(0);
+        } else {
+            deltas.push(v.wrapping_sub(min_v) as u64);
+        }
+    }
+    let bw = min_bits_u64(&deltas);
+    let mut out = Vec::with_capacity(9 + packed_bytes_len(n, bw)?);
+    out.extend_from_slice(&min_v.to_le_bytes());
+    out.push(bw);
+    pack_u64(&deltas, bw, &mut out)?;
+    Ok(out)
+}
+
+fn encode_for_u64_slice(vals: &[u64], nulls: Option<&Bitmap>) -> Result<Vec<u8>, FormatError> {
+    let n = vals.len();
+    let mut min_v = u64::MAX;
+    let mut any = false;
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_none_or(|bm| bm.get(i)) {
+            any = true;
+            min_v = min_v.min(v);
+        }
+    }
+    if !any {
+        min_v = 0;
+    }
+    let mut deltas = Vec::with_capacity(n);
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            deltas.push(0);
+        } else {
+            deltas.push(v.wrapping_sub(min_v));
+        }
+    }
+    let bw = min_bits_u64(&deltas);
+    let mut out = Vec::with_capacity(9 + packed_bytes_len(n, bw)?);
+    out.extend_from_slice(&min_v.to_le_bytes());
+    out.push(bw);
+    pack_u64(&deltas, bw, &mut out)?;
+    Ok(out)
+}
+
+fn encode_for_u32_with<T: Ord + Copy>(
+    vals: &[T],
+    nulls: Option<&Bitmap>,
+    init_max: T,
+    zero: T,
+    base_len: usize,
+    to_delta: impl Fn(T, T) -> u32,
+    write_base: impl Fn(T, &mut Vec<u8>),
+) -> Result<Vec<u8>, FormatError> {
+    let n = vals.len();
+    let mut min_v = init_max;
+    let mut any = false;
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_none_or(|bm| bm.get(i)) {
+            any = true;
+            min_v = min_v.min(v);
+        }
+    }
+    if !any {
+        min_v = zero;
+    }
+    let mut deltas = Vec::with_capacity(n);
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            deltas.push(0);
+        } else {
+            deltas.push(to_delta(v, min_v));
+        }
+    }
+    let bw = min_bits_u32(&deltas);
+    let mut out = Vec::with_capacity(base_len + 1 + packed_bytes_len(n, bw)?);
+    write_base(min_v, &mut out);
+    out.push(bw);
+    pack_u32(&deltas, bw, &mut out)?;
+    Ok(out)
+}
+
 /// Encodes `ForBitpack` body (without leading row null bitmap).
 pub(crate) fn encode_for_bitpack_body(
     flat: &DecodedFlatColumn,
@@ -1261,60 +1752,70 @@ pub(crate) fn encode_for_bitpack_body(
     let n = flat.len();
     let nulls = flat.nulls();
     match flat.data() {
-        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
-            let mut min_v = i64::MAX;
-            let mut any = false;
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_none_or(|bm| bm.get(i)) {
-                    any = true;
-                    min_v = min_v.min(v);
-                }
-            }
-            if !any {
-                min_v = 0;
-            }
-            let mut deltas = Vec::with_capacity(n);
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_some_and(|bm| !bm.get(i)) {
-                    deltas.push(0);
-                } else {
-                    deltas.push(v.wrapping_sub(min_v) as u64);
-                }
-            }
-            let bw = min_bits_u64(&deltas);
-            let mut out = Vec::with_capacity(9 + packed_bytes_len(n, bw)?);
-            out.extend_from_slice(&min_v.to_le_bytes());
-            out.push(bw);
-            pack_u64(&deltas, bw, &mut out)?;
-            Ok(Some(out))
+        DecodedFlat::Int8(vals) => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            i8::MAX,
+            0,
+            1,
+            |v, b| u32::from(v.wrapping_sub(b) as u8),
+            |b, out| out.push(b as u8),
+        )?)),
+        DecodedFlat::Int16(vals) => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            i16::MAX,
+            0,
+            2,
+            |v, b| u32::from(v.wrapping_sub(b) as u16),
+            |b, out| out.extend_from_slice(&b.to_le_bytes()),
+        )?)),
+        DecodedFlat::Int32(vals)
+        | DecodedFlat::Date32(vals)
+        | DecodedFlat::Time32 { values: vals, .. } => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            i32::MAX,
+            0,
+            4,
+            |v, b| v.wrapping_sub(b) as u32,
+            |b, out| out.extend_from_slice(&b.to_le_bytes()),
+        )?)),
+        DecodedFlat::Int64(vals)
+        | DecodedFlat::Date64(vals)
+        | DecodedFlat::Time64 { values: vals, .. }
+        | DecodedFlat::Timestamp { values: vals, .. }
+        | DecodedFlat::Duration { values: vals, .. } => {
+            Ok(Some(encode_for_i64_slice(vals, nulls)?))
         }
-        DecodedFlat::Date32(vals) => {
-            let mut min_v = i32::MAX;
-            let mut any = false;
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_none_or(|bm| bm.get(i)) {
-                    any = true;
-                    min_v = min_v.min(v);
-                }
-            }
-            if !any {
-                min_v = 0;
-            }
-            let mut deltas = Vec::with_capacity(n);
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_some_and(|bm| !bm.get(i)) {
-                    deltas.push(0);
-                } else {
-                    deltas.push(v.wrapping_sub(min_v) as u32);
-                }
-            }
-            let bw = min_bits_u32(&deltas);
-            let mut out = Vec::with_capacity(5 + packed_bytes_len(n, bw)?);
-            out.extend_from_slice(&min_v.to_le_bytes());
-            out.push(bw);
-            pack_u32(&deltas, bw, &mut out)?;
-            Ok(Some(out))
-        }
+        DecodedFlat::UInt8(vals) => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            u8::MAX,
+            0,
+            1,
+            |v, b| u32::from(v.wrapping_sub(b)),
+            |b, out| out.push(b),
+        )?)),
+        DecodedFlat::UInt16(vals) => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            u16::MAX,
+            0,
+            2,
+            |v, b| u32::from(v.wrapping_sub(b)),
+            |b, out| out.extend_from_slice(&b.to_le_bytes()),
+        )?)),
+        DecodedFlat::UInt32(vals) => Ok(Some(encode_for_u32_with(
+            vals,
+            nulls,
+            u32::MAX,
+            0,
+            4,
+            |v, b| v.wrapping_sub(b),
+            |b, out| out.extend_from_slice(&b.to_le_bytes()),
+        )?)),
+        DecodedFlat::UInt64(vals) => Ok(Some(encode_for_u64_slice(vals, nulls)?)),
         DecodedFlat::Decimal128 { values, .. } => {
             let mut min_v = i128::MAX;
             let mut max_v = i128::MIN;
@@ -1355,7 +1856,29 @@ pub(crate) fn encode_for_bitpack_body(
     }
 }
 
-/// Encodes `DeltaBitpack` body (without leading row null bitmap) for `Int64`/`TimestampNs`/`Date32`.
+fn fill_delta_norm<T: Copy>(
+    vals: &[T],
+    nulls: Option<&Bitmap>,
+    norm: &mut Vec<i64>,
+    to_i64: impl Fn(T) -> i64,
+) {
+    let n = vals.len();
+    let first_valid = (0..n)
+        .find(|&i| nulls.is_none_or(|bm| bm.get(i)))
+        .map_or(0, |i| to_i64(vals[i]));
+    let mut last_valid: Option<i64> = None;
+    for (i, &v) in vals.iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            norm.push(last_valid.unwrap_or(first_valid));
+        } else {
+            let iv = to_i64(v);
+            norm.push(iv);
+            last_valid = Some(iv);
+        }
+    }
+}
+
+/// Encodes `DeltaBitpack` body (without leading row null bitmap) for integer and temporal types.
 pub(crate) fn encode_delta_bitpack_body(
     flat: &DecodedFlatColumn,
 ) -> Result<Option<Vec<u8>>, FormatError> {
@@ -1364,38 +1887,27 @@ pub(crate) fn encode_delta_bitpack_body(
         return Ok(None);
     }
     let nulls = flat.nulls();
-
     let mut norm = Vec::with_capacity(n);
-    let mut last_valid: Option<i64> = None;
 
     match flat.data() {
-        DecodedFlat::Int64(vals) | DecodedFlat::TimestampNs { values: vals, .. } => {
-            let first_valid = (0..n)
-                .find(|&i| nulls.is_none_or(|bm| bm.get(i)))
-                .map_or(0, |i| vals[i]);
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_some_and(|bm| !bm.get(i)) {
-                    norm.push(last_valid.unwrap_or(first_valid));
-                } else {
-                    norm.push(v);
-                    last_valid = Some(v);
-                }
-            }
+        DecodedFlat::Int8(vals) => fill_delta_norm(vals, nulls, &mut norm, i64::from),
+        DecodedFlat::Int16(vals) => fill_delta_norm(vals, nulls, &mut norm, i64::from),
+        DecodedFlat::Int32(vals)
+        | DecodedFlat::Date32(vals)
+        | DecodedFlat::Time32 { values: vals, .. } => {
+            fill_delta_norm(vals, nulls, &mut norm, i64::from);
         }
-        DecodedFlat::Date32(vals) => {
-            let first_valid = (0..n)
-                .find(|&i| nulls.is_none_or(|bm| bm.get(i)))
-                .map_or(0, |i| i64::from(vals[i]));
-            for (i, &v) in vals.iter().enumerate() {
-                if nulls.is_some_and(|bm| !bm.get(i)) {
-                    norm.push(last_valid.unwrap_or(first_valid));
-                } else {
-                    let iv = i64::from(v);
-                    norm.push(iv);
-                    last_valid = Some(iv);
-                }
-            }
+        DecodedFlat::Int64(vals)
+        | DecodedFlat::Date64(vals)
+        | DecodedFlat::Time64 { values: vals, .. }
+        | DecodedFlat::Timestamp { values: vals, .. }
+        | DecodedFlat::Duration { values: vals, .. } => {
+            fill_delta_norm(vals, nulls, &mut norm, |v| v);
         }
+        DecodedFlat::UInt8(vals) => fill_delta_norm(vals, nulls, &mut norm, i64::from),
+        DecodedFlat::UInt16(vals) => fill_delta_norm(vals, nulls, &mut norm, i64::from),
+        DecodedFlat::UInt32(vals) => fill_delta_norm(vals, nulls, &mut norm, i64::from),
+        DecodedFlat::UInt64(vals) => fill_delta_norm(vals, nulls, &mut norm, |v| v as i64),
         _ => return Ok(None),
     }
 
@@ -1435,10 +1947,65 @@ pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, For
         DecodedFlat::Bool(bm) => {
             out.extend_from_slice(&bm.to_bytes());
         }
-        DecodedFlat::Int64(v) | DecodedFlat::TimestampNs { values: v, .. } => {
+        DecodedFlat::Int8(v) => {
+            out.reserve(v.len());
+            for &x in v {
+                out.push(x as u8);
+            }
+        }
+        DecodedFlat::Int16(v) => {
+            out.reserve(v.len() * 2);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::Int32(v) | DecodedFlat::Date32(v) | DecodedFlat::Time32 { values: v, .. } => {
+            out.reserve(v.len() * 4);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::Int64(v)
+        | DecodedFlat::Date64(v)
+        | DecodedFlat::Time64 { values: v, .. }
+        | DecodedFlat::Timestamp { values: v, .. }
+        | DecodedFlat::Duration { values: v, .. } => {
             out.reserve(v.len() * 8);
             for &x in v {
                 out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt8(v) => {
+            out.extend_from_slice(v);
+        }
+        DecodedFlat::UInt16(v) => {
+            out.reserve(v.len() * 2);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt32(v) => {
+            out.reserve(v.len() * 4);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::UInt64(v) => {
+            out.reserve(v.len() * 8);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::Float16(v) => {
+            out.reserve(v.len() * 2);
+            for &x in v {
+                out.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        DecodedFlat::Float32(v) => {
+            out.reserve(v.len() * 4);
+            for &x in v {
+                out.extend_from_slice(&x.to_bits().to_le_bytes());
             }
         }
         DecodedFlat::Float64(v) => {
@@ -1453,10 +2020,10 @@ pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, For
                 out.extend_from_slice(&x.to_le_bytes());
             }
         }
-        DecodedFlat::Date32(v) => {
-            out.reserve(v.len() * 4);
-            for &x in v {
-                out.extend_from_slice(&x.to_le_bytes());
+        DecodedFlat::Decimal256 { values, .. } => {
+            out.reserve(values.len() * 32);
+            for x in values {
+                out.extend_from_slice(x);
             }
         }
         DecodedFlat::Interval(v) => {
@@ -1467,10 +2034,7 @@ pub(crate) fn encode_plain_body(flat: &DecodedFlatColumn) -> Result<Vec<u8>, For
                 out.extend_from_slice(&iv.nanos.to_le_bytes());
             }
         }
-        DecodedFlat::FixedBytes8(v) => {
-            out.extend_from_slice(v.bytes());
-        }
-        DecodedFlat::FixedBytes16(v) => {
+        DecodedFlat::FixedSizeBinary(v) => {
             out.extend_from_slice(v.bytes());
         }
         DecodedFlat::Utf8(u) => return Ok(encode_plain_utf8(u.offsets(), u.bytes().as_bytes())),
@@ -1574,21 +2138,141 @@ pub(crate) fn decode_inner_flat_selected(
             }
             DecodedFlatColumn::try_new(DecodedFlat::Bool(bm), nulls)
         }
-        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
+        (Encoding::Plain, PhysicalType::Int8 | PhysicalType::UInt8) => {
+            let expected = check_mul(row_count, 1, "plain 1-byte int size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain i64 byte length mismatch",
+                    reason: "plain 1-byte int length mismatch",
                 });
             }
-            let mut vals = vec![0i64; row_count];
+            let data = match dt {
+                PhysicalType::Int8 => {
+                    let mut vals = vec![0i8; row_count];
+                    for row in mask.iter_ones() {
+                        if row >= row_count {
+                            break;
+                        }
+                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                            vals[row] = body[row] as i8;
+                        }
+                    }
+                    DecodedFlat::Int8(vals)
+                }
+                PhysicalType::UInt8 => {
+                    let mut vals = vec![0u8; row_count];
+                    for row in mask.iter_ones() {
+                        if row >= row_count {
+                            break;
+                        }
+                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                            vals[row] = body[row];
+                        }
+                    }
+                    DecodedFlat::UInt8(vals)
+                }
+                _ => unreachable!(),
+            };
+            DecodedFlatColumn::try_new(data, nulls)
+        }
+        (Encoding::Plain, PhysicalType::Int16 | PhysicalType::UInt16 | PhysicalType::Float16) => {
+            let expected = check_mul(row_count, 2, "plain 2-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 2-byte scalar length mismatch",
+                });
+            }
+            let mut vals = vec![0u16; row_count];
+            for row in mask.iter_ones() {
+                if row >= row_count {
+                    break;
+                }
+                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                    let off = row * 2;
+                    vals[row] = u16::from_le_bytes([body[off], body[off + 1]]);
+                }
+            }
+            let data = match dt {
+                PhysicalType::Int16 => {
+                    DecodedFlat::Int16(vals.into_iter().map(|v| v as i16).collect())
+                }
+                PhysicalType::UInt16 => DecodedFlat::UInt16(vals),
+                PhysicalType::Float16 => DecodedFlat::Float16(vals),
+                _ => unreachable!(),
+            };
+            DecodedFlatColumn::try_new(data, nulls)
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int32
+            | PhysicalType::UInt32
+            | PhysicalType::Float32
+            | PhysicalType::Date32
+            | PhysicalType::Time32(_),
+        ) => {
+            let expected = check_mul(row_count, 4, "plain 4-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 4-byte scalar length mismatch",
+                });
+            }
+            let mut vals = vec![0u32; row_count];
+            for row in mask.iter_ones() {
+                if row >= row_count {
+                    break;
+                }
+                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                    let off = row * 4;
+                    vals[row] = u32::from_le_bytes([
+                        body[off],
+                        body[off + 1],
+                        body[off + 2],
+                        body[off + 3],
+                    ]);
+                }
+            }
+            let data = match dt {
+                PhysicalType::Int32 => {
+                    DecodedFlat::Int32(vals.into_iter().map(|v| v as i32).collect())
+                }
+                PhysicalType::UInt32 => DecodedFlat::UInt32(vals),
+                PhysicalType::Float32 => {
+                    DecodedFlat::Float32(vals.into_iter().map(f32::from_bits).collect())
+                }
+                PhysicalType::Date32 => {
+                    DecodedFlat::Date32(vals.into_iter().map(|v| v as i32).collect())
+                }
+                PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+                    values: vals.into_iter().map(|v| v as i32).collect(),
+                    unit: *unit,
+                },
+                _ => unreachable!(),
+            };
+            DecodedFlatColumn::try_new(data, nulls)
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int64
+            | PhysicalType::UInt64
+            | PhysicalType::Float64
+            | PhysicalType::Date64
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_),
+        ) => {
+            let expected = check_mul(row_count, 8, "plain 8-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 8-byte scalar byte length mismatch",
+                });
+            }
+            let mut vals = vec![0u64; row_count];
             for row in mask.iter_ones() {
                 if row >= row_count {
                     break;
                 }
                 if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                     let off = row * 8;
-                    vals[row] = i64::from_le_bytes([
+                    vals[row] = u64::from_le_bytes([
                         body[off],
                         body[off + 1],
                         body[off + 2],
@@ -1601,67 +2285,32 @@ pub(crate) fn decode_inner_flat_selected(
                 }
             }
             let data = match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
+                PhysicalType::Int64 => {
+                    DecodedFlat::Int64(vals.into_iter().map(|v| v as i64).collect())
+                }
+                PhysicalType::UInt64 => DecodedFlat::UInt64(vals),
+                PhysicalType::Float64 => {
+                    DecodedFlat::Float64(vals.into_iter().map(f64::from_bits).collect())
+                }
+                PhysicalType::Date64 => {
+                    DecodedFlat::Date64(vals.into_iter().map(|v| v as i64).collect())
+                }
+                PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+                    values: vals.into_iter().map(|v| v as i64).collect(),
+                    unit: *unit,
+                },
+                PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+                    values: vals.into_iter().map(|v| v as i64).collect(),
+                    unit: *unit,
+                    tz: tz.clone(),
+                },
+                PhysicalType::Duration(unit) => DecodedFlat::Duration {
+                    values: vals.into_iter().map(|v| v as i64).collect(),
+                    unit: *unit,
                 },
                 _ => unreachable!(),
             };
             DecodedFlatColumn::try_new(data, nulls)
-        }
-        (Encoding::Plain, PhysicalType::Float64) => {
-            let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain f64 byte length mismatch",
-                });
-            }
-            let mut vals = vec![0.0f64; row_count];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
-                }
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let off = row * 8;
-                    let bits = u64::from_le_bytes([
-                        body[off],
-                        body[off + 1],
-                        body[off + 2],
-                        body[off + 3],
-                        body[off + 4],
-                        body[off + 5],
-                        body[off + 6],
-                        body[off + 7],
-                    ]);
-                    vals[row] = f64::from_bits(bits);
-                }
-            }
-            DecodedFlatColumn::try_new(DecodedFlat::Float64(vals), nulls)
-        }
-        (Encoding::Plain, PhysicalType::Date32) => {
-            let expected = check_mul(row_count, 4, "plain date size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain date byte length mismatch",
-                });
-            }
-            let mut vals = vec![0i32; row_count];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
-                }
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let off = row * 4;
-                    vals[row] = i32::from_le_bytes([
-                        body[off],
-                        body[off + 1],
-                        body[off + 2],
-                        body[off + 3],
-                    ]);
-                }
-            }
-            DecodedFlatColumn::try_new(DecodedFlat::Date32(vals), nulls)
         }
         (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
@@ -1688,6 +2337,32 @@ pub(crate) fn decode_inner_flat_selected(
             }
             DecodedFlatColumn::try_new(
                 DecodedFlat::Decimal128 {
+                    values: vals,
+                    precision: *precision,
+                    scale: *scale,
+                },
+                nulls,
+            )
+        }
+        (Encoding::Plain, PhysicalType::Decimal256 { precision, scale }) => {
+            let expected = check_mul(row_count, 32, "plain decimal256 size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain decimal256 byte length mismatch",
+                });
+            }
+            let mut vals = vec![[0u8; 32]; row_count];
+            for row in mask.iter_ones() {
+                if row >= row_count {
+                    break;
+                }
+                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                    let off = row * 32;
+                    vals[row].copy_from_slice(&body[off..off + 32]);
+                }
+            }
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Decimal256 {
                     values: vals,
                     precision: *precision,
                     scale: *scale,
@@ -1744,11 +2419,17 @@ pub(crate) fn decode_inner_flat_selected(
             }
             DecodedFlatColumn::try_new(DecodedFlat::Interval(vals), nulls)
         }
-        (Encoding::Plain, PhysicalType::FixedBytes8) => {
-            let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
+        (Encoding::Plain, PhysicalType::FixedSizeBinary(width)) => {
+            if *width == 0 || *width > MAX_FIXED_BINARY_WIDTH {
+                return Err(FormatError::Corrupt {
+                    reason: "invalid FixedSizeBinary width",
+                });
+            }
+            let w = *width as usize;
+            let expected = check_mul(row_count, w, "plain FixedSizeBinary size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes8 byte length mismatch",
+                    reason: "plain FixedSizeBinary byte length mismatch",
                 });
             }
             let mut vals = vec![0u8; expected];
@@ -1757,34 +2438,12 @@ pub(crate) fn decode_inner_flat_selected(
                     break;
                 }
                 if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let off = row * 8;
-                    vals[off..off + 8].copy_from_slice(&body[off..off + 8]);
+                    let off = row * w;
+                    vals[off..off + w].copy_from_slice(&body[off..off + w]);
                 }
             }
             DecodedFlatColumn::try_new(
-                DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, vals)?),
-                nulls,
-            )
-        }
-        (Encoding::Plain, PhysicalType::FixedBytes16) => {
-            let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes16 byte length mismatch",
-                });
-            }
-            let mut vals = vec![0u8; expected];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
-                }
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let off = row * 16;
-                    vals[off..off + 16].copy_from_slice(&body[off..off + 16]);
-                }
-            }
-            DecodedFlatColumn::try_new(
-                DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, vals)?),
+                DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(*width, vals)?),
                 nulls,
             )
         }
@@ -1804,45 +2463,42 @@ pub(crate) fn decode_inner_flat_selected(
                 nulls,
             )
         }
-        (Encoding::Plain, PhysicalType::MapUtf8) => {
+        (Encoding::Plain, dt) if dt.is_map_utf8() => {
             let data = decode_plain_map_selected(body, row_count, mask)?;
             DecodedFlatColumn::try_new(data, nulls)
         }
-        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let (base, bw, packed) = parse_for_i64_header(body, row_count)?;
-            let mut vals = vec![0i64; row_count];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
-                }
-                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                    let d = unpack_u64_at(packed, row_count, bw, row)?;
-                    vals[row] = base.wrapping_add(d as i64);
-                }
-            }
-            let data = match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
-                },
-                _ => unreachable!(),
-            };
-            DecodedFlatColumn::try_new(data, nulls)
-        }
-        (Encoding::ForBitpack, PhysicalType::Date32) => {
-            let (base, bw, packed) = parse_for_date_header(body, row_count)?;
-            let mut vals = vec![0i32; row_count];
-            for row in mask.iter_ones() {
-                if row >= row_count {
-                    break;
-                }
+        (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
+            let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
+            let (base, bw, packed) = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
+            let selected_rows: Vec<usize> =
+                mask.iter_ones().take_while(|&r| r < row_count).collect();
+            let mut vals = Vec::with_capacity(selected_rows.len());
+            for &row in &selected_rows {
                 if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
                     let d = unpack_u32_at(packed, row_count, bw, row)?;
-                    vals[row] = base.wrapping_add(d as i32);
+                    vals.push(for_u32_apply(base, d, elem_bytes));
+                } else {
+                    vals.push(0);
                 }
             }
-            DecodedFlatColumn::try_new(DecodedFlat::Date32(vals), nulls)
+            let data = u32_bits_to_decoded_flat(dt, row_count, Some(&selected_rows), &vals)?;
+            DecodedFlatColumn::try_new(data, nulls)
+        }
+        (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
+            let (base, bw, packed) = parse_for_u64_header(body, row_count)?;
+            let selected_rows: Vec<usize> =
+                mask.iter_ones().take_while(|&r| r < row_count).collect();
+            let mut vals = Vec::with_capacity(selected_rows.len());
+            for &row in &selected_rows {
+                if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
+                    let d = unpack_u64_at(packed, row_count, bw, row)?;
+                    vals.push(base.wrapping_add(d));
+                } else {
+                    vals.push(0);
+                }
+            }
+            let data = u64_bits_to_decoded_flat(dt, row_count, Some(&selected_rows), &vals)?;
+            DecodedFlatColumn::try_new(data, nulls)
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let (base, bw, packed) = parse_for_decimal128_header(body, row_count)?;
@@ -1865,10 +2521,7 @@ pub(crate) fn decode_inner_flat_selected(
                 nulls,
             )
         }
-        (
-            Encoding::DeltaBitpack,
-            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
-        ) => {
+        (Encoding::DeltaBitpack, _) if is_delta_bitpack_type(dt) => {
             let hdr = parse_delta_i64_header(body, row_count)?;
             let selected_rows: Vec<usize> =
                 mask.iter_ones().take_while(|&r| r < row_count).collect();
@@ -1880,41 +2533,13 @@ pub(crate) fn decode_inner_flat_selected(
                 hdr.is_zigzag,
                 &selected_rows,
             )?;
-            let data = match dt {
-                PhysicalType::Int64 => {
-                    let mut vals = vec![0i64; row_count];
-                    for (&row, val) in selected_rows.iter().zip(decoded) {
-                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                            vals[row] = val;
-                        }
-                    }
-                    DecodedFlat::Int64(vals)
-                }
-                PhysicalType::TimestampNs { utc } => {
-                    let mut vals = vec![0i64; row_count];
-                    for (&row, val) in selected_rows.iter().zip(decoded) {
-                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                            vals[row] = val;
-                        }
-                    }
-                    DecodedFlat::TimestampNs {
-                        values: vals,
-                        utc: *utc,
-                    }
-                }
-                PhysicalType::Date32 => {
-                    let mut vals = vec![0i32; row_count];
-                    for (&row, val) in selected_rows.iter().zip(decoded) {
-                        if nulls.as_ref().is_none_or(|bm| bm.get(row)) {
-                            vals[row] = i32::try_from(val).map_err(|_| FormatError::Corrupt {
-                                reason: "delta decoded Date out of i32 range",
-                            })?;
-                        }
-                    }
-                    DecodedFlat::Date32(vals)
-                }
-                _ => unreachable!(),
-            };
+            let data = delta_i64_to_decoded_flat(
+                dt,
+                row_count,
+                Some(&selected_rows),
+                &decoded,
+                nulls.as_ref(),
+            )?;
             DecodedFlatColumn::try_new(data, nulls)
         }
         (Encoding::Alp, PhysicalType::Float64) => {
@@ -1934,15 +2559,24 @@ pub(crate) fn decode_narrow_column_selected(
     dt: &PhysicalType,
     mask: &Bitmap,
 ) -> Result<DecodedColumn, FormatError> {
-    if mask.len() != entry.row_count as usize {
+    decode_narrow_column_selected_with_len(raw_body, entry, dt, entry.row_count as usize, mask)
+}
+
+pub(crate) fn decode_narrow_column_selected_with_len(
+    raw_body: &[u8],
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    row_count: usize,
+    mask: &Bitmap,
+) -> Result<DecodedColumn, FormatError> {
+    if mask.len() != row_count {
         return Err(FormatError::Corrupt {
             reason: "selection mask length mismatch",
         });
     }
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        return decode_const_block(entry, dt);
+        return decode_const_block_with_len(entry, dt, row_count);
     }
-    let row_count = entry.row_count as usize;
     if row_count == 0 {
         if !raw_body.is_empty() {
             return Err(FormatError::Corrupt {
@@ -1963,7 +2597,7 @@ pub(crate) fn decode_narrow_column_selected(
 
     if !mask.all_ones() {
         let selected_count = mask.count_ones();
-        let is_plain_map = entry.encoding == Encoding::Plain && *dt == PhysicalType::MapUtf8;
+        let is_plain_map = entry.encoding == Encoding::Plain && dt.is_map_utf8();
 
         // Zero-allocation all-null & single-row DecodedColumn::Const short-circuit.
         if entry.encoding != Encoding::Rle
@@ -1990,7 +2624,8 @@ pub(crate) fn decode_narrow_column_selected(
             }
             if selected_count == 1
                 && let Some(only_row) = mask.iter_ones().next()
-                && let Some(col) = decode_narrow_column_take(raw_body, entry, dt, &[only_row])?
+                && let Some(col) =
+                    decode_narrow_column_take_with_len(raw_body, entry, dt, row_count, &[only_row])?
             {
                 let scalar = col.get_scalar(0)?;
                 return Ok(DecodedColumn::Const {
@@ -2066,7 +2701,7 @@ pub(crate) fn decode_narrow_column_selected(
         }
     }
 
-    decode_narrow_column(raw_body, entry, dt)
+    decode_narrow_column_with_len(raw_body, entry, dt, row_count)
 }
 
 #[derive(Clone, Copy)]
@@ -2190,59 +2825,12 @@ pub(crate) fn validate_inner_take_body(
                 });
             }
         }
-        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
+        (Encoding::Plain, _) if plain_fixed_elem_bytes(dt)?.is_some() => {
+            let elem_bytes = plain_fixed_elem_bytes(dt)?.unwrap_or(1);
+            let expected = check_mul(row_count, elem_bytes, "plain fixed scalar size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain i64 byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::Float64) => {
-            let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain f64 byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::Date32) => {
-            let expected = check_mul(row_count, 4, "plain date size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain date byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::Decimal128 { .. }) => {
-            let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain decimal128 byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::Interval) => {
-            let expected = check_mul(row_count, 16, "plain interval size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain interval byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::FixedBytes8) => {
-            let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes8 byte length mismatch",
-                });
-            }
-        }
-        (Encoding::Plain, PhysicalType::FixedBytes16) => {
-            let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes16 byte length mismatch",
+                    reason: "plain fixed scalar byte length mismatch",
                 });
             }
         }
@@ -2280,19 +2868,17 @@ pub(crate) fn validate_inner_take_body(
                 let _ = FsstBlockView::parse(body, row_count)?;
             }
         }
-        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let _ = parse_for_i64_header(body, row_count)?;
+        (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
+            let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
+            let _ = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
         }
-        (Encoding::ForBitpack, PhysicalType::Date32) => {
-            let _ = parse_for_date_header(body, row_count)?;
+        (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
+            let _ = parse_for_u64_header(body, row_count)?;
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { .. }) => {
             let _ = parse_for_decimal128_header(body, row_count)?;
         }
-        (
-            Encoding::DeltaBitpack,
-            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
-        ) => {
+        (Encoding::DeltaBitpack, _) if is_delta_bitpack_type(dt) => {
             let _ = validate_delta_i64_header(body, row_count)?;
         }
         (Encoding::Alp, PhysicalType::Float64) => {
@@ -2329,6 +2915,11 @@ fn decode_inner_body_take(
         validate_inner_take_body(body, encoding, block_flags, dt, row_count)?;
         return Ok(DecodedColumn::Flat(DecodedFlatColumn::empty(dt)));
     }
+    check_block_row_bytes(
+        indices.len(),
+        dt,
+        "narrow take indices exceed MAX_BLOCK_RAW_BYTES",
+    )?;
 
     let compact_nulls = match gather_nulls(nulls, indices) {
         GatheredNulls::AllNull => {
@@ -2370,54 +2961,117 @@ fn decode_inner_body_take(
             }
             DecodedFlat::Bool(bm)
         }
-        (Encoding::Plain, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
+        (Encoding::Plain, PhysicalType::Int8 | PhysicalType::UInt8) => {
+            let expected = check_mul(row_count, 1, "plain 1-byte int size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain i64 byte length mismatch",
+                    reason: "plain 1-byte int length mismatch",
                 });
             }
-            let mut vals = Vec::with_capacity(indices.len());
-            for &row in indices {
-                if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.push(0);
-                } else {
-                    let off = row * 8;
-                    vals.push(i64::from_le_bytes([
-                        body[off],
-                        body[off + 1],
-                        body[off + 2],
-                        body[off + 3],
-                        body[off + 4],
-                        body[off + 5],
-                        body[off + 6],
-                        body[off + 7],
-                    ]));
-                }
-            }
             match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
-                },
+                PhysicalType::Int8 => {
+                    let mut vals = Vec::with_capacity(indices.len());
+                    for &row in indices {
+                        if has_mixed_nulls && !nulls.is_valid(row) {
+                            vals.push(0);
+                        } else {
+                            vals.push(body[row] as i8);
+                        }
+                    }
+                    DecodedFlat::Int8(vals)
+                }
+                PhysicalType::UInt8 => {
+                    let mut vals = Vec::with_capacity(indices.len());
+                    for &row in indices {
+                        if has_mixed_nulls && !nulls.is_valid(row) {
+                            vals.push(0);
+                        } else {
+                            vals.push(body[row]);
+                        }
+                    }
+                    DecodedFlat::UInt8(vals)
+                }
                 _ => unreachable!(),
             }
         }
-        (Encoding::Plain, PhysicalType::Float64) => {
-            let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
+        (Encoding::Plain, PhysicalType::Int16 | PhysicalType::UInt16 | PhysicalType::Float16) => {
+            let expected = check_mul(row_count, 2, "plain 2-byte scalar size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain f64 byte length mismatch",
+                    reason: "plain 2-byte scalar length mismatch",
                 });
             }
             let mut vals = Vec::with_capacity(indices.len());
             for &row in indices {
                 if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.push(0.0);
+                    vals.push(0u16);
+                } else {
+                    let off = row * 2;
+                    vals.push(u16::from_le_bytes([body[off], body[off + 1]]));
+                }
+            }
+            match dt {
+                PhysicalType::Int16 => {
+                    DecodedFlat::Int16(vals.into_iter().map(|v| v as i16).collect())
+                }
+                PhysicalType::UInt16 => DecodedFlat::UInt16(vals),
+                PhysicalType::Float16 => DecodedFlat::Float16(vals),
+                _ => unreachable!(),
+            }
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int32
+            | PhysicalType::UInt32
+            | PhysicalType::Float32
+            | PhysicalType::Date32
+            | PhysicalType::Time32(_),
+        ) => {
+            let expected = check_mul(row_count, 4, "plain 4-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 4-byte scalar length mismatch",
+                });
+            }
+            let mut vals = Vec::with_capacity(indices.len());
+            for &row in indices {
+                if has_mixed_nulls && !nulls.is_valid(row) {
+                    vals.push(0u32);
+                } else {
+                    let off = row * 4;
+                    vals.push(u32::from_le_bytes([
+                        body[off],
+                        body[off + 1],
+                        body[off + 2],
+                        body[off + 3],
+                    ]));
+                }
+            }
+            u32_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int64
+            | PhysicalType::UInt64
+            | PhysicalType::Float64
+            | PhysicalType::Date64
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_),
+        ) => {
+            let expected = check_mul(row_count, 8, "plain 8-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 8-byte scalar byte length mismatch",
+                });
+            }
+            let mut vals = Vec::with_capacity(indices.len());
+            for &row in indices {
+                if has_mixed_nulls && !nulls.is_valid(row) {
+                    vals.push(0u64);
                 } else {
                     let off = row * 8;
-                    let bits = u64::from_le_bytes([
+                    vals.push(u64::from_le_bytes([
                         body[off],
                         body[off + 1],
                         body[off + 2],
@@ -2426,34 +3080,10 @@ fn decode_inner_body_take(
                         body[off + 5],
                         body[off + 6],
                         body[off + 7],
-                    ]);
-                    vals.push(f64::from_bits(bits));
-                }
-            }
-            DecodedFlat::Float64(vals)
-        }
-        (Encoding::Plain, PhysicalType::Date32) => {
-            let expected = check_mul(row_count, 4, "plain date size overflow")?;
-            if body.len() != expected {
-                return Err(FormatError::Corrupt {
-                    reason: "plain date byte length mismatch",
-                });
-            }
-            let mut vals = Vec::with_capacity(indices.len());
-            for &row in indices {
-                if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.push(0);
-                } else {
-                    let off = row * 4;
-                    vals.push(i32::from_le_bytes([
-                        body[off],
-                        body[off + 1],
-                        body[off + 2],
-                        body[off + 3],
                     ]));
                 }
             }
-            DecodedFlat::Date32(vals)
+            u64_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
         }
         (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
@@ -2478,6 +3108,34 @@ fn decode_inner_body_take(
                 }
             }
             DecodedFlat::Decimal128 {
+                values: vals,
+                precision: *precision,
+                scale: *scale,
+            }
+        }
+        (Encoding::Plain, PhysicalType::Decimal256 { precision, scale }) => {
+            let expected = check_mul(row_count, 32, "plain decimal256 size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain decimal256 byte length mismatch",
+                });
+            }
+            let mut vals = Vec::with_capacity(indices.len());
+            for &row in indices {
+                if has_mixed_nulls && !nulls.is_valid(row) {
+                    vals.push([0u8; 32]);
+                } else {
+                    let off = row * 32;
+                    let arr: [u8; 32] =
+                        body[off..off + 32]
+                            .try_into()
+                            .map_err(|_| FormatError::Corrupt {
+                                reason: "plain decimal256 slice mismatch",
+                            })?;
+                    vals.push(arr);
+                }
+            }
+            DecodedFlat::Decimal256 {
                 values: vals,
                 precision: *precision,
                 scale: *scale,
@@ -2528,41 +3186,33 @@ fn decode_inner_body_take(
             }
             DecodedFlat::Interval(vals)
         }
-        (Encoding::Plain, PhysicalType::FixedBytes8) => {
-            let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
-            if body.len() != expected {
+        (Encoding::Plain, PhysicalType::FixedSizeBinary(width)) => {
+            if *width == 0 || *width > MAX_FIXED_BINARY_WIDTH {
                 return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes8 byte length mismatch",
+                    reason: "invalid FixedSizeBinary width",
                 });
             }
-            let mut vals = Vec::with_capacity(indices.len() * 8);
-            for &row in indices {
-                if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.extend_from_slice(&[0u8; 8]);
-                } else {
-                    let off = row * 8;
-                    vals.extend_from_slice(&body[off..off + 8]);
-                }
-            }
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, vals)?)
-        }
-        (Encoding::Plain, PhysicalType::FixedBytes16) => {
-            let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
+            let w = *width as usize;
+            let expected = check_mul(row_count, w, "plain FixedSizeBinary size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes16 byte length mismatch",
+                    reason: "plain FixedSizeBinary byte length mismatch",
                 });
             }
-            let mut vals = Vec::with_capacity(indices.len() * 16);
-            for &row in indices {
-                if has_mixed_nulls && !nulls.is_valid(row) {
-                    vals.extend_from_slice(&[0u8; 16]);
-                } else {
-                    let off = row * 16;
-                    vals.extend_from_slice(&body[off..off + 16]);
+            let out_bytes = check_mul(
+                indices.len(),
+                w,
+                "plain FixedSizeBinary take output exceeds MAX_BLOCK_RAW_BYTES",
+            )?;
+            let mut vals = vec![0u8; out_bytes];
+            for (pos, &row) in indices.iter().enumerate() {
+                if !has_mixed_nulls || nulls.is_valid(row) {
+                    let src_off = row * w;
+                    let dst_off = pos * w;
+                    vals[dst_off..dst_off + w].copy_from_slice(&body[src_off..src_off + w]);
                 }
             }
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, vals)?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(*width, vals)?)
         }
         (Encoding::Plain, PhysicalType::Utf8) => {
             let active_nulls = if has_mixed_nulls {
@@ -2616,54 +3266,48 @@ fn decode_inner_body_take(
             let vals = decode_alp_take(body, row_count, full_nulls, indices)?;
             DecodedFlat::Float64(vals)
         }
-        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
+        (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
+            let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
             let vals = if indices.len().saturating_mul(16) < row_count {
-                let (base, bw, packed) = parse_for_i64_header(body, row_count)?;
-                let mut out = Vec::with_capacity(indices.len());
-                for &row in indices {
-                    if has_mixed_nulls && !nulls.is_valid(row) {
-                        out.push(0);
-                    } else {
-                        let d = unpack_u64_at(packed, row_count, bw, row)?;
-                        out.push(base.wrapping_add(d as i64));
-                    }
-                }
-                out
-            } else {
-                let full_nulls =
-                    nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
-                let all = decode_for_i64_body(body, row_count, full_nulls)?;
-                indices.iter().map(|&r| all[r]).collect()
-            };
-            match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
-                },
-                _ => unreachable!(),
-            }
-        }
-        (Encoding::ForBitpack, PhysicalType::Date32) => {
-            let vals = if indices.len().saturating_mul(16) < row_count {
-                let (base, bw, packed) = parse_for_date_header(body, row_count)?;
+                let (base, bw, packed) = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
                 let mut out = Vec::with_capacity(indices.len());
                 for &row in indices {
                     if has_mixed_nulls && !nulls.is_valid(row) {
                         out.push(0);
                     } else {
                         let d = unpack_u32_at(packed, row_count, bw, row)?;
-                        out.push(base.wrapping_add(d as i32));
+                        out.push(for_u32_apply(base, d, elem_bytes));
                     }
                 }
                 out
             } else {
                 let full_nulls =
                     nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
-                let all = decode_for_date_body(body, row_count, full_nulls)?;
+                let all = decode_for_u32_body(body, row_count, elem_bytes, max_bw, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            DecodedFlat::Date32(vals)
+            u32_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
+        }
+        (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
+            let vals = if indices.len().saturating_mul(16) < row_count {
+                let (base, bw, packed) = parse_for_u64_header(body, row_count)?;
+                let mut out = Vec::with_capacity(indices.len());
+                for &row in indices {
+                    if has_mixed_nulls && !nulls.is_valid(row) {
+                        out.push(0);
+                    } else {
+                        let d = unpack_u64_at(packed, row_count, bw, row)?;
+                        out.push(base.wrapping_add(d));
+                    }
+                }
+                out
+            } else {
+                let full_nulls =
+                    nulls.resolve_bitmap(has_mixed_nulls, row_count, &mut owned_full_nulls)?;
+                let all = decode_for_u64_body(body, row_count, full_nulls)?;
+                indices.iter().map(|&r| all[r]).collect()
+            };
+            u64_bits_to_decoded_flat(dt, indices.len(), None, &vals)?
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = if indices.len().saturating_mul(16) < row_count {
@@ -2690,10 +3334,7 @@ fn decode_inner_body_take(
                 scale: *scale,
             }
         }
-        (
-            Encoding::DeltaBitpack,
-            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
-        ) => {
+        (Encoding::DeltaBitpack, _) if is_delta_bitpack_type(dt) => {
             let decoded_i64 = if indices.len().saturating_mul(16) < row_count {
                 let hdr = parse_delta_i64_header(body, row_count)?;
                 let mut vals = delta_decode_i64_indices(
@@ -2718,28 +3359,7 @@ fn decode_inner_body_take(
                 let all = decode_delta_i64_body(body, row_count, full_nulls)?;
                 indices.iter().map(|&r| all[r]).collect()
             };
-            match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(decoded_i64),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: decoded_i64,
-                    utc: *utc,
-                },
-                PhysicalType::Date32 => {
-                    let mut dates = Vec::with_capacity(indices.len());
-                    for (&row, &v) in indices.iter().zip(decoded_i64.iter()) {
-                        if has_mixed_nulls && !nulls.is_valid(row) {
-                            dates.push(0);
-                        } else {
-                            let d = i32::try_from(v).map_err(|_| FormatError::Corrupt {
-                                reason: "delta decoded Date out of i32 range",
-                            })?;
-                            dates.push(d);
-                        }
-                    }
-                    DecodedFlat::Date32(dates)
-                }
-                _ => unreachable!(),
-            }
+            delta_i64_to_decoded_flat(dt, indices.len(), None, &decoded_i64, None)?
         }
         _ => {
             return Err(FormatError::Corrupt {
@@ -2772,22 +3392,18 @@ pub(crate) fn decode_inner_take(
 
 /// Decodes only `indices` of an `Encoding::Rle` mini-block directly into a compact
 /// `indices.len()`-row [`DecodedColumn`], bypassing `Bitmap`/`DecodedRleColumn`/budget allocation.
-pub(crate) fn decode_rle_block_take(
+pub(crate) fn decode_rle_block_take_with_len(
     raw_body: &[u8],
     entry: &BlockEntry,
     dt: &PhysicalType,
+    row_count: usize,
     indices: &[usize],
 ) -> Result<DecodedColumn, FormatError> {
-    let row_count = entry.row_count as usize;
-    if indices
-        .len()
-        .checked_mul(16)
-        .is_none_or(|b| b > MAX_BLOCK_RAW_BYTES)
-    {
-        return Err(FormatError::BoundsExceeded {
-            reason: "narrow take indices exceed MAX_BLOCK_RAW_BYTES",
-        });
-    }
+    check_block_row_bytes(
+        indices.len(),
+        dt,
+        "narrow take indices exceed MAX_BLOCK_RAW_BYTES",
+    )?;
     for &row in indices {
         if row >= row_count {
             return Err(FormatError::Corrupt {
@@ -2843,16 +3459,21 @@ pub(crate) fn decode_narrow_column_take(
     dt: &PhysicalType,
     indices: &[usize],
 ) -> Result<Option<DecodedColumn>, FormatError> {
-    let row_count = entry.row_count as usize;
-    if indices
-        .len()
-        .checked_mul(16)
-        .is_none_or(|b| b > MAX_BLOCK_RAW_BYTES)
-    {
-        return Err(FormatError::BoundsExceeded {
-            reason: "narrow take indices exceed MAX_BLOCK_RAW_BYTES",
-        });
-    }
+    decode_narrow_column_take_with_len(raw_body, entry, dt, entry.row_count as usize, indices)
+}
+
+pub(crate) fn decode_narrow_column_take_with_len(
+    raw_body: &[u8],
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    row_count: usize,
+    indices: &[usize],
+) -> Result<Option<DecodedColumn>, FormatError> {
+    check_block_row_bytes(
+        indices.len(),
+        dt,
+        "narrow take indices exceed MAX_BLOCK_RAW_BYTES",
+    )?;
     for &row in indices {
         if row >= row_count {
             return Err(FormatError::Corrupt {
@@ -2862,7 +3483,7 @@ pub(crate) fn decode_narrow_column_take(
     }
 
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        let col = decode_const_block(entry, dt)?;
+        let col = decode_const_block_with_len(entry, dt, row_count)?;
         return match col {
             DecodedColumn::Const { value, .. } => Ok(Some(DecodedColumn::Const {
                 value,
@@ -2882,7 +3503,7 @@ pub(crate) fn decode_narrow_column_take(
     }
 
     if entry.encoding == Encoding::Rle {
-        return decode_rle_block_take(raw_body, entry, dt, indices).map(Some);
+        return decode_rle_block_take_with_len(raw_body, entry, dt, row_count, indices).map(Some);
     }
 
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
@@ -2894,7 +3515,7 @@ pub(crate) fn decode_narrow_column_take(
         });
     }
 
-    if entry.encoding == Encoding::Plain && *dt == PhysicalType::MapUtf8 {
+    if entry.encoding == Encoding::Plain && dt.is_map_utf8() {
         return Ok(None);
     }
 
@@ -2922,6 +3543,17 @@ pub(crate) fn decode_narrow_column(
     entry: &BlockEntry,
     dt: &PhysicalType,
 ) -> Result<DecodedColumn, FormatError> {
+    decode_narrow_column_with_len(raw_body, entry, dt, entry.row_count as usize)
+}
+
+/// Decodes a narrow scalar mini-block (`ConstNull`, `Const`, `Rle`, `ForBitpack`,
+/// `DeltaBitpack`, `Alp`, `Fsst`, `BitpackBool`, `Plain`) with an explicit `row_count: usize`.
+pub(crate) fn decode_narrow_column_with_len(
+    raw_body: &[u8],
+    entry: &BlockEntry,
+    dt: &PhysicalType,
+    row_count: usize,
+) -> Result<DecodedColumn, FormatError> {
     if (entry.block_flags & BLOCK_FLAG_PLAIN_SUBCHUNKED) != 0
         && !(entry.encoding == Encoding::Plain
             && matches!(dt, PhysicalType::Utf8 | PhysicalType::Binary))
@@ -2930,9 +3562,8 @@ pub(crate) fn decode_narrow_column(
             reason: "BLOCK_FLAG_PLAIN_SUBCHUNKED is only valid for Plain Utf8/Binary",
         });
     }
-    let row_count = entry.row_count as usize;
     if entry.encoding == Encoding::ConstNull || entry.encoding == Encoding::Const {
-        return decode_const_block(entry, dt);
+        return decode_const_block_with_len(entry, dt, row_count);
     }
 
     if row_count == 0 {
@@ -3073,6 +3704,11 @@ pub(crate) fn decode_rle_block(
     block_flags: u8,
     dt: &PhysicalType,
 ) -> Result<DecodedColumn, FormatError> {
+    check_block_row_bytes(
+        row_count,
+        dt,
+        "Rle block logical bytes exceed MAX_BLOCK_RAW_BYTES",
+    )?;
     let hdr = parse_rle_header(raw_body, row_count, block_flags)?;
     let run_values = decode_inner_flat(
         hdr.inner_body,
@@ -3082,6 +3718,11 @@ pub(crate) fn decode_rle_block(
         hdr.run_nulls,
     )?;
     let rle = DecodedRleColumn::try_new(std::sync::Arc::new(run_values), hdr.run_ends)?;
+    if rle.logical_materialized_bytes()? > MAX_BLOCK_RAW_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "Rle block logical bytes exceed MAX_BLOCK_RAW_BYTES",
+        });
+    }
     Ok(DecodedColumn::Rle(rle))
 }
 
@@ -3121,20 +3762,14 @@ pub(crate) fn decode_inner_data(
             }
             DecodedFlat::Bool(bm)
         }
-        (Encoding::ForBitpack, PhysicalType::Int64 | PhysicalType::TimestampNs { .. }) => {
-            let vals = decode_for_i64_body(body, row_count, nulls)?;
-            match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
-                },
-                _ => unreachable!(),
-            }
+        (Encoding::ForBitpack, _) if for_bitpack_u32_spec(dt).is_some() => {
+            let (elem_bytes, max_bw) = for_bitpack_u32_spec(dt).unwrap_or((4, 32));
+            let vals = decode_for_u32_body(body, row_count, elem_bytes, max_bw, nulls)?;
+            u32_bits_to_decoded_flat(dt, row_count, None, &vals)?
         }
-        (Encoding::ForBitpack, PhysicalType::Date32) => {
-            let vals = decode_for_date_body(body, row_count, nulls)?;
-            DecodedFlat::Date32(vals)
+        (Encoding::ForBitpack, _) if is_for_bitpack_u64(dt) => {
+            let vals = decode_for_u64_body(body, row_count, nulls)?;
+            u64_bits_to_decoded_flat(dt, row_count, None, &vals)?
         }
         (Encoding::ForBitpack, PhysicalType::Decimal128 { precision, scale }) => {
             let vals = decode_for_decimal128_body(body, row_count, nulls)?;
@@ -3144,33 +3779,9 @@ pub(crate) fn decode_inner_data(
                 scale: *scale,
             }
         }
-        (
-            Encoding::DeltaBitpack,
-            PhysicalType::Int64 | PhysicalType::TimestampNs { .. } | PhysicalType::Date32,
-        ) => {
+        (Encoding::DeltaBitpack, _) if is_delta_bitpack_type(dt) => {
             let vals = decode_delta_i64_body(body, row_count, nulls)?;
-            match dt {
-                PhysicalType::Int64 => DecodedFlat::Int64(vals),
-                PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                    values: vals,
-                    utc: *utc,
-                },
-                PhysicalType::Date32 => {
-                    let mut dates = Vec::with_capacity(row_count);
-                    for (i, &v) in vals.iter().enumerate() {
-                        if nulls.is_some_and(|bm| !bm.get(i)) {
-                            dates.push(0);
-                        } else {
-                            let d = i32::try_from(v).map_err(|_| FormatError::Corrupt {
-                                reason: "delta decoded Date out of i32 range",
-                            })?;
-                            dates.push(d);
-                        }
-                    }
-                    DecodedFlat::Date32(dates)
-                }
-                _ => unreachable!(),
-            }
+            delta_i64_to_decoded_flat(dt, row_count, None, &vals, nulls)?
         }
         (Encoding::Alp, PhysicalType::Float64) => {
             let vals = decode_alp_body(body, row_count, nulls)?;
@@ -3192,29 +3803,76 @@ pub(crate) fn decode_inner_data(
             }
             DecodedFlat::Null(row_count)
         }
-        (Encoding::Plain, PhysicalType::Int64) => {
-            let vals = decode_plain_i64(body, row_count)?;
-            DecodedFlat::Int64(vals)
-        }
-        (Encoding::Plain, PhysicalType::TimestampNs { utc }) => {
-            let vals = decode_plain_i64(body, row_count)?;
-            DecodedFlat::TimestampNs {
-                values: vals,
-                utc: *utc,
-            }
-        }
-        (Encoding::Plain, PhysicalType::Float64) => {
-            let expected = check_mul(row_count, 8, "plain f64 size overflow")?;
+        (Encoding::Plain, PhysicalType::Int8) => {
+            let expected = check_mul(row_count, 1, "plain i8 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain f64 byte length mismatch",
+                    reason: "plain i8 byte length mismatch",
+                });
+            }
+            DecodedFlat::Int8(body.iter().map(|&b| b as i8).collect())
+        }
+        (Encoding::Plain, PhysicalType::UInt8) => {
+            let expected = check_mul(row_count, 1, "plain u8 size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain u8 byte length mismatch",
+                });
+            }
+            DecodedFlat::UInt8(body.to_vec())
+        }
+        (Encoding::Plain, PhysicalType::Int16 | PhysicalType::UInt16 | PhysicalType::Float16) => {
+            let expected = check_mul(row_count, 2, "plain 2-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 2-byte scalar byte length mismatch",
                 });
             }
             let mut vals = Vec::with_capacity(row_count);
-            for &chunk in body.as_chunks::<8>().0 {
-                vals.push(f64::from_bits(u64::from_le_bytes(chunk)));
+            for &chunk in body.as_chunks::<2>().0 {
+                vals.push(u16::from_le_bytes(chunk));
             }
-            DecodedFlat::Float64(vals)
+            match dt {
+                PhysicalType::Int16 => {
+                    DecodedFlat::Int16(vals.into_iter().map(|v| v as i16).collect())
+                }
+                PhysicalType::UInt16 => DecodedFlat::UInt16(vals),
+                PhysicalType::Float16 => DecodedFlat::Float16(vals),
+                _ => unreachable!(),
+            }
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int32
+            | PhysicalType::UInt32
+            | PhysicalType::Float32
+            | PhysicalType::Date32
+            | PhysicalType::Time32(_),
+        ) => {
+            let expected = check_mul(row_count, 4, "plain 4-byte scalar size overflow")?;
+            if body.len() != expected {
+                return Err(FormatError::Corrupt {
+                    reason: "plain 4-byte scalar byte length mismatch",
+                });
+            }
+            let mut vals = Vec::with_capacity(row_count);
+            for &chunk in body.as_chunks::<4>().0 {
+                vals.push(u32::from_le_bytes(chunk));
+            }
+            u32_bits_to_decoded_flat(dt, row_count, None, &vals)?
+        }
+        (
+            Encoding::Plain,
+            PhysicalType::Int64
+            | PhysicalType::UInt64
+            | PhysicalType::Float64
+            | PhysicalType::Date64
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_),
+        ) => {
+            let vals = decode_plain_u64(body, row_count)?;
+            u64_bits_to_decoded_flat(dt, row_count, None, &vals)?
         }
         (Encoding::Plain, PhysicalType::Decimal128 { precision, scale }) => {
             let expected = check_mul(row_count, 16, "plain decimal128 size overflow")?;
@@ -3233,18 +3891,22 @@ pub(crate) fn decode_inner_data(
                 scale: *scale,
             }
         }
-        (Encoding::Plain, PhysicalType::Date32) => {
-            let expected = check_mul(row_count, 4, "plain date size overflow")?;
+        (Encoding::Plain, PhysicalType::Decimal256 { precision, scale }) => {
+            let expected = check_mul(row_count, 32, "plain decimal256 size overflow")?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain date byte length mismatch",
+                    reason: "plain decimal256 byte length mismatch",
                 });
             }
             let mut vals = Vec::with_capacity(row_count);
-            for &chunk in body.as_chunks::<4>().0 {
-                vals.push(i32::from_le_bytes(chunk));
+            for &chunk in body.as_chunks::<32>().0 {
+                vals.push(chunk);
             }
-            DecodedFlat::Date32(vals)
+            DecodedFlat::Decimal256 {
+                values: vals,
+                precision: *precision,
+                scale: *scale,
+            }
         }
         (Encoding::Plain, PhysicalType::Interval) => {
             let expected = check_mul(row_count, 16, "plain interval size overflow")?;
@@ -3269,23 +3931,23 @@ pub(crate) fn decode_inner_data(
             }
             DecodedFlat::Interval(vals)
         }
-        (Encoding::Plain, PhysicalType::FixedBytes8) => {
-            let expected = check_mul(row_count, 8, "plain FixedBytes8 size overflow")?;
-            if body.len() != expected {
+        (Encoding::Plain, PhysicalType::FixedSizeBinary(width)) => {
+            if *width == 0 || *width > MAX_FIXED_BINARY_WIDTH {
                 return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes8 byte length mismatch",
+                    reason: "invalid FixedSizeBinary width",
                 });
             }
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, body.to_vec())?)
-        }
-        (Encoding::Plain, PhysicalType::FixedBytes16) => {
-            let expected = check_mul(row_count, 16, "plain FixedBytes16 size overflow")?;
+            let expected = check_mul(
+                row_count,
+                *width as usize,
+                "plain FixedSizeBinary size overflow",
+            )?;
             if body.len() != expected {
                 return Err(FormatError::Corrupt {
-                    reason: "plain FixedBytes16 byte length mismatch",
+                    reason: "plain FixedSizeBinary byte length mismatch",
                 });
             }
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, body.to_vec())?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(*width, body.to_vec())?)
         }
         (Encoding::Plain, PhysicalType::Utf8) => {
             let (offsets, data_bytes) = decode_plain_varlen(body, row_count)?;
@@ -3295,7 +3957,7 @@ pub(crate) fn decode_inner_data(
             let (offsets, data_bytes) = decode_plain_varlen(body, row_count)?;
             DecodedFlat::Binary(BinaryBuffer::try_new(offsets, data_bytes)?)
         }
-        (Encoding::Plain, PhysicalType::MapUtf8) => decode_plain_map(body, row_count)?,
+        (Encoding::Plain, dt) if dt.is_map_utf8() => decode_plain_map(body, row_count)?,
         _ => {
             return Err(FormatError::Corrupt {
                 reason: "incompatible encoding for PhysicalType",
@@ -3316,16 +3978,47 @@ fn check_mul(a: usize, b: usize, reason: &'static str) -> Result<usize, FormatEr
     Ok(total)
 }
 
-fn decode_plain_i64(body: &[u8], row_count: usize) -> Result<Vec<i64>, FormatError> {
-    let expected = check_mul(row_count, 8, "plain i64 size overflow")?;
+fn plain_fixed_elem_bytes(dt: &PhysicalType) -> Result<Option<usize>, FormatError> {
+    let w = match dt {
+        PhysicalType::Int8 | PhysicalType::UInt8 => Some(1),
+        PhysicalType::Int16 | PhysicalType::UInt16 | PhysicalType::Float16 => Some(2),
+        PhysicalType::Int32
+        | PhysicalType::UInt32
+        | PhysicalType::Float32
+        | PhysicalType::Date32
+        | PhysicalType::Time32(_) => Some(4),
+        PhysicalType::Int64
+        | PhysicalType::UInt64
+        | PhysicalType::Float64
+        | PhysicalType::Date64
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_) => Some(8),
+        PhysicalType::Decimal128 { .. } | PhysicalType::Interval => Some(16),
+        PhysicalType::Decimal256 { .. } => Some(32),
+        PhysicalType::FixedSizeBinary(width) => {
+            if *width == 0 || *width > MAX_FIXED_BINARY_WIDTH {
+                return Err(FormatError::Corrupt {
+                    reason: "invalid FixedSizeBinary width",
+                });
+            }
+            Some(*width as usize)
+        }
+        _ => None,
+    };
+    Ok(w)
+}
+
+fn decode_plain_u64(body: &[u8], row_count: usize) -> Result<Vec<u64>, FormatError> {
+    let expected = check_mul(row_count, 8, "plain 8-byte scalar size overflow")?;
     if body.len() != expected {
         return Err(FormatError::Corrupt {
-            reason: "plain i64 byte length mismatch",
+            reason: "plain 8-byte scalar byte length mismatch",
         });
     }
     let mut vals = Vec::with_capacity(row_count);
     for &chunk in body.as_chunks::<8>().0 {
-        vals.push(i64::from_le_bytes(chunk));
+        vals.push(u64::from_le_bytes(chunk));
     }
     Ok(vals)
 }
@@ -5494,14 +6187,96 @@ fn decode_plain_varlen_take(
     Ok((out_offsets, out_bytes))
 }
 
-fn parse_for_i64_header(body: &[u8], row_count: usize) -> Result<(i64, u8, &[u8]), FormatError> {
-    check_mul(row_count, 8, "ForBitpack i64 exceeds MAX_BLOCK_RAW_BYTES")?;
-    if body.len() < 9 {
+#[inline]
+fn for_bitpack_u32_spec(dt: &PhysicalType) -> Option<(usize, u8)> {
+    match dt {
+        PhysicalType::Int8 | PhysicalType::UInt8 => Some((1, 8)),
+        PhysicalType::Int16 | PhysicalType::UInt16 => Some((2, 16)),
+        PhysicalType::Int32
+        | PhysicalType::UInt32
+        | PhysicalType::Date32
+        | PhysicalType::Time32(_) => Some((4, 32)),
+        _ => None,
+    }
+}
+
+#[inline]
+fn is_for_bitpack_u64(dt: &PhysicalType) -> bool {
+    matches!(
+        dt,
+        PhysicalType::Int64
+            | PhysicalType::UInt64
+            | PhysicalType::Date64
+            | PhysicalType::Time64(_)
+            | PhysicalType::Timestamp { .. }
+            | PhysicalType::Duration(_)
+    )
+}
+
+#[inline]
+fn is_delta_bitpack_type(dt: &PhysicalType) -> bool {
+    for_bitpack_u32_spec(dt).is_some() || is_for_bitpack_u64(dt)
+}
+
+#[inline]
+fn for_u32_apply(base: u32, d: u32, elem_bytes: usize) -> u32 {
+    match elem_bytes {
+        1 => u32::from((base as u8).wrapping_add(d as u8)),
+        2 => u32::from((base as u16).wrapping_add(d as u16)),
+        _ => base.wrapping_add(d),
+    }
+}
+
+fn parse_for_u32_header(
+    body: &[u8],
+    row_count: usize,
+    elem_bytes: usize,
+    max_bw: u8,
+) -> Result<(u32, u8, &[u8]), FormatError> {
+    check_mul(
+        row_count,
+        elem_bytes,
+        "ForBitpack integer exceeds MAX_BLOCK_RAW_BYTES",
+    )?;
+    let hdr_len = elem_bytes + 1;
+    if body.len() < hdr_len {
         return Err(FormatError::Corrupt {
-            reason: "truncated ForBitpack i64 header",
+            reason: "truncated ForBitpack header",
         });
     }
-    let base = i64::from_le_bytes([
+    let base = match elem_bytes {
+        1 => u32::from(body[0]),
+        2 => u32::from(u16::from_le_bytes([body[0], body[1]])),
+        4 => u32::from_le_bytes([body[0], body[1], body[2], body[3]]),
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "invalid ForBitpack elem_bytes",
+            });
+        }
+    };
+    let bw = body[elem_bytes];
+    if bw > max_bw {
+        return Err(FormatError::Corrupt {
+            reason: "invalid ForBitpack bit_width",
+        });
+    }
+    let needed = packed_bytes_len(row_count, bw)?;
+    if body.len() != hdr_len + needed {
+        return Err(FormatError::Corrupt {
+            reason: "ForBitpack length mismatch",
+        });
+    }
+    Ok((base, bw, &body[hdr_len..]))
+}
+
+fn parse_for_u64_header(body: &[u8], row_count: usize) -> Result<(u64, u8, &[u8]), FormatError> {
+    check_mul(row_count, 8, "ForBitpack u64 exceeds MAX_BLOCK_RAW_BYTES")?;
+    if body.len() < 9 {
+        return Err(FormatError::Corrupt {
+            reason: "truncated ForBitpack u64 header",
+        });
+    }
+    let base = u64::from_le_bytes([
         body[0], body[1], body[2], body[3], body[4], body[5], body[6], body[7],
     ]);
     let bw = body[8];
@@ -5513,33 +6288,10 @@ fn parse_for_i64_header(body: &[u8], row_count: usize) -> Result<(i64, u8, &[u8]
     let needed = packed_bytes_len(row_count, bw)?;
     if body.len() != 9 + needed {
         return Err(FormatError::Corrupt {
-            reason: "ForBitpack i64 length mismatch",
+            reason: "ForBitpack u64 length mismatch",
         });
     }
     Ok((base, bw, &body[9..]))
-}
-
-fn parse_for_date_header(body: &[u8], row_count: usize) -> Result<(i32, u8, &[u8]), FormatError> {
-    check_mul(row_count, 4, "ForBitpack Date exceeds MAX_BLOCK_RAW_BYTES")?;
-    if body.len() < 5 {
-        return Err(FormatError::Corrupt {
-            reason: "truncated ForBitpack Date header",
-        });
-    }
-    let base = i32::from_le_bytes([body[0], body[1], body[2], body[3]]);
-    let bw = body[4];
-    if bw > 32 {
-        return Err(FormatError::Corrupt {
-            reason: "invalid u32 bit_width",
-        });
-    }
-    let needed = packed_bytes_len(row_count, bw)?;
-    if body.len() != 5 + needed {
-        return Err(FormatError::Corrupt {
-            reason: "ForBitpack Date length mismatch",
-        });
-    }
-    Ok((base, bw, &body[5..]))
 }
 
 fn parse_for_decimal128_header(
@@ -5655,31 +6407,14 @@ fn parse_delta_i64_header(
     })
 }
 
-fn decode_for_i64_body(
+fn decode_for_u32_body(
     body: &[u8],
     row_count: usize,
+    elem_bytes: usize,
+    max_bw: u8,
     nulls: Option<&Bitmap>,
-) -> Result<Vec<i64>, FormatError> {
-    let (base, bw, packed) = parse_for_i64_header(body, row_count)?;
-    let mut deltas = Vec::with_capacity(row_count);
-    unpack_u64(packed, row_count, bw, &mut deltas)?;
-    let mut out = Vec::with_capacity(row_count);
-    for (i, d) in deltas.into_iter().enumerate() {
-        if nulls.is_some_and(|bm| !bm.get(i)) {
-            out.push(0);
-        } else {
-            out.push(base.wrapping_add(d as i64));
-        }
-    }
-    Ok(out)
-}
-
-fn decode_for_date_body(
-    body: &[u8],
-    row_count: usize,
-    nulls: Option<&Bitmap>,
-) -> Result<Vec<i32>, FormatError> {
-    let (base, bw, packed) = parse_for_date_header(body, row_count)?;
+) -> Result<Vec<u32>, FormatError> {
+    let (base, bw, packed) = parse_for_u32_header(body, row_count, elem_bytes, max_bw)?;
     let mut deltas = Vec::with_capacity(row_count);
     unpack_u32(packed, row_count, bw, &mut deltas)?;
     let mut out = Vec::with_capacity(row_count);
@@ -5687,7 +6422,26 @@ fn decode_for_date_body(
         if nulls.is_some_and(|bm| !bm.get(i)) {
             out.push(0);
         } else {
-            out.push(base.wrapping_add(d as i32));
+            out.push(for_u32_apply(base, d, elem_bytes));
+        }
+    }
+    Ok(out)
+}
+
+fn decode_for_u64_body(
+    body: &[u8],
+    row_count: usize,
+    nulls: Option<&Bitmap>,
+) -> Result<Vec<u64>, FormatError> {
+    let (base, bw, packed) = parse_for_u64_header(body, row_count)?;
+    let mut deltas = Vec::with_capacity(row_count);
+    unpack_u64(packed, row_count, bw, &mut deltas)?;
+    let mut out = Vec::with_capacity(row_count);
+    for (i, d) in deltas.into_iter().enumerate() {
+        if nulls.is_some_and(|bm| !bm.get(i)) {
+            out.push(0);
+        } else {
+            out.push(base.wrapping_add(d));
         }
     }
     Ok(out)
@@ -5710,6 +6464,271 @@ fn decode_for_decimal128_body(
         }
     }
     Ok(out)
+}
+
+fn scatter_or_map<T: Copy + Default>(
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    src: &[u32],
+    conv: impl Fn(u32) -> T,
+) -> Vec<T> {
+    if let Some(rows) = fill_indices {
+        let mut out = vec![T::default(); out_len];
+        for (&row, &v) in rows.iter().zip(src.iter()) {
+            out[row] = conv(v);
+        }
+        out
+    } else {
+        src.iter().map(|&v| conv(v)).collect()
+    }
+}
+
+fn scatter_or_map_u64<T: Copy + Default>(
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    src: &[u64],
+    conv: impl Fn(u64) -> T,
+) -> Vec<T> {
+    if let Some(rows) = fill_indices {
+        let mut out = vec![T::default(); out_len];
+        for (&row, &v) in rows.iter().zip(src.iter()) {
+            out[row] = conv(v);
+        }
+        out
+    } else {
+        src.iter().map(|&v| conv(v)).collect()
+    }
+}
+
+fn u32_bits_to_decoded_flat(
+    dt: &PhysicalType,
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    vals: &[u32],
+) -> Result<DecodedFlat, FormatError> {
+    let flat = match dt {
+        PhysicalType::Int8 => DecodedFlat::Int8(scatter_or_map(out_len, fill_indices, vals, |v| {
+            v as u8 as i8
+        })),
+        PhysicalType::UInt8 => {
+            DecodedFlat::UInt8(scatter_or_map(out_len, fill_indices, vals, |v| v as u8))
+        }
+        PhysicalType::Int16 => {
+            DecodedFlat::Int16(scatter_or_map(out_len, fill_indices, vals, |v| {
+                v as u16 as i16
+            }))
+        }
+        PhysicalType::UInt16 => {
+            DecodedFlat::UInt16(scatter_or_map(out_len, fill_indices, vals, |v| v as u16))
+        }
+        PhysicalType::Int32 => {
+            DecodedFlat::Int32(scatter_or_map(out_len, fill_indices, vals, |v| v as i32))
+        }
+        PhysicalType::UInt32 => {
+            DecodedFlat::UInt32(scatter_or_map(out_len, fill_indices, vals, |v| v))
+        }
+        PhysicalType::Float32 => {
+            DecodedFlat::Float32(scatter_or_map(out_len, fill_indices, vals, f32::from_bits))
+        }
+        PhysicalType::Date32 => {
+            DecodedFlat::Date32(scatter_or_map(out_len, fill_indices, vals, |v| v as i32))
+        }
+        PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+            values: scatter_or_map(out_len, fill_indices, vals, |v| v as i32),
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
+}
+
+fn u64_bits_to_decoded_flat(
+    dt: &PhysicalType,
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    vals: &[u64],
+) -> Result<DecodedFlat, FormatError> {
+    let flat = match dt {
+        PhysicalType::Int64 => {
+            DecodedFlat::Int64(scatter_or_map_u64(out_len, fill_indices, vals, |v| {
+                v as i64
+            }))
+        }
+        PhysicalType::UInt64 => {
+            DecodedFlat::UInt64(scatter_or_map_u64(out_len, fill_indices, vals, |v| v))
+        }
+        PhysicalType::Float64 => DecodedFlat::Float64(scatter_or_map_u64(
+            out_len,
+            fill_indices,
+            vals,
+            f64::from_bits,
+        )),
+        PhysicalType::Date64 => {
+            DecodedFlat::Date64(scatter_or_map_u64(out_len, fill_indices, vals, |v| {
+                v as i64
+            }))
+        }
+        PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            unit: *unit,
+        },
+        PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            unit: *unit,
+            tz: tz.clone(),
+        },
+        PhysicalType::Duration(unit) => DecodedFlat::Duration {
+            values: scatter_or_map_u64(out_len, fill_indices, vals, |v| v as i64),
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
+}
+
+fn scatter_or_try_map_i64<T: Copy + Default>(
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    decoded: &[i64],
+    nulls: Option<&Bitmap>,
+    conv: impl Fn(i64) -> Result<T, FormatError>,
+) -> Result<Vec<T>, FormatError> {
+    if let Some(rows) = fill_indices {
+        let mut out = vec![T::default(); out_len];
+        for (&row, &v) in rows.iter().zip(decoded.iter()) {
+            if nulls.is_none_or(|bm| bm.get(row)) {
+                out[row] = conv(v)?;
+            }
+        }
+        Ok(out)
+    } else {
+        let mut out = Vec::with_capacity(out_len);
+        for (i, &v) in decoded.iter().enumerate() {
+            if nulls.is_some_and(|bm| !bm.get(i)) {
+                out.push(T::default());
+            } else {
+                out.push(conv(v)?);
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn delta_i64_to_decoded_flat(
+    dt: &PhysicalType,
+    out_len: usize,
+    fill_indices: Option<&[usize]>,
+    decoded: &[i64],
+    nulls: Option<&Bitmap>,
+) -> Result<DecodedFlat, FormatError> {
+    let range_err = |_| FormatError::Corrupt {
+        reason: "delta decoded integer out of type range",
+    };
+    let flat = match dt {
+        PhysicalType::Int8 => DecodedFlat::Int8(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| i8::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::UInt8 => DecodedFlat::UInt8(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| u8::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::Int16 => DecodedFlat::Int16(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| i16::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::UInt16 => DecodedFlat::UInt16(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| u16::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::Int32 => DecodedFlat::Int32(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| i32::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::UInt32 => DecodedFlat::UInt32(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| u32::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::Date32 => DecodedFlat::Date32(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| i32::try_from(v).map_err(range_err),
+        )?),
+        PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+            values: scatter_or_try_map_i64(out_len, fill_indices, decoded, nulls, |v| {
+                i32::try_from(v).map_err(range_err)
+            })?,
+            unit: *unit,
+        },
+        PhysicalType::Int64 => DecodedFlat::Int64(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            Ok,
+        )?),
+        PhysicalType::UInt64 => DecodedFlat::UInt64(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            |v| Ok(v as u64),
+        )?),
+        PhysicalType::Date64 => DecodedFlat::Date64(scatter_or_try_map_i64(
+            out_len,
+            fill_indices,
+            decoded,
+            nulls,
+            Ok,
+        )?),
+        PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+            values: scatter_or_try_map_i64(out_len, fill_indices, decoded, nulls, Ok)?,
+            unit: *unit,
+        },
+        PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+            values: scatter_or_try_map_i64(out_len, fill_indices, decoded, nulls, Ok)?,
+            unit: *unit,
+            tz: tz.clone(),
+        },
+        PhysicalType::Duration(unit) => DecodedFlat::Duration {
+            values: scatter_or_try_map_i64(out_len, fill_indices, decoded, nulls, Ok)?,
+            unit: *unit,
+        },
+        _ => {
+            return Err(FormatError::Corrupt {
+                reason: "incompatible encoding for PhysicalType",
+            });
+        }
+    };
+    Ok(flat)
 }
 
 fn decode_delta_i64_body(
@@ -5750,16 +6769,16 @@ mod tests {
 
     #[test]
     fn for_and_delta_decoders_reject_huge_row_count_with_bw0_before_alloc() {
-        let huge_rows = MAX_BLOCK_RAW_BYTES; // 64M * elem_bytes > 64 MiB for all 4/8/16-byte types
+        let huge_rows = MAX_BLOCK_RAW_BYTES; // 64M * elem_bytes > 64 MiB for all 2/4/8/16-byte types
         let for_i64_bw0 = [0u8; 9];
         assert!(matches!(
-            decode_for_i64_body(&for_i64_bw0, huge_rows, None),
+            decode_for_u64_body(&for_i64_bw0, huge_rows, None),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
         let for_date_bw0 = [0u8; 5];
         assert!(matches!(
-            decode_for_date_body(&for_date_bw0, huge_rows, None),
+            decode_for_u32_body(&for_date_bw0, huge_rows, 4, 32, None),
             Err(FormatError::BoundsExceeded { .. })
         ));
 
@@ -5790,7 +6809,8 @@ mod tests {
             block_flags: 0,
             min_inline_len: 17,
             max_inline_len: 17,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
@@ -5827,7 +6847,8 @@ mod tests {
             block_flags: 0,
             min_inline_len: 0,
             max_inline_len: 0,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: [0; 16],
             max_inline: [0; 16],
         };
@@ -5983,7 +7004,8 @@ mod tests {
             block_flags: enc.block_flags,
             min_inline_len: enc.min_inline_len,
             max_inline_len: enc.max_inline_len,
-            reserved: [0; 3],
+            ext_flags: 0,
+            reserved: [0; 2],
             min_inline: enc.min_inline,
             max_inline: enc.max_inline,
         };
@@ -6078,8 +7100,8 @@ mod tests {
         .unwrap();
         assert!(par_sel.semantic_eq(&flat));
 
-        // 5. Reject BLOCK_FLAG_PLAIN_SUBCHUNKED for non-Utf8/Binary types (MapUtf8, I64).
-        for bad_dt in [PhysicalType::MapUtf8, PhysicalType::Int64] {
+        // 5. Reject BLOCK_FLAG_PLAIN_SUBCHUNKED for non-Utf8/Binary types (Map<Utf8, Utf8>, I64).
+        for bad_dt in [PhysicalType::map_utf8(), PhysicalType::Int64] {
             assert!(matches!(
                 decode_narrow_column(&enc.raw_body, &entry, &bad_dt),
                 Err(FormatError::Corrupt { .. })
@@ -6445,5 +7467,341 @@ mod tests {
                 .iter()
                 .all(|c| matches!(c.codec, Codec::Lz4 | Codec::Zstd | Codec::None))
         );
+    }
+
+    #[test]
+    fn wide_fixed_size_binary_rle_and_duplicate_take_rejects_oom_above_max_block_raw_bytes() {
+        use std::collections::HashMap;
+        use std::io::Cursor;
+        use std::sync::Arc;
+
+        use crate::codec::{decode_mini_block_take, decode_rle_block_selected, encode_mini_block};
+        use crate::column::{DecodedBatch, DecodedRleColumn, FixedBinaryBuffer, Selection};
+        use crate::format::Codec;
+        use crate::gdpr::{GdprFileInput, gdpr_rewrite_day};
+        use crate::io::{RangeReader, SliceReader};
+        use crate::reader::{CetraReader, ScanRequest, TopKSpec};
+        use crate::types::{FormatField, FormatSchema};
+        use crate::writer::{CetraWriter, WriteOptions};
+
+        const WIDE: u32 = 65_536;
+        let dt = PhysicalType::FixedSizeBinary(WIDE);
+        let over_block_rows = 1_025usize; // 1_025 * 65_536 = 67_174_400 > MAX_BLOCK_RAW_BYTES (64 MiB)
+
+        // 1. try_encode_rle rejects > MAX_BLOCK_RAW_BYTES symmetrically with decode_rle_block.
+        let single_val = DecodedFlatColumn::try_new(
+            DecodedFlat::FixedSizeBinary(
+                FixedBinaryBuffer::try_new(WIDE, vec![0xAAu8; WIDE as usize]).unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        let rle_col = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(Arc::new(single_val), vec![over_block_rows as u32]).unwrap(),
+        );
+        assert!(matches!(
+            encode_mini_block(&rle_col, &dt, WriteProfile::L1Compact, None),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 2. Crafted 1-run Rle body for 1,025 rows of FixedSizeBinary(65_536) (~64 KiB body)
+        // must be rejected BEFORE decoding or materializing across all RLE decode paths.
+        let re_bw = min_bits_u32(&[over_block_rows as u32]);
+        let mut rle_body = Vec::with_capacity(6 + (WIDE as usize));
+        rle_body.extend_from_slice(&1u32.to_le_bytes()); // num_runs = 1
+        rle_body.push(re_bw);
+        pack_u32(&[over_block_rows as u32], re_bw, &mut rle_body).unwrap();
+        rle_body.push(Encoding::Plain as u8);
+        rle_body.extend_from_slice(&vec![0xAAu8; WIDE as usize]);
+
+        let base_entry = BlockEntry {
+            first_row: 0,
+            row_count: over_block_rows as u16,
+            null_count: 0,
+            offset: 0,
+            stored_len: rle_body.len() as u32,
+            raw_len: rle_body.len() as u32,
+            encoding: Encoding::Rle,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+
+        assert!(matches!(
+            decode_rle_block(&rle_body, over_block_rows, 0, &dt),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let all_ones = Bitmap::new_ones(over_block_rows);
+        assert!(matches!(
+            decode_rle_block_selected(&rle_body, &base_entry, &dt, &all_ones),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let dup_indices = vec![0usize; over_block_rows];
+        assert!(matches!(
+            decode_rle_block_take_with_len(
+                &rle_body,
+                &base_entry,
+                &dt,
+                base_entry.row_count as usize,
+                &dup_indices,
+            ),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 3. Duplicate-index take over a tiny valid 2-row Plain block must reject before alloc.
+        let plain_2row = vec![0xCDu8; 2 * (WIDE as usize)];
+        let plain_entry = BlockEntry {
+            first_row: 0,
+            row_count: 2,
+            null_count: 0,
+            offset: 0,
+            stored_len: plain_2row.len() as u32,
+            raw_len: plain_2row.len() as u32,
+            encoding: Encoding::Plain,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+        assert!(matches!(
+            decode_narrow_column_take(&plain_2row, &plain_entry, &dt, &dup_indices),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        assert!(matches!(
+            decode_mini_block_take(&plain_2row, &plain_entry, &dt, None, &dup_indices),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 4. End-to-end file with 4 x 1,024 ConstNull rows + 1 Flat row = 4,097 rows (> 256 MiB
+        // logical wide bytes across the file, < 100 KiB on disk):
+        // - read_non_payload_rg_batch, gdpr_rewrite_day, take_rows, and small scan_top_k run without OOM;
+        // - DecodedBatch::concat and scan_top_k(4_097) reject > MAX_BATCH_DECODED_BYTES cleanly.
+        let schema = FormatSchema::try_new_arc(vec![
+            FormatField::new("id", PhysicalType::UInt64, false),
+            FormatField::new("wide", dt.clone(), true),
+        ])
+        .unwrap();
+        let opts = WriteOptions {
+            profile: WriteProfile::L1Compact,
+            mini_block_size: 1_024,
+            row_group_size: 2_048,
+            max_row_group_bytes: 64 * 1024 * 1024,
+            ..WriteOptions::default()
+        };
+        let mut file_bytes = Vec::new();
+        {
+            let mut w = CetraWriter::new(
+                Cursor::new(&mut file_bytes),
+                Arc::clone(&schema),
+                opts,
+                None,
+            )
+            .unwrap();
+            for chunk in 0..4usize {
+                let base = (chunk * 1_024) as u64;
+                let id_col = DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::UInt64((base..base + 1_024).collect()),
+                        None,
+                    )
+                    .unwrap(),
+                );
+                let wide_col = DecodedColumn::try_all_nulls(&dt, 1_024).unwrap();
+                let batch = DecodedBatch::try_new(
+                    Arc::clone(&schema),
+                    vec![id_col, wide_col],
+                    1_024,
+                    Selection::All,
+                )
+                .unwrap();
+                w.write_batch(&batch).unwrap();
+            }
+            let last_id = DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(DecodedFlat::UInt64(vec![4_096]), None).unwrap(),
+            );
+            let last_wide = DecodedColumn::Flat(
+                DecodedFlatColumn::try_new(
+                    DecodedFlat::FixedSizeBinary(
+                        FixedBinaryBuffer::try_new(WIDE, vec![0x5Au8; WIDE as usize]).unwrap(),
+                    ),
+                    None,
+                )
+                .unwrap(),
+            );
+            let last_batch = DecodedBatch::try_new(
+                Arc::clone(&schema),
+                vec![last_id, last_wide],
+                1,
+                Selection::All,
+            )
+            .unwrap();
+            w.write_batch(&last_batch).unwrap();
+            w.finish().unwrap();
+        }
+        assert!(file_bytes.len() < 256 * 1024);
+
+        let file_reader: Arc<dyn RangeReader> = Arc::new(SliceReader::new(file_bytes));
+        let reader = CetraReader::open(Arc::clone(&file_reader), None).unwrap();
+        let total_rows: u64 = reader
+            .meta()
+            .rg_dir
+            .iter()
+            .map(|rg| u64::from(rg.row_count))
+            .sum();
+        assert_eq!(total_rows, 4_097);
+
+        let rg_count = reader.meta().rg_dir.len();
+        assert!(rg_count >= 2);
+        let mut rg_batches = Vec::with_capacity(rg_count);
+        for rg_idx in 0..rg_count {
+            rg_batches.push(reader.read_non_payload_rg_batch(rg_idx).unwrap());
+        }
+        assert!(matches!(
+            rg_batches[0].column(1).unwrap(),
+            DecodedColumn::Const { .. }
+        ));
+        let rg_refs: Vec<&DecodedBatch> = rg_batches.iter().collect();
+        assert!(matches!(
+            DecodedBatch::concat(Arc::clone(&schema), &rg_refs),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        let topk_small = reader
+            .scan(&ScanRequest {
+                top_k: Some(TopKSpec::asc(0, 4)),
+                ..ScanRequest::default()
+            })
+            .unwrap();
+        assert_eq!(
+            topk_small.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+            4
+        );
+        assert!(matches!(
+            reader.scan(&ScanRequest {
+                top_k: Some(TopKSpec::asc(0, 4_097)),
+                ..ScanRequest::default()
+            }),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        let all_idxs: Vec<u64> = (0u64..4_097).collect();
+        let taken = reader.take_rows(&all_idxs, None, 1).unwrap();
+        assert_eq!(
+            taken.iter().map(DecodedBatch::num_rows).sum::<usize>(),
+            4_097
+        );
+
+        let inputs = vec![GdprFileInput {
+            file_id: "wide.cetra".to_owned(),
+            reader: Arc::clone(&file_reader),
+            write_options: None,
+        }];
+        let packs = HashMap::new();
+        let rewritten = gdpr_rewrite_day(&inputs, &packs, &|batch, row| {
+            matches!(
+                batch.column(0).and_then(|c| c.get_scalar(row).ok()),
+                Some(ScalarValue::UInt64(0))
+            )
+        })
+        .unwrap();
+        assert_eq!(rewritten.stats.files_rewritten, 1);
+        let rewritten_reader = CetraReader::open(
+            Arc::new(SliceReader::new(rewritten.rewritten_files[0].bytes.clone()))
+                as Arc<dyn RangeReader>,
+            None,
+        )
+        .unwrap();
+        let surviving_rows: u64 = rewritten_reader
+            .meta()
+            .rg_dir
+            .iter()
+            .map(|rg| u64::from(rg.row_count))
+            .sum();
+        assert_eq!(surviving_rows, 4_096);
+    }
+
+    #[test]
+    fn utf8_rle_rejects_oom_above_max_block_and_batch_bytes() {
+        use std::sync::Arc;
+
+        use crate::codec::{decode_rle_block_selected, encode_mini_block};
+        use crate::column::{DecodedRleColumn, RawUtf8Buffer};
+        use crate::format::Codec;
+
+        const ROW_COUNT: usize = 65_535;
+        const STR_LEN: usize = 50 * 1024;
+        let big_str = vec![b'x'; STR_LEN];
+
+        // 1. DecodedRleColumn::materialize rejects > MAX_BATCH_DECODED_BYTES (~3.35 GiB) without OOM.
+        let single_val = DecodedFlatColumn::try_new(
+            DecodedFlat::Utf8Raw(
+                RawUtf8Buffer::try_new(vec![0u32, STR_LEN as u32], big_str.clone()).unwrap(),
+            ),
+            None,
+        )
+        .unwrap();
+        let rle_col =
+            DecodedRleColumn::try_new(Arc::new(single_val), vec![ROW_COUNT as u32]).unwrap();
+        assert!(matches!(
+            rle_col.materialize(),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 2. try_encode_rle rejects > MAX_BLOCK_RAW_BYTES symmetrically.
+        let wrapped = DecodedColumn::Rle(rle_col);
+        assert!(matches!(
+            encode_mini_block(&wrapped, &PhysicalType::Utf8, WriteProfile::L1Compact, None),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // 3. Crafted 1-run Utf8 Encoding::Rle block (row_count = 65_535, single 50 KiB string)
+        // is rejected with FormatError::BoundsExceeded across decode_rle_block and decode_rle_block_selected.
+        let re_bw = min_bits_u32(&[ROW_COUNT as u32]);
+        let mut rle_body = Vec::with_capacity(16 + STR_LEN);
+        rle_body.extend_from_slice(&1u32.to_le_bytes()); // num_runs = 1
+        rle_body.push(re_bw);
+        pack_u32(&[ROW_COUNT as u32], re_bw, &mut rle_body).unwrap();
+        rle_body.push(Encoding::Plain as u8);
+        // Plain Utf8 inner body for 1 row: offsets [0, STR_LEN] + bytes.
+        rle_body.extend_from_slice(&0u32.to_le_bytes());
+        rle_body.extend_from_slice(&(STR_LEN as u32).to_le_bytes());
+        rle_body.extend_from_slice(&big_str);
+
+        let entry = BlockEntry {
+            first_row: 0,
+            row_count: ROW_COUNT as u16,
+            null_count: 0,
+            offset: 0,
+            stored_len: rle_body.len() as u32,
+            raw_len: rle_body.len() as u32,
+            encoding: Encoding::Rle,
+            codec: Codec::None,
+            block_flags: 0,
+            min_inline_len: 0,
+            max_inline_len: 0,
+            ext_flags: 0,
+            reserved: [0; 2],
+            min_inline: [0; 16],
+            max_inline: [0; 16],
+        };
+
+        assert!(matches!(
+            decode_rle_block(&rle_body, ROW_COUNT, 0, &PhysicalType::Utf8),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+        let all_ones = Bitmap::new_ones(ROW_COUNT);
+        assert!(matches!(
+            decode_rle_block_selected(&rle_body, &entry, &PhysicalType::Utf8, &all_ones),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
     }
 }

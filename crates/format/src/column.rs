@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use crate::bitmap::Bitmap;
 use crate::error::FormatError;
+use crate::format::MAX_BATCH_DECODED_BYTES;
 use crate::hooks::MemoryBudget;
 use crate::types::{
-    EventItem, FormatSchema, Interval, LinkItem, MAX_NESTING_DEPTH, PhysicalType, ScalarValue,
+    FormatField, FormatSchema, Interval, MAX_FIXED_BINARY_WIDTH, MAX_FIXED_LIST_LEN,
+    MAX_NESTING_DEPTH, PhysicalType, ScalarValue, TimeUnit, f16_total_cmp,
 };
-
-const MAX_FIXED_BINARY_WIDTH: u32 = 65_536;
 
 enum FlatPiece<'a> {
     Borrowed(&'a DecodedFlatColumn),
@@ -37,6 +37,373 @@ fn checked_add_bytes(a: usize, b: usize, reason: &'static str) -> Result<usize, 
 
 fn checked_u32(val: usize, reason: &'static str) -> Result<u32, FormatError> {
     u32::try_from(val).map_err(|_| FormatError::Overflow { reason })
+}
+
+fn bounds_mul(a: usize, b: usize) -> Result<usize, FormatError> {
+    a.checked_mul(b).ok_or(FormatError::BoundsExceeded {
+        reason: "decoded column byte size overflow",
+    })
+}
+
+fn bounds_add(a: usize, b: usize) -> Result<usize, FormatError> {
+    a.checked_add(b).ok_or(FormatError::BoundsExceeded {
+        reason: "decoded column byte size overflow",
+    })
+}
+
+pub(crate) fn check_max_batch_decoded_bytes(bytes: usize) -> Result<(), FormatError> {
+    if bytes > MAX_BATCH_DECODED_BYTES {
+        return Err(FormatError::BoundsExceeded {
+            reason: "decoded column exceeds MAX_BATCH_DECODED_BYTES",
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn logical_flat_data_bytes(dt: &PhysicalType, len: usize) -> Result<usize, FormatError> {
+    if len == 0 {
+        return Ok(0);
+    }
+    match dt {
+        PhysicalType::Null => Ok(0),
+        PhysicalType::Bool => Ok(len.div_ceil(64) * 8),
+        PhysicalType::Int8 | PhysicalType::UInt8 => Ok(len),
+        PhysicalType::Int16 | PhysicalType::UInt16 | PhysicalType::Float16 => bounds_mul(len, 2),
+        PhysicalType::Int32
+        | PhysicalType::UInt32
+        | PhysicalType::Float32
+        | PhysicalType::Date32
+        | PhysicalType::Time32(_) => bounds_mul(len, 4),
+        PhysicalType::Int64
+        | PhysicalType::UInt64
+        | PhysicalType::Float64
+        | PhysicalType::Date64
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_) => bounds_mul(len, 8),
+        PhysicalType::Decimal128 { .. } => bounds_mul(len, 16),
+        PhysicalType::Interval => bounds_mul(len, size_of::<Interval>()),
+        PhysicalType::Decimal256 { .. } => bounds_mul(len, 32),
+        PhysicalType::FixedSizeBinary(w) => bounds_mul(len, *w as usize),
+        PhysicalType::FixedSizeList {
+            item_type,
+            len: list_len,
+        } => {
+            let child_len = bounds_mul(len, *list_len as usize)?;
+            logical_flat_data_bytes(item_type, child_len)
+        }
+        PhysicalType::Struct(fields) => {
+            let mut total = 0usize;
+            for f in fields {
+                total = bounds_add(total, logical_flat_data_bytes(&f.data_type, len)?)?;
+                if f.nullable && !matches!(f.data_type, PhysicalType::Null) {
+                    total = bounds_add(total, len.div_ceil(64) * 8)?;
+                }
+            }
+            Ok(total)
+        }
+        PhysicalType::Utf8
+        | PhysicalType::Binary
+        | PhysicalType::List(_)
+        | PhysicalType::Map { .. } => bounds_mul(bounds_add(len, 1)?, 4),
+    }
+}
+
+fn check_fixed_size_list_null_bounds(dt: &PhysicalType, len: usize) -> Result<(), FormatError> {
+    match dt {
+        PhysicalType::FixedSizeList {
+            item_type,
+            len: list_len,
+        } => {
+            let child_len = bounds_mul(len, *list_len as usize)?;
+            if child_len > u32::MAX as usize {
+                return Err(FormatError::BoundsExceeded {
+                    reason: "FixedSizeList child length exceeds u32::MAX",
+                });
+            }
+            check_fixed_size_list_null_bounds(item_type, child_len)
+        }
+        PhysicalType::Struct(fields) => {
+            for f in fields {
+                check_fixed_size_list_null_bounds(&f.data_type, len)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn logical_const_materialized_bytes(
+    value: &ScalarValue,
+    len: usize,
+) -> Result<usize, FormatError> {
+    if len == 0 {
+        return Ok(0);
+    }
+    let dt = value.data_type();
+    if value.is_null() {
+        let data = logical_flat_data_bytes(&dt, len)?;
+        let nulls = if matches!(dt, PhysicalType::Null) {
+            0
+        } else {
+            len.div_ceil(64) * 8
+        };
+        return bounds_add(data, nulls);
+    }
+    match value {
+        ScalarValue::Utf8(s) => {
+            let offsets = bounds_mul(bounds_add(len, 1)?, 4)?;
+            let data = bounds_mul(len, s.len())?;
+            bounds_add(offsets, data)
+        }
+        ScalarValue::Binary(b) => {
+            let offsets = bounds_mul(bounds_add(len, 1)?, 4)?;
+            let data = bounds_mul(len, b.len())?;
+            bounds_add(offsets, data)
+        }
+        ScalarValue::FixedSizeBinary(b) => bounds_mul(len, b.len()),
+        ScalarValue::List { values, .. } => {
+            let mut total = bounds_mul(bounds_add(len, 1)?, 4)?;
+            for v in values {
+                total = bounds_add(total, logical_const_materialized_bytes(v, len)?)?;
+            }
+            Ok(total)
+        }
+        ScalarValue::FixedSizeList { values, .. } => {
+            let mut total = 0usize;
+            for v in values {
+                total = bounds_add(total, logical_const_materialized_bytes(v, len)?)?;
+            }
+            Ok(total)
+        }
+        ScalarValue::Map { entries, .. } => {
+            let mut total = bounds_mul(bounds_add(len, 1)?, 4)?;
+            for (k, v) in entries {
+                total = bounds_add(total, logical_const_materialized_bytes(k, len)?)?;
+                total = bounds_add(total, logical_const_materialized_bytes(v, len)?)?;
+            }
+            Ok(total)
+        }
+        ScalarValue::Struct { values, .. } => {
+            let mut total = 0usize;
+            for v in values {
+                total = bounds_add(total, logical_const_materialized_bytes(v, len)?)?;
+            }
+            Ok(total)
+        }
+        _ => logical_flat_data_bytes(&dt, len),
+    }
+}
+
+fn varlen_offsets_slice(data: &DecodedFlat) -> Option<&[u32]> {
+    match data {
+        DecodedFlat::Utf8(u) => Some(u.offsets()),
+        DecodedFlat::Utf8Raw(u) => Some(u.offsets()),
+        DecodedFlat::Binary(b) => Some(b.offsets()),
+        _ => None,
+    }
+}
+
+fn varlen_len_at(offsets: &[u32], idx: usize) -> usize {
+    offsets
+        .get(idx)
+        .zip(offsets.get(idx + 1))
+        .map_or(0, |(&s, &e)| e.saturating_sub(s) as usize)
+}
+
+fn varlen_rle_data_bytes(
+    offsets: &[u32],
+    run_ends: &[u32],
+    run_nulls: Option<&Bitmap>,
+) -> Result<usize, FormatError> {
+    let mut sum = 4usize;
+    let mut prev = 0u32;
+    for (i, &end) in run_ends.iter().enumerate() {
+        let run_len = end.saturating_sub(prev) as usize;
+        let val_len = if run_nulls.is_some_and(|bm| !bm.get(i)) {
+            0usize
+        } else {
+            varlen_len_at(offsets, i)
+        };
+        let per_row = bounds_add(val_len, 4)?;
+        sum = bounds_add(sum, bounds_mul(run_len, per_row)?)?;
+        prev = end;
+    }
+    Ok(sum)
+}
+
+pub(crate) fn logical_rle_parts_bytes(
+    values: &DecodedFlatColumn,
+    run_ends: &[u32],
+) -> Result<usize, FormatError> {
+    let total_len = run_ends.last().copied().unwrap_or(0) as usize;
+    if total_len == 0 {
+        return Ok(0);
+    }
+    let dt = values.data_type();
+    if matches!(dt, PhysicalType::Null) {
+        return Ok(0);
+    }
+    let nulls_bytes = if values.has_nulls() {
+        total_len.div_ceil(64) * 8
+    } else {
+        0
+    };
+    let data_bytes = if let Some(offsets) = varlen_offsets_slice(values.data()) {
+        varlen_rle_data_bytes(offsets, run_ends, values.nulls())?
+    } else {
+        logical_flat_data_bytes(&dt, total_len)?
+    };
+    bounds_add(data_bytes, nulls_bytes)
+}
+
+pub(crate) fn logical_column_materialized_bytes(
+    col: &DecodedColumn,
+    active_rows: usize,
+) -> Result<usize, FormatError> {
+    if active_rows == 0 {
+        return Ok(0);
+    }
+    match col {
+        DecodedColumn::Flat(fc) => {
+            if let DecodedFlat::List {
+                offsets, values, ..
+            } = fc.data()
+            {
+                let child_bytes = logical_column_materialized_bytes(values, values.len())?;
+                let base = bounds_add(
+                    bounds_mul(offsets.len(), 4)?,
+                    fc.nulls().map_or(0, Bitmap::memory_bytes),
+                )?;
+                return bounds_add(base, child_bytes);
+            }
+            if let DecodedFlat::FixedSizeList {
+                len: list_len,
+                values,
+                ..
+            } = fc.data()
+            {
+                let child_rows = if active_rows == fc.len() {
+                    values.len()
+                } else {
+                    bounds_mul(active_rows, *list_len as usize)?
+                };
+                let child_bytes = logical_column_materialized_bytes(values, child_rows)?;
+                let nulls = if fc.has_nulls() {
+                    active_rows.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                return bounds_add(child_bytes, nulls);
+            }
+            if let DecodedFlat::Map {
+                offsets,
+                keys,
+                values,
+                ..
+            } = fc.data()
+            {
+                let key_bytes = logical_column_materialized_bytes(keys, keys.len())?;
+                let val_bytes = logical_column_materialized_bytes(values, values.len())?;
+                let base = bounds_add(
+                    bounds_mul(offsets.len(), 4)?,
+                    fc.nulls().map_or(0, Bitmap::memory_bytes),
+                )?;
+                return bounds_add(base, bounds_add(key_bytes, val_bytes)?);
+            }
+            if let DecodedFlat::Struct { columns, .. } = fc.data() {
+                let mut total = if fc.has_nulls() {
+                    active_rows.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                for c in columns {
+                    total = bounds_add(total, logical_column_materialized_bytes(c, active_rows)?)?;
+                }
+                return Ok(total);
+            }
+            if active_rows == fc.len() {
+                Ok(fc.memory_bytes())
+            } else {
+                let data = logical_flat_data_bytes(&fc.data_type(), active_rows)?;
+                let nulls = if fc.has_nulls() {
+                    active_rows.div_ceil(64) * 8
+                } else {
+                    0
+                };
+                bounds_add(data, nulls)
+            }
+        }
+        DecodedColumn::Const { value, .. } => logical_const_materialized_bytes(value, active_rows),
+        DecodedColumn::Dict(d) => {
+            let dt = d.data_type();
+            if matches!(dt, PhysicalType::Null) {
+                return Ok(0);
+            }
+            let nulls = if d.has_nulls() {
+                active_rows.div_ceil(64) * 8
+            } else {
+                0
+            };
+            let data = if let Some(offsets) = varlen_offsets_slice(d.values().data()) {
+                let code_nulls = d.nulls();
+                let val_nulls = d.values().nulls();
+                if active_rows == d.len() {
+                    let mut sum = bounds_mul(bounds_add(active_rows, 1)?, 4)?;
+                    for (row, &code) in d.codes().iter().enumerate() {
+                        let is_null = code_nulls.is_some_and(|bm| !bm.get(row))
+                            || val_nulls.is_some_and(|bm| !bm.get(code as usize));
+                        if !is_null {
+                            sum = bounds_add(sum, varlen_len_at(offsets, code as usize))?;
+                        }
+                    }
+                    sum
+                } else {
+                    let mut max_len = 0usize;
+                    for (row, &code) in d.codes().iter().enumerate() {
+                        let is_null = code_nulls.is_some_and(|bm| !bm.get(row))
+                            || val_nulls.is_some_and(|bm| !bm.get(code as usize));
+                        if !is_null {
+                            max_len = max_len.max(varlen_len_at(offsets, code as usize));
+                        }
+                    }
+                    let per_row = bounds_add(max_len, 4)?;
+                    bounds_add(4, bounds_mul(active_rows, per_row)?)?
+                }
+            } else {
+                logical_flat_data_bytes(&dt, active_rows)?
+            };
+            bounds_add(data, nulls)
+        }
+        DecodedColumn::Rle(r) => {
+            if active_rows == r.len() {
+                return r.logical_materialized_bytes();
+            }
+            let dt = r.data_type();
+            if matches!(dt, PhysicalType::Null) {
+                return Ok(0);
+            }
+            let nulls = if r.has_nulls() {
+                active_rows.div_ceil(64) * 8
+            } else {
+                0
+            };
+            let data = if let Some(offsets) = varlen_offsets_slice(r.values().data()) {
+                let run_nulls = r.values().nulls();
+                let mut max_len = 0usize;
+                for i in 0..r.values().len() {
+                    if run_nulls.is_none_or(|bm| bm.get(i)) {
+                        max_len = max_len.max(varlen_len_at(offsets, i));
+                    }
+                }
+                let per_row = bounds_add(max_len, 4)?;
+                bounds_add(4, bounds_mul(active_rows, per_row)?)?
+            } else {
+                logical_flat_data_bytes(&dt, active_rows)?
+            };
+            bounds_add(data, nulls)
+        }
+    }
 }
 
 fn fixed_take_bytes(
@@ -945,6 +1312,9 @@ impl FixedBinaryBuffer {
 
     /// Number of rows.
     pub fn len(&self) -> usize {
+        if self.width == 0 {
+            return 0;
+        }
         self.bytes.len() / self.width as usize
     }
 
@@ -1362,732 +1732,6 @@ impl MapUtf8Buffer {
     }
 }
 
-/// Typed `spans.events` column (`offsets.len() == len + 1`,
-/// `*offsets.last() as usize == times.len() == names.len() == attributes.len()`).
-///
-/// Privacy-safe `Debug` prints only counts and byte sizes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct EventsBuffer {
-    offsets: Vec<u32>,
-    times: Vec<i64>,
-    names: RawUtf8Buffer,
-    attributes: RawUtf8Buffer,
-    attribute_nulls: Option<Bitmap>,
-}
-
-impl fmt::Debug for EventsBuffer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EventsBuffer")
-            .field("len", &self.len())
-            .field("event_count", &self.event_count())
-            .field("names_bytes", &self.names.bytes().len())
-            .field("attributes_bytes", &self.attributes.bytes().len())
-            .field("has_attribute_nulls", &self.attribute_nulls.is_some())
-            .finish()
-    }
-}
-
-impl EventsBuffer {
-    /// Validates offsets, equal child lengths, and optional `attribute_nulls`
-    /// (normalizing all-ones to `None`).
-    pub fn try_new(
-        offsets: Vec<u32>,
-        times: Vec<i64>,
-        names: RawUtf8Buffer,
-        attributes: RawUtf8Buffer,
-        attribute_nulls: Option<Bitmap>,
-    ) -> Result<Self, FormatError> {
-        if times.len() != names.len() || names.len() != attributes.len() {
-            return Err(FormatError::InvalidBatch {
-                reason: "events child buffer length mismatch",
-            });
-        }
-        validate_offsets(&offsets, times.len())?;
-        let attribute_nulls = normalize_nulls(attribute_nulls, times.len())?;
-        Ok(Self {
-            offsets,
-            times,
-            names,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Empty events column (0 rows).
-    pub fn empty() -> Self {
-        Self {
-            offsets: vec![0],
-            times: Vec::new(),
-            names: RawUtf8Buffer::empty(),
-            attributes: RawUtf8Buffer::empty(),
-            attribute_nulls: None,
-        }
-    }
-
-    /// Number of span rows.
-    pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
-    /// True when `len() == 0`.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Total event items across all rows.
-    pub fn event_count(&self) -> usize {
-        self.times.len()
-    }
-
-    /// Row offsets into child event arrays.
-    pub fn offsets(&self) -> &[u32] {
-        &self.offsets
-    }
-
-    /// Event timestamps (UTC ns).
-    pub fn times(&self) -> &[i64] {
-        &self.times
-    }
-
-    /// Event names.
-    pub fn names(&self) -> &RawUtf8Buffer {
-        &self.names
-    }
-
-    /// Event attributes JSON strings.
-    pub fn attributes(&self) -> &RawUtf8Buffer {
-        &self.attributes
-    }
-
-    /// Validity bitmap for `attributes`.
-    pub fn attribute_nulls(&self) -> Option<&Bitmap> {
-        self.attribute_nulls.as_ref()
-    }
-
-    /// Slices `offset..offset + len`.
-    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
-        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
-            return Err(FormatError::InvalidBatch {
-                reason: "events slice out of bounds",
-            });
-        }
-        let base = self.offsets[offset];
-        let start = base as usize;
-        let end = self.offsets[offset + len] as usize;
-        let count = end - start;
-        let offsets = self.offsets[offset..=offset + len]
-            .iter()
-            .map(|&o| o - base)
-            .collect();
-        let times = self.times[start..end].to_vec();
-        let names = self.names.slice(start, count)?;
-        let attributes = self.attributes.slice(start, count)?;
-        let attribute_nulls = slice_optional_bitmap(self.attribute_nulls.as_ref(), start, count)?;
-        Ok(Self {
-            offsets,
-            times,
-            names,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
-    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
-    /// and emits an empty event list.
-    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
-        if let Some(mask) = null_mask
-            && mask.len() != indices.len()
-        {
-            return Err(FormatError::InvalidBatch {
-                reason: "take null_mask length mismatch",
-            });
-        }
-        let mut total_events: usize = 0;
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_none_or(|m| m.get(out_pos)) {
-                let row = idx as usize;
-                if row >= self.len() {
-                    return Err(FormatError::InvalidBatch {
-                        reason: "take index out of bounds",
-                    });
-                }
-                let count = (self.offsets[row + 1] - self.offsets[row]) as usize;
-                total_events = total_events
-                    .checked_add(count)
-                    .ok_or(FormatError::Overflow {
-                        reason: "events take count overflow",
-                    })?;
-            }
-        }
-        let _ = checked_u32(total_events, "events take count exceeds u32::MAX")?;
-
-        let mut offsets = Vec::with_capacity(indices.len() + 1);
-        offsets.push(0);
-        let mut item_indices = Vec::with_capacity(total_events);
-        let mut times = Vec::with_capacity(total_events);
-        let mut attr_nulls = self
-            .attribute_nulls
-            .as_ref()
-            .map(|_| Bitmap::new_ones(total_events));
-        let mut out_ev = 0usize;
-
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_some_and(|m| !m.get(out_pos)) {
-                offsets.push(item_indices.len() as u32);
-            } else {
-                let row = idx as usize;
-                let start = self.offsets[row] as usize;
-                let end = self.offsets[row + 1] as usize;
-                for src in start..end {
-                    item_indices.push(src as u32);
-                    times.push(self.times[src]);
-                    if let (Some(src_bm), Some(dst_bm)) = (&self.attribute_nulls, &mut attr_nulls)
-                        && !src_bm.get(src)
-                    {
-                        let _ = dst_bm.set(out_ev, false);
-                    }
-                    out_ev += 1;
-                }
-                offsets.push(item_indices.len() as u32);
-            }
-        }
-
-        let attribute_nulls = attr_nulls.filter(|bm| !bm.all_ones());
-        let names = self.names.take(&item_indices, None)?;
-        let attributes = self
-            .attributes
-            .take(&item_indices, attribute_nulls.as_ref())?;
-        Ok(Self {
-            offsets,
-            times,
-            names,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Deterministic logical bytes.
-    pub fn memory_bytes(&self) -> usize {
-        self.offsets.len() * 4
-            + self.times.len() * 8
-            + self.names.memory_bytes()
-            + self.attributes.memory_bytes()
-            + self
-                .attribute_nulls
-                .as_ref()
-                .map_or(0, Bitmap::memory_bytes)
-    }
-
-    /// Consumes `EventsBuffer` into `(offsets, times, names, attributes, attribute_nulls)` zero-copy.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Vec<u32>,
-        Vec<i64>,
-        RawUtf8Buffer,
-        RawUtf8Buffer,
-        Option<Bitmap>,
-    ) {
-        (
-            self.offsets,
-            self.times,
-            self.names,
-            self.attributes,
-            self.attribute_nulls,
-        )
-    }
-
-    fn get_validated(&self, row: usize) -> Result<Vec<EventItem>, FormatError> {
-        let start = self.offsets[row] as usize;
-        let end = self.offsets[row + 1] as usize;
-        let mut out = Vec::with_capacity(end - start);
-        for idx in start..end {
-            let name_bytes = self.names.get_bytes(idx).ok_or(FormatError::InvalidBatch {
-                reason: "events name index out of bounds",
-            })?;
-            let name = std::str::from_utf8(name_bytes)
-                .map_err(|_| FormatError::InvalidUtf8)?
-                .to_owned();
-            let attributes = if self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(idx)) {
-                None
-            } else {
-                let attr_bytes =
-                    self.attributes
-                        .get_bytes(idx)
-                        .ok_or(FormatError::InvalidBatch {
-                            reason: "events attribute index out of bounds",
-                        })?;
-                Some(
-                    std::str::from_utf8(attr_bytes)
-                        .map_err(|_| FormatError::InvalidUtf8)?
-                        .to_owned(),
-                )
-            };
-            out.push(EventItem {
-                time: self.times[idx],
-                name,
-                attributes,
-            });
-        }
-        Ok(out)
-    }
-
-    fn row_eq(&self, row_a: usize, other: &Self, row_b: usize) -> bool {
-        let sa = self.offsets[row_a] as usize;
-        let ea = self.offsets[row_a + 1] as usize;
-        let sb = other.offsets[row_b] as usize;
-        let eb = other.offsets[row_b + 1] as usize;
-        if ea - sa != eb - sb {
-            return false;
-        }
-        for k in 0..(ea - sa) {
-            let ia = sa + k;
-            let ib = sb + k;
-            if self.times[ia] != other.times[ib]
-                || self.names.get_bytes(ia) != other.names.get_bytes(ib)
-            {
-                return false;
-            }
-            let na = self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ia));
-            let nb = other.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ib));
-            if na != nb {
-                return false;
-            }
-            if !na && self.attributes.get_bytes(ia) != other.attributes.get_bytes(ib) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
-        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
-        let total_events = parts.iter().try_fold(0usize, |acc, p| {
-            acc.checked_add(p.event_count())
-                .ok_or(FormatError::Overflow {
-                    reason: "events concat count overflow",
-                })
-        })?;
-        let _ = checked_u32(total_events, "events concat count exceeds u32::MAX")?;
-
-        let mut offsets = Vec::with_capacity(total_rows + 1);
-        offsets.push(0);
-        let mut times = Vec::with_capacity(total_events);
-        let mut running = 0u32;
-        for part in parts {
-            for &o in &part.offsets[1..] {
-                offsets.push(running + o);
-            }
-            running += part.event_count() as u32;
-            times.extend_from_slice(&part.times);
-        }
-        let name_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.names).collect();
-        let attr_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.attributes).collect();
-        let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
-            .iter()
-            .map(|p| (p.event_count(), p.attribute_nulls.as_ref()))
-            .collect();
-        let names = RawUtf8Buffer::concat(&name_parts)?;
-        let attributes = RawUtf8Buffer::concat(&attr_parts)?;
-        let attribute_nulls = concat_bitmaps(&null_parts, total_events);
-        Ok(Self {
-            offsets,
-            times,
-            names,
-            attributes,
-            attribute_nulls,
-        })
-    }
-}
-
-/// Typed `spans.links` column (`offsets.len() == len + 1`,
-/// `*offsets.last() as usize == trace_ids.len() == span_ids.len() == attributes.len()`).
-///
-/// Privacy-safe `Debug` prints only counts and byte sizes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct LinksBuffer {
-    offsets: Vec<u32>,
-    trace_ids: FixedBinaryBuffer,
-    span_ids: FixedBinaryBuffer,
-    attributes: RawUtf8Buffer,
-    attribute_nulls: Option<Bitmap>,
-}
-
-impl fmt::Debug for LinksBuffer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LinksBuffer")
-            .field("len", &self.len())
-            .field("link_count", &self.link_count())
-            .field("attributes_bytes", &self.attributes.bytes().len())
-            .field("has_attribute_nulls", &self.attribute_nulls.is_some())
-            .finish()
-    }
-}
-
-impl LinksBuffer {
-    /// Validates `trace_ids.width() == 16`, `span_ids.width() == 8`, equal child lengths,
-    /// monotonic `offsets`, and `attribute_nulls` (`FormatError::InvalidBatch`).
-    pub fn try_new(
-        offsets: Vec<u32>,
-        trace_ids: FixedBinaryBuffer,
-        span_ids: FixedBinaryBuffer,
-        attributes: RawUtf8Buffer,
-        attribute_nulls: Option<Bitmap>,
-    ) -> Result<Self, FormatError> {
-        if trace_ids.width() != 16 {
-            return Err(FormatError::InvalidBatch {
-                reason: "links trace_ids width must be 16",
-            });
-        }
-        if span_ids.width() != 8 {
-            return Err(FormatError::InvalidBatch {
-                reason: "links span_ids width must be 8",
-            });
-        }
-        if trace_ids.len() != span_ids.len() || span_ids.len() != attributes.len() {
-            return Err(FormatError::InvalidBatch {
-                reason: "links child buffer length mismatch",
-            });
-        }
-        validate_offsets(&offsets, trace_ids.len())?;
-        let attribute_nulls = normalize_nulls(attribute_nulls, trace_ids.len())?;
-        Ok(Self {
-            offsets,
-            trace_ids,
-            span_ids,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Empty links column (0 rows).
-    pub fn empty() -> Self {
-        Self {
-            offsets: vec![0],
-            trace_ids: FixedBinaryBuffer {
-                width: 16,
-                bytes: Vec::new(),
-            },
-            span_ids: FixedBinaryBuffer {
-                width: 8,
-                bytes: Vec::new(),
-            },
-            attributes: RawUtf8Buffer::empty(),
-            attribute_nulls: None,
-        }
-    }
-
-    /// Number of span rows.
-    pub fn len(&self) -> usize {
-        self.offsets.len().saturating_sub(1)
-    }
-
-    /// True when `len() == 0`.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Total link items across all rows.
-    pub fn link_count(&self) -> usize {
-        self.trace_ids.len()
-    }
-
-    /// Row offsets into child link arrays.
-    pub fn offsets(&self) -> &[u32] {
-        &self.offsets
-    }
-
-    /// Linked 16-byte trace IDs.
-    pub fn trace_ids(&self) -> &FixedBinaryBuffer {
-        &self.trace_ids
-    }
-
-    /// Linked 8-byte span IDs.
-    pub fn span_ids(&self) -> &FixedBinaryBuffer {
-        &self.span_ids
-    }
-
-    /// Link attributes JSON strings.
-    pub fn attributes(&self) -> &RawUtf8Buffer {
-        &self.attributes
-    }
-
-    /// Validity bitmap for `attributes`.
-    pub fn attribute_nulls(&self) -> Option<&Bitmap> {
-        self.attribute_nulls.as_ref()
-    }
-
-    /// Slices `offset..offset + len`.
-    pub fn slice(&self, offset: usize, len: usize) -> Result<Self, FormatError> {
-        if offset.checked_add(len).is_none_or(|end| end > self.len()) {
-            return Err(FormatError::InvalidBatch {
-                reason: "links slice out of bounds",
-            });
-        }
-        let base = self.offsets[offset];
-        let start = base as usize;
-        let end = self.offsets[offset + len] as usize;
-        let count = end - start;
-        let offsets = self.offsets[offset..=offset + len]
-            .iter()
-            .map(|&o| o - base)
-            .collect();
-        let trace_ids = self.trace_ids.slice(start, count)?;
-        let span_ids = self.span_ids.slice(start, count)?;
-        let attributes = self.attributes.slice(start, count)?;
-        let attribute_nulls = slice_optional_bitmap(self.attribute_nulls.as_ref(), start, count)?;
-        Ok(Self {
-            offsets,
-            trace_ids,
-            span_ids,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Gathers rows by `indices`. `null_mask`, if `Some`, is output-indexed
-    /// (`null_mask.len() == indices.len()`): when bit `out_pos == 0`, skips indexing `self`
-    /// and emits an empty link list.
-    pub fn take(&self, indices: &[u32], null_mask: Option<&Bitmap>) -> Result<Self, FormatError> {
-        if let Some(mask) = null_mask
-            && mask.len() != indices.len()
-        {
-            return Err(FormatError::InvalidBatch {
-                reason: "take null_mask length mismatch",
-            });
-        }
-        let mut total_links: usize = 0;
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_none_or(|m| m.get(out_pos)) {
-                let row = idx as usize;
-                if row >= self.len() {
-                    return Err(FormatError::InvalidBatch {
-                        reason: "take index out of bounds",
-                    });
-                }
-                let count = (self.offsets[row + 1] - self.offsets[row]) as usize;
-                total_links = total_links
-                    .checked_add(count)
-                    .ok_or(FormatError::Overflow {
-                        reason: "links take count overflow",
-                    })?;
-            }
-        }
-        let _ = checked_u32(total_links, "links take count exceeds u32::MAX")?;
-
-        let trace_bytes_len = checked_mul_bytes(total_links, 16, "links take trace_ids overflow")?;
-        let span_bytes_len = checked_mul_bytes(total_links, 8, "links take span_ids overflow")?;
-        let mut offsets = Vec::with_capacity(indices.len() + 1);
-        offsets.push(0);
-        let mut item_indices = Vec::with_capacity(total_links);
-        let mut trace_bytes = Vec::with_capacity(trace_bytes_len);
-        let mut span_bytes = Vec::with_capacity(span_bytes_len);
-        let mut attr_nulls = self
-            .attribute_nulls
-            .as_ref()
-            .map(|_| Bitmap::new_ones(total_links));
-        let mut out_lk = 0usize;
-
-        for (out_pos, &idx) in indices.iter().enumerate() {
-            if null_mask.is_some_and(|m| !m.get(out_pos)) {
-                offsets.push(item_indices.len() as u32);
-            } else {
-                let row = idx as usize;
-                let start = self.offsets[row] as usize;
-                let end = self.offsets[row + 1] as usize;
-                trace_bytes.extend_from_slice(&self.trace_ids.bytes()[start * 16..end * 16]);
-                span_bytes.extend_from_slice(&self.span_ids.bytes()[start * 8..end * 8]);
-                for src in start..end {
-                    item_indices.push(src as u32);
-                    if let (Some(src_bm), Some(dst_bm)) = (&self.attribute_nulls, &mut attr_nulls)
-                        && !src_bm.get(src)
-                    {
-                        let _ = dst_bm.set(out_lk, false);
-                    }
-                    out_lk += 1;
-                }
-                offsets.push(item_indices.len() as u32);
-            }
-        }
-
-        let trace_ids = FixedBinaryBuffer {
-            width: 16,
-            bytes: trace_bytes,
-        };
-        let span_ids = FixedBinaryBuffer {
-            width: 8,
-            bytes: span_bytes,
-        };
-        let attribute_nulls = attr_nulls.filter(|bm| !bm.all_ones());
-        let attributes = self
-            .attributes
-            .take(&item_indices, attribute_nulls.as_ref())?;
-        Ok(Self {
-            offsets,
-            trace_ids,
-            span_ids,
-            attributes,
-            attribute_nulls,
-        })
-    }
-
-    /// Deterministic logical bytes.
-    pub fn memory_bytes(&self) -> usize {
-        self.offsets.len() * 4
-            + self.trace_ids.memory_bytes()
-            + self.span_ids.memory_bytes()
-            + self.attributes.memory_bytes()
-            + self
-                .attribute_nulls
-                .as_ref()
-                .map_or(0, Bitmap::memory_bytes)
-    }
-
-    /// Consumes `LinksBuffer` into
-    /// `(offsets, trace_ids, span_ids, attributes, attribute_nulls)` zero-copy.
-    pub fn into_parts(
-        self,
-    ) -> (
-        Vec<u32>,
-        FixedBinaryBuffer,
-        FixedBinaryBuffer,
-        RawUtf8Buffer,
-        Option<Bitmap>,
-    ) {
-        (
-            self.offsets,
-            self.trace_ids,
-            self.span_ids,
-            self.attributes,
-            self.attribute_nulls,
-        )
-    }
-
-    fn get_validated(&self, row: usize) -> Result<Vec<LinkItem>, FormatError> {
-        let start = self.offsets[row] as usize;
-        let end = self.offsets[row + 1] as usize;
-        let mut out = Vec::with_capacity(end - start);
-        for idx in start..end {
-            let trace_slice = self.trace_ids.get(idx).ok_or(FormatError::InvalidBatch {
-                reason: "links trace_id index out of bounds",
-            })?;
-            let trace_id: [u8; 16] =
-                trace_slice
-                    .try_into()
-                    .map_err(|_| FormatError::InvalidBatch {
-                        reason: "links trace_id width mismatch",
-                    })?;
-            let span_slice = self.span_ids.get(idx).ok_or(FormatError::InvalidBatch {
-                reason: "links span_id index out of bounds",
-            })?;
-            let span_id: [u8; 8] =
-                span_slice
-                    .try_into()
-                    .map_err(|_| FormatError::InvalidBatch {
-                        reason: "links span_id width mismatch",
-                    })?;
-            let attributes = if self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(idx)) {
-                None
-            } else {
-                let attr_bytes =
-                    self.attributes
-                        .get_bytes(idx)
-                        .ok_or(FormatError::InvalidBatch {
-                            reason: "links attribute index out of bounds",
-                        })?;
-                Some(
-                    std::str::from_utf8(attr_bytes)
-                        .map_err(|_| FormatError::InvalidUtf8)?
-                        .to_owned(),
-                )
-            };
-            out.push(LinkItem {
-                trace_id,
-                span_id,
-                attributes,
-            });
-        }
-        Ok(out)
-    }
-
-    fn row_eq(&self, row_a: usize, other: &Self, row_b: usize) -> bool {
-        let sa = self.offsets[row_a] as usize;
-        let ea = self.offsets[row_a + 1] as usize;
-        let sb = other.offsets[row_b] as usize;
-        let eb = other.offsets[row_b + 1] as usize;
-        if ea - sa != eb - sb {
-            return false;
-        }
-        for k in 0..(ea - sa) {
-            let ia = sa + k;
-            let ib = sb + k;
-            if self.trace_ids.get(ia) != other.trace_ids.get(ib)
-                || self.span_ids.get(ia) != other.span_ids.get(ib)
-            {
-                return false;
-            }
-            let na = self.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ia));
-            let nb = other.attribute_nulls.as_ref().is_some_and(|bm| !bm.get(ib));
-            if na != nb {
-                return false;
-            }
-            if !na && self.attributes.get_bytes(ia) != other.attributes.get_bytes(ib) {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn concat(parts: &[&Self]) -> Result<Self, FormatError> {
-        let total_rows: usize = parts.iter().map(|p| p.len()).sum();
-        let total_links = parts.iter().try_fold(0usize, |acc, p| {
-            acc.checked_add(p.link_count())
-                .ok_or(FormatError::Overflow {
-                    reason: "links concat count overflow",
-                })
-        })?;
-        let _ = checked_u32(total_links, "links concat count exceeds u32::MAX")?;
-
-        let trace_bytes_len =
-            checked_mul_bytes(total_links, 16, "links concat trace_ids overflow")?;
-        let span_bytes_len = checked_mul_bytes(total_links, 8, "links concat span_ids overflow")?;
-        let mut offsets = Vec::with_capacity(total_rows + 1);
-        offsets.push(0);
-        let mut trace_bytes = Vec::with_capacity(trace_bytes_len);
-        let mut span_bytes = Vec::with_capacity(span_bytes_len);
-        let mut running = 0u32;
-        for part in parts {
-            for &o in &part.offsets[1..] {
-                offsets.push(running + o);
-            }
-            running += part.link_count() as u32;
-            trace_bytes.extend_from_slice(part.trace_ids.bytes());
-            span_bytes.extend_from_slice(part.span_ids.bytes());
-        }
-        let attr_parts: Vec<&RawUtf8Buffer> = parts.iter().map(|p| &p.attributes).collect();
-        let null_parts: Vec<(usize, Option<&Bitmap>)> = parts
-            .iter()
-            .map(|p| (p.link_count(), p.attribute_nulls.as_ref()))
-            .collect();
-        let attributes = RawUtf8Buffer::concat(&attr_parts)?;
-        let attribute_nulls = concat_bitmaps(&null_parts, total_links);
-        Ok(Self {
-            offsets,
-            trace_ids: FixedBinaryBuffer {
-                width: 16,
-                bytes: trace_bytes,
-            },
-            span_ids: FixedBinaryBuffer {
-                width: 8,
-                bytes: span_bytes,
-            },
-            attributes,
-            attribute_nulls,
-        })
-    }
-}
-
 /// Typed flat values buffer (one variant per [`PhysicalType`], plus [`Self::Utf8Raw`] for single-pass
 /// mini-block UTF-8 decoding).
 #[derive(Clone, PartialEq)]
@@ -2096,9 +1740,27 @@ pub enum DecodedFlat {
     Null(usize),
     /// Packed boolean values.
     Bool(Bitmap),
-    /// 64-bit integers.
+    /// 8-bit signed integers.
+    Int8(Vec<i8>),
+    /// 16-bit signed integers.
+    Int16(Vec<i16>),
+    /// 32-bit signed integers.
+    Int32(Vec<i32>),
+    /// 64-bit signed integers.
     Int64(Vec<i64>),
-    /// 64-bit floats.
+    /// 8-bit unsigned integers.
+    UInt8(Vec<u8>),
+    /// 16-bit unsigned integers.
+    UInt16(Vec<u16>),
+    /// 32-bit unsigned integers.
+    UInt32(Vec<u32>),
+    /// 64-bit unsigned integers.
+    UInt64(Vec<u64>),
+    /// IEEE-754 16-bit floats stored as raw `u16` bit patterns.
+    Float16(Vec<u16>),
+    /// IEEE-754 32-bit floats.
+    Float32(Vec<f32>),
+    /// IEEE-754 64-bit floats.
     Float64(Vec<f64>),
     /// Fixed-precision 128-bit decimals.
     Decimal128 {
@@ -2109,15 +1771,49 @@ pub enum DecodedFlat {
         /// Scale.
         scale: i8,
     },
-    /// Nanosecond timestamps.
-    TimestampNs {
-        /// Nanoseconds since epoch.
-        values: Vec<i64>,
-        /// True when UTC-zoned.
-        utc: bool,
+    /// Fixed-precision 256-bit decimals (little-endian two's complement).
+    Decimal256 {
+        /// Unscaled 256-bit values.
+        values: Vec<[u8; 32]>,
+        /// Precision (`1..=76`).
+        precision: u8,
+        /// Scale.
+        scale: i8,
     },
     /// Days since Unix epoch.
     Date32(Vec<i32>),
+    /// Milliseconds since Unix epoch.
+    Date64(Vec<i64>),
+    /// Time of day (`Second` or `Millisecond`).
+    Time32 {
+        /// Values in `unit`.
+        values: Vec<i32>,
+        /// Time unit.
+        unit: TimeUnit,
+    },
+    /// Time of day (`Microsecond` or `Nanosecond`).
+    Time64 {
+        /// Values in `unit`.
+        values: Vec<i64>,
+        /// Time unit.
+        unit: TimeUnit,
+    },
+    /// Timestamps since Unix epoch.
+    Timestamp {
+        /// Values in `unit`.
+        values: Vec<i64>,
+        /// Time unit.
+        unit: TimeUnit,
+        /// Optional timezone string.
+        tz: Option<String>,
+    },
+    /// Elapsed durations.
+    Duration {
+        /// Values in `unit`.
+        values: Vec<i64>,
+        /// Time unit.
+        unit: TimeUnit,
+    },
     /// Calendar intervals.
     Interval(Vec<Interval>),
     /// Raw unvalidated UTF-8 bytes emitted by mini-block decoders for single-pass validation at the consumer.
@@ -2126,10 +1822,8 @@ pub enum DecodedFlat {
     Utf8(Utf8Buffer),
     /// Variable-width binary.
     Binary(BinaryBuffer),
-    /// 8-byte fixed binary (`width == 8`).
-    FixedBytes8(FixedBinaryBuffer),
-    /// 16-byte fixed binary (`width == 16`).
-    FixedBytes16(FixedBinaryBuffer),
+    /// Fixed-width binary (`1..=MAX_FIXED_BINARY_WIDTH` bytes).
+    FixedSizeBinary(FixedBinaryBuffer),
     /// Homogeneous list (`offsets.len() == len + 1`, `values.len() == *offsets.last() as usize`).
     List {
         /// Element type.
@@ -2139,12 +1833,43 @@ pub enum DecodedFlat {
         /// Child values column (may itself be `Flat`, `Const`, `Dict` or `Rle`).
         values: Box<DecodedColumn>,
     },
-    /// String-to-nullable-string maps.
+    /// Fixed-length homogeneous list (`values.len() == row_count * (len as usize)`).
+    FixedSizeList {
+        /// Element type.
+        item_type: PhysicalType,
+        /// Fixed number of elements per non-null row (`1..=MAX_FIXED_LIST_LEN`).
+        len: u32,
+        /// Child values column (`row_count * len` elements; may be `Flat`, `Const`, `Dict`, or `Rle`).
+        values: Box<DecodedColumn>,
+    },
+    /// General typed map (`offsets.len() == row_count + 1`, `keys.len() == values.len() == *offsets.last() as usize`).
+    ///
+    /// For `Map<Utf8, Utf8, value_nullable = true>`, [`Self::MapUtf8`] is the single canonical variant.
+    Map {
+        /// Key type (keys are non-null).
+        key_type: PhysicalType,
+        /// Value type.
+        value_type: PhysicalType,
+        /// Whether entry values may be null.
+        value_nullable: bool,
+        /// Row boundaries into `keys` and `values`.
+        offsets: Vec<u32>,
+        /// Child keys column (must not have nulls).
+        keys: Box<DecodedColumn>,
+        /// Child values column (must not have nulls when `!value_nullable`).
+        values: Box<DecodedColumn>,
+    },
+    /// String-to-nullable-string maps (canonical representation for `Map<Utf8, Utf8, nullable = true>`).
     MapUtf8(Box<MapUtf8Buffer>),
-    /// Span events.
-    Events(Box<EventsBuffer>),
-    /// Span links.
-    Links(Box<LinksBuffer>),
+    /// Struct column (`columns.len() == fields.len()`, every `col.len() == row_count`).
+    Struct {
+        /// Field definitions.
+        fields: Vec<FormatField>,
+        /// Child columns (`columns.len() == fields.len()`).
+        columns: Vec<DecodedColumn>,
+        /// Explicit row count (preserves exact length for 0-field structs).
+        row_count: usize,
+    },
 }
 
 impl fmt::Debug for DecodedFlat {
@@ -2152,7 +1877,16 @@ impl fmt::Debug for DecodedFlat {
         match self {
             Self::Null(len) => f.debug_struct("Null").field("len", len).finish(),
             Self::Bool(bm) => f.debug_struct("Bool").field("len", &bm.len()).finish(),
+            Self::Int8(v) => f.debug_struct("Int8").field("len", &v.len()).finish(),
+            Self::Int16(v) => f.debug_struct("Int16").field("len", &v.len()).finish(),
+            Self::Int32(v) => f.debug_struct("Int32").field("len", &v.len()).finish(),
             Self::Int64(v) => f.debug_struct("Int64").field("len", &v.len()).finish(),
+            Self::UInt8(v) => f.debug_struct("UInt8").field("len", &v.len()).finish(),
+            Self::UInt16(v) => f.debug_struct("UInt16").field("len", &v.len()).finish(),
+            Self::UInt32(v) => f.debug_struct("UInt32").field("len", &v.len()).finish(),
+            Self::UInt64(v) => f.debug_struct("UInt64").field("len", &v.len()).finish(),
+            Self::Float16(v) => f.debug_struct("Float16").field("len", &v.len()).finish(),
+            Self::Float32(v) => f.debug_struct("Float32").field("len", &v.len()).finish(),
             Self::Float64(v) => f.debug_struct("Float64").field("len", &v.len()).finish(),
             Self::Decimal128 {
                 values,
@@ -2164,18 +1898,44 @@ impl fmt::Debug for DecodedFlat {
                 .field("precision", precision)
                 .field("scale", scale)
                 .finish(),
-            Self::TimestampNs { values, utc } => f
-                .debug_struct("TimestampNs")
+            Self::Decimal256 {
+                values,
+                precision,
+                scale,
+            } => f
+                .debug_struct("Decimal256")
                 .field("len", &values.len())
-                .field("utc", utc)
+                .field("precision", precision)
+                .field("scale", scale)
                 .finish(),
             Self::Date32(v) => f.debug_struct("Date32").field("len", &v.len()).finish(),
+            Self::Date64(v) => f.debug_struct("Date64").field("len", &v.len()).finish(),
+            Self::Time32 { values, unit } => f
+                .debug_struct("Time32")
+                .field("len", &values.len())
+                .field("unit", unit)
+                .finish(),
+            Self::Time64 { values, unit } => f
+                .debug_struct("Time64")
+                .field("len", &values.len())
+                .field("unit", unit)
+                .finish(),
+            Self::Timestamp { values, unit, tz } => f
+                .debug_struct("Timestamp")
+                .field("len", &values.len())
+                .field("unit", unit)
+                .field("tz", tz)
+                .finish(),
+            Self::Duration { values, unit } => f
+                .debug_struct("Duration")
+                .field("len", &values.len())
+                .field("unit", unit)
+                .finish(),
             Self::Interval(v) => f.debug_struct("Interval").field("len", &v.len()).finish(),
             Self::Utf8Raw(u) => f.debug_tuple("Utf8Raw").field(u).finish(),
             Self::Utf8(u) => f.debug_tuple("Utf8").field(u).finish(),
             Self::Binary(b) => f.debug_tuple("Binary").field(b).finish(),
-            Self::FixedBytes8(v) => f.debug_tuple("FixedBytes8").field(v).finish(),
-            Self::FixedBytes16(v) => f.debug_tuple("FixedBytes16").field(v).finish(),
+            Self::FixedSizeBinary(v) => f.debug_tuple("FixedSizeBinary").field(v).finish(),
             Self::List {
                 item_type,
                 offsets,
@@ -2186,9 +1946,44 @@ impl fmt::Debug for DecodedFlat {
                 .field("len", &offsets.len().saturating_sub(1))
                 .field("values", values)
                 .finish(),
+            Self::FixedSizeList {
+                item_type,
+                len,
+                values,
+            } => f
+                .debug_struct("FixedSizeList")
+                .field("item_type", item_type)
+                .field("list_len", len)
+                .field("len", &self.len())
+                .field("values", values)
+                .finish(),
+            Self::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => f
+                .debug_struct("Map")
+                .field("key_type", key_type)
+                .field("value_type", value_type)
+                .field("value_nullable", value_nullable)
+                .field("len", &offsets.len().saturating_sub(1))
+                .field("keys", keys)
+                .field("values", values)
+                .finish(),
             Self::MapUtf8(m) => f.debug_tuple("MapUtf8").field(m).finish(),
-            Self::Events(e) => f.debug_tuple("Events").field(e).finish(),
-            Self::Links(l) => f.debug_tuple("Links").field(l).finish(),
+            Self::Struct {
+                fields,
+                columns,
+                row_count,
+            } => f
+                .debug_struct("Struct")
+                .field("fields_len", &fields.len())
+                .field("columns", columns)
+                .field("row_count", row_count)
+                .finish(),
         }
     }
 }
@@ -2200,21 +1995,41 @@ impl DecodedFlat {
         match self {
             Self::Null(n) => *n,
             Self::Bool(bm) => bm.len(),
+            Self::Int8(v) => v.len(),
+            Self::Int16(v) => v.len(),
+            Self::Int32(v) => v.len(),
             Self::Int64(v) => v.len(),
+            Self::UInt8(v) => v.len(),
+            Self::UInt16(v) => v.len(),
+            Self::UInt32(v) => v.len(),
+            Self::UInt64(v) => v.len(),
+            Self::Float16(v) => v.len(),
+            Self::Float32(v) => v.len(),
             Self::Float64(v) => v.len(),
             Self::Decimal128 { values, .. } => values.len(),
-            Self::TimestampNs { values, .. } => values.len(),
+            Self::Decimal256 { values, .. } => values.len(),
             Self::Date32(v) => v.len(),
+            Self::Date64(v) => v.len(),
+            Self::Time32 { values, .. } => values.len(),
+            Self::Time64 { values, .. } => values.len(),
+            Self::Timestamp { values, .. } => values.len(),
+            Self::Duration { values, .. } => values.len(),
             Self::Interval(v) => v.len(),
             Self::Utf8Raw(u) => u.len(),
             Self::Utf8(u) => u.len(),
             Self::Binary(b) => b.len(),
-            Self::FixedBytes8(v) => v.len(),
-            Self::FixedBytes16(v) => v.len(),
+            Self::FixedSizeBinary(v) => v.len(),
             Self::List { offsets, .. } => offsets.len().saturating_sub(1),
+            Self::FixedSizeList { len, values, .. } => {
+                if *len == 0 {
+                    0
+                } else {
+                    values.len() / (*len as usize)
+                }
+            }
+            Self::Map { offsets, .. } => offsets.len().saturating_sub(1),
             Self::MapUtf8(m) => m.len(),
-            Self::Events(e) => e.len(),
-            Self::Links(l) => l.len(),
+            Self::Struct { row_count, .. } => *row_count,
         }
     }
 
@@ -2236,7 +2051,16 @@ impl DecodedFlat {
         match self {
             Self::Null(_) => PhysicalType::Null,
             Self::Bool(_) => PhysicalType::Bool,
+            Self::Int8(_) => PhysicalType::Int8,
+            Self::Int16(_) => PhysicalType::Int16,
+            Self::Int32(_) => PhysicalType::Int32,
             Self::Int64(_) => PhysicalType::Int64,
+            Self::UInt8(_) => PhysicalType::UInt8,
+            Self::UInt16(_) => PhysicalType::UInt16,
+            Self::UInt32(_) => PhysicalType::UInt32,
+            Self::UInt64(_) => PhysicalType::UInt64,
+            Self::Float16(_) => PhysicalType::Float16,
+            Self::Float32(_) => PhysicalType::Float32,
             Self::Float64(_) => PhysicalType::Float64,
             Self::Decimal128 {
                 precision, scale, ..
@@ -2244,17 +2068,42 @@ impl DecodedFlat {
                 precision: *precision,
                 scale: *scale,
             },
-            Self::TimestampNs { utc, .. } => PhysicalType::TimestampNs { utc: *utc },
+            Self::Decimal256 {
+                precision, scale, ..
+            } => PhysicalType::Decimal256 {
+                precision: *precision,
+                scale: *scale,
+            },
             Self::Date32(_) => PhysicalType::Date32,
+            Self::Date64(_) => PhysicalType::Date64,
+            Self::Time32 { unit, .. } => PhysicalType::Time32(*unit),
+            Self::Time64 { unit, .. } => PhysicalType::Time64(*unit),
+            Self::Timestamp { unit, tz, .. } => PhysicalType::Timestamp {
+                unit: *unit,
+                tz: tz.clone(),
+            },
+            Self::Duration { unit, .. } => PhysicalType::Duration(*unit),
             Self::Interval(_) => PhysicalType::Interval,
             Self::Utf8Raw(_) | Self::Utf8(_) => PhysicalType::Utf8,
             Self::Binary(_) => PhysicalType::Binary,
-            Self::FixedBytes8(_) => PhysicalType::FixedBytes8,
-            Self::FixedBytes16(_) => PhysicalType::FixedBytes16,
+            Self::FixedSizeBinary(v) => PhysicalType::FixedSizeBinary(v.width()),
             Self::List { item_type, .. } => PhysicalType::List(Box::new(item_type.clone())),
-            Self::MapUtf8(_) => PhysicalType::MapUtf8,
-            Self::Events(_) => PhysicalType::Events,
-            Self::Links(_) => PhysicalType::Links,
+            Self::FixedSizeList { item_type, len, .. } => PhysicalType::FixedSizeList {
+                item_type: Box::new(item_type.clone()),
+                len: *len,
+            },
+            Self::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                ..
+            } => PhysicalType::Map {
+                key_type: Box::new(key_type.clone()),
+                value_type: Box::new(value_type.clone()),
+                value_nullable: *value_nullable,
+            },
+            Self::MapUtf8(_) => PhysicalType::map_utf8(),
+            Self::Struct { fields, .. } => PhysicalType::Struct(fields.clone()),
         }
     }
 
@@ -2262,27 +2111,51 @@ impl DecodedFlat {
         match dt {
             PhysicalType::Null => Self::Null(0),
             PhysicalType::Bool => Self::Bool(Bitmap::new_zeroed(0)),
+            PhysicalType::Int8 => Self::Int8(Vec::new()),
+            PhysicalType::Int16 => Self::Int16(Vec::new()),
+            PhysicalType::Int32 => Self::Int32(Vec::new()),
             PhysicalType::Int64 => Self::Int64(Vec::new()),
+            PhysicalType::UInt8 => Self::UInt8(Vec::new()),
+            PhysicalType::UInt16 => Self::UInt16(Vec::new()),
+            PhysicalType::UInt32 => Self::UInt32(Vec::new()),
+            PhysicalType::UInt64 => Self::UInt64(Vec::new()),
+            PhysicalType::Float16 => Self::Float16(Vec::new()),
+            PhysicalType::Float32 => Self::Float32(Vec::new()),
             PhysicalType::Float64 => Self::Float64(Vec::new()),
             PhysicalType::Decimal128 { precision, scale } => Self::Decimal128 {
                 values: Vec::new(),
                 precision: *precision,
                 scale: *scale,
             },
-            PhysicalType::TimestampNs { utc } => Self::TimestampNs {
+            PhysicalType::Decimal256 { precision, scale } => Self::Decimal256 {
                 values: Vec::new(),
-                utc: *utc,
+                precision: *precision,
+                scale: *scale,
             },
             PhysicalType::Date32 => Self::Date32(Vec::new()),
+            PhysicalType::Date64 => Self::Date64(Vec::new()),
+            PhysicalType::Time32(unit) => Self::Time32 {
+                values: Vec::new(),
+                unit: *unit,
+            },
+            PhysicalType::Time64(unit) => Self::Time64 {
+                values: Vec::new(),
+                unit: *unit,
+            },
+            PhysicalType::Timestamp { unit, tz } => Self::Timestamp {
+                values: Vec::new(),
+                unit: *unit,
+                tz: tz.clone(),
+            },
+            PhysicalType::Duration(unit) => Self::Duration {
+                values: Vec::new(),
+                unit: *unit,
+            },
             PhysicalType::Interval => Self::Interval(Vec::new()),
             PhysicalType::Utf8 => Self::Utf8(Utf8Buffer::empty()),
             PhysicalType::Binary => Self::Binary(BinaryBuffer::empty()),
-            PhysicalType::FixedBytes8 => Self::FixedBytes8(FixedBinaryBuffer {
-                width: 8,
-                bytes: Vec::new(),
-            }),
-            PhysicalType::FixedBytes16 => Self::FixedBytes16(FixedBinaryBuffer {
-                width: 16,
+            PhysicalType::FixedSizeBinary(width) => Self::FixedSizeBinary(FixedBinaryBuffer {
+                width: *width,
                 bytes: Vec::new(),
             }),
             PhysicalType::List(inner) => Self::List {
@@ -2290,9 +2163,37 @@ impl DecodedFlat {
                 offsets: vec![0],
                 values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(inner))),
             },
-            PhysicalType::MapUtf8 => Self::MapUtf8(Box::new(MapUtf8Buffer::empty())),
-            PhysicalType::Events => Self::Events(Box::new(EventsBuffer::empty())),
-            PhysicalType::Links => Self::Links(Box::new(LinksBuffer::empty())),
+            PhysicalType::FixedSizeList { item_type, len } => Self::FixedSizeList {
+                item_type: (**item_type).clone(),
+                len: *len,
+                values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(item_type))),
+            },
+            PhysicalType::Map {
+                key_type,
+                value_type,
+                value_nullable,
+            } => {
+                if dt.is_map_utf8() {
+                    Self::MapUtf8(Box::new(MapUtf8Buffer::empty()))
+                } else {
+                    Self::Map {
+                        key_type: (**key_type).clone(),
+                        value_type: (**value_type).clone(),
+                        value_nullable: *value_nullable,
+                        offsets: vec![0],
+                        keys: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(key_type))),
+                        values: Box::new(DecodedColumn::Flat(DecodedFlatColumn::empty(value_type))),
+                    }
+                }
+            }
+            PhysicalType::Struct(fields) => Self::Struct {
+                fields: fields.clone(),
+                columns: fields
+                    .iter()
+                    .map(|f| DecodedColumn::Flat(DecodedFlatColumn::empty(&f.data_type)))
+                    .collect(),
+                row_count: 0,
+            },
         }
     }
 
@@ -2300,23 +2201,44 @@ impl DecodedFlat {
         match self {
             Self::Null(_) => 0,
             Self::Bool(bm) => bm.memory_bytes(),
+            Self::Int8(v) => v.len(),
+            Self::Int16(v) => v.len() * 2,
+            Self::Int32(v) => v.len() * 4,
             Self::Int64(v) => v.len() * 8,
+            Self::UInt8(v) => v.len(),
+            Self::UInt16(v) => v.len() * 2,
+            Self::UInt32(v) => v.len() * 4,
+            Self::UInt64(v) => v.len() * 8,
+            Self::Float16(v) => v.len() * 2,
+            Self::Float32(v) => v.len() * 4,
             Self::Float64(v) => v.len() * 8,
             Self::Decimal128 { values, .. } => values.len() * 16,
-            Self::TimestampNs { values, .. } => values.len() * 8,
+            Self::Decimal256 { values, .. } => values.len() * 32,
             Self::Date32(v) => v.len() * 4,
+            Self::Date64(v) => v.len() * 8,
+            Self::Time32 { values, .. } => values.len() * 4,
+            Self::Time64 { values, .. } => values.len() * 8,
+            Self::Timestamp { values, tz, .. } => {
+                values.len() * 8 + tz.as_ref().map_or(0, String::len)
+            }
+            Self::Duration { values, .. } => values.len() * 8,
             Self::Interval(v) => v.len() * size_of::<Interval>(),
             Self::Utf8Raw(u) => u.memory_bytes(),
             Self::Utf8(u) => u.memory_bytes(),
             Self::Binary(b) => b.memory_bytes(),
-            Self::FixedBytes8(v) => v.memory_bytes(),
-            Self::FixedBytes16(v) => v.memory_bytes(),
+            Self::FixedSizeBinary(v) => v.memory_bytes(),
             Self::List {
                 offsets, values, ..
             } => offsets.len() * 4 + values.memory_bytes(),
+            Self::FixedSizeList { values, .. } => values.memory_bytes(),
+            Self::Map {
+                offsets,
+                keys,
+                values,
+                ..
+            } => offsets.len() * 4 + keys.memory_bytes() + values.memory_bytes(),
             Self::MapUtf8(m) => m.memory_bytes(),
-            Self::Events(e) => e.memory_bytes(),
-            Self::Links(l) => l.memory_bytes(),
+            Self::Struct { columns, .. } => columns.iter().map(DecodedColumn::memory_bytes).sum(),
         }
     }
 }
@@ -2338,22 +2260,12 @@ impl fmt::Debug for DecodedFlatColumn {
 }
 
 impl DecodedFlatColumn {
-    /// Validates all container invariants (`Decimal128` precision/scale, `FixedBytes8`/`16` widths,
-    /// `List` offsets/child type/nesting depth, `nulls` length) and normalizes all-ones `nulls`
-    /// and `DecodedFlat::Null` to `nulls: None`.
+    /// Validates all container invariants (`Decimal128`/`256` precision/scale, `FixedSizeBinary`
+    /// widths, `Time32`/`Time64` units, `Timestamp` tz, `List` offsets/child type/nesting depth,
+    /// `nulls` length) and normalizes all-ones `nulls` and `DecodedFlat::Null` to `nulls: None`.
     pub fn try_new(data: DecodedFlat, nulls: Option<Bitmap>) -> Result<Self, FormatError> {
         data.data_type().validate(MAX_NESTING_DEPTH)?;
         match &data {
-            DecodedFlat::FixedBytes8(buf) if buf.width() != 8 => {
-                return Err(FormatError::InvalidBatch {
-                    reason: "FixedBytes8 buffer width must be 8",
-                });
-            }
-            DecodedFlat::FixedBytes16(buf) if buf.width() != 16 => {
-                return Err(FormatError::InvalidBatch {
-                    reason: "FixedBytes16 buffer width must be 16",
-                });
-            }
             DecodedFlat::List {
                 item_type,
                 offsets,
@@ -2366,6 +2278,116 @@ impl DecodedFlatColumn {
                     });
                 }
                 values.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+            }
+            DecodedFlat::FixedSizeList {
+                item_type,
+                len,
+                values,
+            } => {
+                if *len == 0 || *len > MAX_FIXED_LIST_LEN {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "FixedSizeList length out of range (1..=65536)",
+                    });
+                }
+                if values.data_type() != *item_type {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "fixed size list child column type does not match item_type",
+                    });
+                }
+                if !values.len().is_multiple_of(*len as usize) {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "fixed size list child column length is not a multiple of len",
+                    });
+                }
+                checked_u32(
+                    values.len(),
+                    "fixed size list child length exceeds u32::MAX",
+                )?;
+                values.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+            }
+            DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => {
+                if data.data_type().is_map_utf8() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "use DecodedFlat::MapUtf8 for Map<Utf8, Utf8, nullable>",
+                    });
+                }
+                validate_offsets(offsets, keys.len())?;
+                if keys.len() != values.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "map keys and values length mismatch",
+                    });
+                }
+                if keys.data_type() != *key_type {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "map keys column type does not match key_type",
+                    });
+                }
+                if values.data_type() != *value_type {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "map values column type does not match value_type",
+                    });
+                }
+                if keys.has_nulls() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "map keys cannot contain nulls",
+                    });
+                }
+                if !*value_nullable && values.has_nulls() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "non-nullable map values cannot contain nulls",
+                    });
+                }
+                keys.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+                values.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+            }
+            DecodedFlat::Struct {
+                fields,
+                columns,
+                row_count,
+            } => {
+                if columns.len() != fields.len() {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "struct columns length does not match fields length",
+                    });
+                }
+                if let Some(bm) = &nulls
+                    && bm.len() != *row_count
+                {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "nulls bitmap length mismatch",
+                    });
+                }
+                for (f, col) in fields.iter().zip(columns) {
+                    if col.len() != *row_count {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "struct child column length does not match row_count",
+                        });
+                    }
+                    if col.data_type() != f.data_type {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "struct child column type does not match field data_type",
+                        });
+                    }
+                    col.validate_with_depth(MAX_NESTING_DEPTH - 1)?;
+                    if !f.nullable && col.has_nulls() {
+                        let active_null = match nulls.as_ref() {
+                            None => true,
+                            Some(bm) => bm.iter_ones().any(|r| col.is_null(r)),
+                        };
+                        if active_null {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "non-nullable struct child field has null on active row",
+                            });
+                        }
+                    }
+                }
             }
             _ => {}
         }
@@ -2397,32 +2419,68 @@ impl DecodedFlatColumn {
     }
 
     /// All-null flat column of `len` rows; normalizes `len == 0` and `PhysicalType::Null` to
-    /// `nulls: None` so `all_nulls(dt, 0) == empty(dt)`.
-    pub fn all_nulls(dt: &PhysicalType, len: usize) -> Self {
+    /// `nulls: None` so `try_all_nulls(dt, 0)? == empty(dt)`.
+    ///
+    /// Returns `FormatError::BoundsExceeded` if the logical materialized byte size overflows or
+    /// exceeds `MAX_BATCH_DECODED_BYTES`.
+    pub fn try_all_nulls(dt: &PhysicalType, len: usize) -> Result<Self, FormatError> {
         if len == 0 {
-            return Self::empty(dt);
+            return Ok(Self::empty(dt));
         }
+        dt.validate(MAX_NESTING_DEPTH)?;
         if matches!(dt, PhysicalType::Null) {
-            return Self {
+            return Ok(Self {
                 data: DecodedFlat::Null(len),
                 nulls: None,
-            };
+            });
         }
+        check_fixed_size_list_null_bounds(dt, len)?;
+        let data_bytes = logical_flat_data_bytes(dt, len)?;
+        let nulls_bytes = len.div_ceil(64) * 8;
+        check_max_batch_decoded_bytes(bounds_add(data_bytes, nulls_bytes)?)?;
         let data = match dt {
             PhysicalType::Null => DecodedFlat::Null(len),
             PhysicalType::Bool => DecodedFlat::Bool(Bitmap::new_zeroed(len)),
+            PhysicalType::Int8 => DecodedFlat::Int8(vec![0; len]),
+            PhysicalType::Int16 => DecodedFlat::Int16(vec![0; len]),
+            PhysicalType::Int32 => DecodedFlat::Int32(vec![0; len]),
             PhysicalType::Int64 => DecodedFlat::Int64(vec![0; len]),
+            PhysicalType::UInt8 => DecodedFlat::UInt8(vec![0; len]),
+            PhysicalType::UInt16 => DecodedFlat::UInt16(vec![0; len]),
+            PhysicalType::UInt32 => DecodedFlat::UInt32(vec![0; len]),
+            PhysicalType::UInt64 => DecodedFlat::UInt64(vec![0; len]),
+            PhysicalType::Float16 => DecodedFlat::Float16(vec![0; len]),
+            PhysicalType::Float32 => DecodedFlat::Float32(vec![0.0; len]),
             PhysicalType::Float64 => DecodedFlat::Float64(vec![0.0; len]),
             PhysicalType::Decimal128 { precision, scale } => DecodedFlat::Decimal128 {
                 values: vec![0; len],
                 precision: *precision,
                 scale: *scale,
             },
-            PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
-                values: vec![0; len],
-                utc: *utc,
+            PhysicalType::Decimal256 { precision, scale } => DecodedFlat::Decimal256 {
+                values: vec![[0u8; 32]; len],
+                precision: *precision,
+                scale: *scale,
             },
             PhysicalType::Date32 => DecodedFlat::Date32(vec![0; len]),
+            PhysicalType::Date64 => DecodedFlat::Date64(vec![0; len]),
+            PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+                values: vec![0; len],
+                unit: *unit,
+            },
+            PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+                values: vec![0; len],
+                unit: *unit,
+            },
+            PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+                values: vec![0; len],
+                unit: *unit,
+                tz: tz.clone(),
+            },
+            PhysicalType::Duration(unit) => DecodedFlat::Duration {
+                values: vec![0; len],
+                unit: *unit,
+            },
             PhysicalType::Interval => DecodedFlat::Interval(vec![Interval::default(); len]),
             PhysicalType::Utf8 => DecodedFlat::Utf8(Utf8Buffer {
                 offsets: vec![0; len + 1],
@@ -2432,61 +2490,103 @@ impl DecodedFlatColumn {
                 offsets: vec![0; len + 1],
                 bytes: Vec::new(),
             }),
-            PhysicalType::FixedBytes8 => DecodedFlat::FixedBytes8(FixedBinaryBuffer {
-                width: 8,
-                bytes: vec![0; len * 8],
-            }),
-            PhysicalType::FixedBytes16 => DecodedFlat::FixedBytes16(FixedBinaryBuffer {
-                width: 16,
-                bytes: vec![0; len * 16],
-            }),
+            PhysicalType::FixedSizeBinary(width) => {
+                DecodedFlat::FixedSizeBinary(FixedBinaryBuffer {
+                    width: *width,
+                    bytes: vec![0; data_bytes],
+                })
+            }
             PhysicalType::List(inner) => DecodedFlat::List {
                 item_type: (**inner).clone(),
                 offsets: vec![0; len + 1],
                 values: Box::new(DecodedColumn::Flat(Self::empty(inner))),
             },
-            PhysicalType::MapUtf8 => DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer {
-                offsets: vec![0; len + 1],
-                keys: RawUtf8Buffer::empty(),
-                values: RawUtf8Buffer::empty(),
-                value_nulls: None,
-            })),
-            PhysicalType::Events => DecodedFlat::Events(Box::new(EventsBuffer {
-                offsets: vec![0; len + 1],
-                times: Vec::new(),
-                names: RawUtf8Buffer::empty(),
-                attributes: RawUtf8Buffer::empty(),
-                attribute_nulls: None,
-            })),
-            PhysicalType::Links => DecodedFlat::Links(Box::new(LinksBuffer {
-                offsets: vec![0; len + 1],
-                trace_ids: FixedBinaryBuffer {
-                    width: 16,
-                    bytes: Vec::new(),
-                },
-                span_ids: FixedBinaryBuffer {
-                    width: 8,
-                    bytes: Vec::new(),
-                },
-                attributes: RawUtf8Buffer::empty(),
-                attribute_nulls: None,
-            })),
+            PhysicalType::FixedSizeList {
+                item_type,
+                len: list_len,
+            } => {
+                let child_len = bounds_mul(len, *list_len as usize)?;
+                DecodedFlat::FixedSizeList {
+                    item_type: (**item_type).clone(),
+                    len: *list_len,
+                    values: Box::new(DecodedColumn::Const {
+                        value: ScalarValue::Null((**item_type).clone()),
+                        len: child_len,
+                    }),
+                }
+            }
+            PhysicalType::Map {
+                key_type,
+                value_type,
+                value_nullable,
+            } => {
+                if dt.is_map_utf8() {
+                    DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer {
+                        offsets: vec![0; len + 1],
+                        keys: RawUtf8Buffer::empty(),
+                        values: RawUtf8Buffer::empty(),
+                        value_nulls: None,
+                    }))
+                } else {
+                    DecodedFlat::Map {
+                        key_type: (**key_type).clone(),
+                        value_type: (**value_type).clone(),
+                        value_nullable: *value_nullable,
+                        offsets: vec![0; len + 1],
+                        keys: Box::new(DecodedColumn::Flat(Self::empty(key_type))),
+                        values: Box::new(DecodedColumn::Flat(Self::empty(value_type))),
+                    }
+                }
+            }
+            PhysicalType::Struct(fields) => DecodedFlat::Struct {
+                fields: fields.clone(),
+                columns: fields
+                    .iter()
+                    .map(|f| DecodedColumn::Const {
+                        value: ScalarValue::Null(f.data_type.clone()),
+                        len,
+                    })
+                    .collect(),
+                row_count: len,
+            },
         };
-        Self {
+        Ok(Self {
             data,
             nulls: Some(Bitmap::new_zeroed(len)),
-        }
+        })
     }
 
     fn validate_with_depth(&self, max_depth: usize) -> Result<(), FormatError> {
         self.data_type().validate(max_depth)?;
-        if let DecodedFlat::List { values, .. } = &self.data {
-            if max_depth == 0 {
-                return Err(FormatError::InvalidBatch {
-                    reason: "exceeded maximum nesting depth",
-                });
+        match &self.data {
+            DecodedFlat::List { values, .. } | DecodedFlat::FixedSizeList { values, .. } => {
+                if max_depth == 0 {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "exceeded maximum nesting depth",
+                    });
+                }
+                values.validate_with_depth(max_depth - 1)?;
             }
-            values.validate_with_depth(max_depth - 1)?;
+            DecodedFlat::Map { keys, values, .. } => {
+                if max_depth == 0 {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "exceeded maximum nesting depth",
+                    });
+                }
+                keys.validate_with_depth(max_depth - 1)?;
+                values.validate_with_depth(max_depth - 1)?;
+            }
+            DecodedFlat::Struct { columns, .. } => {
+                if max_depth == 0 {
+                    return Err(FormatError::InvalidBatch {
+                        reason: "exceeded maximum nesting depth",
+                    });
+                }
+                for col in columns {
+                    col.validate_with_depth(max_depth - 1)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -2553,7 +2653,16 @@ impl DecodedFlatColumn {
         let data = match &self.data {
             DecodedFlat::Null(_) => DecodedFlat::Null(len),
             DecodedFlat::Bool(bm) => DecodedFlat::Bool(bm.slice(offset, len)?),
+            DecodedFlat::Int8(v) => DecodedFlat::Int8(v[offset..offset + len].to_vec()),
+            DecodedFlat::Int16(v) => DecodedFlat::Int16(v[offset..offset + len].to_vec()),
+            DecodedFlat::Int32(v) => DecodedFlat::Int32(v[offset..offset + len].to_vec()),
             DecodedFlat::Int64(v) => DecodedFlat::Int64(v[offset..offset + len].to_vec()),
+            DecodedFlat::UInt8(v) => DecodedFlat::UInt8(v[offset..offset + len].to_vec()),
+            DecodedFlat::UInt16(v) => DecodedFlat::UInt16(v[offset..offset + len].to_vec()),
+            DecodedFlat::UInt32(v) => DecodedFlat::UInt32(v[offset..offset + len].to_vec()),
+            DecodedFlat::UInt64(v) => DecodedFlat::UInt64(v[offset..offset + len].to_vec()),
+            DecodedFlat::Float16(v) => DecodedFlat::Float16(v[offset..offset + len].to_vec()),
+            DecodedFlat::Float32(v) => DecodedFlat::Float32(v[offset..offset + len].to_vec()),
             DecodedFlat::Float64(v) => DecodedFlat::Float64(v[offset..offset + len].to_vec()),
             DecodedFlat::Decimal128 {
                 values,
@@ -2564,17 +2673,39 @@ impl DecodedFlatColumn {
                 precision: *precision,
                 scale: *scale,
             },
-            DecodedFlat::TimestampNs { values, utc } => DecodedFlat::TimestampNs {
+            DecodedFlat::Decimal256 {
+                values,
+                precision,
+                scale,
+            } => DecodedFlat::Decimal256 {
                 values: values[offset..offset + len].to_vec(),
-                utc: *utc,
+                precision: *precision,
+                scale: *scale,
             },
             DecodedFlat::Date32(v) => DecodedFlat::Date32(v[offset..offset + len].to_vec()),
+            DecodedFlat::Date64(v) => DecodedFlat::Date64(v[offset..offset + len].to_vec()),
+            DecodedFlat::Time32 { values, unit } => DecodedFlat::Time32 {
+                values: values[offset..offset + len].to_vec(),
+                unit: *unit,
+            },
+            DecodedFlat::Time64 { values, unit } => DecodedFlat::Time64 {
+                values: values[offset..offset + len].to_vec(),
+                unit: *unit,
+            },
+            DecodedFlat::Timestamp { values, unit, tz } => DecodedFlat::Timestamp {
+                values: values[offset..offset + len].to_vec(),
+                unit: *unit,
+                tz: tz.clone(),
+            },
+            DecodedFlat::Duration { values, unit } => DecodedFlat::Duration {
+                values: values[offset..offset + len].to_vec(),
+                unit: *unit,
+            },
             DecodedFlat::Interval(v) => DecodedFlat::Interval(v[offset..offset + len].to_vec()),
             DecodedFlat::Utf8Raw(u) => DecodedFlat::Utf8Raw(u.slice(offset, len)?),
             DecodedFlat::Utf8(u) => DecodedFlat::Utf8(u.slice(offset, len)?),
             DecodedFlat::Binary(b) => DecodedFlat::Binary(b.slice(offset, len)?),
-            DecodedFlat::FixedBytes8(v) => DecodedFlat::FixedBytes8(v.slice(offset, len)?),
-            DecodedFlat::FixedBytes16(v) => DecodedFlat::FixedBytes16(v.slice(offset, len)?),
+            DecodedFlat::FixedSizeBinary(v) => DecodedFlat::FixedSizeBinary(v.slice(offset, len)?),
             DecodedFlat::List {
                 item_type,
                 offsets,
@@ -2594,9 +2725,61 @@ impl DecodedFlatColumn {
                     values: Box::new(new_values),
                 }
             }
+            DecodedFlat::FixedSizeList {
+                item_type,
+                len: list_len,
+                values,
+            } => {
+                let stride = *list_len as usize;
+                let child_start = offset * stride;
+                let child_len = len * stride;
+                let new_values = values.slice(child_start, child_len)?;
+                DecodedFlat::FixedSizeList {
+                    item_type: item_type.clone(),
+                    len: *list_len,
+                    values: Box::new(new_values),
+                }
+            }
+            DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => {
+                let base = offsets[offset];
+                let child_start = base as usize;
+                let child_end = offsets[offset + len] as usize;
+                let new_keys = keys.slice(child_start, child_end - child_start)?;
+                let new_values = values.slice(child_start, child_end - child_start)?;
+                let new_offsets = offsets[offset..=offset + len]
+                    .iter()
+                    .map(|&o| o - base)
+                    .collect();
+                DecodedFlat::Map {
+                    key_type: key_type.clone(),
+                    value_type: value_type.clone(),
+                    value_nullable: *value_nullable,
+                    offsets: new_offsets,
+                    keys: Box::new(new_keys),
+                    values: Box::new(new_values),
+                }
+            }
             DecodedFlat::MapUtf8(m) => DecodedFlat::MapUtf8(Box::new(m.slice(offset, len)?)),
-            DecodedFlat::Events(e) => DecodedFlat::Events(Box::new(e.slice(offset, len)?)),
-            DecodedFlat::Links(l) => DecodedFlat::Links(Box::new(l.slice(offset, len)?)),
+            DecodedFlat::Struct {
+                fields, columns, ..
+            } => {
+                let new_cols = columns
+                    .iter()
+                    .map(|c| c.slice(offset, len))
+                    .collect::<Result<Vec<_>, _>>()?;
+                DecodedFlat::Struct {
+                    fields: fields.clone(),
+                    columns: new_cols,
+                    row_count: len,
+                }
+            }
         };
         let nulls = slice_optional_bitmap(self.nulls.as_ref(), offset, len)?;
         Ok(Self { data, nulls })
@@ -2744,10 +2927,55 @@ impl DecodedFlatColumn {
                 }
                 DecodedFlat::Bool(bm)
             }
+            DecodedFlat::Int8(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 1, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Int8(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Int16(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 2, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Int16(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Int32(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Int32(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
             DecodedFlat::Int64(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
                 DecodedFlat::Int64(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::UInt8(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 1, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::UInt8(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::UInt16(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 2, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::UInt16(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::UInt32(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::UInt32(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::UInt64(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::UInt64(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Float16(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 2, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Float16(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Float32(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Float32(gather_fixed(src, indices, out_nulls.as_ref(), 0.0))
             }
             DecodedFlat::Float64(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
@@ -2767,18 +2995,61 @@ impl DecodedFlatColumn {
                     scale: *scale,
                 }
             }
-            DecodedFlat::TimestampNs { values, utc } => {
-                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+            DecodedFlat::Decimal256 {
+                values,
+                precision,
+                scale,
+            } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 32, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
-                DecodedFlat::TimestampNs {
-                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
-                    utc: *utc,
+                DecodedFlat::Decimal256 {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), [0u8; 32]),
+                    precision: *precision,
+                    scale: *scale,
                 }
             }
             DecodedFlat::Date32(src) => {
                 let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
                 DecodedFlat::Date32(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Date64(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Date64(gather_fixed(src, indices, out_nulls.as_ref(), 0))
+            }
+            DecodedFlat::Time32 { values, unit } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 4, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Time32 {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    unit: *unit,
+                }
+            }
+            DecodedFlat::Time64 { values, unit } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Time64 {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    unit: *unit,
+                }
+            }
+            DecodedFlat::Timestamp { values, unit, tz } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Timestamp {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    unit: *unit,
+                    tz: tz.clone(),
+                }
+            }
+            DecodedFlat::Duration { values, unit } => {
+                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
+                DecodedFlat::Duration {
+                    values: gather_fixed(values, indices, out_nulls.as_ref(), 0),
+                    unit: *unit,
+                }
             }
             DecodedFlat::Interval(src) => {
                 let out_bytes =
@@ -2791,15 +3062,10 @@ impl DecodedFlatColumn {
                     Interval::default(),
                 ))
             }
-            DecodedFlat::FixedBytes8(src) => {
-                let out_bytes = fixed_take_bytes(indices.len(), 8, nulls_bytes)?;
+            DecodedFlat::FixedSizeBinary(src) => {
+                let out_bytes = fixed_take_bytes(indices.len(), src.width() as usize, nulls_bytes)?;
                 reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
-                DecodedFlat::FixedBytes8(src.take_checked(indices, out_nulls.as_ref())?)
-            }
-            DecodedFlat::FixedBytes16(src) => {
-                let out_bytes = fixed_take_bytes(indices.len(), 16, nulls_bytes)?;
-                reconcile_budget(budget.as_deref_mut(), before, out_bytes)?;
-                DecodedFlat::FixedBytes16(src.take_checked(indices, out_nulls.as_ref())?)
+                DecodedFlat::FixedSizeBinary(src.take_checked(indices, out_nulls.as_ref())?)
             }
             DecodedFlat::Utf8Raw(u) => {
                 let (out_bytes, total_bytes) = varlen_take_bytes(
@@ -2895,6 +3161,188 @@ impl DecodedFlatColumn {
                     values: Box::new(out_values),
                 }
             }
+            DecodedFlat::FixedSizeList {
+                item_type,
+                len: list_len,
+                values,
+            } => {
+                let total_child = checked_mul_bytes(
+                    indices.len(),
+                    *list_len as usize,
+                    "fixed size list take child count overflow",
+                )?;
+                let _ = checked_u32(
+                    total_child,
+                    "fixed size list take child count exceeds u32::MAX",
+                )?;
+                if indices.is_empty() || out_nulls.as_ref().is_some_and(Bitmap::all_zeros) {
+                    reconcile_budget(budget.as_deref_mut(), before, nulls_bytes)?;
+                    let out_values = if total_child == 0 {
+                        DecodedColumn::empty(item_type)
+                    } else {
+                        DecodedColumn::Const {
+                            value: ScalarValue::Null(item_type.clone()),
+                            len: total_child,
+                        }
+                    };
+                    DecodedFlat::FixedSizeList {
+                        item_type: item_type.clone(),
+                        len: *list_len,
+                        values: Box::new(out_values),
+                    }
+                } else if let DecodedColumn::Const { value, .. } = values.as_ref() {
+                    reconcile_budget(
+                        budget.as_deref_mut(),
+                        before,
+                        checked_add_bytes(
+                            nulls_bytes,
+                            value.heap_bytes(),
+                            "fixed size list take bytes overflow",
+                        )?,
+                    )?;
+                    DecodedFlat::FixedSizeList {
+                        item_type: item_type.clone(),
+                        len: *list_len,
+                        values: Box::new(DecodedColumn::Const {
+                            value: value.clone(),
+                            len: total_child,
+                        }),
+                    }
+                } else {
+                    let child_indices_bytes = checked_mul_bytes(
+                        total_child,
+                        4,
+                        "fixed size list take child indices overflow",
+                    )?;
+                    let child_valid_mask_bytes = if out_nulls.is_some() {
+                        total_child.div_ceil(64) * 8
+                    } else {
+                        0
+                    };
+                    let pre_bytes = checked_add_bytes(
+                        nulls_bytes,
+                        checked_add_bytes(
+                            child_indices_bytes,
+                            child_valid_mask_bytes,
+                            "fixed size list take bytes overflow",
+                        )?,
+                        "fixed size list take bytes overflow",
+                    )?;
+                    reconcile_budget(budget.as_deref_mut(), before, pre_bytes)?;
+
+                    let stride = *list_len as usize;
+                    let mut child_indices = Vec::with_capacity(total_child);
+                    let child_valid_mask = if let Some(mask) = out_nulls.as_ref() {
+                        let mut child_mask = Bitmap::new_ones(total_child);
+                        for (out_pos, &idx) in indices.iter().enumerate() {
+                            if !mask.get(out_pos) {
+                                let base = out_pos * stride;
+                                for k in 0..stride {
+                                    child_indices.push(0);
+                                    let _ = child_mask.set(base + k, false);
+                                }
+                            } else {
+                                let start =
+                                    idx.checked_mul(*list_len).ok_or(FormatError::Overflow {
+                                        reason: "fixed size list take child index overflow",
+                                    })?;
+                                for k in 0..*list_len {
+                                    child_indices.push(start.checked_add(k).ok_or(
+                                        FormatError::Overflow {
+                                            reason: "fixed size list take child index overflow",
+                                        },
+                                    )?);
+                                }
+                            }
+                        }
+                        Some(child_mask)
+                    } else {
+                        for &idx in indices {
+                            let start =
+                                idx.checked_mul(*list_len).ok_or(FormatError::Overflow {
+                                    reason: "fixed size list take child index overflow",
+                                })?;
+                            for k in 0..*list_len {
+                                child_indices.push(start.checked_add(k).ok_or(
+                                    FormatError::Overflow {
+                                        reason: "fixed size list take child index overflow",
+                                    },
+                                )?);
+                            }
+                        }
+                        None
+                    };
+                    let out_values = values.take_with_mask_inner(
+                        &child_indices,
+                        child_valid_mask.as_ref(),
+                        budget,
+                    )?;
+                    DecodedFlat::FixedSizeList {
+                        item_type: item_type.clone(),
+                        len: *list_len,
+                        values: Box::new(out_values),
+                    }
+                }
+            }
+            DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => {
+                let mut total_child = 0usize;
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_none_or(|m| m.get(out_pos)) {
+                        let row = idx as usize;
+                        let count = (offsets[row + 1] - offsets[row]) as usize;
+                        total_child =
+                            checked_add_bytes(total_child, count, "map take entry count overflow")?;
+                    }
+                }
+                let _ = checked_u32(total_child, "map take entry count exceeds u32::MAX")?;
+                let offsets_bytes = checked_mul_bytes(
+                    checked_add_bytes(indices.len(), 1, "map take offsets overflow")?,
+                    4,
+                    "map take offsets overflow",
+                )?;
+                let child_indices_bytes =
+                    checked_mul_bytes(total_child, 4, "map take entry indices overflow")?;
+                let pre_bytes = checked_add_bytes(
+                    checked_add_bytes(offsets_bytes, nulls_bytes, "map take bytes overflow")?,
+                    child_indices_bytes,
+                    "map take bytes overflow",
+                )?;
+                reconcile_budget(budget.as_deref_mut(), before, pre_bytes)?;
+
+                let mut out_offsets = Vec::with_capacity(indices.len() + 1);
+                out_offsets.push(0);
+                let mut child_indices = Vec::with_capacity(total_child);
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if out_nulls.as_ref().is_some_and(|m| !m.get(out_pos)) {
+                        out_offsets.push(child_indices.len() as u32);
+                    } else {
+                        let row = idx as usize;
+                        let start = offsets[row];
+                        let end = offsets[row + 1];
+                        for c in start..end {
+                            child_indices.push(c);
+                        }
+                        out_offsets.push(child_indices.len() as u32);
+                    }
+                }
+                let out_keys = keys.take_inner(&child_indices, budget.as_deref_mut())?;
+                let out_values = values.take_inner(&child_indices, budget)?;
+                DecodedFlat::Map {
+                    key_type: key_type.clone(),
+                    value_type: value_type.clone(),
+                    value_nullable: *value_nullable,
+                    offsets: out_offsets,
+                    keys: Box::new(out_keys),
+                    values: Box::new(out_values),
+                }
+            }
             DecodedFlat::MapUtf8(m) => {
                 let mut total_entries = 0usize;
                 let mut keys_bytes = 0usize;
@@ -2980,181 +3428,23 @@ impl DecodedFlatColumn {
                 let gathered = m.take(indices, out_nulls.as_ref())?;
                 DecodedFlat::MapUtf8(Box::new(gathered))
             }
-            DecodedFlat::Events(e) => {
-                let mut total_events = 0usize;
-                let mut names_bytes = 0usize;
-                let mut attrs_bytes = 0usize;
-                for (out_pos, &idx) in indices.iter().enumerate() {
-                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
-                        let row = idx as usize;
-                        let start = e.offsets[row] as usize;
-                        let end = e.offsets[row + 1] as usize;
-                        total_events = checked_add_bytes(
-                            total_events,
-                            end - start,
-                            "events take count overflow",
-                        )?;
-                        names_bytes = checked_add_bytes(
-                            names_bytes,
-                            (e.names.offsets[end] - e.names.offsets[start]) as usize,
-                            "utf8 take byte length overflow",
-                        )?;
-                        if let Some(an) = &e.attribute_nulls {
-                            for src in start..end {
-                                if an.get(src) {
-                                    attrs_bytes = checked_add_bytes(
-                                        attrs_bytes,
-                                        (e.attributes.offsets[src + 1] - e.attributes.offsets[src])
-                                            as usize,
-                                        "utf8 take byte length overflow",
-                                    )?;
-                                }
-                            }
-                        } else {
-                            attrs_bytes = checked_add_bytes(
-                                attrs_bytes,
-                                (e.attributes.offsets[end] - e.attributes.offsets[start]) as usize,
-                                "utf8 take byte length overflow",
-                            )?;
-                        }
-                    }
+            DecodedFlat::Struct {
+                fields, columns, ..
+            } => {
+                reconcile_budget(budget.as_deref_mut(), before, nulls_bytes)?;
+                let mut out_cols = Vec::with_capacity(columns.len());
+                for col in columns {
+                    out_cols.push(col.take_with_mask_inner(
+                        indices,
+                        out_nulls.as_ref(),
+                        budget.as_deref_mut(),
+                    )?);
                 }
-                let _ = checked_u32(total_events, "events take count exceeds u32::MAX")?;
-                let _ = checked_u32(names_bytes, "utf8 take byte length exceeds u32::MAX")?;
-                let _ = checked_u32(attrs_bytes, "utf8 take byte length exceeds u32::MAX")?;
-
-                let row_offsets_bytes = checked_mul_bytes(
-                    checked_add_bytes(indices.len(), 1, "events take offsets overflow")?,
-                    4,
-                    "events take offsets overflow",
-                )?;
-                let times_bytes = checked_mul_bytes(total_events, 8, "events take times overflow")?;
-                let item_offsets_bytes = checked_mul_bytes(
-                    checked_add_bytes(total_events, 1, "events take item offsets overflow")?,
-                    4,
-                    "events take item offsets overflow",
-                )?;
-                let attr_nulls_bytes = if e.attribute_nulls.is_some() {
-                    total_events.div_ceil(64) * 8
-                } else {
-                    0
-                };
-                let scratch_bytes =
-                    checked_mul_bytes(total_events, 4, "events take item indices overflow")?;
-                let mut reserve_bytes = checked_add_bytes(
-                    row_offsets_bytes,
-                    nulls_bytes,
-                    "events take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, times_bytes, "events take bytes overflow")?;
-                reserve_bytes = checked_add_bytes(
-                    reserve_bytes,
-                    item_offsets_bytes,
-                    "events take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, names_bytes, "events take bytes overflow")?;
-                reserve_bytes = checked_add_bytes(
-                    reserve_bytes,
-                    item_offsets_bytes,
-                    "events take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, attrs_bytes, "events take bytes overflow")?;
-                reserve_bytes = checked_add_bytes(
-                    reserve_bytes,
-                    attr_nulls_bytes,
-                    "events take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, scratch_bytes, "events take bytes overflow")?;
-                reconcile_budget(budget.as_deref_mut(), before, reserve_bytes)?;
-
-                let gathered = e.take(indices, out_nulls.as_ref())?;
-                DecodedFlat::Events(Box::new(gathered))
-            }
-            DecodedFlat::Links(l) => {
-                let mut total_links = 0usize;
-                let mut attrs_bytes = 0usize;
-                for (out_pos, &idx) in indices.iter().enumerate() {
-                    if out_nulls.as_ref().is_none_or(|bm| bm.get(out_pos)) {
-                        let row = idx as usize;
-                        let start = l.offsets[row] as usize;
-                        let end = l.offsets[row + 1] as usize;
-                        total_links = checked_add_bytes(
-                            total_links,
-                            end - start,
-                            "links take count overflow",
-                        )?;
-                        if let Some(an) = &l.attribute_nulls {
-                            for src in start..end {
-                                if an.get(src) {
-                                    attrs_bytes = checked_add_bytes(
-                                        attrs_bytes,
-                                        (l.attributes.offsets[src + 1] - l.attributes.offsets[src])
-                                            as usize,
-                                        "utf8 take byte length overflow",
-                                    )?;
-                                }
-                            }
-                        } else {
-                            attrs_bytes = checked_add_bytes(
-                                attrs_bytes,
-                                (l.attributes.offsets[end] - l.attributes.offsets[start]) as usize,
-                                "utf8 take byte length overflow",
-                            )?;
-                        }
-                    }
+                DecodedFlat::Struct {
+                    fields: fields.clone(),
+                    columns: out_cols,
+                    row_count: indices.len(),
                 }
-                let _ = checked_u32(total_links, "links take count exceeds u32::MAX")?;
-                let _ = checked_u32(attrs_bytes, "utf8 take byte length exceeds u32::MAX")?;
-
-                let row_offsets_bytes = checked_mul_bytes(
-                    checked_add_bytes(indices.len(), 1, "links take offsets overflow")?,
-                    4,
-                    "links take offsets overflow",
-                )?;
-                let trace_ids_bytes =
-                    checked_mul_bytes(total_links, 16, "links take trace_ids overflow")?;
-                let span_ids_bytes =
-                    checked_mul_bytes(total_links, 8, "links take span_ids overflow")?;
-                let item_offsets_bytes = checked_mul_bytes(
-                    checked_add_bytes(total_links, 1, "links take item offsets overflow")?,
-                    4,
-                    "links take item offsets overflow",
-                )?;
-                let attr_nulls_bytes = if l.attribute_nulls.is_some() {
-                    total_links.div_ceil(64) * 8
-                } else {
-                    0
-                };
-                let scratch_bytes =
-                    checked_mul_bytes(total_links, 4, "links take item indices overflow")?;
-                let mut reserve_bytes =
-                    checked_add_bytes(row_offsets_bytes, nulls_bytes, "links take bytes overflow")?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, trace_ids_bytes, "links take bytes overflow")?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, span_ids_bytes, "links take bytes overflow")?;
-                reserve_bytes = checked_add_bytes(
-                    reserve_bytes,
-                    item_offsets_bytes,
-                    "links take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, attrs_bytes, "links take bytes overflow")?;
-                reserve_bytes = checked_add_bytes(
-                    reserve_bytes,
-                    attr_nulls_bytes,
-                    "links take bytes overflow",
-                )?;
-                reserve_bytes =
-                    checked_add_bytes(reserve_bytes, scratch_bytes, "links take bytes overflow")?;
-                reconcile_budget(budget, before, reserve_bytes)?;
-
-                let gathered = l.take(indices, out_nulls.as_ref())?;
-                DecodedFlat::Links(Box::new(gathered))
             }
         };
 
@@ -3165,7 +3455,7 @@ impl DecodedFlatColumn {
     }
 
     /// Extracts row `row` as a [`ScalarValue`], validating single-row UTF-8 for
-    /// `Utf8Raw`, `MapUtf8`, `Events`, and `Links`.
+    /// `Utf8Raw` and `MapUtf8`.
     pub fn get_scalar(&self, row: usize) -> Result<ScalarValue, FormatError> {
         if row >= self.len() {
             return Err(FormatError::InvalidBatch {
@@ -3178,7 +3468,16 @@ impl DecodedFlatColumn {
         match &self.data {
             DecodedFlat::Null(_) => Ok(ScalarValue::Null(PhysicalType::Null)),
             DecodedFlat::Bool(bm) => Ok(ScalarValue::Bool(bm.get(row))),
+            DecodedFlat::Int8(v) => Ok(ScalarValue::Int8(v[row])),
+            DecodedFlat::Int16(v) => Ok(ScalarValue::Int16(v[row])),
+            DecodedFlat::Int32(v) => Ok(ScalarValue::Int32(v[row])),
             DecodedFlat::Int64(v) => Ok(ScalarValue::Int64(v[row])),
+            DecodedFlat::UInt8(v) => Ok(ScalarValue::UInt8(v[row])),
+            DecodedFlat::UInt16(v) => Ok(ScalarValue::UInt16(v[row])),
+            DecodedFlat::UInt32(v) => Ok(ScalarValue::UInt32(v[row])),
+            DecodedFlat::UInt64(v) => Ok(ScalarValue::UInt64(v[row])),
+            DecodedFlat::Float16(v) => Ok(ScalarValue::Float16(v[row])),
+            DecodedFlat::Float32(v) => Ok(ScalarValue::Float32(v[row])),
             DecodedFlat::Float64(v) => Ok(ScalarValue::Float64(v[row])),
             DecodedFlat::Decimal128 {
                 values,
@@ -3189,11 +3488,34 @@ impl DecodedFlatColumn {
                 precision: *precision,
                 scale: *scale,
             }),
-            DecodedFlat::TimestampNs { values, utc } => Ok(ScalarValue::TimestampNs {
+            DecodedFlat::Decimal256 {
+                values,
+                precision,
+                scale,
+            } => Ok(ScalarValue::Decimal256 {
                 value: values[row],
-                utc: *utc,
+                precision: *precision,
+                scale: *scale,
             }),
             DecodedFlat::Date32(v) => Ok(ScalarValue::Date32(v[row])),
+            DecodedFlat::Date64(v) => Ok(ScalarValue::Date64(v[row])),
+            DecodedFlat::Time32 { values, unit } => Ok(ScalarValue::Time32 {
+                value: values[row],
+                unit: *unit,
+            }),
+            DecodedFlat::Time64 { values, unit } => Ok(ScalarValue::Time64 {
+                value: values[row],
+                unit: *unit,
+            }),
+            DecodedFlat::Timestamp { values, unit, tz } => Ok(ScalarValue::Timestamp {
+                value: values[row],
+                unit: *unit,
+                tz: tz.clone(),
+            }),
+            DecodedFlat::Duration { values, unit } => Ok(ScalarValue::Duration {
+                value: values[row],
+                unit: *unit,
+            }),
             DecodedFlat::Interval(v) => Ok(ScalarValue::Interval(v[row])),
             DecodedFlat::Utf8Raw(u) => {
                 let bytes = u.get_bytes(row).ok_or(FormatError::InvalidBatch {
@@ -3214,23 +3536,11 @@ impl DecodedFlatColumn {
                 })?;
                 Ok(ScalarValue::Binary(bytes.to_vec()))
             }
-            DecodedFlat::FixedBytes8(v) => {
+            DecodedFlat::FixedSizeBinary(v) => {
                 let slice = v.get(row).ok_or(FormatError::InvalidBatch {
                     reason: "fixed binary row out of bounds",
                 })?;
-                let arr: [u8; 8] = slice.try_into().map_err(|_| FormatError::InvalidBatch {
-                    reason: "FixedBytes8 width mismatch",
-                })?;
-                Ok(ScalarValue::FixedBytes8(arr))
-            }
-            DecodedFlat::FixedBytes16(v) => {
-                let slice = v.get(row).ok_or(FormatError::InvalidBatch {
-                    reason: "fixed binary row out of bounds",
-                })?;
-                let arr: [u8; 16] = slice.try_into().map_err(|_| FormatError::InvalidBatch {
-                    reason: "FixedBytes16 width mismatch",
-                })?;
-                Ok(ScalarValue::FixedBytes16(arr))
+                Ok(ScalarValue::FixedSizeBinary(slice.to_vec()))
             }
             DecodedFlat::List {
                 item_type,
@@ -3248,9 +3558,78 @@ impl DecodedFlatColumn {
                     values: items,
                 })
             }
-            DecodedFlat::MapUtf8(m) => Ok(ScalarValue::MapUtf8(m.get_validated(row)?)),
-            DecodedFlat::Events(e) => Ok(ScalarValue::Events(e.get_validated(row)?)),
-            DecodedFlat::Links(l) => Ok(ScalarValue::Links(l.get_validated(row)?)),
+            DecodedFlat::FixedSizeList {
+                item_type,
+                len,
+                values,
+            } => {
+                let stride = *len as usize;
+                let start = row * stride;
+                let end = start + stride;
+                let mut items = Vec::with_capacity(stride);
+                for idx in start..end {
+                    items.push(values.get_scalar(idx)?);
+                }
+                Ok(ScalarValue::FixedSizeList {
+                    item_type: item_type.clone(),
+                    len: *len,
+                    values: items,
+                })
+            }
+            DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => {
+                let start = offsets[row] as usize;
+                let end = offsets[row + 1] as usize;
+                let mut entries = Vec::with_capacity(end - start);
+                for idx in start..end {
+                    entries.push((keys.get_scalar(idx)?, values.get_scalar(idx)?));
+                }
+                Ok(ScalarValue::Map {
+                    key_type: key_type.clone(),
+                    value_type: value_type.clone(),
+                    value_nullable: *value_nullable,
+                    entries,
+                })
+            }
+            DecodedFlat::MapUtf8(m) => {
+                let entries = m
+                    .get_validated(row)?
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            ScalarValue::Utf8(k),
+                            match v {
+                                Some(s) => ScalarValue::Utf8(s),
+                                None => ScalarValue::Null(PhysicalType::Utf8),
+                            },
+                        )
+                    })
+                    .collect();
+                Ok(ScalarValue::Map {
+                    key_type: PhysicalType::Utf8,
+                    value_type: PhysicalType::Utf8,
+                    value_nullable: true,
+                    entries,
+                })
+            }
+            DecodedFlat::Struct {
+                fields, columns, ..
+            } => {
+                let mut values = Vec::with_capacity(columns.len());
+                for col in columns {
+                    values.push(col.get_scalar(row)?);
+                }
+                Ok(ScalarValue::Struct {
+                    fields: fields.clone(),
+                    values,
+                })
+            }
         }
     }
 
@@ -3275,7 +3654,22 @@ impl DecodedFlatColumn {
             let eq = match (&self.data, &other.data) {
                 (DecodedFlat::Null(_), DecodedFlat::Null(_)) => true,
                 (DecodedFlat::Bool(a), DecodedFlat::Bool(b)) => a.get(row) == b.get(row),
+                (DecodedFlat::Int8(a), DecodedFlat::Int8(b)) => a[row] == b[row],
+                (DecodedFlat::Int16(a), DecodedFlat::Int16(b)) => a[row] == b[row],
+                (DecodedFlat::Int32(a), DecodedFlat::Int32(b)) => a[row] == b[row],
                 (DecodedFlat::Int64(a), DecodedFlat::Int64(b)) => a[row] == b[row],
+                (DecodedFlat::UInt8(a), DecodedFlat::UInt8(b)) => a[row] == b[row],
+                (DecodedFlat::UInt16(a), DecodedFlat::UInt16(b)) => a[row] == b[row],
+                (DecodedFlat::UInt32(a), DecodedFlat::UInt32(b)) => a[row] == b[row],
+                (DecodedFlat::UInt64(a), DecodedFlat::UInt64(b)) => a[row] == b[row],
+                (DecodedFlat::Float16(a), DecodedFlat::Float16(b)) => {
+                    f16_total_cmp(a[row], b[row]) == Ordering::Equal
+                }
+                (DecodedFlat::Float32(a), DecodedFlat::Float32(b)) => {
+                    let x = a[row];
+                    let y = b[row];
+                    (x.is_nan() && y.is_nan()) || x == y
+                }
                 (DecodedFlat::Float64(a), DecodedFlat::Float64(b)) => {
                     let x = a[row];
                     let y = b[row];
@@ -3286,10 +3680,25 @@ impl DecodedFlatColumn {
                     DecodedFlat::Decimal128 { values: b, .. },
                 ) => a[row] == b[row],
                 (
-                    DecodedFlat::TimestampNs { values: a, .. },
-                    DecodedFlat::TimestampNs { values: b, .. },
+                    DecodedFlat::Decimal256 { values: a, .. },
+                    DecodedFlat::Decimal256 { values: b, .. },
                 ) => a[row] == b[row],
                 (DecodedFlat::Date32(a), DecodedFlat::Date32(b)) => a[row] == b[row],
+                (DecodedFlat::Date64(a), DecodedFlat::Date64(b)) => a[row] == b[row],
+                (DecodedFlat::Time32 { values: a, .. }, DecodedFlat::Time32 { values: b, .. }) => {
+                    a[row] == b[row]
+                }
+                (DecodedFlat::Time64 { values: a, .. }, DecodedFlat::Time64 { values: b, .. }) => {
+                    a[row] == b[row]
+                }
+                (
+                    DecodedFlat::Timestamp { values: a, .. },
+                    DecodedFlat::Timestamp { values: b, .. },
+                ) => a[row] == b[row],
+                (
+                    DecodedFlat::Duration { values: a, .. },
+                    DecodedFlat::Duration { values: b, .. },
+                ) => a[row] == b[row],
                 (DecodedFlat::Interval(a), DecodedFlat::Interval(b)) => a[row] == b[row],
                 (a, b) if a.as_utf8_raw_parts().is_some() && b.as_utf8_raw_parts().is_some() => {
                     let Some((oa, ba)) = a.as_utf8_raw_parts() else {
@@ -3303,10 +3712,7 @@ impl DecodedFlatColumn {
                     slice_a == slice_b
                 }
                 (DecodedFlat::Binary(a), DecodedFlat::Binary(b)) => a.get(row) == b.get(row),
-                (DecodedFlat::FixedBytes8(a), DecodedFlat::FixedBytes8(b)) => {
-                    a.get(row) == b.get(row)
-                }
-                (DecodedFlat::FixedBytes16(a), DecodedFlat::FixedBytes16(b)) => {
+                (DecodedFlat::FixedSizeBinary(a), DecodedFlat::FixedSizeBinary(b)) => {
                     a.get(row) == b.get(row)
                 }
                 (
@@ -3336,9 +3742,89 @@ impl DecodedFlatColumn {
                         })
                     }
                 }
+                (
+                    DecodedFlat::FixedSizeList {
+                        len: la,
+                        values: va,
+                        ..
+                    },
+                    DecodedFlat::FixedSizeList {
+                        len: lb,
+                        values: vb,
+                        ..
+                    },
+                ) => {
+                    if la != lb {
+                        false
+                    } else {
+                        let stride = *la as usize;
+                        let sa = row * stride;
+                        let sb = row * stride;
+                        (0..stride).all(|k| {
+                            matches!(
+                                (va.get_scalar(sa + k), vb.get_scalar(sb + k)),
+                                (Ok(xa), Ok(xb)) if xa.semantic_eq(&xb)
+                            )
+                        })
+                    }
+                }
+                (
+                    DecodedFlat::Map {
+                        offsets: oa,
+                        keys: ka,
+                        values: va,
+                        ..
+                    },
+                    DecodedFlat::Map {
+                        offsets: ob,
+                        keys: kb,
+                        values: vb,
+                        ..
+                    },
+                ) => {
+                    let sa = oa[row] as usize;
+                    let ea = oa[row + 1] as usize;
+                    let sb = ob[row] as usize;
+                    let eb = ob[row + 1] as usize;
+                    if ea - sa != eb - sb {
+                        false
+                    } else {
+                        (0..(ea - sa)).all(|k| {
+                            matches!(
+                                (
+                                    ka.get_scalar(sa + k),
+                                    kb.get_scalar(sb + k),
+                                    va.get_scalar(sa + k),
+                                    vb.get_scalar(sb + k),
+                                ),
+                                (Ok(k1), Ok(k2), Ok(v1), Ok(v2))
+                                    if k1.semantic_eq(&k2) && v1.semantic_eq(&v2)
+                            )
+                        })
+                    }
+                }
                 (DecodedFlat::MapUtf8(a), DecodedFlat::MapUtf8(b)) => a.row_eq(row, b, row),
-                (DecodedFlat::Events(a), DecodedFlat::Events(b)) => a.row_eq(row, b, row),
-                (DecodedFlat::Links(a), DecodedFlat::Links(b)) => a.row_eq(row, b, row),
+                (
+                    DecodedFlat::Struct {
+                        fields: fa,
+                        columns: ca,
+                        ..
+                    },
+                    DecodedFlat::Struct {
+                        fields: fb,
+                        columns: cb,
+                        ..
+                    },
+                ) => {
+                    fa == fb
+                        && ca.len() == cb.len()
+                        && ca.iter().zip(cb).all(|(a, b)| {
+                            matches!(
+                                (a.get_scalar(row), b.get_scalar(row)),
+                                (Ok(va), Ok(vb)) if va.semantic_eq(&vb)
+                            )
+                        })
+                }
                 _ => false,
             };
             if !eq {
@@ -3365,19 +3851,49 @@ impl DecodedFlatColumn {
                 offsets,
                 values: Box::new(values.validate_utf8()?),
             },
+            DecodedFlat::FixedSizeList {
+                item_type,
+                len,
+                values,
+            } => DecodedFlat::FixedSizeList {
+                item_type,
+                len,
+                values: Box::new(values.validate_utf8()?),
+            },
+            DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys,
+                values,
+            } => DecodedFlat::Map {
+                key_type,
+                value_type,
+                value_nullable,
+                offsets,
+                keys: Box::new(keys.validate_utf8()?),
+                values: Box::new(values.validate_utf8()?),
+            },
             DecodedFlat::MapUtf8(m) => {
                 m.keys().check_utf8()?;
                 m.values().check_utf8()?;
                 DecodedFlat::MapUtf8(m)
             }
-            DecodedFlat::Events(e) => {
-                e.names().check_utf8()?;
-                e.attributes().check_utf8()?;
-                DecodedFlat::Events(e)
-            }
-            DecodedFlat::Links(l) => {
-                l.attributes().check_utf8()?;
-                DecodedFlat::Links(l)
+            DecodedFlat::Struct {
+                fields,
+                columns,
+                row_count,
+            } => {
+                let mut validated = Vec::with_capacity(columns.len());
+                for col in columns {
+                    validated.push(col.validate_utf8()?);
+                }
+                DecodedFlat::Struct {
+                    fields,
+                    columns: validated,
+                    row_count,
+                }
             }
             other => other,
         };
@@ -3426,6 +3942,12 @@ impl DecodedFlatColumn {
             None
         };
 
+        let mut total_bytes = nulls.as_ref().map_or(0, Bitmap::memory_bytes);
+        for p in parts {
+            total_bytes = bounds_add(total_bytes, p.data().memory_bytes())?;
+        }
+        check_max_batch_decoded_bytes(total_bytes)?;
+
         let data = match data_type {
             PhysicalType::Null => DecodedFlat::Null(total_rows),
             PhysicalType::Bool => {
@@ -3446,6 +3968,42 @@ impl DecodedFlatColumn {
                 }
                 DecodedFlat::Bool(bm)
             }
+            PhysicalType::Int8 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Int8(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Int8(out)
+            }
+            PhysicalType::Int16 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Int16(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Int16(out)
+            }
+            PhysicalType::Int32 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Int32(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Int32(out)
+            }
             PhysicalType::Int64 => {
                 let mut out = Vec::with_capacity(total_rows);
                 for p in parts {
@@ -3457,6 +4015,78 @@ impl DecodedFlatColumn {
                     out.extend_from_slice(v);
                 }
                 DecodedFlat::Int64(out)
+            }
+            PhysicalType::UInt8 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::UInt8(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::UInt8(out)
+            }
+            PhysicalType::UInt16 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::UInt16(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::UInt16(out)
+            }
+            PhysicalType::UInt32 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::UInt32(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::UInt32(out)
+            }
+            PhysicalType::UInt64 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::UInt64(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::UInt64(out)
+            }
+            PhysicalType::Float16 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Float16(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Float16(out)
+            }
+            PhysicalType::Float32 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Float32(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Float32(out)
             }
             PhysicalType::Float64 => {
                 let mut out = Vec::with_capacity(total_rows);
@@ -3492,13 +4122,15 @@ impl DecodedFlatColumn {
                     scale: *scale,
                 }
             }
-            PhysicalType::TimestampNs { utc } => {
+            PhysicalType::Decimal256 { precision, scale } => {
                 let mut out = Vec::with_capacity(total_rows);
                 for p in parts {
                     match p.data() {
-                        DecodedFlat::TimestampNs { values, utc: pu } if pu == utc => {
-                            out.extend_from_slice(values);
-                        }
+                        DecodedFlat::Decimal256 {
+                            values,
+                            precision: pp,
+                            scale: ps,
+                        } if pp == precision && ps == scale => out.extend_from_slice(values),
                         _ => {
                             return Err(FormatError::InvalidBatch {
                                 reason: "concat column data type mismatch",
@@ -3506,9 +4138,10 @@ impl DecodedFlatColumn {
                         }
                     }
                 }
-                DecodedFlat::TimestampNs {
+                DecodedFlat::Decimal256 {
                     values: out,
-                    utc: *utc,
+                    precision: *precision,
+                    scale: *scale,
                 }
             }
             PhysicalType::Date32 => {
@@ -3522,6 +4155,99 @@ impl DecodedFlatColumn {
                     out.extend_from_slice(v);
                 }
                 DecodedFlat::Date32(out)
+            }
+            PhysicalType::Date64 => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    let DecodedFlat::Date64(v) = p.data() else {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    };
+                    out.extend_from_slice(v);
+                }
+                DecodedFlat::Date64(out)
+            }
+            PhysicalType::Time32(unit) => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Time32 { values, unit: pu } if pu == unit => {
+                            out.extend_from_slice(values);
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::Time32 {
+                    values: out,
+                    unit: *unit,
+                }
+            }
+            PhysicalType::Time64(unit) => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Time64 { values, unit: pu } if pu == unit => {
+                            out.extend_from_slice(values);
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::Time64 {
+                    values: out,
+                    unit: *unit,
+                }
+            }
+            PhysicalType::Timestamp { unit, tz } => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Timestamp {
+                            values,
+                            unit: pu,
+                            tz: ptz,
+                        } if pu == unit && ptz == tz => {
+                            out.extend_from_slice(values);
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::Timestamp {
+                    values: out,
+                    unit: *unit,
+                    tz: tz.clone(),
+                }
+            }
+            PhysicalType::Duration(unit) => {
+                let mut out = Vec::with_capacity(total_rows);
+                for p in parts {
+                    match p.data() {
+                        DecodedFlat::Duration { values, unit: pu } if pu == unit => {
+                            out.extend_from_slice(values);
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
+                }
+                DecodedFlat::Duration {
+                    values: out,
+                    unit: *unit,
+                }
             }
             PhysicalType::Interval => {
                 let mut out = Vec::with_capacity(total_rows);
@@ -3579,36 +4305,33 @@ impl DecodedFlatColumn {
                 }
                 DecodedFlat::Binary(BinaryBuffer::concat(&b_parts)?)
             }
-            PhysicalType::FixedBytes8 => {
-                let byte_len =
-                    checked_mul_bytes(total_rows, 8, "fixed binary concat byte length overflow")?;
+            PhysicalType::FixedSizeBinary(width) => {
+                let byte_len = bounds_mul(total_rows, *width as usize)?;
+                check_max_batch_decoded_bytes(bounds_add(
+                    byte_len,
+                    nulls.as_ref().map_or(0, Bitmap::memory_bytes),
+                )?)?;
                 let mut bytes = Vec::with_capacity(byte_len);
                 for p in parts {
-                    let DecodedFlat::FixedBytes8(v) = p.data() else {
-                        return Err(FormatError::InvalidBatch {
-                            reason: "concat column data type mismatch",
-                        });
-                    };
-                    bytes.extend_from_slice(v.bytes());
+                    match p.data() {
+                        DecodedFlat::FixedSizeBinary(v) if v.width() == *width => {
+                            bytes.extend_from_slice(v.bytes());
+                        }
+                        _ => {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                    }
                 }
-                DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
-            }
-            PhysicalType::FixedBytes16 => {
-                let byte_len =
-                    checked_mul_bytes(total_rows, 16, "fixed binary concat byte length overflow")?;
-                let mut bytes = Vec::with_capacity(byte_len);
-                for p in parts {
-                    let DecodedFlat::FixedBytes16(v) = p.data() else {
-                        return Err(FormatError::InvalidBatch {
-                            reason: "concat column data type mismatch",
-                        });
-                    };
-                    bytes.extend_from_slice(v.bytes());
-                }
-                DecodedFlat::FixedBytes16(FixedBinaryBuffer { width: 16, bytes })
+                DecodedFlat::FixedSizeBinary(FixedBinaryBuffer {
+                    width: *width,
+                    bytes,
+                })
             }
             PhysicalType::List(inner) => {
                 let mut total_child = 0usize;
+                let mut total_child_bytes = 0usize;
                 let mut child_cols = Vec::with_capacity(parts.len());
                 for p in parts {
                     let DecodedFlat::List {
@@ -3629,8 +4352,13 @@ impl DecodedFlatColumn {
                         values.len(),
                         "list concat child length overflow",
                     )?;
+                    total_child_bytes = bounds_add(
+                        total_child_bytes,
+                        logical_column_materialized_bytes(values, values.len())?,
+                    )?;
                     child_cols.push(values.as_ref());
                 }
+                check_max_batch_decoded_bytes(total_child_bytes)?;
                 let _ = checked_u32(total_child, "list concat child length exceeds u32::MAX")?;
                 let mut offsets = Vec::with_capacity(total_rows + 1);
                 offsets.push(0);
@@ -3664,41 +4392,235 @@ impl DecodedFlatColumn {
                     values: Box::new(DecodedColumn::Flat(merged_child)),
                 }
             }
-            PhysicalType::MapUtf8 => {
-                let mut m_parts = Vec::with_capacity(parts.len());
+            PhysicalType::FixedSizeList {
+                item_type,
+                len: list_len,
+            } => {
+                let mut total_child = 0usize;
+                let mut child_cols = Vec::with_capacity(parts.len());
                 for p in parts {
-                    let DecodedFlat::MapUtf8(m) = p.data() else {
+                    let DecodedFlat::FixedSizeList {
+                        item_type: p_item,
+                        len: p_len,
+                        values,
+                    } = p.data()
+                    else {
                         return Err(FormatError::InvalidBatch {
                             reason: "concat column data type mismatch",
                         });
                     };
-                    m_parts.push(m.as_ref());
+                    if p_item != item_type.as_ref() || p_len != list_len {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    }
+                    total_child = checked_add_bytes(
+                        total_child,
+                        values.len(),
+                        "fixed size list concat child length overflow",
+                    )?;
+                    child_cols.push(values.as_ref());
                 }
-                DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer::concat(&m_parts)?))
+                let _ = checked_u32(
+                    total_child,
+                    "fixed size list concat child length exceeds u32::MAX",
+                )?;
+                let merged_values = if let Some(DecodedColumn::Const {
+                    value: first_val, ..
+                }) = child_cols.first().copied()
+                    && child_cols.iter().all(|c| {
+                        matches!(
+                            c,
+                            DecodedColumn::Const { value, .. } if value.semantic_eq(first_val)
+                        )
+                    }) {
+                    DecodedColumn::try_new_const(first_val.clone(), total_child)?
+                } else {
+                    let mut total_child_bytes = nulls.as_ref().map_or(0, Bitmap::memory_bytes);
+                    for c in &child_cols {
+                        total_child_bytes = bounds_add(
+                            total_child_bytes,
+                            logical_column_materialized_bytes(c, c.len())?,
+                        )?;
+                    }
+                    check_max_batch_decoded_bytes(total_child_bytes)?;
+                    let mut flat_children: Vec<FlatPiece<'_>> =
+                        Vec::with_capacity(child_cols.len());
+                    for col in &child_cols {
+                        let piece = match col {
+                            DecodedColumn::Flat(fc) => FlatPiece::Borrowed(fc),
+                            other => FlatPiece::Owned(other.materialize()?),
+                        };
+                        flat_children.push(piece);
+                    }
+                    let child_refs: Vec<&Self> =
+                        flat_children.iter().map(FlatPiece::as_flat).collect();
+                    DecodedColumn::Flat(Self::concat(item_type, &child_refs, total_child)?)
+                };
+                DecodedFlat::FixedSizeList {
+                    item_type: (**item_type).clone(),
+                    len: *list_len,
+                    values: Box::new(merged_values),
+                }
             }
-            PhysicalType::Events => {
-                let mut e_parts = Vec::with_capacity(parts.len());
-                for p in parts {
-                    let DecodedFlat::Events(e) = p.data() else {
-                        return Err(FormatError::InvalidBatch {
-                            reason: "concat column data type mismatch",
+            PhysicalType::Map {
+                key_type,
+                value_type,
+                value_nullable,
+            } => {
+                if data_type.is_map_utf8() {
+                    let mut m_parts = Vec::with_capacity(parts.len());
+                    for p in parts {
+                        let DecodedFlat::MapUtf8(m) = p.data() else {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        };
+                        m_parts.push(m.as_ref());
+                    }
+                    DecodedFlat::MapUtf8(Box::new(MapUtf8Buffer::concat(&m_parts)?))
+                } else {
+                    let mut total_child = 0usize;
+                    let mut total_child_bytes = nulls.as_ref().map_or(0, Bitmap::memory_bytes);
+                    total_child_bytes = bounds_add(
+                        total_child_bytes,
+                        bounds_mul(bounds_add(total_rows, 1)?, 4)?,
+                    )?;
+                    let mut key_cols = Vec::with_capacity(parts.len());
+                    let mut val_cols = Vec::with_capacity(parts.len());
+                    for p in parts {
+                        let DecodedFlat::Map {
+                            key_type: pk,
+                            value_type: pv,
+                            value_nullable: pn,
+                            keys,
+                            values,
+                            ..
+                        } = p.data()
+                        else {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        };
+                        if pk != key_type.as_ref()
+                            || pv != value_type.as_ref()
+                            || pn != value_nullable
+                        {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "concat column data type mismatch",
+                            });
+                        }
+                        total_child = checked_add_bytes(
+                            total_child,
+                            keys.len(),
+                            "map concat entry count overflow",
+                        )?;
+                        total_child_bytes = bounds_add(
+                            total_child_bytes,
+                            logical_column_materialized_bytes(keys, keys.len())?,
+                        )?;
+                        total_child_bytes = bounds_add(
+                            total_child_bytes,
+                            logical_column_materialized_bytes(values, values.len())?,
+                        )?;
+                        key_cols.push(keys.as_ref());
+                        val_cols.push(values.as_ref());
+                    }
+                    check_max_batch_decoded_bytes(total_child_bytes)?;
+                    let _ = checked_u32(total_child, "map concat entry count exceeds u32::MAX")?;
+                    let mut offsets = Vec::with_capacity(total_rows + 1);
+                    offsets.push(0);
+                    let mut running = 0u32;
+                    for p in parts {
+                        if let DecodedFlat::Map {
+                            offsets: p_off,
+                            keys,
+                            ..
+                        } = p.data()
+                        {
+                            for &o in &p_off[1..] {
+                                offsets.push(running + o);
+                            }
+                            running += keys.len() as u32;
+                        }
+                    }
+                    let mut flat_keys: Vec<FlatPiece<'_>> = Vec::with_capacity(key_cols.len());
+                    for col in &key_cols {
+                        flat_keys.push(match col {
+                            DecodedColumn::Flat(fc) => FlatPiece::Borrowed(fc),
+                            other => FlatPiece::Owned(other.materialize()?),
                         });
-                    };
-                    e_parts.push(e.as_ref());
+                    }
+                    let key_refs: Vec<&Self> = flat_keys.iter().map(FlatPiece::as_flat).collect();
+                    let merged_keys = Self::concat(key_type, &key_refs, total_child)?;
+
+                    let mut flat_vals: Vec<FlatPiece<'_>> = Vec::with_capacity(val_cols.len());
+                    for col in &val_cols {
+                        flat_vals.push(match col {
+                            DecodedColumn::Flat(fc) => FlatPiece::Borrowed(fc),
+                            other => FlatPiece::Owned(other.materialize()?),
+                        });
+                    }
+                    let val_refs: Vec<&Self> = flat_vals.iter().map(FlatPiece::as_flat).collect();
+                    let merged_vals = Self::concat(value_type, &val_refs, total_child)?;
+
+                    DecodedFlat::Map {
+                        key_type: (**key_type).clone(),
+                        value_type: (**value_type).clone(),
+                        value_nullable: *value_nullable,
+                        offsets,
+                        keys: Box::new(DecodedColumn::Flat(merged_keys)),
+                        values: Box::new(DecodedColumn::Flat(merged_vals)),
+                    }
                 }
-                DecodedFlat::Events(Box::new(EventsBuffer::concat(&e_parts)?))
             }
-            PhysicalType::Links => {
-                let mut l_parts = Vec::with_capacity(parts.len());
+            PhysicalType::Struct(fields) => {
+                let mut col_parts: Vec<Vec<&DecodedColumn>> =
+                    vec![Vec::with_capacity(parts.len()); fields.len()];
+                let mut total_child_bytes = nulls.as_ref().map_or(0, Bitmap::memory_bytes);
                 for p in parts {
-                    let DecodedFlat::Links(l) = p.data() else {
+                    let DecodedFlat::Struct {
+                        fields: pf,
+                        columns: pc,
+                        ..
+                    } = p.data()
+                    else {
                         return Err(FormatError::InvalidBatch {
                             reason: "concat column data type mismatch",
                         });
                     };
-                    l_parts.push(l.as_ref());
+                    if pf != fields || pc.len() != fields.len() {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "concat column data type mismatch",
+                        });
+                    }
+                    for (idx, col) in pc.iter().enumerate() {
+                        total_child_bytes = bounds_add(
+                            total_child_bytes,
+                            logical_column_materialized_bytes(col, col.len())?,
+                        )?;
+                        col_parts[idx].push(col);
+                    }
                 }
-                DecodedFlat::Links(Box::new(LinksBuffer::concat(&l_parts)?))
+                check_max_batch_decoded_bytes(total_child_bytes)?;
+                let mut merged_cols = Vec::with_capacity(fields.len());
+                for (idx, f) in fields.iter().enumerate() {
+                    let mut flat_pieces: Vec<FlatPiece<'_>> = Vec::with_capacity(parts.len());
+                    for col in &col_parts[idx] {
+                        flat_pieces.push(match col {
+                            DecodedColumn::Flat(fc) => FlatPiece::Borrowed(fc),
+                            other => FlatPiece::Owned(other.materialize()?),
+                        });
+                    }
+                    let refs: Vec<&Self> = flat_pieces.iter().map(FlatPiece::as_flat).collect();
+                    let merged = Self::concat(&f.data_type, &refs, total_rows)?;
+                    merged_cols.push(DecodedColumn::Flat(merged));
+                }
+                DecodedFlat::Struct {
+                    fields: fields.clone(),
+                    columns: merged_cols,
+                    row_count: total_rows,
+                }
             }
         };
 
@@ -3923,9 +4845,23 @@ impl DecodedRleColumn {
         self.values.has_nulls()
     }
 
+    /// Logical materialized byte size of this RLE column (exact for `Utf8`/`Binary`).
+    pub(crate) fn logical_materialized_bytes(&self) -> Result<usize, FormatError> {
+        logical_rle_parts_bytes(&self.values, &self.run_ends)
+    }
+
     /// Materializes the RLE column into a flat column.
     pub fn materialize(&self) -> Result<DecodedFlatColumn, FormatError> {
-        let mut indices = Vec::with_capacity(self.len());
+        let len = self.len();
+        if len == 0 {
+            return Ok(DecodedFlatColumn::empty(&self.data_type()));
+        }
+        let dt = self.data_type();
+        if matches!(dt, PhysicalType::Null) {
+            return DecodedFlatColumn::try_all_nulls(&dt, len);
+        }
+        check_max_batch_decoded_bytes(self.logical_materialized_bytes()?)?;
+        let mut indices = Vec::with_capacity(len);
         let mut prev = 0u32;
         for (run_idx, &end) in self.run_ends.iter().enumerate() {
             let count = (end - prev) as usize;
@@ -4060,9 +4996,9 @@ impl DecodedColumn {
         Self::Flat(DecodedFlatColumn::empty(dt))
     }
 
-    /// All-null flat column of `len` rows (`nulls(dt, 0) == empty(dt)`).
-    pub fn nulls(dt: &PhysicalType, len: usize) -> Self {
-        Self::Flat(DecodedFlatColumn::all_nulls(dt, len))
+    /// All-null flat column of `len` rows (`try_all_nulls(dt, 0)? == empty(dt)`).
+    pub fn try_all_nulls(dt: &PhysicalType, len: usize) -> Result<Self, FormatError> {
+        Ok(Self::Flat(DecodedFlatColumn::try_all_nulls(dt, len)?))
     }
 
     fn validate_with_depth(&self, max_depth: usize) -> Result<(), FormatError> {
@@ -4148,6 +5084,10 @@ impl DecodedColumn {
             Self::Flat(f) => Ok(f.clone()),
             Self::Const { value, len } => {
                 value.validate(MAX_NESTING_DEPTH)?;
+                if value.is_null() {
+                    return DecodedFlatColumn::try_all_nulls(&value.data_type(), *len);
+                }
+                check_max_batch_decoded_bytes(logical_const_materialized_bytes(value, *len)?)?;
                 let one = flat_from_scalar_one(value)?;
                 let indices = vec![0u32; *len];
                 one.take(&indices, None)
@@ -4178,23 +5118,72 @@ impl DecodedColumn {
     fn take_inner<B: MemoryBudget + ?Sized>(
         &self,
         indices: &[u32],
+        budget: Option<&mut B>,
+    ) -> Result<Self, FormatError> {
+        self.take_with_mask_inner(indices, None, budget)
+    }
+
+    fn take_with_mask_inner<B: MemoryBudget + ?Sized>(
+        &self,
+        indices: &[u32],
+        valid_mask: Option<&Bitmap>,
         mut budget: Option<&mut B>,
     ) -> Result<Self, FormatError> {
+        if let Some(mask) = valid_mask
+            && mask.len() != indices.len()
+        {
+            return Err(FormatError::InvalidBatch {
+                reason: "take null_mask length mismatch",
+            });
+        }
         let before = budget.as_ref().map_or(0, |b| b.size());
         match self {
-            Self::Flat(f) => Ok(Self::Flat(f.take_with_mask(indices, None, budget)?)),
+            Self::Flat(f) => Ok(Self::Flat(f.take_with_mask(indices, valid_mask, budget)?)),
             Self::Const { value, len } => {
                 if let Err(err) = value.validate(MAX_NESTING_DEPTH) {
                     rollback_budget(budget, before);
                     return Err(err);
                 }
-                for &idx in indices {
-                    if (idx as usize) >= *len {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_none_or(|m| m.get(out_pos)) && (idx as usize) >= *len {
                         rollback_budget(budget, before);
                         return Err(FormatError::InvalidBatch {
                             reason: "take index out of bounds",
                         });
                     }
+                }
+                if let Some(mask) = valid_mask
+                    && !mask.all_ones()
+                    && !value.is_null()
+                {
+                    if mask.all_zeros() {
+                        reconcile_budget(budget, before, 0)?;
+                        return Ok(Self::Const {
+                            value: ScalarValue::Null(value.data_type()),
+                            len: indices.len(),
+                        });
+                    }
+                    let one = match flat_from_scalar_one(value) {
+                        Ok(c) => c,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
+                    let zero_indices = vec![0u32; indices.len()];
+                    let out = match one.take_with_mask(
+                        &zero_indices,
+                        Some(mask),
+                        budget.as_deref_mut(),
+                    ) {
+                        Ok(c) => c,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
+                    reconcile_budget(budget, before, out.memory_bytes())?;
+                    return Ok(Self::Flat(out));
                 }
                 reconcile_budget(budget, before, value.heap_bytes())?;
                 Ok(Self::Const {
@@ -4203,8 +5192,8 @@ impl DecodedColumn {
                 })
             }
             Self::Dict(d) => {
-                for &idx in indices {
-                    if (idx as usize) >= d.len() {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_none_or(|m| m.get(out_pos)) && (idx as usize) >= d.len() {
                         rollback_budget(budget, before);
                         return Err(FormatError::InvalidBatch {
                             reason: "take index out of bounds",
@@ -4219,7 +5208,8 @@ impl DecodedColumn {
                             return Err(err);
                         }
                     };
-                let mask_bytes = if d.nulls().is_some() {
+                let has_out_mask = valid_mask.is_some() || d.nulls().is_some();
+                let mask_bytes = if has_out_mask {
                     indices.len().div_ceil(64) * 8
                 } else {
                     0
@@ -4238,15 +5228,16 @@ impl DecodedColumn {
                 }
 
                 let mut dict_indices = Vec::with_capacity(indices.len());
-                let out = if let Some(code_nulls) = d.nulls() {
+                let out = if has_out_mask {
                     let mut mask = Bitmap::new_ones(indices.len());
                     for (out_pos, &idx) in indices.iter().enumerate() {
                         let row = idx as usize;
-                        if code_nulls.get(row) {
-                            dict_indices.push(d.codes()[row]);
-                        } else {
+                        let masked_out = valid_mask.is_some_and(|m| !m.get(out_pos));
+                        if masked_out || d.nulls().is_some_and(|dn| !dn.get(row)) {
                             let _ = mask.set(out_pos, false);
                             dict_indices.push(0);
+                        } else {
+                            dict_indices.push(d.codes()[row]);
                         }
                     }
                     let res = d.values().take_with_mask(
@@ -4275,13 +5266,20 @@ impl DecodedColumn {
                 Ok(Self::Flat(out))
             }
             Self::Rle(r) => {
-                for &idx in indices {
-                    if (idx as usize) >= r.len() {
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_none_or(|m| m.get(out_pos)) && (idx as usize) >= r.len() {
                         rollback_budget(budget, before);
                         return Err(FormatError::InvalidBatch {
                             reason: "take index out of bounds",
                         });
                     }
+                }
+                if valid_mask.is_some_and(Bitmap::all_zeros) {
+                    reconcile_budget(budget, before, 0)?;
+                    return Ok(Self::Const {
+                        value: ScalarValue::Null(r.data_type()),
+                        len: indices.len(),
+                    });
                 }
                 let scratch_bytes =
                     match checked_mul_bytes(indices.len(), 4, "rle take scratch overflow") {
@@ -4297,21 +5295,26 @@ impl DecodedColumn {
                 }
 
                 let mut run_indices = Vec::with_capacity(indices.len());
-                for &idx in indices {
-                    let row = idx as usize;
-                    let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
-                    run_indices.push(run_idx as u32);
-                }
-                let out = match r
-                    .values()
-                    .take_with_mask(&run_indices, None, budget.as_deref_mut())
-                {
-                    Ok(c) => c,
-                    Err(err) => {
-                        rollback_budget(budget, before);
-                        return Err(err);
+                for (out_pos, &idx) in indices.iter().enumerate() {
+                    if valid_mask.is_some_and(|m| !m.get(out_pos)) {
+                        run_indices.push(0);
+                    } else {
+                        let row = idx as usize;
+                        let run_idx = r.run_ends().partition_point(|&end| (end as usize) <= row);
+                        run_indices.push(run_idx as u32);
                     }
-                };
+                }
+                let out =
+                    match r
+                        .values()
+                        .take_with_mask(&run_indices, valid_mask, budget.as_deref_mut())
+                    {
+                        Ok(c) => c,
+                        Err(err) => {
+                            rollback_budget(budget, before);
+                            return Err(err);
+                        }
+                    };
                 drop(run_indices);
                 reconcile_budget(budget, before, out.memory_bytes())?;
                 Ok(Self::Flat(out))
@@ -4442,12 +5445,93 @@ fn flat_from_scalar_slice(
             }
             DecodedFlat::Bool(bm)
         }
+        PhysicalType::Int8 => DecodedFlat::Int8(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Int8(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Int16 => DecodedFlat::Int16(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Int16(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Int32 => DecodedFlat::Int32(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Int32(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
         PhysicalType::Int64 => DecodedFlat::Int64(
             values
                 .iter()
                 .map(|v| match v {
                     ScalarValue::Int64(x) => *x,
                     _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::UInt8 => DecodedFlat::UInt8(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::UInt8(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::UInt16 => DecodedFlat::UInt16(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::UInt16(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::UInt32 => DecodedFlat::UInt32(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::UInt32(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::UInt64 => DecodedFlat::UInt64(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::UInt64(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Float16 => DecodedFlat::Float16(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Float16(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Float32 => DecodedFlat::Float32(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Float32(x) => *x,
+                    _ => 0.0,
                 })
                 .collect(),
         ),
@@ -4471,15 +5555,16 @@ fn flat_from_scalar_slice(
             precision: *precision,
             scale: *scale,
         },
-        PhysicalType::TimestampNs { utc } => DecodedFlat::TimestampNs {
+        PhysicalType::Decimal256 { precision, scale } => DecodedFlat::Decimal256 {
             values: values
                 .iter()
                 .map(|v| match v {
-                    ScalarValue::TimestampNs { value, .. } => *value,
-                    _ => 0,
+                    ScalarValue::Decimal256 { value, .. } => *value,
+                    _ => [0u8; 32],
                 })
                 .collect(),
-            utc: *utc,
+            precision: *precision,
+            scale: *scale,
         },
         PhysicalType::Date32 => DecodedFlat::Date32(
             values
@@ -4490,6 +5575,56 @@ fn flat_from_scalar_slice(
                 })
                 .collect(),
         ),
+        PhysicalType::Date64 => DecodedFlat::Date64(
+            values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Date64(x) => *x,
+                    _ => 0,
+                })
+                .collect(),
+        ),
+        PhysicalType::Time32(unit) => DecodedFlat::Time32 {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Time32 { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            unit: *unit,
+        },
+        PhysicalType::Time64(unit) => DecodedFlat::Time64 {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Time64 { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            unit: *unit,
+        },
+        PhysicalType::Timestamp { unit, tz } => DecodedFlat::Timestamp {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Timestamp { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            unit: *unit,
+            tz: tz.clone(),
+        },
+        PhysicalType::Duration(unit) => DecodedFlat::Duration {
+            values: values
+                .iter()
+                .map(|v| match v {
+                    ScalarValue::Duration { value, .. } => *value,
+                    _ => 0,
+                })
+                .collect(),
+            unit: *unit,
+        },
         PhysicalType::Interval => DecodedFlat::Interval(
             values
                 .iter()
@@ -4511,27 +5646,25 @@ fn flat_from_scalar_slice(
                 _ => &[],
             }),
         )?),
-        PhysicalType::FixedBytes8 => {
-            let byte_len = checked_mul_bytes(len, 8, "fixed binary scalar byte length overflow")?;
+        PhysicalType::FixedSizeBinary(width) => {
+            let w = *width as usize;
+            let byte_len = checked_mul_bytes(len, w, "fixed binary scalar byte length overflow")?;
             let mut bytes = Vec::with_capacity(byte_len);
             for v in values {
                 match v {
-                    ScalarValue::FixedBytes8(b) => bytes.extend_from_slice(b),
-                    _ => bytes.extend_from_slice(&[0u8; 8]),
+                    ScalarValue::FixedSizeBinary(b) if b.len() == w => bytes.extend_from_slice(b),
+                    ScalarValue::FixedSizeBinary(_) => {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "FixedSizeBinary scalar width mismatch",
+                        });
+                    }
+                    _ => bytes.resize(bytes.len() + w, 0),
                 }
             }
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer { width: 8, bytes })
-        }
-        PhysicalType::FixedBytes16 => {
-            let byte_len = checked_mul_bytes(len, 16, "fixed binary scalar byte length overflow")?;
-            let mut bytes = Vec::with_capacity(byte_len);
-            for v in values {
-                match v {
-                    ScalarValue::FixedBytes16(b) => bytes.extend_from_slice(b),
-                    _ => bytes.extend_from_slice(&[0u8; 16]),
-                }
-            }
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer { width: 16, bytes })
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer {
+                width: *width,
+                bytes,
+            })
         }
         PhysicalType::List(inner) => {
             let mut offsets = Vec::with_capacity(len + 1);
@@ -4551,92 +5684,173 @@ fn flat_from_scalar_slice(
                 values: Box::new(DecodedColumn::Flat(child_col)),
             }
         }
-        PhysicalType::MapUtf8 => {
-            let mut offsets = Vec::with_capacity(len + 1);
-            offsets.push(0);
-            let mut keys = Vec::new();
-            let mut vals = Vec::new();
-            let mut val_valid = Vec::new();
-            for v in values {
-                if let ScalarValue::MapUtf8(entries) = v {
-                    for (k, mv) in entries {
-                        keys.push(k.as_str());
-                        vals.push(mv.as_deref().unwrap_or(""));
-                        val_valid.push(mv.is_some());
-                    }
-                }
-                let end = checked_u32(keys.len(), "map scalar entries exceed u32::MAX")?;
-                offsets.push(end);
-            }
-            let keys_data = RawUtf8Buffer::try_from_slices(keys)?;
-            let vals_data = RawUtf8Buffer::try_from_slices(vals)?;
-            let val_nulls = Bitmap::from_bools(&val_valid);
-            let map = MapUtf8Buffer::try_new(offsets, keys_data, vals_data, Some(val_nulls))?;
-            DecodedFlat::MapUtf8(Box::new(map))
-        }
-        PhysicalType::Events => {
-            let mut offsets = Vec::with_capacity(len + 1);
-            offsets.push(0);
-            let mut times = Vec::new();
-            let mut names = Vec::new();
-            let mut attrs = Vec::new();
-            let mut attr_valid = Vec::new();
-            for v in values {
-                if let ScalarValue::Events(evs) = v {
-                    for ev in evs {
-                        times.push(ev.time);
-                        names.push(ev.name.as_str());
-                        attrs.push(ev.attributes.as_deref().unwrap_or(""));
-                        attr_valid.push(ev.attributes.is_some());
-                    }
-                }
-                let end = checked_u32(times.len(), "events scalar count exceeds u32::MAX")?;
-                offsets.push(end);
-            }
-            let names_data = RawUtf8Buffer::try_from_slices(names)?;
-            let attrs_data = RawUtf8Buffer::try_from_slices(attrs)?;
-            let attr_nulls = Bitmap::from_bools(&attr_valid);
-            let events =
-                EventsBuffer::try_new(offsets, times, names_data, attrs_data, Some(attr_nulls))?;
-            DecodedFlat::Events(Box::new(events))
-        }
-        PhysicalType::Links => {
-            let mut offsets = Vec::with_capacity(len + 1);
-            offsets.push(0);
-            let mut trace_bytes = Vec::new();
-            let mut span_bytes = Vec::new();
-            let mut attrs = Vec::new();
-            let mut attr_valid = Vec::new();
-            let mut link_count = 0usize;
-            for v in values {
-                if let ScalarValue::Links(lks) = v {
-                    for lk in lks {
-                        trace_bytes.extend_from_slice(&lk.trace_id);
-                        span_bytes.extend_from_slice(&lk.span_id);
-                        attrs.push(lk.attributes.as_deref().unwrap_or(""));
-                        attr_valid.push(lk.attributes.is_some());
-                        link_count += 1;
-                    }
-                }
-                let end = checked_u32(link_count, "links scalar count exceeds u32::MAX")?;
-                offsets.push(end);
-            }
-            let attrs_data = RawUtf8Buffer::try_from_slices(attrs)?;
-            let attr_nulls = Bitmap::from_bools(&attr_valid);
-            let links = LinksBuffer::try_new(
-                offsets,
-                FixedBinaryBuffer {
-                    width: 16,
-                    bytes: trace_bytes,
-                },
-                FixedBinaryBuffer {
-                    width: 8,
-                    bytes: span_bytes,
-                },
-                attrs_data,
-                Some(attr_nulls),
+        PhysicalType::FixedSizeList {
+            item_type,
+            len: list_len,
+        } => {
+            let stride = *list_len as usize;
+            let total_child =
+                checked_mul_bytes(len, stride, "fixed size list scalar child count overflow")?;
+            let _ = checked_u32(
+                total_child,
+                "fixed size list scalar child count exceeds u32::MAX",
             )?;
-            DecodedFlat::Links(Box::new(links))
+            let mut child_scalars = Vec::with_capacity(total_child);
+            for v in values {
+                match v {
+                    ScalarValue::Null(_) => {
+                        for _ in 0..stride {
+                            child_scalars.push(ScalarValue::Null((**item_type).clone()));
+                        }
+                    }
+                    ScalarValue::FixedSizeList {
+                        values: items,
+                        len: v_len,
+                        ..
+                    } => {
+                        if v_len != list_len || items.len() != stride {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "FixedSizeList scalar length mismatch",
+                            });
+                        }
+                        child_scalars.extend(items.iter().cloned());
+                    }
+                    _ => {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "scalar data type mismatch",
+                        });
+                    }
+                }
+            }
+            let child_col = flat_from_scalar_slice(item_type, &child_scalars)?;
+            DecodedFlat::FixedSizeList {
+                item_type: (**item_type).clone(),
+                len: *list_len,
+                values: Box::new(DecodedColumn::Flat(child_col)),
+            }
+        }
+        PhysicalType::Map {
+            key_type,
+            value_type,
+            value_nullable,
+        } => {
+            if data_type.is_map_utf8() {
+                let mut offsets = Vec::with_capacity(len + 1);
+                offsets.push(0);
+                let mut keys: Vec<&str> = Vec::new();
+                let mut vals: Vec<&str> = Vec::new();
+                let mut val_valid = Vec::new();
+                for v in values {
+                    if let ScalarValue::Map { entries, .. } = v {
+                        for (k, mv) in entries {
+                            let ScalarValue::Utf8(ks) = k else {
+                                return Err(FormatError::InvalidBatch {
+                                    reason: "map scalar key type does not match key_type",
+                                });
+                            };
+                            keys.push(ks.as_str());
+                            match mv {
+                                ScalarValue::Utf8(vs) => {
+                                    vals.push(vs.as_str());
+                                    val_valid.push(true);
+                                }
+                                ScalarValue::Null(dt) if *dt == PhysicalType::Utf8 => {
+                                    vals.push("");
+                                    val_valid.push(false);
+                                }
+                                _ => {
+                                    return Err(FormatError::InvalidBatch {
+                                        reason: "map scalar value type does not match value_type",
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let end = checked_u32(keys.len(), "map scalar entries exceed u32::MAX")?;
+                    offsets.push(end);
+                }
+                let keys_data = RawUtf8Buffer::try_from_slices(keys)?;
+                let vals_data = RawUtf8Buffer::try_from_slices(vals)?;
+                let val_nulls = Bitmap::from_bools(&val_valid);
+                let map = MapUtf8Buffer::try_new(offsets, keys_data, vals_data, Some(val_nulls))?;
+                DecodedFlat::MapUtf8(Box::new(map))
+            } else {
+                let mut offsets = Vec::with_capacity(len + 1);
+                offsets.push(0);
+                let mut key_scalars = Vec::new();
+                let mut val_scalars = Vec::new();
+                for v in values {
+                    if let ScalarValue::Map { entries, .. } = v {
+                        for (k, mv) in entries {
+                            if k.is_null() {
+                                return Err(FormatError::InvalidBatch {
+                                    reason: "map scalar key cannot be null",
+                                });
+                            }
+                            if !*value_nullable && mv.is_null() {
+                                return Err(FormatError::InvalidBatch {
+                                    reason: "non-nullable map scalar has null value",
+                                });
+                            }
+                            key_scalars.push(k.clone());
+                            val_scalars.push(mv.clone());
+                        }
+                    }
+                    let end = checked_u32(key_scalars.len(), "map scalar entries exceed u32::MAX")?;
+                    offsets.push(end);
+                }
+                let keys_col = flat_from_scalar_slice(key_type, &key_scalars)?;
+                let vals_col = flat_from_scalar_slice(value_type, &val_scalars)?;
+                DecodedFlat::Map {
+                    key_type: (**key_type).clone(),
+                    value_type: (**value_type).clone(),
+                    value_nullable: *value_nullable,
+                    offsets,
+                    keys: Box::new(DecodedColumn::Flat(keys_col)),
+                    values: Box::new(DecodedColumn::Flat(vals_col)),
+                }
+            }
+        }
+        PhysicalType::Struct(fields) => {
+            let mut field_scalars: Vec<Vec<ScalarValue>> =
+                vec![Vec::with_capacity(len); fields.len()];
+            for v in values {
+                match v {
+                    ScalarValue::Null(_) => {
+                        for (idx, f) in fields.iter().enumerate() {
+                            field_scalars[idx].push(ScalarValue::Null(f.data_type.clone()));
+                        }
+                    }
+                    ScalarValue::Struct {
+                        fields: vf,
+                        values: vv,
+                    } => {
+                        if vf != fields || vv.len() != fields.len() {
+                            return Err(FormatError::InvalidBatch {
+                                reason: "struct scalar fields mismatch",
+                            });
+                        }
+                        for (idx, sv) in vv.iter().enumerate() {
+                            field_scalars[idx].push(sv.clone());
+                        }
+                    }
+                    _ => {
+                        return Err(FormatError::InvalidBatch {
+                            reason: "scalar data type mismatch",
+                        });
+                    }
+                }
+            }
+            let mut columns = Vec::with_capacity(fields.len());
+            for (idx, f) in fields.iter().enumerate() {
+                let col = flat_from_scalar_slice(&f.data_type, &field_scalars[idx])?;
+                columns.push(DecodedColumn::Flat(col));
+            }
+            DecodedFlat::Struct {
+                fields: fields.clone(),
+                columns,
+                row_count: len,
+            }
         }
     };
 
@@ -4786,23 +6000,63 @@ fn dedup_flat_column_bytes(
     fc: &DecodedFlatColumn,
     seen_flats: &mut SeenPtrs<*const DecodedFlatColumn>,
 ) -> Result<usize, FormatError> {
-    if let DecodedFlat::List {
-        offsets, values, ..
-    } = fc.data()
-    {
-        let offsets_bytes = offsets.len().checked_mul(4).ok_or(FormatError::Overflow {
-            reason: "list column byte total overflow",
-        })?;
-        let nulls_bytes = fc.nulls().map_or(0, Bitmap::memory_bytes);
-        let child_bytes = dedup_column_bytes(values, seen_flats)?;
-        return offsets_bytes
-            .checked_add(nulls_bytes)
-            .and_then(|s| s.checked_add(child_bytes))
-            .ok_or(FormatError::Overflow {
-                reason: "batch column byte total overflow",
-            });
+    match fc.data() {
+        DecodedFlat::List {
+            offsets, values, ..
+        } => {
+            let offsets_bytes = offsets.len().checked_mul(4).ok_or(FormatError::Overflow {
+                reason: "list column byte total overflow",
+            })?;
+            let nulls_bytes = fc.nulls().map_or(0, Bitmap::memory_bytes);
+            let child_bytes = dedup_column_bytes(values, seen_flats)?;
+            offsets_bytes
+                .checked_add(nulls_bytes)
+                .and_then(|s| s.checked_add(child_bytes))
+                .ok_or(FormatError::Overflow {
+                    reason: "batch column byte total overflow",
+                })
+        }
+        DecodedFlat::FixedSizeList { values, .. } => {
+            let nulls_bytes = fc.nulls().map_or(0, Bitmap::memory_bytes);
+            let child_bytes = dedup_column_bytes(values, seen_flats)?;
+            nulls_bytes
+                .checked_add(child_bytes)
+                .ok_or(FormatError::Overflow {
+                    reason: "batch column byte total overflow",
+                })
+        }
+        DecodedFlat::Map {
+            offsets,
+            keys,
+            values,
+            ..
+        } => {
+            let offsets_bytes = offsets.len().checked_mul(4).ok_or(FormatError::Overflow {
+                reason: "map column byte total overflow",
+            })?;
+            let nulls_bytes = fc.nulls().map_or(0, Bitmap::memory_bytes);
+            let key_bytes = dedup_column_bytes(keys, seen_flats)?;
+            let val_bytes = dedup_column_bytes(values, seen_flats)?;
+            offsets_bytes
+                .checked_add(nulls_bytes)
+                .and_then(|s| s.checked_add(key_bytes))
+                .and_then(|s| s.checked_add(val_bytes))
+                .ok_or(FormatError::Overflow {
+                    reason: "batch column byte total overflow",
+                })
+        }
+        DecodedFlat::Struct { columns, .. } => {
+            let mut total = fc.nulls().map_or(0, Bitmap::memory_bytes);
+            for col in columns {
+                let cb = dedup_column_bytes(col, seen_flats)?;
+                total = total.checked_add(cb).ok_or(FormatError::Overflow {
+                    reason: "batch column byte total overflow",
+                })?;
+            }
+            Ok(total)
+        }
+        _ => Ok(fc.memory_bytes()),
     }
-    Ok(fc.memory_bytes())
 }
 
 fn dedup_column_bytes(
@@ -5029,6 +6283,29 @@ impl DecodedBatch {
 
         let mut new_cols = Vec::with_capacity(schema.len());
         for (col_idx, field) in schema.fields().iter().enumerate() {
+            if let Some(DecodedColumn::Const {
+                value: first_val, ..
+            }) = active_batches.first().map(|b| b.columns[col_idx].as_ref())
+                && active_batches.iter().all(|b| {
+                    matches!(
+                        b.columns[col_idx].as_ref(),
+                        DecodedColumn::Const { value, .. } if value.semantic_eq(first_val)
+                    )
+                })
+            {
+                new_cols.push(DecodedColumn::try_new_const(first_val.clone(), total_rows)?);
+                continue;
+            }
+            let mut est_bytes = 0usize;
+            for (b, maybe_idx) in active_batches.iter().zip(&batch_indices) {
+                let active_rows = maybe_idx.as_ref().map_or(b.raw_len, Vec::len);
+                est_bytes = bounds_add(
+                    est_bytes,
+                    logical_column_materialized_bytes(b.columns[col_idx].as_ref(), active_rows)?,
+                )?;
+            }
+            check_max_batch_decoded_bytes(est_bytes)?;
+
             let mut pieces: Vec<FlatPiece<'_>> = Vec::with_capacity(active_batches.len());
             for (b, maybe_idx) in active_batches.iter().zip(&batch_indices) {
                 let col = b.columns[col_idx].as_ref();
@@ -5192,7 +6469,7 @@ impl DecodedBatch {
 
     /// Recursively converts `DecodedFlat::Utf8Raw` → `DecodedFlat::Utf8` (through `List`,
     /// `Dict::values`, `Rle::values`) and validates UTF-8 in place on `RawUtf8Buffer` fields
-    /// inside `MapUtf8Buffer`, `EventsBuffer`, and `LinksBuffer`.
+    /// inside `MapUtf8Buffer`.
     pub fn validate_utf8(self) -> Result<Self, FormatError> {
         let mut validated = Vec::with_capacity(self.columns.len());
         for col_arc in self.columns {
@@ -5230,22 +6507,6 @@ mod tests {
             None,
         )
         .unwrap();
-        let evs = EventsBuffer::try_new(
-            vec![0, 1],
-            vec![42],
-            RawUtf8Buffer::try_from_slices(["secret_event"]).unwrap(),
-            RawUtf8Buffer::try_from_slices(["secret_attr"]).unwrap(),
-            None,
-        )
-        .unwrap();
-        let lks = LinksBuffer::try_new(
-            vec![0, 1],
-            FixedBinaryBuffer::try_new(16, b"secret16_traceid".to_vec()).unwrap(),
-            FixedBinaryBuffer::try_new(8, b"secret8!".to_vec()).unwrap(),
-            RawUtf8Buffer::try_from_slices(["secret_link_attr"]).unwrap(),
-            None,
-        )
-        .unwrap();
 
         let flat_col = DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(raw.clone()), None).unwrap();
         let scalar = flat_col.get_scalar(0).unwrap();
@@ -5256,8 +6517,6 @@ mod tests {
             format!("{bin:?}"),
             format!("{fb:?}"),
             format!("{map:?}"),
-            format!("{evs:?}"),
-            format!("{lks:?}"),
             format!("{flat_col:?}"),
             format!("{scalar:?}"),
         ] {
@@ -5438,15 +6697,27 @@ mod tests {
         assert_eq!(merged.num_rows(), 4);
         assert_eq!(merged.selection(), &Selection::All);
 
-        // all_nulls(dt, 0) == empty(dt)
+        // try_all_nulls(dt, 0)? == empty(dt)
         assert_eq!(
-            DecodedFlatColumn::all_nulls(&PhysicalType::Utf8, 0),
+            DecodedFlatColumn::try_all_nulls(&PhysicalType::Utf8, 0).unwrap(),
             DecodedFlatColumn::empty(&PhysicalType::Utf8)
         );
         assert_eq!(
-            DecodedFlatColumn::all_nulls(&PhysicalType::Null, 3).nulls(),
+            DecodedFlatColumn::try_all_nulls(&PhysicalType::Null, 3)
+                .unwrap()
+                .nulls(),
             None
         );
+        // empty(&FixedSizeBinary(0)) does not divide by zero on len()
+        assert_eq!(
+            DecodedFlatColumn::empty(&PhysicalType::FixedSizeBinary(0)).len(),
+            0
+        );
+        // Wide FixedSizeBinary try_all_nulls rejects OOM
+        assert!(matches!(
+            DecodedFlatColumn::try_all_nulls(&PhysicalType::FixedSizeBinary(65_536), 5_000),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
     }
 
     #[test]
@@ -5549,15 +6820,9 @@ mod tests {
         ));
 
         let wrong_width_8 = FixedBinaryBuffer::try_new(16, vec![0u8; 16]).unwrap();
-        assert!(matches!(
-            DecodedFlatColumn::try_new(DecodedFlat::FixedBytes8(wrong_width_8), None),
-            Err(FormatError::InvalidBatch { .. })
-        ));
+        assert_eq!(wrong_width_8.width(), 16);
         let wrong_width_16 = FixedBinaryBuffer::try_new(8, vec![0u8; 8]).unwrap();
-        assert!(matches!(
-            DecodedFlatColumn::try_new(DecodedFlat::FixedBytes16(wrong_width_16), None),
-            Err(FormatError::InvalidBatch { .. })
-        ));
+        assert_eq!(wrong_width_16.width(), 8);
 
         let child = DecodedFlatColumn::try_new(DecodedFlat::Int64(vec![1, 2]), None).unwrap();
         assert!(matches!(
@@ -5646,5 +6911,119 @@ mod tests {
         let const_neg_zero = DecodedColumn::try_new_const(ScalarValue::Float64(-0.0), 2).unwrap();
         let const_pos_zero = DecodedColumn::try_new_const(ScalarValue::Float64(0.0), 2).unwrap();
         assert!(const_neg_zero.semantic_eq(&const_pos_zero));
+
+        let f16_a =
+            DecodedFlatColumn::try_new(DecodedFlat::Float16(vec![0x7E00, 0x8000]), None).unwrap();
+        let f16_b =
+            DecodedFlatColumn::try_new(DecodedFlat::Float16(vec![0xFE01, 0x0000]), None).unwrap();
+        assert!(f16_a.semantic_eq(&f16_b));
+
+        let f32_a =
+            DecodedFlatColumn::try_new(DecodedFlat::Float32(vec![f32::NAN, -0.0]), None).unwrap();
+        let f32_b =
+            DecodedFlatColumn::try_new(DecodedFlat::Float32(vec![f32::NAN, 0.0]), None).unwrap();
+        assert!(f32_a.semantic_eq(&f32_b));
+    }
+
+    #[test]
+    fn wide_const_null_concat_and_materialize_enforce_max_batch_bytes() {
+        let dt = PhysicalType::FixedSizeBinary(65_536);
+        let schema =
+            FormatSchema::try_new_arc(vec![FormatField::new("w", dt.clone(), true)]).unwrap();
+        let const_null_big =
+            DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), 5_000).unwrap();
+        assert!(matches!(
+            const_null_big.materialize(),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+
+        // Identical ConstNull across batches stays O(1) in DecodedBatch::concat.
+        let b1 = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![DecodedColumn::try_new_const(ScalarValue::Null(dt.clone()), 3_000).unwrap()],
+            3_000,
+        )
+        .unwrap();
+        let b2 = DecodedBatch::try_new_all(
+            Arc::clone(&schema),
+            vec![DecodedColumn::try_new_const(ScalarValue::Null(dt), 3_000).unwrap()],
+            3_000,
+        )
+        .unwrap();
+        let merged_const = DecodedBatch::concat(Arc::clone(&schema), &[&b1, &b2]).unwrap();
+        assert!(matches!(
+            merged_const.column(0).unwrap(),
+            DecodedColumn::Const { len: 6_000, .. }
+        ));
+
+        // Mixed ConstNull + Flat exceeding MAX_BATCH_DECODED_BYTES fails without OOM.
+        let flat_small = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::FixedSizeBinary(
+                    FixedBinaryBuffer::try_new(65_536, vec![1u8; 65_536]).unwrap(),
+                ),
+                None,
+            )
+            .unwrap(),
+        );
+        let b_flat = DecodedBatch::try_new_all(Arc::clone(&schema), vec![flat_small], 1).unwrap();
+        assert!(matches!(
+            DecodedBatch::concat(schema, &[&b1, &b2, &b_flat]),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn fixed_size_list_try_new_rejects_child_len_over_u32_max() {
+        let huge_nulls =
+            DecodedFlatColumn::try_new(DecodedFlat::Null(65_536usize * 70_000usize), None).unwrap();
+        let err = DecodedFlatColumn::try_new(
+            DecodedFlat::FixedSizeList {
+                item_type: PhysicalType::Null,
+                len: 65_536,
+                values: Box::new(DecodedColumn::Flat(huge_nulls)),
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, FormatError::Overflow { .. }));
+    }
+
+    #[test]
+    fn logical_column_materialized_bytes_counts_varlen_dict_and_rle() {
+        const STR_LEN: usize = 50 * 1024;
+        const ROWS: usize = 65_535;
+        let big_str = vec![b'a'; STR_LEN];
+        let dict_vals = Arc::new(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Utf8Raw(
+                    RawUtf8Buffer::try_new(vec![0u32, STR_LEN as u32], big_str).unwrap(),
+                ),
+                None,
+            )
+            .unwrap(),
+        );
+        let dict_col = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(Arc::clone(&dict_vals), vec![0u32; ROWS], None).unwrap(),
+        );
+        let rle_col = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(Arc::clone(&dict_vals), vec![ROWS as u32]).unwrap(),
+        );
+        let expected = (ROWS + 1) * 4 + ROWS * STR_LEN;
+        assert_eq!(
+            logical_column_materialized_bytes(&dict_col, ROWS).unwrap(),
+            expected
+        );
+        assert_eq!(
+            logical_column_materialized_bytes(&rle_col, ROWS).unwrap(),
+            expected
+        );
+        assert!(matches!(
+            check_max_batch_decoded_bytes(
+                logical_column_materialized_bytes(&dict_col, ROWS).unwrap()
+            ),
+            Err(FormatError::BoundsExceeded { .. })
+        ));
     }
 }

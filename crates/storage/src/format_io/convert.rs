@@ -11,10 +11,9 @@ use cetra_column::{
 use cetra_format::hooks::{CancelFlag, MemoryBudget};
 use cetra_format::{
     BinaryBuffer, Bitmap as FormatBitmap, DecodedBatch, DecodedColumn, DecodedDictColumn,
-    DecodedFlat, DecodedFlatColumn, DecodedRleColumn, EventItem as FormatEventItem, EventsBuffer,
-    FixedBinaryBuffer, FormatError, FormatField, FormatSchema, Interval as FormatInterval,
-    LinkItem as FormatLinkItem, LinksBuffer, MapUtf8Buffer, PhysicalType, RawUtf8Buffer,
-    ScalarValue as FormatScalarValue, Selection as FormatSelection, Utf8Buffer,
+    DecodedFlat, DecodedFlatColumn, DecodedRleColumn, FixedBinaryBuffer, FormatError, FormatField,
+    FormatSchema, Interval as FormatInterval, MapUtf8Buffer, PhysicalType, RawUtf8Buffer,
+    ScalarValue as FormatScalarValue, Selection as FormatSelection, TimeUnit, Utf8Buffer,
 };
 
 /// Maps every `cetra_column::ColumnError` variant to its corresponding `cetra_format::FormatError`.
@@ -29,6 +28,56 @@ pub(crate) fn column_err_to_format(err: ColumnError) -> FormatError {
     }
 }
 
+fn events_struct_fields() -> Vec<FormatField> {
+    vec![
+        FormatField::new("time", PhysicalType::timestamp_utc(), false),
+        FormatField::new("name", PhysicalType::Utf8, false),
+        FormatField::new("attributes", PhysicalType::Utf8, true),
+    ]
+}
+
+fn links_struct_fields() -> Vec<FormatField> {
+    vec![
+        FormatField::new("trace_id", PhysicalType::fixed_bytes16(), false),
+        FormatField::new("span_id", PhysicalType::fixed_bytes8(), false),
+        FormatField::new("attributes", PhysicalType::Utf8, true),
+    ]
+}
+
+fn events_struct_type() -> PhysicalType {
+    PhysicalType::Struct(events_struct_fields())
+}
+
+fn links_struct_type() -> PhysicalType {
+    PhysicalType::Struct(links_struct_fields())
+}
+
+fn is_events_struct_fields(fields: &[FormatField]) -> bool {
+    fields.len() == 3
+        && fields[0].name == "time"
+        && !fields[0].nullable
+        && fields[0].data_type == PhysicalType::timestamp_utc()
+        && fields[1].name == "name"
+        && !fields[1].nullable
+        && fields[1].data_type == PhysicalType::Utf8
+        && fields[2].name == "attributes"
+        && fields[2].nullable
+        && fields[2].data_type == PhysicalType::Utf8
+}
+
+fn is_links_struct_fields(fields: &[FormatField]) -> bool {
+    fields.len() == 3
+        && fields[0].name == "trace_id"
+        && !fields[0].nullable
+        && fields[0].data_type == PhysicalType::fixed_bytes16()
+        && fields[1].name == "span_id"
+        && !fields[1].nullable
+        && fields[1].data_type == PhysicalType::fixed_bytes8()
+        && fields[2].name == "attributes"
+        && fields[2].nullable
+        && fields[2].data_type == PhysicalType::Utf8
+}
+
 pub(crate) fn to_format_type(dt: &DataType) -> PhysicalType {
     match dt {
         DataType::Null => PhysicalType::Null,
@@ -39,41 +88,78 @@ pub(crate) fn to_format_type(dt: &DataType) -> PhysicalType {
             precision: *precision,
             scale: *scale,
         },
-        DataType::TimestampNs { utc } => PhysicalType::TimestampNs { utc: *utc },
+        DataType::TimestampNs { utc } => PhysicalType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            tz: utc.then(|| "UTC".to_owned()),
+        },
         DataType::Date => PhysicalType::Date32,
         DataType::Interval => PhysicalType::Interval,
         DataType::Utf8 => PhysicalType::Utf8,
         DataType::Binary => PhysicalType::Binary,
-        DataType::FixedBytes8 => PhysicalType::FixedBytes8,
-        DataType::FixedBytes16 => PhysicalType::FixedBytes16,
+        DataType::FixedBytes8 => PhysicalType::FixedSizeBinary(8),
+        DataType::FixedBytes16 => PhysicalType::FixedSizeBinary(16),
         DataType::List(inner) => PhysicalType::List(Box::new(to_format_type(inner))),
-        DataType::MapUtf8 => PhysicalType::MapUtf8,
-        DataType::Events => PhysicalType::Events,
-        DataType::Links => PhysicalType::Links,
+        DataType::MapUtf8 => PhysicalType::map_utf8(),
+        DataType::Events => PhysicalType::List(Box::new(events_struct_type())),
+        DataType::Links => PhysicalType::List(Box::new(links_struct_type())),
     }
 }
 
-fn from_format_type(pt: &PhysicalType) -> DataType {
+fn from_format_type(pt: &PhysicalType) -> Result<DataType, FormatError> {
     match pt {
-        PhysicalType::Null => DataType::Null,
-        PhysicalType::Bool => DataType::Bool,
-        PhysicalType::Int64 => DataType::I64,
-        PhysicalType::Float64 => DataType::F64,
-        PhysicalType::Decimal128 { precision, scale } => DataType::Decimal128 {
+        PhysicalType::Null => Ok(DataType::Null),
+        PhysicalType::Bool => Ok(DataType::Bool),
+        PhysicalType::Int64 => Ok(DataType::I64),
+        PhysicalType::Float64 => Ok(DataType::F64),
+        PhysicalType::Decimal128 { precision, scale } => Ok(DataType::Decimal128 {
             precision: *precision,
             scale: *scale,
+        }),
+        PhysicalType::Timestamp {
+            unit: TimeUnit::Nanosecond,
+            tz,
+        } => match tz.as_deref() {
+            None => Ok(DataType::TimestampNs { utc: false }),
+            Some("UTC") => Ok(DataType::TimestampNs { utc: true }),
+            Some(_) => Err(FormatError::SchemaMismatch {
+                reason: "unsupported Timestamp timezone for cetra-column",
+            }),
         },
-        PhysicalType::TimestampNs { utc } => DataType::TimestampNs { utc: *utc },
-        PhysicalType::Date32 => DataType::Date,
-        PhysicalType::Interval => DataType::Interval,
-        PhysicalType::Utf8 => DataType::Utf8,
-        PhysicalType::Binary => DataType::Binary,
-        PhysicalType::FixedBytes8 => DataType::FixedBytes8,
-        PhysicalType::FixedBytes16 => DataType::FixedBytes16,
-        PhysicalType::List(inner) => DataType::List(Box::new(from_format_type(inner))),
-        PhysicalType::MapUtf8 => DataType::MapUtf8,
-        PhysicalType::Events => DataType::Events,
-        PhysicalType::Links => DataType::Links,
+        PhysicalType::Date32 => Ok(DataType::Date),
+        PhysicalType::Interval => Ok(DataType::Interval),
+        PhysicalType::Utf8 => Ok(DataType::Utf8),
+        PhysicalType::Binary => Ok(DataType::Binary),
+        PhysicalType::FixedSizeBinary(8) => Ok(DataType::FixedBytes8),
+        PhysicalType::FixedSizeBinary(16) => Ok(DataType::FixedBytes16),
+        PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Struct(fields) if is_events_struct_fields(fields)) => {
+            Ok(DataType::Events)
+        }
+        PhysicalType::List(inner) if matches!(inner.as_ref(), PhysicalType::Struct(fields) if is_links_struct_fields(fields)) => {
+            Ok(DataType::Links)
+        }
+        PhysicalType::List(inner) => Ok(DataType::List(Box::new(from_format_type(inner)?))),
+        pt if pt.is_map_utf8() => Ok(DataType::MapUtf8),
+        PhysicalType::Int8
+        | PhysicalType::Int16
+        | PhysicalType::Int32
+        | PhysicalType::UInt8
+        | PhysicalType::UInt16
+        | PhysicalType::UInt32
+        | PhysicalType::UInt64
+        | PhysicalType::Float16
+        | PhysicalType::Float32
+        | PhysicalType::Decimal256 { .. }
+        | PhysicalType::Date64
+        | PhysicalType::Time32(_)
+        | PhysicalType::Time64(_)
+        | PhysicalType::Timestamp { .. }
+        | PhysicalType::Duration(_)
+        | PhysicalType::FixedSizeBinary(_)
+        | PhysicalType::FixedSizeList { .. }
+        | PhysicalType::Map { .. }
+        | PhysicalType::Struct(_) => Err(FormatError::SchemaMismatch {
+            reason: "PhysicalType is not representable in cetra-column",
+        }),
     }
 }
 
@@ -92,8 +178,14 @@ pub(crate) fn from_format_schema(schema: &FormatSchema) -> Result<Schema, Format
     let fields = schema
         .fields()
         .iter()
-        .map(|f| Field::new(f.name.clone(), from_format_type(&f.data_type), f.nullable))
-        .collect();
+        .map(|f| {
+            Ok(Field::new(
+                f.name.clone(),
+                from_format_type(&f.data_type)?,
+                f.nullable,
+            ))
+        })
+        .collect::<Result<Vec<_>, FormatError>>()?;
     Schema::try_new(fields).map_err(column_err_to_format)
 }
 
@@ -144,84 +236,309 @@ fn to_format_scalar(v: ColScalarValue) -> FormatScalarValue {
             precision,
             scale,
         },
-        ColScalarValue::TimestampNs { value, utc } => FormatScalarValue::TimestampNs { value, utc },
+        ColScalarValue::TimestampNs { value, utc } => FormatScalarValue::Timestamp {
+            value,
+            unit: TimeUnit::Nanosecond,
+            tz: utc.then(|| "UTC".to_owned()),
+        },
         ColScalarValue::Date(x) => FormatScalarValue::Date32(x),
         ColScalarValue::Interval(iv) => FormatScalarValue::Interval(to_format_interval(iv)),
         ColScalarValue::Utf8(s) => FormatScalarValue::Utf8(s),
         ColScalarValue::Binary(b) => FormatScalarValue::Binary(b),
-        ColScalarValue::FixedBytes8(b) => FormatScalarValue::FixedBytes8(b),
-        ColScalarValue::FixedBytes16(b) => FormatScalarValue::FixedBytes16(b),
+        ColScalarValue::FixedBytes8(b) => FormatScalarValue::FixedSizeBinary(b.to_vec()),
+        ColScalarValue::FixedBytes16(b) => FormatScalarValue::FixedSizeBinary(b.to_vec()),
         ColScalarValue::List { item_type, values } => FormatScalarValue::List {
             item_type: to_format_type(&item_type),
             values: values.into_iter().map(to_format_scalar).collect(),
         },
-        ColScalarValue::MapUtf8(entries) => FormatScalarValue::MapUtf8(entries),
-        ColScalarValue::Events(evs) => FormatScalarValue::Events(
-            evs.into_iter()
-                .map(|e| FormatEventItem {
-                    time: e.time,
-                    name: e.name,
-                    attributes: e.attributes,
+        ColScalarValue::MapUtf8(entries) => FormatScalarValue::Map {
+            key_type: PhysicalType::Utf8,
+            value_type: PhysicalType::Utf8,
+            value_nullable: true,
+            entries: entries
+                .into_iter()
+                .map(|(k, v)| {
+                    (
+                        FormatScalarValue::Utf8(k),
+                        match v {
+                            Some(s) => FormatScalarValue::Utf8(s),
+                            None => FormatScalarValue::Null(PhysicalType::Utf8),
+                        },
+                    )
                 })
                 .collect(),
-        ),
-        ColScalarValue::Links(lks) => FormatScalarValue::Links(
-            lks.into_iter()
-                .map(|l| FormatLinkItem {
-                    trace_id: l.trace_id,
-                    span_id: l.span_id,
-                    attributes: l.attributes,
+        },
+        ColScalarValue::Events(evs) => {
+            let fields = events_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let values = evs
+                .into_iter()
+                .map(|e| FormatScalarValue::Struct {
+                    fields: fields.clone(),
+                    values: vec![
+                        FormatScalarValue::Timestamp {
+                            value: e.time,
+                            unit: TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        FormatScalarValue::Utf8(e.name),
+                        match e.attributes {
+                            Some(a) => FormatScalarValue::Utf8(a),
+                            None => FormatScalarValue::Null(PhysicalType::Utf8),
+                        },
+                    ],
                 })
-                .collect(),
-        ),
+                .collect();
+            FormatScalarValue::List { item_type, values }
+        }
+        ColScalarValue::Links(lks) => {
+            let fields = links_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let values = lks
+                .into_iter()
+                .map(|l| FormatScalarValue::Struct {
+                    fields: fields.clone(),
+                    values: vec![
+                        FormatScalarValue::FixedSizeBinary(l.trace_id.to_vec()),
+                        FormatScalarValue::FixedSizeBinary(l.span_id.to_vec()),
+                        match l.attributes {
+                            Some(a) => FormatScalarValue::Utf8(a),
+                            None => FormatScalarValue::Null(PhysicalType::Utf8),
+                        },
+                    ],
+                })
+                .collect();
+            FormatScalarValue::List { item_type, values }
+        }
     }
 }
 
-fn from_format_scalar(v: FormatScalarValue) -> ColScalarValue {
+fn from_format_scalar(v: FormatScalarValue) -> Result<ColScalarValue, FormatError> {
     match v {
-        FormatScalarValue::Null(pt) => ColScalarValue::Null(from_format_type(&pt)),
-        FormatScalarValue::Bool(b) => ColScalarValue::Bool(b),
-        FormatScalarValue::Int64(x) => ColScalarValue::I64(x),
-        FormatScalarValue::Float64(x) => ColScalarValue::F64(x),
+        FormatScalarValue::Null(pt) => Ok(ColScalarValue::Null(from_format_type(&pt)?)),
+        FormatScalarValue::Bool(b) => Ok(ColScalarValue::Bool(b)),
+        FormatScalarValue::Int64(x) => Ok(ColScalarValue::I64(x)),
+        FormatScalarValue::Float64(x) => Ok(ColScalarValue::F64(x)),
         FormatScalarValue::Decimal128 {
             value,
             precision,
             scale,
-        } => ColScalarValue::Decimal128 {
+        } => Ok(ColScalarValue::Decimal128 {
             value,
             precision,
             scale,
+        }),
+        FormatScalarValue::Timestamp {
+            value,
+            unit: TimeUnit::Nanosecond,
+            tz,
+        } => match tz.as_deref() {
+            None => Ok(ColScalarValue::TimestampNs { value, utc: false }),
+            Some("UTC") => Ok(ColScalarValue::TimestampNs { value, utc: true }),
+            Some(_) => Err(FormatError::SchemaMismatch {
+                reason: "unsupported Timestamp timezone for cetra-column",
+            }),
         },
-        FormatScalarValue::TimestampNs { value, utc } => ColScalarValue::TimestampNs { value, utc },
-        FormatScalarValue::Date32(x) => ColScalarValue::Date(x),
-        FormatScalarValue::Interval(iv) => ColScalarValue::Interval(from_format_interval(iv)),
-        FormatScalarValue::Utf8(s) => ColScalarValue::Utf8(s),
-        FormatScalarValue::Binary(b) => ColScalarValue::Binary(b),
-        FormatScalarValue::FixedBytes8(b) => ColScalarValue::FixedBytes8(b),
-        FormatScalarValue::FixedBytes16(b) => ColScalarValue::FixedBytes16(b),
-        FormatScalarValue::List { item_type, values } => ColScalarValue::List {
-            item_type: from_format_type(&item_type),
-            values: values.into_iter().map(from_format_scalar).collect(),
-        },
-        FormatScalarValue::MapUtf8(entries) => ColScalarValue::MapUtf8(entries),
-        FormatScalarValue::Events(evs) => ColScalarValue::Events(
-            evs.into_iter()
-                .map(|e| ColEventItem {
-                    time: e.time,
-                    name: e.name,
-                    attributes: e.attributes,
-                })
-                .collect(),
-        ),
-        FormatScalarValue::Links(lks) => ColScalarValue::Links(
-            lks.into_iter()
-                .map(|l| ColLinkItem {
-                    trace_id: l.trace_id,
-                    span_id: l.span_id,
-                    attributes: l.attributes,
-                })
-                .collect(),
-        ),
+        FormatScalarValue::Date32(x) => Ok(ColScalarValue::Date(x)),
+        FormatScalarValue::Interval(iv) => Ok(ColScalarValue::Interval(from_format_interval(iv))),
+        FormatScalarValue::Utf8(s) => Ok(ColScalarValue::Utf8(s)),
+        FormatScalarValue::Binary(b) => Ok(ColScalarValue::Binary(b)),
+        FormatScalarValue::FixedSizeBinary(b) if b.len() == 8 => {
+            let arr = <[u8; 8]>::try_from(b.as_slice()).map_err(|_| FormatError::Corrupt {
+                reason: "FixedSizeBinary(8) length mismatch",
+            })?;
+            Ok(ColScalarValue::FixedBytes8(arr))
+        }
+        FormatScalarValue::FixedSizeBinary(b) if b.len() == 16 => {
+            let arr = <[u8; 16]>::try_from(b.as_slice()).map_err(|_| FormatError::Corrupt {
+                reason: "FixedSizeBinary(16) length mismatch",
+            })?;
+            Ok(ColScalarValue::FixedBytes16(arr))
+        }
+        FormatScalarValue::List {
+            item_type: PhysicalType::Struct(fields),
+            values,
+        } if is_events_struct_fields(&fields) => {
+            let mut out = Vec::with_capacity(values.len());
+            for elem in values {
+                let FormatScalarValue::Struct {
+                    fields: ef,
+                    values: ev,
+                } = elem
+                else {
+                    return Err(FormatError::Corrupt {
+                        reason: "events list element must be non-null Struct",
+                    });
+                };
+                if !is_events_struct_fields(&ef) || ev.len() != 3 {
+                    return Err(FormatError::Corrupt {
+                        reason: "events struct element shape mismatch",
+                    });
+                }
+                let mut iter = ev.into_iter();
+                let (Some(v_time), Some(v_name), Some(v_attrs)) =
+                    (iter.next(), iter.next(), iter.next())
+                else {
+                    return Err(FormatError::Corrupt {
+                        reason: "events struct element arity mismatch",
+                    });
+                };
+                let FormatScalarValue::Timestamp {
+                    value: time,
+                    unit: TimeUnit::Nanosecond,
+                    tz: Some(tz),
+                } = v_time
+                else {
+                    return Err(FormatError::Corrupt {
+                        reason: "events.time must be non-null UTC nanosecond Timestamp",
+                    });
+                };
+                if tz != "UTC" {
+                    return Err(FormatError::Corrupt {
+                        reason: "events.time timezone must be UTC",
+                    });
+                }
+                let FormatScalarValue::Utf8(name) = v_name else {
+                    return Err(FormatError::Corrupt {
+                        reason: "events.name must be non-null Utf8",
+                    });
+                };
+                let attributes = match v_attrs {
+                    FormatScalarValue::Utf8(s) => Some(s),
+                    FormatScalarValue::Null(PhysicalType::Utf8) => None,
+                    _ => {
+                        return Err(FormatError::Corrupt {
+                            reason: "events.attributes must be Utf8 or Null(Utf8)",
+                        });
+                    }
+                };
+                out.push(ColEventItem {
+                    time,
+                    name,
+                    attributes,
+                });
+            }
+            Ok(ColScalarValue::Events(out))
+        }
+        FormatScalarValue::List {
+            item_type: PhysicalType::Struct(fields),
+            values,
+        } if is_links_struct_fields(&fields) => {
+            let mut out = Vec::with_capacity(values.len());
+            for elem in values {
+                let FormatScalarValue::Struct {
+                    fields: lf,
+                    values: lv,
+                } = elem
+                else {
+                    return Err(FormatError::Corrupt {
+                        reason: "links list element must be non-null Struct",
+                    });
+                };
+                if !is_links_struct_fields(&lf) || lv.len() != 3 {
+                    return Err(FormatError::Corrupt {
+                        reason: "links struct element shape mismatch",
+                    });
+                }
+                let mut iter = lv.into_iter();
+                let (Some(v_tid), Some(v_sid), Some(v_attrs)) =
+                    (iter.next(), iter.next(), iter.next())
+                else {
+                    return Err(FormatError::Corrupt {
+                        reason: "links struct element arity mismatch",
+                    });
+                };
+                let FormatScalarValue::FixedSizeBinary(tid_bytes) = v_tid else {
+                    return Err(FormatError::Corrupt {
+                        reason: "links.trace_id must be non-null FixedSizeBinary(16)",
+                    });
+                };
+                let trace_id = <[u8; 16]>::try_from(tid_bytes.as_slice()).map_err(|_| {
+                    FormatError::Corrupt {
+                        reason: "links.trace_id width must be 16 bytes",
+                    }
+                })?;
+                let FormatScalarValue::FixedSizeBinary(sid_bytes) = v_sid else {
+                    return Err(FormatError::Corrupt {
+                        reason: "links.span_id must be non-null FixedSizeBinary(8)",
+                    });
+                };
+                let span_id = <[u8; 8]>::try_from(sid_bytes.as_slice()).map_err(|_| {
+                    FormatError::Corrupt {
+                        reason: "links.span_id width must be 8 bytes",
+                    }
+                })?;
+                let attributes = match v_attrs {
+                    FormatScalarValue::Utf8(s) => Some(s),
+                    FormatScalarValue::Null(PhysicalType::Utf8) => None,
+                    _ => {
+                        return Err(FormatError::Corrupt {
+                            reason: "links.attributes must be Utf8 or Null(Utf8)",
+                        });
+                    }
+                };
+                out.push(ColLinkItem {
+                    trace_id,
+                    span_id,
+                    attributes,
+                });
+            }
+            Ok(ColScalarValue::Links(out))
+        }
+        FormatScalarValue::List { item_type, values } => Ok(ColScalarValue::List {
+            item_type: from_format_type(&item_type)?,
+            values: values
+                .into_iter()
+                .map(from_format_scalar)
+                .collect::<Result<Vec<_>, _>>()?,
+        }),
+        FormatScalarValue::Map {
+            key_type: PhysicalType::Utf8,
+            value_type: PhysicalType::Utf8,
+            value_nullable: true,
+            entries,
+        } => {
+            let mut out = Vec::with_capacity(entries.len());
+            for (k, v) in entries {
+                let FormatScalarValue::Utf8(ks) = k else {
+                    return Err(FormatError::SchemaMismatch {
+                        reason: "Map<Utf8, Utf8, nullable> key is not Utf8",
+                    });
+                };
+                let vs = match v {
+                    FormatScalarValue::Utf8(s) => Some(s),
+                    FormatScalarValue::Null(PhysicalType::Utf8) => None,
+                    _ => {
+                        return Err(FormatError::SchemaMismatch {
+                            reason: "Map<Utf8, Utf8, nullable> value is not Utf8 or Null(Utf8)",
+                        });
+                    }
+                };
+                out.push((ks, vs));
+            }
+            Ok(ColScalarValue::MapUtf8(out))
+        }
+        FormatScalarValue::Int8(_)
+        | FormatScalarValue::Int16(_)
+        | FormatScalarValue::Int32(_)
+        | FormatScalarValue::UInt8(_)
+        | FormatScalarValue::UInt16(_)
+        | FormatScalarValue::UInt32(_)
+        | FormatScalarValue::UInt64(_)
+        | FormatScalarValue::Float16(_)
+        | FormatScalarValue::Float32(_)
+        | FormatScalarValue::Decimal256 { .. }
+        | FormatScalarValue::Date64(_)
+        | FormatScalarValue::Time32 { .. }
+        | FormatScalarValue::Time64 { .. }
+        | FormatScalarValue::Timestamp { .. }
+        | FormatScalarValue::Duration { .. }
+        | FormatScalarValue::FixedSizeBinary(_)
+        | FormatScalarValue::FixedSizeList { .. }
+        | FormatScalarValue::Map { .. }
+        | FormatScalarValue::Struct { .. } => Err(FormatError::SchemaMismatch {
+            reason: "ScalarValue type is not representable in cetra-column",
+        }),
     }
 }
 
@@ -256,7 +573,11 @@ fn to_format_flat_owned(fc: FlatColumn) -> Result<DecodedFlatColumn, FormatError
             precision,
             scale,
         },
-        FlatData::TimestampNs { values, utc } => DecodedFlat::TimestampNs { values, utc },
+        FlatData::TimestampNs { values, utc } => DecodedFlat::Timestamp {
+            values,
+            unit: TimeUnit::Nanosecond,
+            tz: utc.then(|| "UTC".to_owned()),
+        },
         FlatData::Date(v) => DecodedFlat::Date32(v),
         FlatData::Interval(v) => {
             DecodedFlat::Interval(v.into_iter().map(to_format_interval).collect())
@@ -270,10 +591,10 @@ fn to_format_flat_owned(fc: FlatColumn) -> Result<DecodedFlatColumn, FormatError
             DecodedFlat::Binary(BinaryBuffer::try_new(offsets, bytes)?)
         }
         FlatData::FixedBytes8(fb) => {
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, fb.into_bytes())?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(8, fb.into_bytes())?)
         }
         FlatData::FixedBytes16(fb) => {
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, fb.into_bytes())?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, fb.into_bytes())?)
         }
         FlatData::List {
             item_type,
@@ -298,30 +619,78 @@ fn to_format_flat_owned(fc: FlatColumn) -> Result<DecodedFlatColumn, FormatError
         }
         FlatData::Events(e) => {
             let (offsets, times, names, attributes, attribute_nulls) = e.into_parts();
+            let event_count = times.len();
             let fmt_names = to_format_raw_utf8_owned(names)?;
             let fmt_attrs = to_format_raw_utf8_owned(attributes)?;
             let fmt_attr_nulls = attribute_nulls.map(to_format_bitmap_owned).transpose()?;
-            DecodedFlat::Events(Box::new(EventsBuffer::try_new(
+            let fields = events_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields,
+                    columns: vec![
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: times,
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_names),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_attrs),
+                            fmt_attr_nulls,
+                        )?),
+                    ],
+                    row_count: event_count,
+                },
+                None,
+            )?);
+            DecodedFlat::List {
+                item_type,
                 offsets,
-                times,
-                fmt_names,
-                fmt_attrs,
-                fmt_attr_nulls,
-            )?))
+                values: Box::new(struct_col),
+            }
         }
         FlatData::Links(l) => {
             let (offsets, trace_ids, span_ids, attributes, attribute_nulls) = l.into_parts();
+            let link_count = attributes.len();
             let fmt_trace_ids = FixedBinaryBuffer::try_new(16, trace_ids)?;
             let fmt_span_ids = FixedBinaryBuffer::try_new(8, span_ids)?;
             let fmt_attrs = to_format_raw_utf8_owned(attributes)?;
             let fmt_attr_nulls = attribute_nulls.map(to_format_bitmap_owned).transpose()?;
-            DecodedFlat::Links(Box::new(LinksBuffer::try_new(
+            let fields = links_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields,
+                    columns: vec![
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedSizeBinary(fmt_trace_ids),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedSizeBinary(fmt_span_ids),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_attrs),
+                            fmt_attr_nulls,
+                        )?),
+                    ],
+                    row_count: link_count,
+                },
+                None,
+            )?);
+            DecodedFlat::List {
+                item_type,
                 offsets,
-                fmt_trace_ids,
-                fmt_span_ids,
-                fmt_attrs,
-                fmt_attr_nulls,
-            )?))
+                values: Box::new(struct_col),
+            }
         }
     };
     DecodedFlatColumn::try_new(fmt_data, fmt_nulls)
@@ -343,9 +712,10 @@ fn to_format_flat_ref(fc: &FlatColumn) -> Result<DecodedFlatColumn, FormatError>
             precision: *precision,
             scale: *scale,
         },
-        FlatData::TimestampNs { values, utc } => DecodedFlat::TimestampNs {
+        FlatData::TimestampNs { values, utc } => DecodedFlat::Timestamp {
             values: values.clone(),
-            utc: *utc,
+            unit: TimeUnit::Nanosecond,
+            tz: utc.then(|| "UTC".to_owned()),
         },
         FlatData::Date(v) => DecodedFlat::Date32(v.clone()),
         FlatData::Interval(v) => {
@@ -357,10 +727,10 @@ fn to_format_flat_ref(fc: &FlatColumn) -> Result<DecodedFlatColumn, FormatError>
             b.bytes().to_vec(),
         )?),
         FlatData::FixedBytes8(fb) => {
-            DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, fb.as_bytes().to_vec())?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(8, fb.as_bytes().to_vec())?)
         }
         FlatData::FixedBytes16(fb) => {
-            DecodedFlat::FixedBytes16(FixedBinaryBuffer::try_new(16, fb.as_bytes().to_vec())?)
+            DecodedFlat::FixedSizeBinary(FixedBinaryBuffer::try_new(16, fb.as_bytes().to_vec())?)
         }
         FlatData::List {
             item_type,
@@ -383,30 +753,78 @@ fn to_format_flat_ref(fc: &FlatColumn) -> Result<DecodedFlatColumn, FormatError>
             )?))
         }
         FlatData::Events(e) => {
+            let event_count = e.event_count();
             let fmt_names = to_format_raw_utf8_ref(e.names())?;
             let fmt_attrs = to_format_raw_utf8_ref(e.attributes())?;
             let fmt_attr_nulls = e.attribute_nulls().map(to_format_bitmap).transpose()?;
-            DecodedFlat::Events(Box::new(EventsBuffer::try_new(
-                e.offsets().to_vec(),
-                e.times().to_vec(),
-                fmt_names,
-                fmt_attrs,
-                fmt_attr_nulls,
-            )?))
+            let fields = events_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields,
+                    columns: vec![
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Timestamp {
+                                values: e.times().to_vec(),
+                                unit: TimeUnit::Nanosecond,
+                                tz: Some("UTC".to_owned()),
+                            },
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_names),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_attrs),
+                            fmt_attr_nulls,
+                        )?),
+                    ],
+                    row_count: event_count,
+                },
+                None,
+            )?);
+            DecodedFlat::List {
+                item_type,
+                offsets: e.offsets().to_vec(),
+                values: Box::new(struct_col),
+            }
         }
         FlatData::Links(l) => {
+            let link_count = l.link_count();
             let fmt_trace_ids =
                 FixedBinaryBuffer::try_new(16, l.trace_ids().as_flattened().to_vec())?;
             let fmt_span_ids = FixedBinaryBuffer::try_new(8, l.span_ids().as_flattened().to_vec())?;
             let fmt_attrs = to_format_raw_utf8_ref(l.attributes())?;
             let fmt_attr_nulls = l.attribute_nulls().map(to_format_bitmap).transpose()?;
-            DecodedFlat::Links(Box::new(LinksBuffer::try_new(
-                l.offsets().to_vec(),
-                fmt_trace_ids,
-                fmt_span_ids,
-                fmt_attrs,
-                fmt_attr_nulls,
-            )?))
+            let fields = links_struct_fields();
+            let item_type = PhysicalType::Struct(fields.clone());
+            let struct_col = DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields,
+                    columns: vec![
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedSizeBinary(fmt_trace_ids),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::FixedSizeBinary(fmt_span_ids),
+                            None,
+                        )?),
+                        DecodedColumn::Flat(DecodedFlatColumn::try_new(
+                            DecodedFlat::Utf8Raw(fmt_attrs),
+                            fmt_attr_nulls,
+                        )?),
+                    ],
+                    row_count: link_count,
+                },
+                None,
+            )?);
+            DecodedFlat::List {
+                item_type,
+                offsets: l.offsets().to_vec(),
+                values: Box::new(struct_col),
+            }
         }
     };
     DecodedFlatColumn::try_new(fmt_data, fmt_nulls)
@@ -502,6 +920,89 @@ pub(crate) fn to_format_batch_owned(batch: Batch) -> Result<DecodedBatch, Format
     DecodedBatch::try_new_shared(fmt_schema, fmt_cols, raw_len, fmt_sel)
 }
 
+fn into_flat_child(col: DecodedColumn) -> Result<DecodedFlatColumn, FormatError> {
+    match col {
+        DecodedColumn::Flat(fc) => Ok(fc),
+        other => other.materialize(),
+    }
+}
+
+fn utf8_from_format_flat_data(data: DecodedFlat) -> Result<Utf8Data, FormatError> {
+    match data {
+        DecodedFlat::Utf8Raw(raw) => {
+            let (off, bytes) = raw.into_parts();
+            Utf8Data::try_new(off, bytes).map_err(column_err_to_format)
+        }
+        DecodedFlat::Utf8(u) => {
+            let (off, bytes) = u.into_parts();
+            Utf8Data::try_new(off, bytes).map_err(column_err_to_format)
+        }
+        _ => Err(FormatError::Corrupt {
+            reason: "expected Utf8 child column in events/links struct",
+        }),
+    }
+}
+
+fn unwrap_struct_list_children(
+    values: DecodedColumn,
+    expected_events: bool,
+) -> Result<Option<[DecodedColumn; 3]>, FormatError> {
+    let flat_struct = match values {
+        DecodedColumn::Flat(sf) => sf,
+        DecodedColumn::Const { value, len } => {
+            if value.is_null() {
+                if len > 0 {
+                    return Err(FormatError::Corrupt {
+                        reason: "events/links struct elements cannot be null",
+                    });
+                }
+                return Ok(None);
+            }
+            if len == 0 {
+                return Ok(None);
+            }
+            DecodedColumn::Const { value, len }.materialize()?
+        }
+        other => other.materialize()?,
+    };
+    if flat_struct.has_nulls() {
+        return Err(FormatError::Corrupt {
+            reason: "events/links struct elements cannot be null",
+        });
+    }
+    let (data, _) = flat_struct.into_parts();
+    let DecodedFlat::Struct {
+        fields,
+        columns,
+        row_count,
+    } = data
+    else {
+        return Err(FormatError::Corrupt {
+            reason: "expected DecodedFlat::Struct in events/links list",
+        });
+    };
+    let shape_ok = if expected_events {
+        is_events_struct_fields(&fields)
+    } else {
+        is_links_struct_fields(&fields)
+    };
+    if !shape_ok || columns.len() != 3 {
+        return Err(FormatError::Corrupt {
+            reason: "events/links struct shape mismatch",
+        });
+    }
+    if row_count == 0 {
+        return Ok(None);
+    }
+    let mut iter = columns.into_iter();
+    let (Some(c0), Some(c1), Some(c2)) = (iter.next(), iter.next(), iter.next()) else {
+        return Err(FormatError::Corrupt {
+            reason: "events/links struct arity mismatch",
+        });
+    };
+    Ok(Some([c0, c1, c2]))
+}
+
 fn from_format_flat(fc: DecodedFlatColumn) -> Result<FlatColumn, FormatError> {
     let (data, nulls) = fc.into_parts();
     let col_nulls = nulls.map(from_format_bitmap).transpose()?;
@@ -519,7 +1020,19 @@ fn from_format_flat(fc: DecodedFlatColumn) -> Result<FlatColumn, FormatError> {
             precision,
             scale,
         },
-        DecodedFlat::TimestampNs { values, utc } => FlatData::TimestampNs { values, utc },
+        DecodedFlat::Timestamp {
+            values,
+            unit: TimeUnit::Nanosecond,
+            tz,
+        } => match tz.as_deref() {
+            None => FlatData::TimestampNs { values, utc: false },
+            Some("UTC") => FlatData::TimestampNs { values, utc: true },
+            Some(_) => {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "unsupported Timestamp timezone for cetra-column",
+                });
+            }
+        },
         DecodedFlat::Date32(v) => FlatData::Date(v),
         DecodedFlat::Interval(v) => {
             FlatData::Interval(v.into_iter().map(from_format_interval).collect())
@@ -536,21 +1049,187 @@ fn from_format_flat(fc: DecodedFlatColumn) -> Result<FlatColumn, FormatError> {
             let (offsets, bytes) = b.into_parts();
             FlatData::Binary(BinaryData::try_new(offsets, bytes).map_err(column_err_to_format)?)
         }
-        DecodedFlat::FixedBytes8(fb) => FlatData::FixedBytes8(
-            FixedBytes::<8>::try_from_bytes(fb.into_bytes()).map_err(column_err_to_format)?,
-        ),
-        DecodedFlat::FixedBytes16(fb) => FlatData::FixedBytes16(
-            FixedBytes::<16>::try_from_bytes(fb.into_bytes()).map_err(column_err_to_format)?,
-        ),
+        DecodedFlat::FixedSizeBinary(fb) => match fb.width() {
+            8 => FlatData::FixedBytes8(
+                FixedBytes::<8>::try_from_bytes(fb.into_bytes()).map_err(column_err_to_format)?,
+            ),
+            16 => FlatData::FixedBytes16(
+                FixedBytes::<16>::try_from_bytes(fb.into_bytes()).map_err(column_err_to_format)?,
+            ),
+            _ => {
+                return Err(FormatError::SchemaMismatch {
+                    reason: "unsupported FixedSizeBinary width for cetra-column",
+                });
+            }
+        },
+        DecodedFlat::List {
+            item_type: PhysicalType::Struct(fields),
+            offsets,
+            values,
+        } if is_events_struct_fields(&fields) => {
+            let Some([c0, c1, c2]) = unwrap_struct_list_children(*values, true)? else {
+                return FlatColumn::try_new(
+                    FlatData::Events(Box::new(
+                        EventsData::try_new(
+                            offsets,
+                            Vec::new(),
+                            Utf8Data::empty(),
+                            Utf8Data::empty(),
+                            None,
+                        )
+                        .map_err(column_err_to_format)?,
+                    )),
+                    col_nulls,
+                )
+                .map_err(column_err_to_format);
+            };
+            let c0_flat = into_flat_child(c0)?;
+            if c0_flat.has_nulls() {
+                return Err(FormatError::Corrupt {
+                    reason: "events.time cannot contain nulls",
+                });
+            }
+            let (c0_data, _) = c0_flat.into_parts();
+            let DecodedFlat::Timestamp {
+                values: times,
+                unit: TimeUnit::Nanosecond,
+                tz: Some(tz),
+            } = c0_data
+            else {
+                return Err(FormatError::Corrupt {
+                    reason: "events.time must be UTC nanosecond Timestamp",
+                });
+            };
+            if tz != "UTC" {
+                return Err(FormatError::Corrupt {
+                    reason: "events.time timezone must be UTC",
+                });
+            }
+            let c1_flat = into_flat_child(c1)?;
+            if c1_flat.has_nulls() {
+                return Err(FormatError::Corrupt {
+                    reason: "events.name cannot contain nulls",
+                });
+            }
+            let (c1_data, _) = c1_flat.into_parts();
+            let col_names = utf8_from_format_flat_data(c1_data)?;
+
+            let c2_flat = into_flat_child(c2)?;
+            let (c2_data, c2_nulls) = c2_flat.into_parts();
+            let col_attrs = utf8_from_format_flat_data(c2_data)?;
+            let col_attr_nulls = c2_nulls.map(from_format_bitmap).transpose()?;
+            FlatData::Events(Box::new(
+                EventsData::try_new(offsets, times, col_names, col_attrs, col_attr_nulls)
+                    .map_err(column_err_to_format)?,
+            ))
+        }
+        DecodedFlat::List {
+            item_type: PhysicalType::Struct(fields),
+            offsets,
+            values,
+        } if is_links_struct_fields(&fields) => {
+            let Some([c0, c1, c2]) = unwrap_struct_list_children(*values, false)? else {
+                return FlatColumn::try_new(
+                    FlatData::Links(Box::new(
+                        LinksData::try_new(
+                            offsets,
+                            FixedBytes::new(),
+                            FixedBytes::new(),
+                            Utf8Data::empty(),
+                            None,
+                        )
+                        .map_err(column_err_to_format)?,
+                    )),
+                    col_nulls,
+                )
+                .map_err(column_err_to_format);
+            };
+            let c0_flat = into_flat_child(c0)?;
+            if c0_flat.has_nulls() {
+                return Err(FormatError::Corrupt {
+                    reason: "links.trace_id cannot contain nulls",
+                });
+            }
+            let (c0_data, _) = c0_flat.into_parts();
+            let DecodedFlat::FixedSizeBinary(fb_tid) = c0_data else {
+                return Err(FormatError::Corrupt {
+                    reason: "links.trace_id must be FixedSizeBinary(16)",
+                });
+            };
+            if fb_tid.width() != 16 {
+                return Err(FormatError::Corrupt {
+                    reason: "links.trace_id width must be 16",
+                });
+            }
+            let col_trace_ids = FixedBytes::<16>::try_from_bytes(fb_tid.into_bytes())
+                .map_err(column_err_to_format)?;
+
+            let c1_flat = into_flat_child(c1)?;
+            if c1_flat.has_nulls() {
+                return Err(FormatError::Corrupt {
+                    reason: "links.span_id cannot contain nulls",
+                });
+            }
+            let (c1_data, _) = c1_flat.into_parts();
+            let DecodedFlat::FixedSizeBinary(fb_sid) = c1_data else {
+                return Err(FormatError::Corrupt {
+                    reason: "links.span_id must be FixedSizeBinary(8)",
+                });
+            };
+            if fb_sid.width() != 8 {
+                return Err(FormatError::Corrupt {
+                    reason: "links.span_id width must be 8",
+                });
+            }
+            let col_span_ids = FixedBytes::<8>::try_from_bytes(fb_sid.into_bytes())
+                .map_err(column_err_to_format)?;
+
+            let c2_flat = into_flat_child(c2)?;
+            let (c2_data, c2_nulls) = c2_flat.into_parts();
+            let col_attrs = utf8_from_format_flat_data(c2_data)?;
+            let col_attr_nulls = c2_nulls.map(from_format_bitmap).transpose()?;
+            FlatData::Links(Box::new(
+                LinksData::try_new(
+                    offsets,
+                    col_trace_ids,
+                    col_span_ids,
+                    col_attrs,
+                    col_attr_nulls,
+                )
+                .map_err(column_err_to_format)?,
+            ))
+        }
         DecodedFlat::List {
             item_type,
             offsets,
             values,
         } => FlatData::List {
-            item_type: from_format_type(&item_type),
+            item_type: from_format_type(&item_type)?,
             offsets,
             values: Box::new(from_format_column(*values)?),
         },
+        DecodedFlat::Int8(_)
+        | DecodedFlat::Int16(_)
+        | DecodedFlat::Int32(_)
+        | DecodedFlat::UInt8(_)
+        | DecodedFlat::UInt16(_)
+        | DecodedFlat::UInt32(_)
+        | DecodedFlat::UInt64(_)
+        | DecodedFlat::Float16(_)
+        | DecodedFlat::Float32(_)
+        | DecodedFlat::Decimal256 { .. }
+        | DecodedFlat::Date64(_)
+        | DecodedFlat::Time32 { .. }
+        | DecodedFlat::Time64 { .. }
+        | DecodedFlat::Timestamp { .. }
+        | DecodedFlat::Duration { .. }
+        | DecodedFlat::FixedSizeList { .. }
+        | DecodedFlat::Map { .. }
+        | DecodedFlat::Struct { .. } => {
+            return Err(FormatError::SchemaMismatch {
+                reason: "DecodedFlat type is not representable in cetra-column",
+            });
+        }
         DecodedFlat::MapUtf8(m) => {
             let (offsets, keys, values, value_nulls) = m.into_parts();
             let (k_off, k_bytes) = keys.into_parts();
@@ -563,38 +1242,6 @@ fn from_format_flat(fc: DecodedFlatColumn) -> Result<FlatColumn, FormatError> {
                     .map_err(column_err_to_format)?,
             ))
         }
-        DecodedFlat::Events(e) => {
-            let (offsets, times, names, attributes, attribute_nulls) = e.into_parts();
-            let (n_off, n_bytes) = names.into_parts();
-            let (a_off, a_bytes) = attributes.into_parts();
-            let col_names = Utf8Data::try_new(n_off, n_bytes).map_err(column_err_to_format)?;
-            let col_attrs = Utf8Data::try_new(a_off, a_bytes).map_err(column_err_to_format)?;
-            let col_attr_nulls = attribute_nulls.map(from_format_bitmap).transpose()?;
-            FlatData::Events(Box::new(
-                EventsData::try_new(offsets, times, col_names, col_attrs, col_attr_nulls)
-                    .map_err(column_err_to_format)?,
-            ))
-        }
-        DecodedFlat::Links(l) => {
-            let (offsets, trace_ids, span_ids, attributes, attribute_nulls) = l.into_parts();
-            let col_trace_ids = FixedBytes::<16>::try_from_bytes(trace_ids.into_bytes())
-                .map_err(column_err_to_format)?;
-            let col_span_ids = FixedBytes::<8>::try_from_bytes(span_ids.into_bytes())
-                .map_err(column_err_to_format)?;
-            let (a_off, a_bytes) = attributes.into_parts();
-            let col_attrs = Utf8Data::try_new(a_off, a_bytes).map_err(column_err_to_format)?;
-            let col_attr_nulls = attribute_nulls.map(from_format_bitmap).transpose()?;
-            FlatData::Links(Box::new(
-                LinksData::try_new(
-                    offsets,
-                    col_trace_ids,
-                    col_span_ids,
-                    col_attrs,
-                    col_attr_nulls,
-                )
-                .map_err(column_err_to_format)?,
-            ))
-        }
     };
     FlatColumn::try_new(col_data, col_nulls).map_err(column_err_to_format)
 }
@@ -603,7 +1250,7 @@ fn from_format_column(col: DecodedColumn) -> Result<Column, FormatError> {
     match col {
         DecodedColumn::Flat(fc) => Ok(Column::Flat(from_format_flat(fc)?)),
         DecodedColumn::Const { value, len } => {
-            Column::try_new_const(from_format_scalar(value), len).map_err(column_err_to_format)
+            Column::try_new_const(from_format_scalar(value)?, len).map_err(column_err_to_format)
         }
         DecodedColumn::Dict(d) => {
             let (values, codes, nulls) = d.into_parts();
@@ -690,14 +1337,30 @@ mod tests {
         let schema = FormatSchema::try_new_arc(vec![
             FormatField::new("i64_col", PhysicalType::Int64, true),
             FormatField::new("f64_col", PhysicalType::Float64, false),
-            FormatField::new("fb8_col", PhysicalType::FixedBytes8, false),
-            FormatField::new("fb16_col", PhysicalType::FixedBytes16, false),
+            FormatField::new("fb8_col", PhysicalType::FixedSizeBinary(8), false),
+            FormatField::new("fb16_col", PhysicalType::FixedSizeBinary(16), false),
             FormatField::new("bin_col", PhysicalType::Binary, false),
             FormatField::new("utf8_raw_col", PhysicalType::Utf8, false),
-            FormatField::new("map_col", PhysicalType::MapUtf8, false),
-            FormatField::new("events_col", PhysicalType::Events, false),
-            FormatField::new("links_col", PhysicalType::Links, false),
+            FormatField::new("map_col", PhysicalType::map_utf8(), false),
+            FormatField::new(
+                "events_col",
+                PhysicalType::List(Box::new(events_struct_type())),
+                false,
+            ),
+            FormatField::new(
+                "links_col",
+                PhysicalType::List(Box::new(links_struct_type())),
+                false,
+            ),
             FormatField::new("bool_col", PhysicalType::Bool, false),
+            FormatField::new(
+                "ts_col",
+                PhysicalType::Timestamp {
+                    unit: TimeUnit::Nanosecond,
+                    tz: Some("UTC".to_owned()),
+                },
+                false,
+            ),
         ])
         .unwrap();
 
@@ -726,21 +1389,85 @@ mod tests {
         let map_vals = RawUtf8Buffer::try_from_slices(["v1"]).unwrap();
         let map_buf = MapUtf8Buffer::try_new(vec![0, 1, 1], map_keys, map_vals, None).unwrap();
 
+        let ev_offsets = vec![0u32, 1, 1];
+        let ev_offsets_ptr = ev_offsets.as_ptr();
+        let ev_times = vec![123i64];
+        let ev_times_ptr = ev_times.as_ptr();
         let ev_names = RawUtf8Buffer::try_from_slices(["ev1"]).unwrap();
         let ev_names_ptr = ev_names.bytes().as_ptr();
         let ev_attrs = RawUtf8Buffer::try_from_slices(["{}"]).unwrap();
-        let ev_buf =
-            EventsBuffer::try_new(vec![0, 1, 1], vec![123], ev_names, ev_attrs, None).unwrap();
+        let ev_struct_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields: events_struct_fields(),
+                    columns: vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::Timestamp {
+                                    values: ev_times,
+                                    unit: TimeUnit::Nanosecond,
+                                    tz: Some("UTC".to_owned()),
+                                },
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(ev_names), None)
+                                .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(ev_attrs), None)
+                                .unwrap(),
+                        ),
+                    ],
+                    row_count: 1,
+                },
+                None,
+            )
+            .unwrap(),
+        );
 
+        let lk_offsets = vec![0u32, 1, 1];
+        let lk_offsets_ptr = lk_offsets.as_ptr();
         let lk_trace = FixedBinaryBuffer::try_new(16, vec![7u8; 16]).unwrap();
         let lk_trace_ptr = lk_trace.bytes().as_ptr();
         let lk_span = FixedBinaryBuffer::try_new(8, vec![8u8; 8]).unwrap();
+        let lk_span_ptr = lk_span.bytes().as_ptr();
         let lk_attrs = RawUtf8Buffer::try_from_slices(["{}"]).unwrap();
-        let lk_buf =
-            LinksBuffer::try_new(vec![0, 1, 1], lk_trace, lk_span, lk_attrs, None).unwrap();
+        let lk_struct_col = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::Struct {
+                    fields: links_struct_fields(),
+                    columns: vec![
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(
+                                DecodedFlat::FixedSizeBinary(lk_trace),
+                                None,
+                            )
+                            .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::FixedSizeBinary(lk_span), None)
+                                .unwrap(),
+                        ),
+                        DecodedColumn::Flat(
+                            DecodedFlatColumn::try_new(DecodedFlat::Utf8Raw(lk_attrs), None)
+                                .unwrap(),
+                        ),
+                    ],
+                    row_count: 1,
+                },
+                None,
+            )
+            .unwrap(),
+        );
 
         let bool_bm = FormatBitmap::from_bools(&[true, false]);
         let bool_ptr = bool_bm.words().as_ptr();
+
+        let ts_vec = vec![1_000i64, 2_000];
+        let ts_ptr = ts_vec.as_ptr();
 
         let sel_bm = FormatBitmap::from_bools(&[true, true]);
         let sel_ptr = sel_bm.words().as_ptr();
@@ -757,14 +1484,16 @@ mod tests {
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::FixedBytes8(FixedBinaryBuffer::try_new(8, fb8_bytes).unwrap()),
+                        DecodedFlat::FixedSizeBinary(
+                            FixedBinaryBuffer::try_new(8, fb8_bytes).unwrap(),
+                        ),
                         None,
                     )
                     .unwrap(),
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(
-                        DecodedFlat::FixedBytes16(
+                        DecodedFlat::FixedSizeBinary(
                             FixedBinaryBuffer::try_new(16, fb16_bytes).unwrap(),
                         ),
                         None,
@@ -782,14 +1511,40 @@ mod tests {
                         .unwrap(),
                 ),
                 DecodedColumn::Flat(
-                    DecodedFlatColumn::try_new(DecodedFlat::Events(Box::new(ev_buf)), None)
-                        .unwrap(),
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::List {
+                            item_type: events_struct_type(),
+                            offsets: ev_offsets,
+                            values: Box::new(ev_struct_col),
+                        },
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 DecodedColumn::Flat(
-                    DecodedFlatColumn::try_new(DecodedFlat::Links(Box::new(lk_buf)), None).unwrap(),
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::List {
+                            item_type: links_struct_type(),
+                            offsets: lk_offsets,
+                            values: Box::new(lk_struct_col),
+                        },
+                        None,
+                    )
+                    .unwrap(),
                 ),
                 DecodedColumn::Flat(
                     DecodedFlatColumn::try_new(DecodedFlat::Bool(bool_bm), None).unwrap(),
+                ),
+                DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: ts_vec,
+                            unit: TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        None,
+                    )
+                    .unwrap(),
                 ),
             ],
             2,
@@ -862,6 +1617,8 @@ mod tests {
         let FlatData::Events(c7_ev) = c7.data() else {
             panic!("expected Events");
         };
+        assert_eq!(c7_ev.offsets().as_ptr(), ev_offsets_ptr);
+        assert_eq!(c7_ev.times().as_ptr(), ev_times_ptr);
         assert_eq!(c7_ev.names().bytes().as_ptr(), ev_names_ptr);
 
         let Column::Flat(c8) = col_batch.column(8).unwrap() else {
@@ -870,7 +1627,9 @@ mod tests {
         let FlatData::Links(c8_lk) = c8.data() else {
             panic!("expected Links");
         };
+        assert_eq!(c8_lk.offsets().as_ptr(), lk_offsets_ptr);
         assert_eq!(c8_lk.trace_ids().as_flattened().as_ptr(), lk_trace_ptr);
+        assert_eq!(c8_lk.span_ids().as_flattened().as_ptr(), lk_span_ptr);
 
         let Column::Flat(c9) = col_batch.column(9).unwrap() else {
             panic!("expected Flat");
@@ -880,10 +1639,55 @@ mod tests {
         };
         assert_eq!(c9_bm.words().as_ptr(), bool_ptr);
 
+        let Column::Flat(c10) = col_batch.column(10).unwrap() else {
+            panic!("expected Flat");
+        };
+        let FlatData::TimestampNs {
+            values: c10_vec,
+            utc: true,
+        } = c10.data()
+        else {
+            panic!("expected TimestampNs UTC");
+        };
+        assert_eq!(c10_vec.as_ptr(), ts_ptr);
+
         let ColSelection::Mask(col_sel_bm) = col_batch.selection() else {
             panic!("expected Mask");
         };
         assert_eq!(col_sel_bm.words().as_ptr(), sel_ptr);
+
+        // Verify fallible conversion rejects Arrow scalar types not representable in cetra-column.
+        for bad_pt in [
+            PhysicalType::Int8,
+            PhysicalType::Float16,
+            PhysicalType::FixedSizeBinary(20),
+            PhysicalType::Timestamp {
+                unit: TimeUnit::Microsecond,
+                tz: None,
+            },
+            PhysicalType::Timestamp {
+                unit: TimeUnit::Nanosecond,
+                tz: Some("America/New_York".to_owned()),
+            },
+        ] {
+            let bad_schema =
+                FormatSchema::try_new_arc(vec![FormatField::new("x", bad_pt.clone(), true)])
+                    .unwrap();
+            assert!(matches!(
+                from_format_schema(&bad_schema),
+                Err(FormatError::SchemaMismatch { .. })
+            ));
+            let bad_col = DecodedColumn::try_all_nulls(&bad_pt, 1).unwrap();
+            let bad_batch = DecodedBatch::try_new_all(bad_schema, vec![bad_col], 1).unwrap();
+            assert!(matches!(
+                from_format_batch(bad_batch),
+                Err(FormatError::SchemaMismatch { .. })
+            ));
+            assert!(matches!(
+                from_format_scalar(FormatScalarValue::Null(bad_pt)),
+                Err(FormatError::SchemaMismatch { .. })
+            ));
+        }
     }
 
     #[test]
@@ -1026,6 +1830,324 @@ mod tests {
         assert!(matches!(
             column_err_to_format(ColumnError::InvalidFrame { reason: "z" }),
             FormatError::Corrupt { reason: "z" }
+        ));
+    }
+
+    #[test]
+    fn events_and_links_bridge_handles_non_flat_children_empty_and_corrupt() {
+        // 1. Owned & ref roundtrip for EventsData and LinksData.
+        let ev_data = EventsData::try_new(
+            vec![0, 2, 2, 3],
+            vec![10, 20, 30],
+            Utf8Data::try_from_slices(["start", "end", "err"]).unwrap(),
+            Utf8Data::try_from_slices(["{}", "", "{\"ok\":true}"]).unwrap(),
+            Some(ColBitmap::from_bools(&[true, false, true])),
+        )
+        .unwrap();
+        let lk_data = LinksData::try_new(
+            vec![0, 1, 1, 2],
+            FixedBytes::<16>::try_from_bytes(vec![0xAAu8; 32]).unwrap(),
+            FixedBytes::<8>::try_from_bytes(vec![0xBBu8; 16]).unwrap(),
+            Utf8Data::try_from_slices(["", "{\"kind\":\"parent\"}"]).unwrap(),
+            Some(ColBitmap::from_bools(&[false, true])),
+        )
+        .unwrap();
+        let col_schema = Schema::try_new_arc(vec![
+            Field::new("events", DataType::Events, false),
+            Field::new("links", DataType::Links, true),
+        ])
+        .unwrap();
+        let col_batch = Batch::try_new_all(
+            Arc::clone(&col_schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::Events(Box::new(ev_data)), None).unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Links(Box::new(lk_data)),
+                        Some(ColBitmap::from_bools(&[true, false, true])),
+                    )
+                    .unwrap(),
+                ),
+            ],
+            3,
+        )
+        .unwrap();
+
+        let ref_fmt = to_format_batch(&col_batch).unwrap();
+        let ref_back = from_format_batch(ref_fmt).unwrap();
+        assert_eq!(ref_back, col_batch);
+
+        let owned_fmt = to_format_batch_owned(col_batch.clone()).unwrap();
+        let owned_back = from_format_batch(owned_fmt).unwrap();
+        assert_eq!(owned_back, col_batch);
+
+        // 2. Materializing Dict / ConstNull / Rle children inside List<Struct<...>> + Const empty lists.
+        let fmt_schema = FormatSchema::try_new_arc(vec![
+            FormatField::new(
+                "events",
+                PhysicalType::List(Box::new(events_struct_type())),
+                false,
+            ),
+            FormatField::new(
+                "links",
+                PhysicalType::List(Box::new(links_struct_type())),
+                true,
+            ),
+            FormatField::new(
+                "const_empty_events",
+                PhysicalType::List(Box::new(events_struct_type())),
+                false,
+            ),
+        ])
+        .unwrap();
+
+        let dict_names = DecodedColumn::Dict(
+            DecodedDictColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Utf8Raw(
+                            RawUtf8Buffer::try_from_slices(["evt.a", "evt.b"]).unwrap(),
+                        ),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                vec![0, 1, 0],
+                None,
+            )
+            .unwrap(),
+        );
+        let rle_times = DecodedColumn::Rle(
+            DecodedRleColumn::try_new(
+                Arc::new(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Timestamp {
+                            values: vec![100, 200],
+                            unit: TimeUnit::Nanosecond,
+                            tz: Some("UTC".to_owned()),
+                        },
+                        None,
+                    )
+                    .unwrap(),
+                ),
+                vec![2, 3],
+            )
+            .unwrap(),
+        );
+        let const_null_attrs =
+            DecodedColumn::try_new_const(FormatScalarValue::Null(PhysicalType::Utf8), 3).unwrap();
+        let ev_nonflat = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: events_struct_type(),
+                    offsets: vec![0, 2, 3],
+                    values: Box::new(DecodedColumn::Flat(
+                        DecodedFlatColumn::try_new(
+                            DecodedFlat::Struct {
+                                fields: events_struct_fields(),
+                                columns: vec![rle_times, dict_names, const_null_attrs],
+                                row_count: 3,
+                            },
+                            None,
+                        )
+                        .unwrap(),
+                    )),
+                },
+                None,
+            )
+            .unwrap(),
+        );
+
+        let empty_null_links_values =
+            DecodedColumn::try_new_const(FormatScalarValue::Null(links_struct_type()), 0).unwrap();
+        let empty_links = DecodedColumn::Flat(
+            DecodedFlatColumn::try_new(
+                DecodedFlat::List {
+                    item_type: links_struct_type(),
+                    offsets: vec![0, 0, 0],
+                    values: Box::new(empty_null_links_values),
+                },
+                Some(FormatBitmap::from_bools(&[true, false])),
+            )
+            .unwrap(),
+        );
+
+        let const_empty_events = DecodedColumn::try_new_const(
+            FormatScalarValue::List {
+                item_type: events_struct_type(),
+                values: Vec::new(),
+            },
+            2,
+        )
+        .unwrap();
+
+        let nonflat_batch = DecodedBatch::try_new_all(
+            Arc::clone(&fmt_schema),
+            vec![ev_nonflat, empty_links, const_empty_events],
+            2,
+        )
+        .unwrap();
+        let converted = from_format_batch(nonflat_batch).unwrap();
+        assert_eq!(converted.num_rows(), 2);
+        assert_eq!(
+            converted.column(0).unwrap().get_scalar(0).unwrap(),
+            ColScalarValue::Events(vec![
+                ColEventItem {
+                    time: 100,
+                    name: "evt.a".to_owned(),
+                    attributes: None,
+                },
+                ColEventItem {
+                    time: 100,
+                    name: "evt.b".to_owned(),
+                    attributes: None,
+                },
+            ])
+        );
+        assert_eq!(
+            converted.column(2).unwrap().get_scalar(1).unwrap(),
+            ColScalarValue::Events(Vec::new())
+        );
+
+        // 3. Const(Struct) values inside List<Struct<...>> (e.g. from uniform elements).
+        let const_ev_struct = DecodedColumn::try_new_const(
+            FormatScalarValue::Struct {
+                fields: events_struct_fields(),
+                values: vec![
+                    FormatScalarValue::Timestamp {
+                        value: 777,
+                        unit: TimeUnit::Nanosecond,
+                        tz: Some("UTC".to_owned()),
+                    },
+                    FormatScalarValue::Utf8("uniform".to_owned()),
+                    FormatScalarValue::Null(PhysicalType::Utf8),
+                ],
+            },
+            2,
+        )
+        .unwrap();
+        let const_ev_flat = DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: events_struct_type(),
+                offsets: vec![0, 2],
+                values: Box::new(const_ev_struct),
+            },
+            None,
+        )
+        .unwrap();
+        let converted_const_struct = from_format_flat(const_ev_flat).unwrap();
+        assert!(matches!(converted_const_struct.data(), FlatData::Events(_)));
+
+        // 4. Scalar roundtrips including Links and empty Events.
+        let s_lk = ColScalarValue::Links(vec![ColLinkItem {
+            trace_id: [1u8; 16],
+            span_id: [2u8; 8],
+            attributes: Some("{\"a\":1}".to_owned()),
+        }]);
+        let f_lk = to_format_scalar(s_lk.clone());
+        assert_eq!(from_format_scalar(f_lk).unwrap(), s_lk);
+
+        let f_empty_ev = to_format_scalar(ColScalarValue::Events(Vec::new()));
+        assert_eq!(
+            from_format_scalar(f_empty_ev).unwrap(),
+            ColScalarValue::Events(Vec::new())
+        );
+
+        // 5. Corrupt rejections: Const(Null, len > 0) values and null scalar elements/fields.
+        let bad_null_values = DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: events_struct_type(),
+                offsets: vec![0, 1],
+                values: Box::new(
+                    DecodedColumn::try_new_const(FormatScalarValue::Null(events_struct_type()), 1)
+                        .unwrap(),
+                ),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            from_format_flat(bad_null_values),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_null_elem_struct = DecodedFlatColumn::try_new(
+            DecodedFlat::List {
+                item_type: links_struct_type(),
+                offsets: vec![0, 1],
+                values: Box::new(DecodedColumn::Flat(
+                    DecodedFlatColumn::try_new(
+                        DecodedFlat::Struct {
+                            fields: links_struct_fields(),
+                            columns: vec![
+                                DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::FixedSizeBinary(
+                                            FixedBinaryBuffer::try_new(16, vec![0u8; 16]).unwrap(),
+                                        ),
+                                        None,
+                                    )
+                                    .unwrap(),
+                                ),
+                                DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::FixedSizeBinary(
+                                            FixedBinaryBuffer::try_new(8, vec![0u8; 8]).unwrap(),
+                                        ),
+                                        None,
+                                    )
+                                    .unwrap(),
+                                ),
+                                DecodedColumn::Flat(
+                                    DecodedFlatColumn::try_new(
+                                        DecodedFlat::Utf8Raw(
+                                            RawUtf8Buffer::try_from_slices([""]).unwrap(),
+                                        ),
+                                        Some(FormatBitmap::from_bools(&[false])),
+                                    )
+                                    .unwrap(),
+                                ),
+                            ],
+                            row_count: 1,
+                        },
+                        Some(FormatBitmap::from_bools(&[false])),
+                    )
+                    .unwrap(),
+                )),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(matches!(
+            from_format_flat(bad_null_elem_struct),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_scalar_null = FormatScalarValue::List {
+            item_type: events_struct_type(),
+            values: vec![FormatScalarValue::Null(events_struct_type())],
+        };
+        assert!(matches!(
+            from_format_scalar(bad_scalar_null),
+            Err(FormatError::Corrupt { .. })
+        ));
+
+        let bad_scalar_field_null = FormatScalarValue::List {
+            item_type: links_struct_type(),
+            values: vec![FormatScalarValue::Struct {
+                fields: links_struct_fields(),
+                values: vec![
+                    FormatScalarValue::Null(PhysicalType::fixed_bytes16()),
+                    FormatScalarValue::FixedSizeBinary(vec![0u8; 8]),
+                    FormatScalarValue::Null(PhysicalType::Utf8),
+                ],
+            }],
+        };
+        assert!(matches!(
+            from_format_scalar(bad_scalar_field_null),
+            Err(FormatError::Corrupt { .. })
         ));
     }
 }

@@ -1,7 +1,7 @@
 //! Range-based `.cetra` reader with 1-GET cold open, SBBF/zone-map pruning,
 //! two-phase late materialization, `map_keys` shredded projection, and exact substring search.
 
-mod eval;
+pub(crate) mod eval;
 mod materialize;
 mod meta;
 mod payload;
@@ -32,24 +32,20 @@ use crate::codec::nested::{
 };
 use crate::codec::{ZonePred, decode_mini_block};
 use crate::format::{
-    BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry, CHECKSUM_ALG_CRC32C,
-    COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX, Encoding, FILE_HEADER_LEN, FileHeader,
-    LocalityGroup, MAX_BATCH_DECODED_BYTES, MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS,
-    read_framed_block_checked_cow,
+    BLOCK_FLAG_ALL_NULL, BLOCK_FLAG_NO_INLINE_PAYLOADS, BLOCK_FRAME_HEADER_LEN, BlockEntry,
+    CHECKSUM_ALG_CRC32C, COL_FLAG_HAS_FILE_DICT, COL_FLAG_HAS_TRIGRAM_INDEX,
+    COL_FLAG_IS_SHREDDED_SUBCOL, Encoding, FILE_HEADER_LEN, FileHeader, LocalityGroup,
+    MAX_BLOCK_RAW_BYTES, RowGroupEntry, STATIC_FILE_FLAGS, read_framed_block_checked_cow,
 };
 use crate::hooks::{CancelFlag, MemoryBudget};
-use crate::io::RangeReader;
+use crate::io::{RangeReader, SubRangeReader};
 use crate::parallel::{
     MAX_PARALLEL_THREADS, TaskExecutor, enter_executor_scope, in_parallel_scope,
-    parallel_map_in_order_static,
 };
 use crate::payload::pack::{ChunkPackReader, PackToc};
 use crate::payload::search::{
     NeedleMatcher, RetainedPackChunks, pack_short_circuits_all,
     pack_toc_short_circuits_all_if_cached,
-};
-use crate::payload::{
-    FlatPayloadRefs, PayloadRefRow, decode_payload_refs_flat, decode_payload_refs_selected,
 };
 use crate::simd::bloom::{BloomIndex, cetra_bloom_hash};
 use crate::simd::trigram::TrigramBloom;
@@ -60,16 +56,17 @@ use eval::{eval_utf8_block_substring_raw, eval_utf8_substring};
 use eval::{is_always_false_pred, is_supported_id_lookup_type};
 use materialize::mask_from_indices;
 pub use meta::CetraFileMeta;
+use meta::ProjectedStructNode;
 #[cfg(test)]
 use payload::PayloadWavePlan;
 pub(crate) use payload::StreamingL0Payload;
 use payload::{
     L0FrameCache, L0PayloadDir, L0PayloadSource, PHASE2_PAYLOAD_WAVE_TARGET_BYTES, ParsedL0Payload,
-    ResolvedChunks,
+    ResolvedChunks, clone_decoded_p1_for_wave,
 };
 use plan::{
-    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, RgIoPlan, TouchedMbRows,
-    resolve_time_column,
+    ActiveMiniBlock, BlockCacheReader, DecodedPhase1, ResolvedFilterExpr, ResolvedSubTarget,
+    RgIoPlan, TouchedMbRows, resolve_time_column,
 };
 pub use stream::CetraScanIter;
 
@@ -232,7 +229,7 @@ impl TimeRange {
 pub struct IdLookup {
     /// Logical column name (`"trace_id"`, `"span_id"`, `"session_id"`, `"user_id"`, `"score_id"`, etc.).
     pub column: String,
-    /// Candidate raw ID byte representations (`16 B` for `FixedBytes16`, `8 B` for `FixedBytes8`, UTF-8 for `Utf8`, etc.).
+    /// Candidate raw ID byte representations (`16 B` for `FixedSizeBinary(16)`, `8 B` for `FixedSizeBinary(8)`, UTF-8 for `Utf8`, etc.).
     pub values: Vec<Vec<u8>>,
 }
 
@@ -368,6 +365,19 @@ pub struct ScanRequest {
     pub projection: Option<Vec<usize>>,
     /// Per-column projection mode for `MapUtf8` columns (keyed by logical column name).
     pub map_projections: HashMap<String, MapReadMode>,
+    /// Optional nested field-path projection for shredded `Struct` / `List<...<Struct>>` columns.
+    /// Keyed by top-level logical column name; each entry is a dotted field path relative to that
+    /// column (e.g., `"messages" => vec!["role".into(), "content".into()]`, or
+    /// `"messages" => vec!["tool_calls.arguments".into()]`).
+    ///
+    /// Validation rules (returning `FormatError::SchemaMismatch` on violation):
+    /// - Every key must exist in the file schema (keys not present in `req.projection` are ignored after validation).
+    /// - Target column must be a shredded `Struct` or `List<...<Struct>>` (not a scalar, Map, or inline Struct inside Map/FixedSizeList).
+    /// - Path list must be non-empty; every dotted path must resolve to a valid descendant field (no empty segments).
+    /// - Duplicate / overlapping paths are deduplicated/unioned (an ancestor path like `"tool_calls"` subsumes `"tool_calls.arguments"`).
+    /// - Projected child fields are returned in original schema field order; unreferenced sibling physical columns
+    ///   are pruned completely from Phase-1/Phase-2 I/O and `.ctpk` opening.
+    pub field_paths: HashMap<String, Vec<String>>,
     /// Inclusive timestamp filter.
     pub time_range: TimeRange,
     /// Exact ID lookups (checked against Hot/Lazy SBBF blooms + zone maps).
@@ -400,6 +410,7 @@ impl fmt::Debug for ScanRequest {
         f.debug_struct("ScanRequest")
             .field("projection", &self.projection)
             .field("map_projections", &self.map_projections)
+            .field("field_paths", &self.field_paths)
             .field("time_range", &self.time_range)
             .field("id_lookups", &self.id_lookups)
             .field("predicates", &self.predicates)
@@ -420,6 +431,7 @@ impl PartialEq for ScanRequest {
     fn eq(&self, other: &Self) -> bool {
         self.projection == other.projection
             && self.map_projections == other.map_projections
+            && self.field_paths == other.field_paths
             && self.time_range == other.time_range
             && self.id_lookups == other.id_lookups
             && self.predicates == other.predicates
@@ -630,6 +642,10 @@ impl CetraReader {
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    pub(super) fn has_pack_source(&self) -> bool {
+        self.packs.is_some() || self.meta.has_embedded_pack()
+    }
+
     fn has_uncached_packs(&self) -> bool {
         let guard = self.caches.lock().unwrap_or_else(|p| p.into_inner());
         self.meta
@@ -642,7 +658,7 @@ impl CetraReader {
     fn should_prefetch_packs(&self, eligible_query: bool) -> bool {
         eligible_query
             && self.reader.is_remote()
-            && self.packs.is_some()
+            && self.has_pack_source()
             && !self.meta.schema_meta.pack_ids.is_empty()
             && self.meta.schema_meta.pack_ids.len() <= 4
             && self.has_uncached_packs()
@@ -654,7 +670,7 @@ impl CetraReader {
     ///
     /// Soundness invariants:
     /// 1. `rg.l0_payload_len == 0` (no local L0 chunks exist in this RG).
-    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.packs.is_some()`.
+    /// 2. `!self.meta.schema_meta.pack_ids.is_empty()` and `self.has_pack_source()`.
     /// 3. Some non-empty CNF clause in `subs` contains ONLY `ExternalPayload` disjuncts whose
     ///    surviving mini-blocks are all either `Encoding::ConstNull` or
     ///    `(Encoding::PayloadRefs && (block_flags & BLOCK_FLAG_NO_INLINE_PAYLOADS) != 0)`.
@@ -665,16 +681,16 @@ impl CetraReader {
     ///    without opening `.ctpk`), only already-cached packs are consulted.
     /// 6. If `resolve_pack` returns `Err(FormatError::MissingPack { .. })`, fall through to normal
     ///    Wave 1 instead of failing early.
-    pub(super) fn rg_pruned_by_external_packs(
+    pub(in crate::reader) fn rg_pruned_by_external_packs(
         &self,
         rg_idx: usize,
         surviving_mbs: &[usize],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         allow_open_packs: bool,
     ) -> Result<bool, FormatError> {
         if subs.is_empty()
             || surviving_mbs.is_empty()
-            || self.packs.is_none()
+            || !self.has_pack_source()
             || self.meta.schema_meta.pack_ids.is_empty()
             || self.meta.rg_dir[rg_idx].l0_payload_len != 0
         {
@@ -689,15 +705,18 @@ impl CetraReader {
                 continue;
             }
             let mut active_disjuncts: Vec<&SubstringQuery> = Vec::new();
-            for (cidx, sq) in clause {
-                if self.meta.col_dir[*cidx].locality_group != LocalityGroup::ExternalPayload {
+            for target in clause {
+                let cidx = target.phys_col;
+                if self.meta.col_dir[cidx].locality_group != LocalityGroup::ExternalPayload {
                     continue 'clause;
                 }
-                let blks = self.meta.rg_blocks(*cidx, rg_idx);
+                let blks = self.meta.rg_blocks(cidx, rg_idx);
                 let mut has_non_null = false;
                 for &mb_idx in surviving_mbs {
                     let blk = &blks[mb_idx];
-                    if blk.encoding == Encoding::ConstNull {
+                    if blk.encoding == Encoding::ConstNull
+                        || (blk.block_flags & BLOCK_FLAG_ALL_NULL) != 0
+                    {
                         continue;
                     }
                     if blk.encoding != Encoding::PayloadRefs
@@ -708,7 +727,7 @@ impl CetraReader {
                     has_non_null = true;
                 }
                 if has_non_null {
-                    active_disjuncts.push(sq);
+                    active_disjuncts.push(&target.query);
                 }
             }
             if active_disjuncts.is_empty() {
@@ -768,7 +787,11 @@ impl CetraReader {
                             .zip(toc_slots.drain(..))
                         {
                             let toc = slot.or_else(|| {
-                                self.packs.as_ref().and_then(|r| r.cached_toc(pack_id))
+                                if !self.meta.has_embedded_pack() {
+                                    self.packs.as_ref().and_then(|r| r.cached_toc(pack_id))
+                                } else {
+                                    None
+                                }
                             });
                             if let Some(t) = toc {
                                 loaded.push(t);
@@ -809,7 +832,19 @@ impl CetraReader {
         }
         Ok(false)
     }
+}
 
+fn filter_expr_refs_col(expr: &ResolvedFilterExpr, pidx: usize) -> bool {
+    match expr {
+        ResolvedFilterExpr::Pred { cidx, .. } => *cidx == pidx,
+        ResolvedFilterExpr::And(cs) | ResolvedFilterExpr::Or(cs) => {
+            cs.iter().any(|c| filter_expr_refs_col(c, pidx))
+        }
+        ResolvedFilterExpr::Not(inner) => filter_expr_refs_col(inner, pidx),
+    }
+}
+
+impl CetraReader {
     /// Returns `true` when Wave 1 can safely defer fetching `pidx`'s `PayloadRefs` blocks
     /// because `eval_phase1_mbs_batched_payload` can resolve `pidx` lazily via `CR01`.
     #[allow(clippy::too_many_arguments)]
@@ -818,33 +853,93 @@ impl CetraReader {
         rg_idx: usize,
         surviving_mbs: &[usize],
         pidx: usize,
-        proj_indices: &[usize],
+        proj_payload_cols: &[usize],
         limit_remaining: Option<usize>,
         has_payload_sub: bool,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
     ) -> bool {
-        fn filter_expr_refs_col(expr: &ResolvedFilterExpr, pidx: usize) -> bool {
-            match expr {
-                ResolvedFilterExpr::Pred { cidx, .. } => *cidx == pidx,
-                ResolvedFilterExpr::And(cs) | ResolvedFilterExpr::Or(cs) => {
-                    cs.iter().any(|c| filter_expr_refs_col(c, pidx))
-                }
-                ResolvedFilterExpr::Not(inner) => filter_expr_refs_col(inner, pidx),
-            }
-        }
         has_payload_sub
             && self.meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload
             && surviving_mbs.len() >= 2
             && limit_remaining.is_none()
             && self.meta.rg_dir[rg_idx].l0_payload_len == 0
             && self.meta.schema_meta.pack_ids.len() == 1
-            && !proj_indices.contains(&pidx)
+            && !proj_payload_cols.contains(&pidx)
             && self.meta.has_chunk_row_index(pidx)
             && !lookups.iter().any(|&(c, _)| c == pidx)
             && !preds.iter().any(|&(c, _)| c == pidx)
             && !filter_exprs.iter().any(|e| filter_expr_refs_col(e, pidx))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::reader) fn collect_deferred_p1_cols(
+        &self,
+        rg_idx: usize,
+        surviving_mbs: &[usize],
+        plan: &RgIoPlan,
+        proj_payload_cols: &[usize],
+        has_payload_sub: bool,
+        lookups: &[(usize, &IdLookup)],
+        preds: &[(usize, &Predicate)],
+        filter_exprs: &[ResolvedFilterExpr],
+        subs: &[Vec<ResolvedSubTarget>],
+    ) -> HashSet<usize> {
+        let mut deferred = HashSet::new();
+        for &pidx in &plan.phase1_phys_cols {
+            if self.can_defer_payload_p1_via_cr01(
+                rg_idx,
+                surviving_mbs,
+                pidx,
+                proj_payload_cols,
+                None,
+                has_payload_sub,
+                lookups,
+                preds,
+                filter_exprs,
+            ) {
+                deferred.insert(pidx);
+            }
+        }
+        if deferred.is_empty() {
+            return deferred;
+        }
+        for &pidx in &plan.phase1_phys_cols {
+            if self.meta.col_dir[pidx].locality_group == LocalityGroup::ExternalPayload {
+                continue;
+            }
+            let is_struct_header =
+                (self.meta.col_dir[pidx].col_flags & COL_FLAG_IS_SHREDDED_SUBCOL) != 0
+                    || self.meta.shredded_node_list_depth(pidx).is_some();
+            if !is_struct_header
+                || lookups.iter().any(|&(c, _)| c == pidx)
+                || preds.iter().any(|&(c, _)| c == pidx)
+                || filter_exprs.iter().any(|e| filter_expr_refs_col(e, pidx))
+            {
+                continue;
+            }
+            let mut any_ref = false;
+            let mut all_deferred = true;
+            for clause in subs {
+                for t in clause {
+                    if t.phys_col == pidx || t.ancestor_headers.contains(&pidx) {
+                        any_ref = true;
+                        if !deferred.contains(&t.phys_col) {
+                            all_deferred = false;
+                            break;
+                        }
+                    }
+                }
+                if !all_deferred {
+                    break;
+                }
+            }
+            if any_ref && all_deferred {
+                deferred.insert(pidx);
+            }
+        }
+        deferred
     }
 
     /// Speculatively opens uncached `.ctpk` packs (`ChunkPackReader::open` ONLY — never
@@ -881,19 +976,33 @@ impl CetraReader {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect_p2_candidate_ranges_and_dicts(
         &self,
         rg_idx: usize,
         mbs: &[usize],
         plan: &RgIoPlan,
+        deferred_p1_cols: &HashSet<usize>,
         p1_l0_needed: bool,
         l0_end: u64,
         has_payload_proj: bool,
     ) -> Result<P2CandidateFetch, FormatError> {
         let rg = &self.meta.rg_dir[rg_idx];
+        let deferred_p2_cols: Vec<usize> = if deferred_p1_cols.is_empty() {
+            Vec::new()
+        } else {
+            plan.phase1_phys_cols
+                .iter()
+                .copied()
+                .filter(|pidx| {
+                    deferred_p1_cols.contains(pidx) && plan.phase2_phys_cols.contains(pidx)
+                })
+                .collect()
+        };
         let dict_cols: Vec<usize> = plan
             .phase2_only_phys_cols
             .iter()
+            .chain(deferred_p2_cols.iter())
             .copied()
             .filter(|&pidx| {
                 (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
@@ -907,7 +1016,11 @@ impl CetraReader {
         let mut bytes = 0u64;
         let l0_needed = rg.l0_payload_len > 0 && !p1_l0_needed && has_payload_proj;
         for &mb_idx in mbs {
-            for &pidx in &plan.phase2_only_phys_cols {
+            for &pidx in plan
+                .phase2_only_phys_cols
+                .iter()
+                .chain(deferred_p2_cols.iter())
+            {
                 if plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
                     continue;
                 }
@@ -917,7 +1030,7 @@ impl CetraReader {
                     .schema
                     .fields()
                     .get(pidx)
-                    .is_some_and(|f| f.data_type == PhysicalType::MapUtf8)
+                    .is_some_and(|f| f.data_type.is_map_utf8())
                     && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
                 {
                     continue;
@@ -1038,6 +1151,14 @@ impl CetraReader {
             }
         }
 
+        if let Some((off, len)) = self.meta.embedded_pack() {
+            let sub: Arc<dyn RangeReader> =
+                Arc::new(SubRangeReader::new(Arc::clone(&self.reader), off, len)?);
+            let pack_reader = ChunkPackReader::open(sub)?;
+            pack_reader.verify_full(self.meta.schema_meta.pack_ids[0])?;
+            self.verify_payload_refs_against_pack(Some(pack_reader.toc().chunks.len()))?;
+        }
+
         Ok(())
     }
 
@@ -1063,7 +1184,11 @@ impl CetraReader {
             }
             None => (0..num_logical).collect(),
         };
-        let proj_schema = Arc::new(schema.project(&proj_indices)?);
+        let (proj_schema, projected_structs) = self
+            .meta
+            .resolve_field_paths_and_proj_schema(&proj_indices, &req.field_paths)?;
+        let proj_schema = Arc::new(proj_schema);
+        let projected_structs = Arc::new(projected_structs);
 
         // Resolve & validate all query columns BEFORE any empty-file or empty-result early exit.
         let time_col_idx = resolve_time_column(schema, &req.time_range)?;
@@ -1105,9 +1230,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "predicate column not found in schema",
                 })?;
-            if pred.map_key.is_some() && schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if pred.map_key.is_some() && !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_key predicate on non-MapUtf8 column",
+                    reason: "map_key predicate on non-Map<Utf8, Utf8, nullable> column",
                 });
             }
             if self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
@@ -1128,7 +1253,7 @@ impl CetraReader {
             resolved_filter_exprs.push(self.resolve_filter_expr(expr)?);
         }
 
-        let mut resolved_subs: Vec<Vec<(usize, SubstringQuery)>> =
+        let mut resolved_subs: Vec<Vec<ResolvedSubTarget>> =
             Vec::with_capacity(req.substrings.len());
         for clause in &req.substrings {
             if clause.is_empty() {
@@ -1136,17 +1261,22 @@ impl CetraReader {
             }
             let mut resolved_clause = Vec::with_capacity(clause.len());
             for sq in clause {
-                let cidx = schema
-                    .index_of(&sq.column)
-                    .ok_or(FormatError::SchemaMismatch {
+                let rfp = self.meta.resolve_field_path(&sq.column)?.ok_or(
+                    FormatError::SchemaMismatch {
                         reason: "substring query column not found in schema",
-                    })?;
-                if schema.fields()[cidx].data_type != PhysicalType::Utf8 {
+                    },
+                )?;
+                if rfp.leaf_type != PhysicalType::Utf8 {
                     return Err(FormatError::SchemaMismatch {
                         reason: "substring query on non-Utf8 column",
                     });
                 }
-                resolved_clause.push((cidx, sq.clone()));
+                resolved_clause.push(ResolvedSubTarget {
+                    phys_col: rfp.phys_col_id,
+                    query: sq.clone(),
+                    ancestor_headers: rfp.ancestor_headers,
+                    is_varlen_child: rfp.is_varlen_child,
+                });
             }
             resolved_subs.push(resolved_clause);
         }
@@ -1158,9 +1288,9 @@ impl CetraReader {
                 .ok_or(FormatError::SchemaMismatch {
                     reason: "map_projections column not found in schema",
                 })?;
-            if schema.fields()[cidx].data_type != PhysicalType::MapUtf8 {
+            if !schema.fields()[cidx].data_type.is_map_utf8() {
                 return Err(FormatError::SchemaMismatch {
-                    reason: "map_projections specified for non-MapUtf8 column",
+                    reason: "map_projections specified for non-Map<Utf8, Utf8, nullable> column",
                 });
             }
             match mode {
@@ -1237,9 +1367,9 @@ impl CetraReader {
         let mut sub_cols_with_trigram: Vec<usize> = resolved_subs
             .iter()
             .flat_map(|cl| cl.iter())
-            .filter_map(|(cidx, _)| {
-                ((self.meta.col_dir[*cidx].col_flags & COL_FLAG_HAS_TRIGRAM_INDEX) != 0)
-                    .then_some(*cidx)
+            .filter_map(|target| {
+                ((self.meta.col_dir[target.phys_col].col_flags & COL_FLAG_HAS_TRIGRAM_INDEX) != 0)
+                    .then_some(target.phys_col)
             })
             .collect();
         sub_cols_with_trigram.sort_unstable();
@@ -1264,8 +1394,8 @@ impl CetraReader {
             self.collect_filter_expr_dict_cols(expr, &mut preload_dict_cols);
         }
         for clause in &resolved_subs {
-            for (cidx, _) in clause {
-                preload_dict_cols.push(*cidx);
+            for target in clause {
+                preload_dict_cols.push(target.phys_col);
             }
         }
 
@@ -1296,6 +1426,7 @@ impl CetraReader {
                 &rg_order,
                 &proj_indices,
                 &proj_schema,
+                &req.field_paths,
                 &map_proj_by_col,
                 time_col_idx,
                 &req.time_range,
@@ -1353,6 +1484,7 @@ impl CetraReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
+                    &projected_structs,
                     req.read_threads,
                 )
             } else {
@@ -1361,6 +1493,7 @@ impl CetraReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
+                    &projected_structs,
                     time_col_idx,
                     &req.time_range,
                     &resolved_lookups,
@@ -1450,6 +1583,7 @@ impl CetraReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
+                    &projected_structs,
                     time_col_idx,
                     &req.time_range,
                     &resolved_lookups,
@@ -1468,6 +1602,7 @@ impl CetraReader {
                     &proj_indices,
                     &proj_schema,
                     &map_proj_by_col,
+                    &projected_structs,
                     time_col_idx,
                     &req.time_range,
                     &resolved_lookups,
@@ -1542,17 +1677,20 @@ impl CetraReader {
             row_indices,
             projection,
             &Arc::new(HashMap::new()),
+            &HashMap::new(),
             read_threads,
             cancel,
             res,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn take_rows_with_limits_and_map_proj<'b>(
         &self,
         row_indices: &[u64],
         projection: Option<&[usize]>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        field_paths: &HashMap<String, Vec<String>>,
         read_threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
         mut res: Option<&mut (dyn MemoryBudget + 'b)>,
@@ -1563,6 +1701,7 @@ impl CetraReader {
             row_indices,
             projection,
             map_proj_by_col,
+            field_paths,
             read_threads,
             cancel,
             res.as_deref_mut(),
@@ -1583,6 +1722,7 @@ impl CetraReader {
         row_indices: &[u64],
         projection: Option<&[usize]>,
         empty_map_proj: &Arc<HashMap<usize, MapReadMode>>,
+        field_paths: &HashMap<String, Vec<String>>,
         read_threads: usize,
         cancel: Option<&Arc<dyn CancelFlag>>,
         mut res: Option<&mut (dyn MemoryBudget + 'b)>,
@@ -1607,7 +1747,11 @@ impl CetraReader {
             }
             None => (0..num_logical).collect(),
         };
-        let proj_schema = Arc::new(schema.project(&proj_indices)?);
+        let (proj_schema, projected_structs) = self
+            .meta
+            .resolve_field_paths_and_proj_schema(&proj_indices, field_paths)?;
+        let proj_schema = Arc::new(proj_schema);
+        let projected_structs = Arc::new(projected_structs);
 
         let total_rows = self.meta.postscript.row_count;
         if row_indices.is_empty()
@@ -1708,6 +1852,7 @@ impl CetraReader {
                 rg_idx,
                 &surviving_mbs,
                 &proj_indices,
+                &projected_structs,
                 empty_map_proj,
                 None,
                 &TimeRange::unbounded(),
@@ -1776,15 +1921,9 @@ impl CetraReader {
             });
         }
 
-        let mut proj_payload_cols: Vec<usize> = proj_indices
-            .iter()
-            .copied()
-            .filter(|&cidx| {
-                self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
-            })
-            .collect();
-        proj_payload_cols.sort_unstable();
-        proj_payload_cols.dedup();
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(&proj_indices, &projected_structs);
         let has_payload_proj = !proj_payload_cols.is_empty();
 
         // Partition touched RGs into <= 64 MiB `.cetra` I/O waves.
@@ -1880,6 +2019,7 @@ impl CetraReader {
                         &proj_indices,
                         &proj_schema,
                         empty_map_proj,
+                        &projected_structs,
                         &empty_chunks,
                         &block_reader,
                         read_threads,
@@ -1890,8 +2030,7 @@ impl CetraReader {
                 continue;
             }
 
-            // Stage all touched RGs and decode PayloadRefs across the entire wave in ONE parallel
-            // scope (0 I/O: all blocks are already in `block_cache`).
+            // Stage all touched RGs and decode PayloadRefs (0 I/O: all blocks are already in `block_cache`).
             struct StagedTakeRg {
                 rg_idx: usize,
                 mb_rows: Vec<(usize, Vec<usize>)>,
@@ -1901,53 +2040,24 @@ impl CetraReader {
             }
 
             let mut stage: Vec<StagedTakeRg> = Vec::with_capacity(wave.len());
-            // (rg_pos, mb_pos, rg_idx, mb_idx, cidx, is_sparse, raw_len)
-            let mut ref_tasks: Vec<(usize, usize, usize, usize, usize, bool, usize)> = Vec::new();
-            let mut ref_work_bytes = 0usize;
-
             for item in wave {
-                let rg_pos = stage.len();
+                if cancel.is_some_and(|c| c.is_cancelled()) {
+                    return Err(FormatError::Cancelled);
+                }
                 let mut active_mbs: Vec<ActiveMiniBlock> = Vec::with_capacity(item.mb_rows.len());
-                for (mb_pos, (mb_idx, local_indices)) in item.mb_rows.iter().enumerate() {
+                for (mb_idx, local_indices) in &item.mb_rows {
                     let mb_row_count =
                         self.meta.rg_blocks(0, item.rg_idx)[*mb_idx].row_count as usize;
                     let mask = mask_from_indices(mb_row_count, local_indices);
-                    let is_sparse =
-                        !mask.all_ones() && mask.count_ones().saturating_mul(8) < mb_row_count;
-                    let mut decoded_p1: HashMap<usize, DecodedPhase1> =
-                        HashMap::with_capacity(proj_payload_cols.len());
-                    for &cidx in &proj_payload_cols {
-                        let blk = &self.meta.rg_blocks(cidx, item.rg_idx)[*mb_idx];
-                        if blk.encoding == Encoding::ConstNull {
-                            if is_sparse {
-                                let selected =
-                                    mask.iter_ones().map(|r| (r, PayloadRefRow::Null)).collect();
-                                decoded_p1
-                                    .insert(cidx, DecodedPhase1::SelectedPayloadRefs(selected));
-                            } else {
-                                decoded_p1.insert(
-                                    cidx,
-                                    DecodedPhase1::FlatPayloadRefs(Arc::new(
-                                        FlatPayloadRefs::all_null(mb_row_count),
-                                    )),
-                                );
-                            }
-                        } else {
-                            let raw_len = blk.raw_len as usize;
-                            ref_work_bytes = ref_work_bytes.saturating_add(raw_len);
-                            ref_tasks.push((
-                                rg_pos,
-                                mb_pos,
-                                item.rg_idx,
-                                *mb_idx,
-                                cidx,
-                                is_sparse,
-                                raw_len,
-                            ));
-                        }
-                    }
-                    active_mbs.push((*mb_idx, mask, decoded_p1));
+                    active_mbs.push((*mb_idx, mask, HashMap::new()));
                 }
+                self.ensure_rg_payload_refs_decoded(
+                    item.rg_idx,
+                    &mut active_mbs,
+                    &proj_payload_cols,
+                    &block_reader,
+                    read_threads,
+                )?;
                 stage.push(StagedTakeRg {
                     rg_idx: item.rg_idx,
                     mb_rows: item.mb_rows,
@@ -1955,91 +2065,6 @@ impl CetraReader {
                     need_l0_payload: item.need_l0_payload,
                     active_mbs,
                 });
-            }
-
-            if !ref_tasks.is_empty() {
-                if cancel.is_some_and(|c| c.is_cancelled()) {
-                    return Err(FormatError::Cancelled);
-                }
-                let ref_workers = effective_read_threads(ref_work_bytes, read_threads);
-                if ref_tasks.len() >= 2 && ref_workers > 1 && !in_parallel_scope() {
-                    ref_tasks.sort_unstable_by_key(|a| std::cmp::Reverse(a.6));
-                    let mut sparse_masks: Vec<Vec<Option<Arc<Bitmap>>>> = stage
-                        .iter()
-                        .map(|s| vec![None; s.active_mbs.len()])
-                        .collect();
-                    let static_ref_tasks: Vec<_> = ref_tasks
-                        .into_iter()
-                        .map(|(rg_pos, mb_pos, rg_idx, mb_idx, cidx, is_sparse, _)| {
-                            let mask_opt = if is_sparse {
-                                let slot = &mut sparse_masks[rg_pos][mb_pos];
-                                let arc = slot.get_or_insert_with(|| {
-                                    Arc::new(stage[rg_pos].active_mbs[mb_pos].1.clone())
-                                });
-                                Some(Arc::clone(arc))
-                            } else {
-                                None
-                            };
-                            (rg_pos, mb_pos, rg_idx, mb_idx, cidx, mask_opt)
-                        })
-                        .collect();
-                    let meta = Arc::clone(&self.meta);
-                    let br = block_reader.clone();
-                    let decoded_refs = parallel_map_in_order_static(
-                        static_ref_tasks,
-                        ref_workers,
-                        move |(rg_pos, mb_pos, rg_idx, mb_idx, cidx, mask_opt)| {
-                            let mb_row_count = meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
-                            let blk = &meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                            let raw = br.read_block(blk)?;
-                            let item = if let Some(mask) = mask_opt.as_deref() {
-                                let selected = decode_payload_refs_selected(
-                                    &raw,
-                                    mb_row_count,
-                                    mask,
-                                    MAX_BATCH_DECODED_BYTES,
-                                )?;
-                                DecodedPhase1::SelectedPayloadRefs(selected)
-                            } else {
-                                let refs = decode_payload_refs_flat(
-                                    &raw,
-                                    mb_row_count,
-                                    MAX_BATCH_DECODED_BYTES,
-                                )?;
-                                DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
-                            };
-                            Ok((rg_pos, mb_pos, cidx, item))
-                        },
-                    )?;
-                    for (rg_pos, mb_pos, cidx, item) in decoded_refs {
-                        stage[rg_pos].active_mbs[mb_pos].2.insert(cidx, item);
-                    }
-                } else {
-                    for (rg_pos, mb_pos, rg_idx, mb_idx, cidx, is_sparse, _) in ref_tasks {
-                        let mb_row_count =
-                            self.meta.rg_blocks(0, rg_idx)[mb_idx].row_count as usize;
-                        let blk = &self.meta.rg_blocks(cidx, rg_idx)[mb_idx];
-                        let raw = block_reader.read_block(blk)?;
-                        let item = if is_sparse {
-                            let mask = &stage[rg_pos].active_mbs[mb_pos].1;
-                            let selected = decode_payload_refs_selected(
-                                &raw,
-                                mb_row_count,
-                                mask,
-                                MAX_BATCH_DECODED_BYTES,
-                            )?;
-                            DecodedPhase1::SelectedPayloadRefs(selected)
-                        } else {
-                            let refs = decode_payload_refs_flat(
-                                &raw,
-                                mb_row_count,
-                                MAX_BATCH_DECODED_BYTES,
-                            )?;
-                            DecodedPhase1::FlatPayloadRefs(Arc::new(refs))
-                        };
-                        stage[rg_pos].active_mbs[mb_pos].2.insert(cidx, item);
-                    }
-                }
             }
 
             struct PreparedTakeRg {
@@ -2065,8 +2090,12 @@ impl CetraReader {
                     return Err(FormatError::Cancelled);
                 }
                 let rg = &self.meta.rg_dir[item.rg_idx];
-                let (ext_by_pack, l0_cids) =
-                    Self::collect_chunk_refs_for_mbs(&item.active_mbs, &proj_payload_cols);
+                let (ext_by_pack, l0_cids) = self.collect_chunk_refs_for_mbs(
+                    item.rg_idx,
+                    &item.active_mbs,
+                    &proj_payload_cols,
+                    &block_reader,
+                )?;
                 for (&pidx, cids) in &ext_by_pack {
                     merged_ext_by_pack.entry(pidx).or_default().extend(cids);
                 }
@@ -2088,8 +2117,13 @@ impl CetraReader {
                     })?;
                     l0.measure_chunks_bytes(&l0_cids)?
                 };
-                let max_mb_col_decoded_bytes =
-                    self.max_mb_col_decoded_bytes(&item.active_mbs, &proj_payload_cols, l0_src)?;
+                let max_mb_col_decoded_bytes = self.max_mb_col_decoded_bytes(
+                    item.rg_idx,
+                    &item.active_mbs,
+                    &proj_payload_cols,
+                    l0_src,
+                    &block_reader,
+                )?;
                 total_l0_chunk_bytes = total_l0_chunk_bytes.saturating_add(l0_chunk_bytes);
                 total_l0_frame_bytes = total_l0_frame_bytes.saturating_add(l0_frame_bytes);
                 max_wave_col_decoded_bytes =
@@ -2155,6 +2189,7 @@ impl CetraReader {
                     &proj_indices,
                     &proj_schema,
                     empty_map_proj,
+                    &projected_structs,
                     ext_chunks,
                     &block_reader,
                     read_threads,
@@ -2196,6 +2231,7 @@ impl CetraReader {
                         &proj_indices,
                         &proj_schema,
                         empty_map_proj,
+                        &projected_structs,
                         merged_ext_by_pack,
                         &block_reader,
                         threads,
@@ -2281,9 +2317,11 @@ impl CetraReader {
                             l0_offset: rg.l0_payload_offset,
                         });
                         let pwaves = self.split_payload_waves_multi(
+                            prep.rg_idx,
                             &prep.active_mbs,
                             &proj_payload_cols,
                             l0_src,
+                            &block_reader,
                         )?;
                         let mut slots: Vec<Option<ActiveMiniBlock>> =
                             prep.active_mbs.into_iter().map(Some).collect();
@@ -2304,34 +2342,17 @@ impl CetraReader {
                                         wave_mbs.push((mb_idx, sub_mask, p1));
                                     }
                                 } else if let Some((mb_idx, _, p1)) = slots[pos].as_ref() {
-                                    let mut cloned_p1 = HashMap::with_capacity(p1.len());
-                                    for (&k, v) in p1 {
-                                        match v {
-                                            DecodedPhase1::FlatPayloadRefs(r) => {
-                                                cloned_p1.insert(
-                                                    k,
-                                                    DecodedPhase1::FlatPayloadRefs(Arc::clone(r)),
-                                                );
-                                            }
-                                            DecodedPhase1::SelectedPayloadRefs(s) => {
-                                                cloned_p1.insert(
-                                                    k,
-                                                    DecodedPhase1::SelectedPayloadRefs(s.clone()),
-                                                );
-                                            }
-                                            DecodedPhase1::Col(c) => {
-                                                cloned_p1.insert(k, DecodedPhase1::Col(c.clone()));
-                                            }
-                                            DecodedPhase1::ShreddedSub(_) => {}
-                                        }
-                                    }
-                                    wave_mbs.push((*mb_idx, sub_mask, cloned_p1));
+                                    wave_mbs.push((
+                                        *mb_idx,
+                                        sub_mask,
+                                        clone_decoded_p1_for_wave(p1),
+                                    ));
                                 }
                             }
                             let chunks = self.resolve_rg_payload_chunks(
                                 prep.rg_idx,
                                 &mut wave_mbs,
-                                &proj_indices,
+                                &proj_payload_cols,
                                 l0_src,
                                 &empty_pre,
                                 &block_reader,
@@ -2351,6 +2372,7 @@ impl CetraReader {
                                 &proj_indices,
                                 &proj_schema,
                                 empty_map_proj,
+                                &projected_structs,
                                 &chunks,
                                 &block_reader,
                                 read_threads,
@@ -2440,9 +2462,9 @@ impl CetraReader {
         Ok(out_batches)
     }
 
-    pub(super) fn build_dict_sub_bitmaps(
+    pub(in crate::reader) fn build_dict_sub_bitmaps(
         &self,
-        resolved_subs: &[Vec<(usize, SubstringQuery)>],
+        resolved_subs: &[Vec<ResolvedSubTarget>],
     ) -> Vec<Vec<Option<Bitmap>>> {
         if resolved_subs.is_empty() {
             return Vec::new();
@@ -2453,12 +2475,13 @@ impl CetraReader {
             .map(|clause| {
                 clause
                     .iter()
-                    .map(|(cidx, sq)| {
-                        if sq.needle.is_empty() {
+                    .map(|t| {
+                        if t.query.needle.is_empty() {
                             return None;
                         }
-                        let dict = caches.dicts.get(cidx)?;
-                        let mut matcher = NeedleMatcher::new(&sq.needle, sq.case_insensitive);
+                        let dict = caches.dicts.get(&t.phys_col)?;
+                        let mut matcher =
+                            NeedleMatcher::new(&t.query.needle, t.query.case_insensitive);
                         let mut bm = Bitmap::new_zeroed(dict.len());
                         if let Some((offs, bytes)) = dict.values().data().as_utf8_raw_parts() {
                             for i in 0..dict.len() {
@@ -2476,18 +2499,18 @@ impl CetraReader {
             .collect()
     }
 
-    pub(super) fn refresh_dict_sub_bitmaps(
+    pub(in crate::reader) fn refresh_dict_sub_bitmaps(
         &self,
-        resolved_subs: &[Vec<(usize, SubstringQuery)>],
+        resolved_subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
     ) {
         if resolved_subs.is_empty() {
             return;
         }
         let needs_refresh = resolved_subs.iter().enumerate().any(|(ci, clause)| {
-            clause.iter().enumerate().any(|(di, (cidx, sq))| {
-                !sq.needle.is_empty()
-                    && (self.meta.col_dir[*cidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+            clause.iter().enumerate().any(|(di, t)| {
+                !t.query.needle.is_empty()
+                    && (self.meta.col_dir[t.phys_col].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
                     && dict_sub_bitmaps
                         .get(ci)
                         .and_then(|v| v.get(di))
@@ -2511,12 +2534,14 @@ impl CetraReader {
         true
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scan_rgs_unfiltered_batched(
         &self,
         surviving_rgs: Vec<(usize, Vec<usize>)>,
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         read_threads: usize,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
         struct UnfilteredRgPlan {
@@ -2530,9 +2555,10 @@ impl CetraReader {
             dict_cols: Vec<usize>,
         }
 
-        let has_payload_proj = proj_indices
-            .iter()
-            .any(|&cidx| self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload);
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(proj_indices, projected_structs);
+        let has_payload_proj = !proj_payload_cols.is_empty();
 
         let mut planned = Vec::with_capacity(surviving_rgs.len());
         for (rg_idx, surviving_mbs) in surviving_rgs {
@@ -2541,6 +2567,7 @@ impl CetraReader {
                 rg_idx,
                 &surviving_mbs,
                 proj_indices,
+                projected_structs,
                 map_proj_by_col,
                 None,
                 &TimeRange::unbounded(),
@@ -2562,7 +2589,7 @@ impl CetraReader {
                         .schema
                         .fields()
                         .get(pidx)
-                        .is_some_and(|f| f.data_type == PhysicalType::MapUtf8)
+                        .is_some_and(|f| f.data_type.is_map_utf8())
                         && plan.phase2_map_fast_path.contains(&(mb_idx, pidx))
                     {
                         continue;
@@ -2646,12 +2673,11 @@ impl CetraReader {
 
             let eligible_for_pack_prefetch = has_payload_proj
                 && wave.iter().any(|item| {
-                    proj_indices.iter().any(|&cidx| {
-                        self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
-                            && item.surviving_mbs.iter().any(|&mb| {
-                                self.meta.rg_blocks(cidx, item.rg_idx)[mb].encoding
-                                    != Encoding::ConstNull
-                            })
+                    proj_payload_cols.iter().any(|&cidx| {
+                        item.surviving_mbs.iter().any(|&mb| {
+                            self.meta.rg_blocks(cidx, item.rg_idx)[mb].encoding
+                                != Encoding::ConstNull
+                        })
                     })
                 });
             let cache = Arc::new(self.fetch_blocks_and_lazy_maybe_prefetch_packs(
@@ -2697,6 +2723,7 @@ impl CetraReader {
                     proj_indices,
                     proj_schema,
                     map_proj_by_col,
+                    projected_structs,
                     l0_parsed.as_ref(),
                     &empty_pre,
                     &block_reader,
@@ -2719,12 +2746,13 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         read_threads: usize,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
@@ -2732,6 +2760,7 @@ impl CetraReader {
             rg_idx: usize,
             surviving_mbs: Vec<usize>,
             plan: Arc<RgIoPlan>,
+            deferred_p1_cols: HashSet<usize>,
             p1_ranges: Vec<(u64, u64)>,
             p1_bytes: u64,
             p1_raw_bytes: u64,
@@ -2741,13 +2770,14 @@ impl CetraReader {
         }
 
         let has_payload_sub = subs.iter().any(|cl| {
-            cl.iter().any(|(cidx, _)| {
-                self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            cl.iter().any(|t| {
+                self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
             })
         });
-        let has_payload_proj = proj_indices
-            .iter()
-            .any(|&cidx| self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload);
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(proj_indices, projected_structs);
+        let has_payload_proj = !proj_payload_cols.is_empty();
 
         let allow_pre_wave1_pack_open = preds.is_empty()
             && filter_exprs.is_empty()
@@ -2768,6 +2798,7 @@ impl CetraReader {
                 rg_idx,
                 &surviving_mbs,
                 proj_indices,
+                projected_structs,
                 map_proj_by_col,
                 time_col_idx,
                 time_range,
@@ -2779,26 +2810,20 @@ impl CetraReader {
             let mut p1_ranges = Vec::new();
             let mut p1_bytes = 0u64;
             let mut p1_raw_bytes = 0u64;
-            let defer_cols: Vec<bool> = plan
-                .phase1_phys_cols
-                .iter()
-                .map(|&pidx| {
-                    self.can_defer_payload_p1_via_cr01(
-                        rg_idx,
-                        &surviving_mbs,
-                        pidx,
-                        proj_indices,
-                        None,
-                        has_payload_sub,
-                        lookups,
-                        preds,
-                        filter_exprs,
-                    )
-                })
-                .collect();
+            let deferred_p1_cols = self.collect_deferred_p1_cols(
+                rg_idx,
+                &surviving_mbs,
+                &plan,
+                &proj_payload_cols,
+                has_payload_sub,
+                lookups,
+                preds,
+                filter_exprs,
+                subs,
+            );
             for &mb_idx in &surviving_mbs {
-                for (&pidx, &defer) in plan.phase1_phys_cols.iter().zip(defer_cols.iter()) {
-                    if defer {
+                for &pidx in &plan.phase1_phys_cols {
+                    if deferred_p1_cols.contains(&pidx) {
                         continue;
                     }
                     let blk = &self.meta.rg_blocks(pidx, rg_idx)[mb_idx];
@@ -2836,7 +2861,8 @@ impl CetraReader {
                 .iter()
                 .copied()
                 .filter(|&pidx| {
-                    (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
+                    !deferred_p1_cols.contains(&pidx)
+                        && (self.meta.col_dir[pidx].col_flags & COL_FLAG_HAS_FILE_DICT) != 0
                         && surviving_mbs.iter().any(|&mb| {
                             self.meta.rg_blocks(pidx, rg_idx)[mb].encoding == Encoding::Dict
                         })
@@ -2846,6 +2872,7 @@ impl CetraReader {
                 rg_idx,
                 surviving_mbs,
                 plan,
+                deferred_p1_cols,
                 p1_ranges,
                 p1_bytes,
                 p1_raw_bytes,
@@ -2878,6 +2905,7 @@ impl CetraReader {
         }
 
         let mut out_batches = Vec::new();
+        let empty_deferred = HashSet::new();
         for p1_wave in p1_waves {
             let total_p1_ranges: usize = p1_wave.iter().map(|w| w.p1_ranges.len()).sum();
             let mut wave_p1_ranges = Vec::with_capacity(total_p1_ranges);
@@ -2903,6 +2931,7 @@ impl CetraReader {
                         item.rg_idx,
                         &item.surviving_mbs,
                         &item.plan,
+                        &empty_deferred,
                         item.p1_l0_needed,
                         item.l0_end,
                         has_payload_proj,
@@ -2930,11 +2959,11 @@ impl CetraReader {
                 && lookups.is_empty()
                 && p1_wave.iter().any(|item| {
                     subs.iter().any(|cl| {
-                        cl.iter().any(|(cidx, _)| {
-                            self.meta.col_dir[*cidx].locality_group
+                        cl.iter().any(|t| {
+                            self.meta.col_dir[t.phys_col].locality_group
                                 == LocalityGroup::ExternalPayload
                                 && item.surviving_mbs.iter().any(|&mb| {
-                                    self.meta.rg_blocks(*cidx, item.rg_idx)[mb].encoding
+                                    self.meta.rg_blocks(t.phys_col, item.rg_idx)[mb].encoding
                                         != Encoding::ConstNull
                                 })
                         })
@@ -2989,6 +3018,7 @@ impl CetraReader {
                     &item.surviving_mbs,
                     &item.plan,
                     proj_indices,
+                    &proj_payload_cols,
                     time_col_idx,
                     time_range,
                     lookups,
@@ -3022,6 +3052,7 @@ impl CetraReader {
                         item.rg_idx,
                         &active_mb_ids,
                         &item.plan,
+                        &item.deferred_p1_cols,
                         item.p1_l0_needed,
                         item.l0_end,
                         has_payload_proj,
@@ -3110,6 +3141,7 @@ impl CetraReader {
                         proj_indices,
                         proj_schema,
                         map_proj_by_col,
+                        projected_structs,
                         l0_parsed.as_ref(),
                         &wave_retained_map,
                         &p2_reader,
@@ -3136,21 +3168,26 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         limit_remaining: Option<usize>,
         trim_tail: bool,
         read_threads: usize,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(proj_indices, projected_structs);
         let plan = Arc::new(self.build_rg_io_plan(
             rg_idx,
             surviving_mbs,
             proj_indices,
+            projected_structs,
             map_proj_by_col,
             time_col_idx,
             time_range,
@@ -3177,7 +3214,7 @@ impl CetraReader {
                 .schema
                 .fields()
                 .get(pidx)
-                .is_some_and(|f| f.data_type == PhysicalType::MapUtf8);
+                .is_some_and(|f| f.data_type.is_map_utf8());
             let in_phase1 = plan.phase1_phys_cols.contains(&pidx);
             for &mb_idx in surviving_mbs {
                 if !in_phase1 && plan.phase2_skip_subcols.contains(&(mb_idx, pidx)) {
@@ -3243,11 +3280,10 @@ impl CetraReader {
                     reason: "invalid Point RG byte range",
                 })?;
 
-        let has_non_null_payload_proj = proj_indices.iter().any(|&cidx| {
-            self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload
-                && surviving_mbs.iter().any(|&mb| {
-                    self.meta.rg_blocks(cidx, rg_idx)[mb].encoding != Encoding::ConstNull
-                })
+        let has_non_null_payload_proj = proj_payload_cols.iter().any(|&cidx| {
+            surviving_mbs
+                .iter()
+                .any(|&mb| self.meta.rg_blocks(cidx, rg_idx)[mb].encoding != Encoding::ConstNull)
         });
         let eligible_for_pack_prefetch = !lookups.is_empty() && has_non_null_payload_proj;
 
@@ -3315,6 +3351,7 @@ impl CetraReader {
             surviving_mbs,
             &plan,
             proj_indices,
+            &proj_payload_cols,
             time_col_idx,
             time_range,
             lookups,
@@ -3342,6 +3379,7 @@ impl CetraReader {
             proj_indices,
             proj_schema,
             map_proj_by_col,
+            projected_structs,
             l0_parsed.as_ref(),
             &retained_chunks,
             &block_reader,
@@ -3358,21 +3396,26 @@ impl CetraReader {
         proj_indices: &[usize],
         proj_schema: &Arc<FormatSchema>,
         map_proj_by_col: &Arc<HashMap<usize, MapReadMode>>,
+        projected_structs: &Arc<HashMap<usize, ProjectedStructNode>>,
         time_col_idx: Option<usize>,
         time_range: &TimeRange,
         lookups: &[(usize, &IdLookup)],
         preds: &[(usize, &Predicate)],
         filter_exprs: &[ResolvedFilterExpr],
-        subs: &[Vec<(usize, SubstringQuery)>],
+        subs: &[Vec<ResolvedSubTarget>],
         dict_sub_bitmaps: &mut Vec<Vec<Option<Bitmap>>>,
         limit_remaining: Option<usize>,
         trim_tail: bool,
         read_threads: usize,
     ) -> Result<Vec<DecodedBatch>, FormatError> {
+        let proj_payload_cols = self
+            .meta
+            .collect_proj_payload_cols(proj_indices, projected_structs);
         let plan = Arc::new(self.build_rg_io_plan(
             rg_idx,
             surviving_mbs,
             proj_indices,
+            projected_structs,
             map_proj_by_col,
             time_col_idx,
             time_range,
@@ -3407,13 +3450,11 @@ impl CetraReader {
         }
 
         let has_payload_sub = subs.iter().any(|cl| {
-            cl.iter().any(|(cidx, _)| {
-                self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+            cl.iter().any(|t| {
+                self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
             })
         });
-        let has_payload_proj = proj_indices
-            .iter()
-            .any(|&cidx| self.meta.col_dir[cidx].locality_group == LocalityGroup::ExternalPayload);
+        let has_payload_proj = !proj_payload_cols.is_empty();
 
         let p1_l0_needed = rg.l0_payload_len > 0 && has_payload_sub;
         let p1_l0_end = rg
@@ -3441,12 +3482,14 @@ impl CetraReader {
 
         // Remote single-wave folding: fold small candidate Phase-2 ranges + dicts into Wave 1
         // when `!has_payload_sub`.
+        let empty_deferred = HashSet::new();
         let mut p2_folded_into_p1 = false;
         if self.reader.is_remote() && !has_payload_sub {
             let cand = self.collect_p2_candidate_ranges_and_dicts(
                 rg_idx,
                 surviving_mbs,
                 &plan,
+                &empty_deferred,
                 p1_l0_needed,
                 p1_l0_end,
                 has_payload_proj,
@@ -3469,10 +3512,11 @@ impl CetraReader {
             && time_col_idx.is_none()
             && lookups.is_empty()
             && subs.iter().any(|cl| {
-                cl.iter().any(|(cidx, _)| {
-                    self.meta.col_dir[*cidx].locality_group == LocalityGroup::ExternalPayload
+                cl.iter().any(|t| {
+                    self.meta.col_dir[t.phys_col].locality_group == LocalityGroup::ExternalPayload
                         && surviving_mbs.iter().any(|&mb| {
-                            self.meta.rg_blocks(*cidx, rg_idx)[mb].encoding != Encoding::ConstNull
+                            self.meta.rg_blocks(t.phys_col, rg_idx)[mb].encoding
+                                != Encoding::ConstNull
                         })
                 })
             });
@@ -3509,6 +3553,7 @@ impl CetraReader {
             surviving_mbs,
             &plan,
             proj_indices,
+            &proj_payload_cols,
             time_col_idx,
             time_range,
             lookups,
@@ -3539,6 +3584,7 @@ impl CetraReader {
                 rg_idx,
                 &active_mb_ids,
                 &plan,
+                &empty_deferred,
                 p1_l0_needed,
                 p1_l0_end,
                 has_payload_proj,
@@ -3573,6 +3619,7 @@ impl CetraReader {
             proj_indices,
             proj_schema,
             map_proj_by_col,
+            projected_structs,
             l0_ref,
             &retained_chunks,
             &p2_reader,
@@ -3650,6 +3697,25 @@ impl CetraReader {
                     for ke in &sm.keys {
                         phys_cols.push(ke.sub_col_idx as usize);
                     }
+                } else if let Some(dir) = self
+                    .meta
+                    .schema_meta
+                    .shredded_structs
+                    .iter()
+                    .find(|s| s.logical_col_idx as usize == cidx)
+                {
+                    fn push_struct_child_pidxs(
+                        children: &[crate::format::ShreddedStructField],
+                        phys_cols: &mut Vec<usize>,
+                    ) {
+                        for sf in children {
+                            phys_cols.push(sf.phys_col_id as usize);
+                            if !sf.children.is_empty() {
+                                push_struct_child_pidxs(&sf.children, phys_cols);
+                            }
+                        }
+                    }
+                    push_struct_child_pidxs(&dir.children, &mut phys_cols);
                 }
             }
         }
@@ -3718,6 +3784,10 @@ impl CetraReader {
             read_framed_block_checked_cow(frame, blk, MAX_BLOCK_RAW_BYTES)
         };
 
+        let rg_block_reader = BlockCacheReader::Slice {
+            base_offset: range_start,
+            bytes: rg_slice.clone(),
+        };
         let mut cols = Vec::with_capacity(fields.len());
         for (cidx, field) in fields.iter().enumerate() {
             let cd = &self.meta.col_dir[cidx];
@@ -3731,7 +3801,7 @@ impl CetraReader {
             }
 
             let blks = self.meta.rg_blocks(cidx, rg_idx);
-            if field.data_type == PhysicalType::MapUtf8
+            if field.data_type.is_map_utf8()
                 && let Some(sm) = self
                     .meta
                     .schema_meta
@@ -3761,6 +3831,32 @@ impl CetraReader {
                 let refs: Vec<&DecodedFlatColumn> = flat_parts.iter().collect();
                 let merged = crate::writer::concat_flat_columns(&field.data_type, &refs, rg_rows)?;
                 cols.push(DecodedColumn::Flat(merged));
+            } else if let Some(dir) = self
+                .meta
+                .schema_meta
+                .shredded_structs
+                .iter()
+                .find(|s| s.logical_col_idx as usize == cidx)
+            {
+                let node = ProjectedStructNode::from_shredded_dir(dir, &field.data_type)?;
+                let mut col_parts = Vec::with_capacity(blks.len());
+                for (mb_idx, blk) in blks.iter().enumerate() {
+                    let col = materialize::decode_shredded_struct_col_with_meta(
+                        &self.meta,
+                        rg_idx,
+                        mb_idx,
+                        blk.row_count as usize,
+                        &node,
+                        None,
+                        materialize::DictSource::Reader(self),
+                        &rg_block_reader,
+                        None,
+                        None,
+                    )?;
+                    col_parts.push(col);
+                }
+                let refs: Vec<&DecodedColumn> = col_parts.iter().collect();
+                cols.push(concat_column_refs(&field.data_type, &refs, rg_rows)?);
             } else {
                 let has_dict_blk = blks.iter().any(|b| b.encoding == Encoding::Dict);
                 let dict = if has_dict_blk {
@@ -3768,15 +3864,14 @@ impl CetraReader {
                 } else {
                     None
                 };
-                let mut flat_parts = Vec::with_capacity(blks.len());
+                let mut col_parts = Vec::with_capacity(blks.len());
                 for blk in blks {
                     let raw = read_from_rg(blk)?;
                     let col = decode_mini_block(&raw, blk, &field.data_type, dict.as_deref())?;
-                    flat_parts.push(col.materialize()?);
+                    col_parts.push(col);
                 }
-                let refs: Vec<&DecodedFlatColumn> = flat_parts.iter().collect();
-                let merged = crate::writer::concat_flat_columns(&field.data_type, &refs, rg_rows)?;
-                cols.push(DecodedColumn::Flat(merged));
+                let refs: Vec<&DecodedColumn> = col_parts.iter().collect();
+                cols.push(concat_column_refs(&field.data_type, &refs, rg_rows)?);
             }
         }
 
