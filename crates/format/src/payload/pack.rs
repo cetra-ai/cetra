@@ -2591,7 +2591,12 @@ pub(crate) fn pack_open_prefix(
     tail_start: u64,
     tail: &[u8],
 ) -> Result<PackOpenPrefix, FormatError> {
-    if tail.len() as u64 != file_len - tail_start {
+    let expected_tail_len = file_len
+        .checked_sub(tail_start)
+        .ok_or(FormatError::Corrupt {
+            reason: "invalid pack tail_start",
+        })?;
+    if tail.len() as u64 != expected_tail_len {
         return Err(FormatError::Corrupt {
             reason: "short read on pack tail",
         });
@@ -5897,6 +5902,16 @@ fn read_u32_le(buf: &[u8], off: usize) -> u32 {
 pub(crate) mod tests {
     use super::*;
     use crate::io::{SimulatedS3Config, SimulatedS3Reader, SliceReader};
+
+    #[test]
+    fn pack_open_prefix_rejects_tail_start_past_file_len() {
+        assert!(matches!(
+            pack_open_prefix(10, 11, &[]),
+            Err(FormatError::Corrupt {
+                reason: "invalid pack tail_start"
+            })
+        ));
+    }
 
     fn test_codec() -> Codec {
         #[cfg(miri)]

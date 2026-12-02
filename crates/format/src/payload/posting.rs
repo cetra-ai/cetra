@@ -104,14 +104,14 @@ impl PackPostingGranularity {
         }
     }
 
-    /// Reads the posting granularity configured by `STATAM_PACK_POSTING_MODE`.
+    /// Reads the posting granularity configured by `CETRA_PACK_POSTING_MODE`.
     pub fn from_env() -> Self {
         Self::mode_from_env().0
     }
 
-    /// Reads `(granularity, max_frame_raw_bytes_cap)` from `STATAM_PACK_POSTING_MODE`.
+    /// Reads `(granularity, max_frame_raw_bytes_cap)` from `CETRA_PACK_POSTING_MODE`.
     pub fn mode_from_env() -> (Self, Option<usize>) {
-        match std::env::var("STATAM_PACK_POSTING_MODE") {
+        match std::env::var("CETRA_PACK_POSTING_MODE") {
             Ok(v) => {
                 let (g, cap, _) = Self::parse_mode(&v);
                 (g, cap)
@@ -120,9 +120,9 @@ impl PackPostingGranularity {
         }
     }
 
-    /// Returns the canonical mode label configured by `STATAM_PACK_POSTING_MODE`.
+    /// Returns the canonical mode label configured by `CETRA_PACK_POSTING_MODE`.
     pub fn env_mode_label() -> &'static str {
-        match std::env::var("STATAM_PACK_POSTING_MODE") {
+        match std::env::var("CETRA_PACK_POSTING_MODE") {
             Ok(v) => Self::parse_mode(&v).2,
             Err(_) => "frame16",
         }

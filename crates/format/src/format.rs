@@ -7314,7 +7314,8 @@ mod tests {
         ));
 
         // Window descriptor above the decode bound (exponent 31: a 2^41-byte window) is refused
-        // before the decoder allocates, and so is a skippable frame magic.
+        // by the MAX_BLOCK_RAW_BYTES window bound before the decoder allocates, and so is a
+        // skippable frame magic.
         let huge_window = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 31 << 3, 0x01, 0x00, 0x00];
         assert!(matches!(
             pure_rust_decode(&huge_window, 16, None),
